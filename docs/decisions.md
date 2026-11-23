@@ -265,6 +265,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-223](#adr-223-prepare-package-mcps-on-the-assigned-supervisor) | Prepare package MCPs on the assigned supervisor | Implemented | 2026-11-24 |
 | [ADR-224](#adr-224-supervisor-diagnostics-snapshot-cache) | Supervisor diagnostics snapshot cache | Implemented | 2026-11-25 |
 | [ADR-225](#adr-225-root-client-message-pruning) | Root client-message pruning | Implemented | 2026-11-25 |
+| [ADR-226](#adr-226-shared-human-facing-task-status) | Shared human-facing task status | Accepted | 2026-11-23 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2573,5 +2574,14 @@ Full record: [`decisions/adr-224.md`](decisions/adr-224.md)
 **Date:** 2026-11-25
 
 Full record: [`decisions/adr-225.md`](decisions/adr-225.md)
+
+---
+
+### ADR-226: Shared human-facing task status
+
+**Status:** Accepted
+**Date:** 2026-11-23
+
+Full record: [`decisions/adr-226.md`](decisions/adr-226.md)
 
 ---
