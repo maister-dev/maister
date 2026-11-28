@@ -34,7 +34,8 @@ import {
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
@@ -47,7 +48,8 @@ vi.mock("@/lib/scheduler", async (importOriginal) => {
   };
 });
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
+let testDatabase: StartedPostgresTestDb | undefined;
 let pool: Pool;
 let db: NodePgDatabase;
 let cacheRoot: string;
@@ -61,14 +63,9 @@ let getProjectAgentsView: typeof import("@/lib/agents/project-links").getProject
 beforeAll(async () => {
   cacheRoot = await mkdtemp(path.join(os.tmpdir(), "maister-brain-cache-"));
 
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "maister_test",
   });
-
-  pool = testDatabase.pool;
-  db = testDatabase.db;
-  // ADR-166: every launch places the run on the local execution host.
-  await fakeExecutionHosts(db);
 
   ({ launchAgentRun } = await import("@/lib/agents/launch"));
   ({ updateAgentLink, getProjectAgentsView } =
@@ -76,7 +73,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
   await rm(cacheRoot, { recursive: true, force: true });
 });
 
@@ -89,12 +86,11 @@ beforeEach(async () => {
   originalWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
   process.env.MAISTER_WORKTREES_ROOT = worktreesTmp;
 
-  await pool.query(`DELETE FROM "runs"`);
-  await pool.query(`DELETE FROM "agent_project_links"`);
-  await pool.query(`DELETE FROM "agents"`);
-  await pool.query(`DELETE FROM "project_package_attachments"`);
-  await pool.query(`DELETE FROM "package_installs"`);
-  await pool.query(`DELETE FROM "projects"`);
+  testDatabase = await template.createDatabase();
+  pool = testDatabase.pool;
+  db = testDatabase.db;
+  // Each case owns the durable command evidence written during Run placement.
+  await fakeExecutionHosts(db);
 
   projectId = randomUUID();
   projectSlug = `p-${projectId.slice(0, 8)}`;
@@ -131,6 +127,8 @@ afterEach(async () => {
     process.env.MAISTER_WORKTREES_ROOT = originalWorktreesRoot;
   }
   await rm(worktreesTmp, { recursive: true, force: true });
+  await testDatabase?.stop();
+  testDatabase = undefined;
 });
 
 // A workspace:none agent (no worktree needed), attached+trusted, so
