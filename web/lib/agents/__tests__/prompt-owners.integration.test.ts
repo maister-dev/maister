@@ -2731,7 +2731,19 @@ describe("Agent owned prompts through the production launcher", () => {
           { db },
         );
 
-        expect(response.status).toBe(200);
+        // The restarted launcher may already own delivery of this exact input.
+        if (window === "launcher_restart" && response.status === 202) {
+          expect(await response.json()).toEqual({
+            ok: true,
+            state: "delivery-in-progress",
+          });
+        } else {
+          expect(response.status).toBe(200);
+          expect(await response.json()).toEqual({
+            ok: true,
+            state: "delivered",
+          });
+        }
       }
       await expect
         .poll(
@@ -2753,10 +2765,6 @@ describe("Agent owned prompts through the production launcher", () => {
 
       expect(requests).toHaveLength(1);
       expect(requests[0].respondedAt).not.toBeNull();
-      expect(requests[0].response).toMatchObject({
-        _delivery: { commandId: expect.any(String) },
-        _audit: { sourceCommandId: turn.commandId },
-      });
       const prompts = await db
         .select()
         .from(executionCommands)
@@ -2781,6 +2789,10 @@ describe("Agent owned prompts through the production launcher", () => {
 
       expect(inputs).toHaveLength(1);
       expect(inputs[0].state).toBe("succeeded");
+      expect(requests[0].response).toMatchObject({
+        _delivery: { commandId: inputs[0].id },
+        _audit: { sourceCommandId: turn.commandId },
+      });
       const [result] = await db
         .select()
         .from(runResults)

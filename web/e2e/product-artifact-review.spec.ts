@@ -129,7 +129,8 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
       );
       await reply.click();
       await read;
-      await expect(page.getByText("Loading preview…")).toBeVisible();
+      const preview = page.getByRole("complementary", { name: "Preview" });
+      await expect(preview.getByRole("status")).toHaveText("Loading preview…");
       await page.getByRole("button", { name: "Back to conversation" }).click();
       await expect(reply).toBeFocused();
     } finally {
