@@ -2,19 +2,20 @@
 
 ## One-liner
 
-**MAIster is the self-hosted execution and governance layer for reproducible
-AI-powered SDLC processes over private code.**
+**MAIster is a shared workspace where teams run AI agents across projects on
+their own execution hosts.**
 
 It turns backlog tasks into supervised delivery Flows and supports manual
 scratch workspaces for direct coding-agent dialog. The challenges it answers
-and its core functions are the canonical short description in
-[README](../README.md) (section "What MAIster does").
+and its core functions are described in the [README](../README.md#the-60-second-model).
 
 ## Why
 
-MAIster should remove the need to babysit coding-agent consoles. The human
-should manage work at the level of projects, tasks, Flows, scratch workspaces,
-reviews and decisions.
+A teammate should be able to pick up a task, see what an agent did, and make
+the next decision from the project board and Run history. This applies to
+software delivery and to work such as handling support requests or feedback.
+Teams can select configured execution hosts today. Cloud execution nodes are
+a future direction.
 
 ## Current validation focus
 

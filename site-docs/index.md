@@ -1,12 +1,15 @@
 ---
 title: "MAIster documentation"
-description: "Understand, configure, and operate MAIster for governed AI software delivery over private repositories."
+description: "Work with AI agents across projects, choose execution hosts, and hand tasks between teammates."
 ---
 
-MAIster is a self-hosted control plane where people and AI agents deliver
-software through shared, repeatable processes. It connects tasks, isolated
-workspaces, coding-agent sessions, human decisions, evidence, costs, review,
-and promotion without making team members babysit terminals.
+Teams use MAIster to work with AI agents across projects on their own infrastructure.
+From the project board, choose a task, a Flow, and an execution host available
+to that project. A teammate with project access can open the task, follow the
+Run history, and review the result. The worktree stays on the selected host.
+
+Work can also start outside a repository. For example, an external service can
+send a [webhook to a company specialist](/guides/company-specialist-webhooks).
 
 ## Start with the product
 
@@ -80,7 +83,6 @@ approval, access, evidence, or promotion boundaries.
 
 ## Current operating boundary
 
-The default installation runs Web and its supervisor on one host. When launching
-a Flow from the board, a project member can choose an eligible supervisor. The selected host keeps the Run’s worktree, agent sessions and Git
-operations. To resume interrupted work, restore that host with its original
-state. See [Execution hosts](/operations/execution-hosts).
+The default installation runs Web and its supervisor on one host. To offer a
+choice of hosts, follow [Execution hosts](/operations/execution-hosts) for
+configuration, current limits, and recovery. Cloud execution nodes are planned.

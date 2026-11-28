@@ -1,10 +1,10 @@
 # MAIster
 
-> Self-hosted execution and governance for reproducible AI-powered software
-> delivery over private code.
+> A shared workspace for teams and AI agents across projects and execution hosts,
+> hosted on your own infrastructure.
 
-[Website](https://imaister.dev) ·
-[Public documentation](https://docs.imaister.dev) ·
+[Website (EN)](https://imaister.dev/en) · [Сайт (RU)](https://imaister.dev/ru) ·
+[Public documentation](https://docs.imaister.dev) · [Документация на русском](https://docs.imaister.dev/ru) ·
 [Getting started](docs/getting-started.md) ·
 [Architecture](docs/architecture.md) ·
 [Releasing](RELEASING.md)
@@ -12,10 +12,10 @@
 > **Status: beta until v1.0** — the beta ends with full multi-host support.
 > Versioning and release mechanics are described in [RELEASING.md](RELEASING.md).
 
-Coding agents can write code. MAIster makes the process around them repeatable:
-versioned delivery flows, isolated workspaces, scoped capabilities, human
-decisions, evidence gates, cost controls, and delivery through a pull request,
-a published branch or a local merge.
+Start a task on a project board and choose an execution host configured for
+that project. A teammate can follow the Run, answer an assigned question, or
+review the changes from the same task. The selected supervisor keeps the worktree
+and agent sessions while the team shares the Run history.
 
 ## The 60-second model
 
@@ -34,8 +34,9 @@ Task → version-pinned Flow → isolated worktree → ACP coding agent
 - **Evidence before delivery:** validate typed artifacts, readiness, diffs, and
   budgets before work reaches the target branch.
 
-MAIster is designed for a technical owner or small engineering team operating
-multiple private repositories and coding agents on its own infrastructure.
+Teams can also assign work outside a repository, for example to a
+[company specialist responding to an incoming event](site-docs/guides/company-specialist-webhooks.md).
+Cloud execution nodes are planned.
 
 ## What is here
 

@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "aspen",
   "name": "MAIster",
-  "description": "Public documentation for governed AI software delivery",
+  "description": "Work with AI agents across projects, configure execution hosts, and review results with your team.",
   "colors": {
     "primary": "#588157",
     "light": "#96b795",

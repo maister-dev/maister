@@ -1,15 +1,15 @@
 # Product View
 
-**MAIster is the self-hosted execution and governance layer for reproducible
-AI-powered SDLC processes over private code.**
+MAIster gives teams one place to coordinate project work with AI agents on
+their own infrastructure. See the [product vision](VISION.md).
 
 ## Target User
 
-MAIster serves a technical owner or small engineering team that runs several
-software projects, keeps source private, and already uses coding agents. They
-want one control plane for repeatable process packages, project state, Flow
-launches, manual scratch workspaces, HITL, reviews, and promotions instead of
-many terminals.
+Teams share a control plane while each project retains its own access rules
+and choice of configured execution hosts. One person can launch a Flow,
+another can answer an assigned question, and a reviewer can inspect the
+result. Company specialists can also take assignments independently of a
+project repository.
 
 The current target includes credentials auth, admin-approved account
 activation, global roles, project membership, action-level authorization,

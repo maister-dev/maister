@@ -274,10 +274,10 @@ const CONTENT = {
       ],
     },
     problem: {
-      eyebrow: "The operating gap",
-      title: "Coding agents execute.",
-      accent: "MAIster makes the work governable.",
-      body: "The hard part is no longer producing code. It is keeping parallel agent work repeatable, reviewable, constrained, and connected to the way software actually ships.",
+      eyebrow: "Teamwork",
+      title: "When an agent needs a decision,",
+      accent: "your team can step in.",
+      body: "A reviewer can check a coding agent’s changes. A company specialist handling an incoming request can ask for human input. In either case, the person making the decision can see the work that led to it.",
       items: [
         {
           before: "Many terminals",
@@ -741,10 +741,10 @@ const CONTENT = {
       ],
     },
     problem: {
-      eyebrow: "Операционный разрыв",
-      title: "Агенты-разработчики выполняют работу.",
-      accent: "MAIster делает её управляемой.",
-      body: "Одного написанного кода мало. Параллельная работа агентов должна быть воспроизводимой, проверяемой, ограниченной и встроенной в процесс доставки ПО.",
+      eyebrow: "Командная работа",
+      title: "Когда агенту нужно решение,",
+      accent: "подключается команда.",
+      body: "Ревьюер проверяет изменения в коде. Специалист компании разбирает входящее обращение и просит уточнить детали. В обоих случаях человек видит, какую работу уже выполнил агент и что нужно решить.",
       items: [
         {
           before: "Много терминалов",
