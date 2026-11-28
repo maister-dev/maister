@@ -369,7 +369,31 @@ describe("Owned Flow completed-command failure handoff", () => {
           executionHostId: source.executionHostId,
           transport: hosts.transport,
         });
-        await client.deliverInput(source.targetSessionId!, {
+        const sessionId = source.targetSessionId;
+
+        if (!sessionId) throw new Error("Permission source has no session");
+
+        // NeedsInput can be visible before the canonical create event applies.
+        // Cancel the deferred only after its exact incarnation is active.
+        await expect
+          .poll(
+            async () => {
+              const [incarnation] = await db
+                .select({ state: runSessionIncarnations.state })
+                .from(runSessionIncarnations)
+                .where(
+                  and(
+                    eq(runSessionIncarnations.runId, seeded.runId),
+                    eq(runSessionIncarnations.hostSessionId, sessionId),
+                  ),
+                );
+
+              return incarnation?.state;
+            },
+            { timeout: 30_000 },
+          )
+          .toBe("active");
+        await client.deliverInput(sessionId, {
           kind: "permission",
           action: "cancel",
           requestId: schema.requestId,
