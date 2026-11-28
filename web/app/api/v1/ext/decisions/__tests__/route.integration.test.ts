@@ -368,6 +368,11 @@ describe("IT-ATN-08 GET /api/v1/ext/decisions", () => {
         projectId: project.projectId,
         projectSlug: project.slug,
         taskKey: expect.any(String),
+        displayStatus: {
+          key: "waiting_on_human",
+          label: "Waiting on human",
+          tone: "warning",
+        },
         runId: hitl.runId,
         hitlRequestId: hitl.hitlRequestId,
         clarificationId: null,

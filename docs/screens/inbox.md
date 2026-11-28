@@ -94,7 +94,7 @@ hide unread mentions behind an "all clear" message — `updates` is a separate
 population precisely so that one cannot mask the other.
 
 A card with an authorized task link shows the task's current
-[display status](../system-analytics/tasks.md#human-facing-task-status-designed).
+[display status](../system-analytics/tasks.md#human-facing-task-status).
 Its section, originating node, and run link describe the attention event.
 Taskless decisions retain their operational labels.
 

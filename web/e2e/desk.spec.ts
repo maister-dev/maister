@@ -313,7 +313,13 @@ test("T-D14 each stage expands to its own panel, and Review never promotes inlin
 
   const seen = new Set<string>();
 
-  for (const stage of ["Queued", "Executing", "WaitingOnHuman", "Review", "Crashed"]) {
+  for (const stage of [
+    "Queued",
+    "Executing",
+    "WaitingOnHuman",
+    "Review",
+    "Crashed",
+  ]) {
     const row = work
       .locator(`tr[data-testid="work-row"][data-stage="${stage}"]`)
       .first();
@@ -508,8 +514,8 @@ test("the quiet Desk says so instead of rendering an empty Decisions region", as
 
     // And the tiles that mean "a human is needed" are zero, while the strip
     // itself still renders all five — `REQ-D1`.
-    for (const stage of ["WaitingOnHuman", "Review", "Crashed"]) {
-      expect(await digits(desk(page), `now-tile-${stage}`), stage).toBe(0);
+    for (const status of ["waiting_on_human", "in_review", "crashed"]) {
+      expect(await digits(desk(page), `now-tile-${status}`), status).toBe(0);
     }
     // The Desk renders for a member too — only the LANDING route forks by role.
     await expect(desk(page).getByTestId("now-tiles")).toBeVisible();

@@ -81,7 +81,7 @@ table with the cell still in the DOM; the two conditions are independent and
 compose.
 
 The task status column uses the shared
-[task display status](../system-analytics/tasks.md#human-facing-task-status-designed).
+[task display status](../system-analytics/tasks.md#human-facing-task-status).
 The status filter uses `?status=<key>`. Existing `?stage=<WorkStage>` links
 keep their workflow selection. Flow progress appears beside the status when
 available.

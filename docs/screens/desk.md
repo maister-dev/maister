@@ -51,7 +51,7 @@ One column at **every** width, top to bottom (`REQ-D21`, ADR-174 D1) — **(Impl
 1. **Header** — eyebrow and title. No digest sentence, no period, no window
    selector: the Desk answers "what is true now", and a windowed number answers a
    different question (ADR-174 D3).
-2. **Now strip** — counts by [task status](../system-analytics/tasks.md#human-facing-task-status-designed)
+2. **Now strip** — counts by [task status](../system-analytics/tasks.md#human-facing-task-status)
    over the authorized work-in-flight rows. The five usual in-flight statuses
    remain visible at zero. A tile filters in place with `?status=<key>`.
    Existing `?stage=<WorkStage>` links still select by workflow stage.

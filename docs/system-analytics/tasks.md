@@ -770,7 +770,9 @@ qualified automation, derived-child authority and frozen execution. This task
 lifecycle page does not redefine those gates. Historical v1 receipts remain
 history/continuation evidence; they do not grant a new v2 launch.
 
-## Human-facing task status (Designed)
+## Human-facing task status
+
+**Implemented — ADR-226.**
 
 The task read model derives `displayStatus` from the current authorized task
 facts. The first applicable row determines the task status on every surface.

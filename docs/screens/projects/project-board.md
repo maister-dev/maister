@@ -90,7 +90,7 @@ Operational agent actions retain their own operational launch contract.
 
 ## Layout & Regions
 
-The board groups task cards by the [shared task status](../../system-analytics/tasks.md#human-facing-task-status-designed).
+The board groups task cards by the [shared task status](../../system-analytics/tasks.md#human-facing-task-status).
 The Incoming tab shows the full count and lists those requests separately.
 Each task in the ordinary board appears in one status column.
 

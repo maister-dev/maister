@@ -27,7 +27,7 @@ Run page tabs directly.
 
 ## Layout & regions
 
-1. **Header** — `KEY-N`, title, [shared task status](../../system-analytics/tasks.md#human-facing-task-status-designed), source chip (label = localized kind
+1. **Header** — `KEY-N`, title, [shared task status](../../system-analytics/tasks.md#human-facing-task-status), source chip (label = localized kind
    or raw `source_kind`; text = `external_key ?? external_id`; link only when
    `external_url` is set) with an icon-only **Detach source** control for
    members (`web/components/tasks/task-source-detach.tsx`; shared confirmation

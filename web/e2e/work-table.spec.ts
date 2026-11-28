@@ -59,9 +59,11 @@ test("Work, Board, and task detail show the same task status and tone", async ({
   };
 
   await page.goto(`/work?project=${alphaSlug}`);
-  const row = work(page).getByRole("row").filter({
-    has: keyCell(page, alphaExecutingKeyRef),
-  });
+  const row = work(page)
+    .getByRole("row")
+    .filter({
+      has: keyCell(page, alphaExecutingKeyRef),
+    });
 
   await expectInProgress(status(row));
   await keyCell(page, alphaExecutingKeyRef).click();
@@ -79,8 +81,26 @@ test("Work, Board, and task detail show the same task status and tone", async ({
 });
 
 for (const appearance of [
-  { locale: "en", theme: "light", incoming: "Incoming", ready: "Ready", abandoned: "Abandoned", launch: "Launch", incomingTab: "Incoming", nextLaunch: "Launch a run" },
-  { locale: "ru", theme: "dark", incoming: "Входящая", ready: "Готова к запуску", abandoned: "Оставлена", launch: "Запустить", incomingTab: "Входящие", nextLaunch: "Запустить" },
+  {
+    locale: "en",
+    theme: "light",
+    incoming: "Incoming",
+    ready: "Ready",
+    abandoned: "Abandoned",
+    launch: "Launch",
+    incomingTab: "Incoming requests",
+    nextLaunch: "Launch a run",
+  },
+  {
+    locale: "ru",
+    theme: "dark",
+    incoming: "Входящая",
+    ready: "Готова к запуску",
+    abandoned: "Оставлена",
+    launch: "Запустить",
+    incomingTab: "Входящие задачи",
+    nextLaunch: "Запустить",
+  },
 ]) {
   test(`task status matches across authorized surfaces in ${appearance.locale} and ${appearance.theme}`, async ({
     page,
@@ -94,27 +114,42 @@ for (const appearance of [
       { name: "theme", value: appearance.theme, url: baseURL! },
     ]);
 
-    await page.goto(`/work?project=${fx.alphaSlug}`);
-    await expect(page.locator("html")).toHaveAttribute("lang", appearance.locale);
-    await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${appearance.theme}\\b`));
+    await page.goto(`/work?project=${fx.betaSlug}`);
+    await expect(page.locator("html")).toHaveAttribute(
+      "lang",
+      appearance.locale,
+    );
+    await expect(page.locator("html")).toHaveClass(
+      new RegExp(`\\b${appearance.theme}\\b`),
+    );
+    const workColors = new Map<string, string>();
+
     for (const [key, status, label, tone] of [
-      [fx.alphaIncomingKeyRef, "incoming", appearance.incoming, "neutral"],
-      [fx.alphaNullTriageKeyRef, "ready", appearance.ready, "success"],
-      [fx.alphaAbandonedKeyRef, "abandoned", appearance.abandoned, "neutral"],
+      [fx.betaIncomingKeyRef, "incoming", appearance.incoming, "neutral"],
+      [fx.betaNullTriageKeyRef, "ready", appearance.ready, "success"],
+      [fx.betaAbandonedKeyRef, "abandoned", appearance.abandoned, "neutral"],
     ] as const) {
-      const row = work(page).getByRole("row").filter({ has: keyCell(page, key) });
+      const row = work(page)
+        .getByRole("row")
+        .filter({ has: keyCell(page, key) });
       const chip = row.locator(`[data-task-status="${status}"]`);
 
       await expect(row.locator("[data-task-status]")).toHaveCount(1);
       await expect(chip).toHaveText(label);
       await expect(chip).toHaveAttribute("data-tone", tone);
+      workColors.set(
+        status,
+        await chip.evaluate((element) => getComputedStyle(element).color),
+      );
       if (status === "ready") {
-        await expect(row.getByText(appearance.nextLaunch, { exact: true })).toBeVisible();
+        await expect(
+          row.getByText(appearance.nextLaunch, { exact: true }),
+        ).toBeVisible();
       }
     }
 
-    const task = keyCell(page, fx.alphaIncomingKeyRef);
-    const taskPath = `/projects/${fx.alphaSlug}/tasks/${fx.alphaIncomingKeyRef.split("-").at(-1)}`;
+    const task = keyCell(page, fx.betaIncomingKeyRef);
+    const taskPath = `/projects/${fx.betaSlug}/tasks/${fx.betaIncomingKeyRef.split("-").at(-1)}`;
 
     await task.focus();
     await expect(task).toBeFocused();
@@ -125,24 +160,57 @@ for (const appearance of [
     await expect(headerChip).toHaveText(appearance.incoming);
     await expect(work(page).locator("[data-task-status]")).toHaveCount(1);
     await expect(headerChip).toHaveAttribute("data-tone", "neutral");
-    const color = await headerChip.evaluate((chip) => getComputedStyle(chip).color);
+    const color = workColors.get("incoming")!;
 
-    await page.goto(`/projects/${fx.alphaSlug}`);
+    await expect(headerChip).toHaveCSS("color", color);
+
+    await page.goto(`/projects/${fx.betaSlug}`);
     const board = work(page).locator("[data-board]");
 
-    await expect(board.getByText(fx.alphaIncomingKeyRef, { exact: true })).toHaveCount(0);
+    await expect(
+      board.getByText(fx.betaIncomingKeyRef, { exact: true }),
+    ).toHaveCount(0);
     const abandoned = board.locator('[data-stage="abandoned"]');
 
-    await expect(abandoned.getByText(fx.alphaAbandonedKeyRef, { exact: true })).toBeVisible();
-    await expect(abandoned.getByRole("button", { name: appearance.launch, exact: true })).toHaveCount(0);
+    const abandonedCard = abandoned
+      .getByRole("article")
+      .filter({ has: keyCell(page, fx.betaAbandonedKeyRef) });
+
+    await expect(
+      abandonedCard.locator('[data-task-status="abandoned"]'),
+    ).toHaveText(appearance.abandoned);
+    await expect(
+      abandonedCard.locator('[data-task-status="abandoned"]'),
+    ).toHaveCSS("color", workColors.get("abandoned")!);
+    await expect(
+      abandoned.getByRole("button", { name: appearance.launch, exact: true }),
+    ).toHaveCount(0);
     const ready = board.locator('[data-stage="ready"]');
 
-    await expect(ready.getByText(fx.alphaNullTriageKeyRef, { exact: true })).toBeVisible();
-    await expect(work(page).getByRole("tab", { name: new RegExp(`${appearance.incomingTab}.*1`) })).toBeVisible();
+    const readyCard = ready
+      .getByRole("article")
+      .filter({ has: keyCell(page, fx.betaNullTriageKeyRef) });
 
-    await page.goto(`/projects/${fx.alphaSlug}?tab=incoming`);
-    const incoming = page.getByTestId("incoming-request")
-      .filter({ hasText: fx.alphaIncomingKeyRef })
+    await expect(readyCard.locator('[data-task-status="ready"]')).toHaveText(
+      appearance.ready,
+    );
+    await expect(readyCard.locator('[data-task-status="ready"]')).toHaveCSS(
+      "color",
+      workColors.get("ready")!,
+    );
+    await expect(
+      readyCard.getByRole("button", { name: appearance.launch, exact: true }),
+    ).toBeEnabled();
+    await expect(
+      work(page).getByRole("tab", {
+        name: new RegExp(`^${appearance.incomingTab}\\s*1$`),
+      }),
+    ).toBeVisible();
+
+    await page.goto(`/projects/${fx.betaSlug}?tab=incoming`);
+    const incoming = page
+      .getByTestId("incoming-request")
+      .filter({ hasText: fx.betaIncomingKeyRef })
       .locator('[data-task-status="incoming"]');
 
     await expect(incoming).toHaveText(appearance.incoming);
@@ -151,10 +219,13 @@ for (const appearance of [
 
     for (const path of ["/", "/inbox"]) {
       await page.goto(path);
-      const card = page.getByTestId("decision-card").filter({ hasText: fx.alphaIncomingKeyRef });
+      const card = work(page)
+        .getByTestId("decision-card")
+        .filter({ visible: true, hasText: fx.betaIncomingKeyRef });
       const chip = card.locator('[data-task-status="incoming"]');
 
       await expect(chip).toHaveText(appearance.incoming);
+      await expect(card.locator("[data-task-status]")).toHaveCount(1);
       await expect(chip).toHaveCSS("color", color);
       await expect(chip).toHaveAttribute("data-tone", "neutral");
     }
@@ -165,30 +236,46 @@ for (const appearance of [
       const cookie = (await context.cookies(origin))
         .map(({ name, value }) => `${name}=${value}`)
         .join("; ");
-      const issued = await fetch(`${origin}/api/projects/${fx.alphaSlug}/tokens`, {
-        method: "POST",
-        headers: { cookie, "content-type": "application/json", origin },
-        body: JSON.stringify({
-          name: "Work status parity",
-          scopes: ["tasks:read"],
-          expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-        }),
-      });
+      const issued = await fetch(
+        `${origin}/api/projects/${fx.betaSlug}/tokens`,
+        {
+          method: "POST",
+          headers: { cookie, "content-type": "application/json", origin },
+          body: JSON.stringify({
+            name: "Work status parity",
+            scopes: ["tasks:read"],
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+          }),
+        },
+      );
 
       expect(issued.status).toBe(201);
       const { token }: { token: string } = await issued.json();
-      const response = await fetch(`${origin}/api/v1/ext/projects/${fx.alphaSlug}/tasks`, {
-        headers: { authorization: `Bearer ${token}` },
-      });
+      const response = await fetch(
+        `${origin}/api/v1/ext/projects/${fx.betaSlug}/tasks`,
+        {
+          headers: { authorization: `Bearer ${token}` },
+        },
+      );
 
       expect(response.status).toBe(200);
-      const { tasks }: { tasks: Array<{ id: string; number: number; displayStatus: unknown }> } =
-        await response.json();
-      const taskNumber = Number(fx.alphaIncomingKeyRef.split("-").at(-1));
+      const {
+        tasks,
+      }: {
+        tasks: Array<{ id: string; number: number; displayStatus: unknown }>;
+      } = await response.json();
+      const taskNumber = Number(fx.betaIncomingKeyRef.split("-").at(-1));
       const task = tasks.find(({ number }) => number === taskNumber);
-      const expected = { key: "incoming", label: appearance.incoming, tone: "neutral" };
+      const expected = {
+        key: "incoming",
+        label: appearance.incoming,
+        tone: "neutral",
+      };
 
-      if (!task) throw new Error(`Task list did not include fixture ${fx.alphaIncomingKeyRef}`);
+      if (!task)
+        throw new Error(
+          `Task list did not include fixture ${fx.betaIncomingKeyRef}`,
+        );
       expect(task.displayStatus).toEqual(expected);
       await buildCompiledMcp();
       const mcp = await connectCompiledMcp({ baseUrl: origin, token });
@@ -196,9 +283,12 @@ for (const appearance of [
       try {
         const result = await mcp.client.callTool({
           name: "task_get",
-          arguments: { slug: fx.alphaSlug, taskId: task.id },
+          arguments: { slug: fx.betaSlug, taskId: task.id },
         });
-        const content = result.content as Array<{ type: string; text?: string }>;
+        const content = result.content as Array<{
+          type: string;
+          text?: string;
+        }>;
         const text = content.find(({ type }) => type === "text")?.text;
 
         expect(result.isError).not.toBe(true);

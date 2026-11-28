@@ -4,11 +4,11 @@
 
 **Created:** 2026-11-23
 
-**Base for numbered artifacts:** `master` at `97e754c60bcab3c4f8819a968d43091cbd8a508c`.
+**Base for numbered artifacts after rebase:** `master` at `34383884d`.
 
 **ADR allocation:** ADR-226 in `docs/decisions/adr-226.md` plus the matching `docs/decisions.md` stub and index. Before writing it, check base and working branch for collisions and renumber both references together if needed.
 
-**Migration allocation:** None. Base main journal ends at `0367_flow_node_restart_checkpoint`. The read-only projection uses existing rows and indexes. Verify the migration SQL directory, journal, snapshots, and Drizzle schema have no implementation diff.
+**Migration allocation:** None. The rebased base journal ends at `0410_hot_path_indexes`. The read-only projection uses existing rows and indexes. Verify the migration SQL directory, journal, snapshots, and Drizzle schema have no implementation diff.
 
 ## Original Request
 
@@ -137,7 +137,7 @@ Write the named tests before behavior changes in each implementation task. Run t
   - Logging: preserve current installation audit, request/failure logging and MCP stdio behavior. Do not log qualification content or per-task success.
   - Verify: exercise authenticated task_get/list/search, source lookup, compact installation reads, work_list and registered decision reads on shared fixtures. Check raw fields/cursors and grant denial alongside exact label/tone match. Extend existing scoped search and Work coverage in `web/app/api/v1/ext/__tests__/librarian-visibility.integration.test.ts`.
 
-- [ ] Task 6. Verify parity end to end and bring screen documentation current. Final GREEN and docs depend on Tasks 3–5.
+- [x] Task 6. Verify parity end to end and bring screen documentation current. Final GREEN and docs depend on Tasks 3–5.
   - Test first (Playwright): add the shared parity acceptance scenario in `web/e2e/work-table.spec.ts` before Task 2 changes runtime behavior (the RED step of this task precedes Tasks 2–5) and keep it as the final delivery gate. Reuse seeded task/Run fixtures and build assertions around one representative cross-surface task plus the four reported classes. Use `desk.spec.ts` for existing Desk action coverage.
   - Extend the existing Work and Desk Playwright paths in `web/e2e/{work-table,desk}.spec.ts` with the minimal representative task fixtures needed to cross task detail, Board, Incoming, Work, Desk and Inbox. Reuse existing seeded task/run helpers, especially the existing failed-card integration fixture for retry behavior. Cross-check projected API and stdio MCP output from the same fixture data. Ensure current status and semantic tone agree in EN and RU UI, with one status for MAI-11 and no BACKLOG chip for Incoming. Verify counts, focus/accessible text, light/dark tone consistency, and unchanged unauthorized outcomes. When the named host tasks are available, verify them read-only and record which scenarios were exercised via fixtures.
   - Mark Phase 0 design Implemented after parity passes. Align `docs/screens/{work,desk,inbox}.md`, the project Board/Incoming/task-detail screen references under `docs/screens/projects/`, and the public EN/RU task tour only where it describes affected status behavior. Run docs validators and check MCP examples against observed responses.
@@ -159,9 +159,10 @@ No blocking product decisions remain. The following reversible assumptions are c
 | `derived-only` | Use existing facts and indexes. There is no DB migration, deployment dependency, or state transition in this plan. |
 | `host-verification` | Always use local representative fixtures. Verify MAI-5 through MAI-26 additionally on the intake host when an authorized reader is available. |
 
-## Verification so far
+## Verification
 
-- Passed 98 focused Web unit and DOM tests, 170 focused Web integration tests against PostgreSQL, 577 MCP unit tests, 22 MCP stdio tests, and 19 contract tests. Documentation validation, the ERD check, and MCP typechecking passed. The schema and migration diff is empty.
-- Playwright discovered all 31 targeted cases. The production server exceeded the 12-minute startup budget. The development server reached the status assertions, where the parity test needed to wait for navigation before counting task-detail chips. A repeat run was interrupted by an internal Turbopack panic. The isolated Webpack retry uses the real login, database, and application routes.
-- The full Web unit run passed 9,342 tests. Three failures also reproduced on pre-feature commit `99b249c8b`: the filesystem ownership inventory entry for `inspectDeliveryBase` and two instrumentation setup tests. The fourth failure, an atomic-write permissions assertion, passed with the expected `022` umask.
-- The Web typecheck passed with a 6 GiB Node heap after fixing the Desk panel test to use workflow stages for panels and canonical status keys for tiles. Full Web integration still needs a completed result. Intake-host task verification remains conditional on authorized access.
+- All 29 changed Web Vitest files appeared in exactly one runner project. The focused Web integration run passed 551 tests, and the installation grant case passed separately. MCP passed 577 unit and 22 stdio integration tests. Web and MCP typechecks, contract validation, documentation validation, and the ERD check passed. The schema and migration diff against `99b249c8b` is empty.
+- Playwright discovered and passed all 31 targeted cases against the production build with zero fixture process leaks. The EN/light and RU/dark scenarios verified the Incoming label and color across Work, task detail, Incoming, Desk, and Inbox. The Board excluded the Incoming task while counting it, showed the configured null-triage task as Ready with Launch, and showed the abandoned task without Launch. The authenticated external API and compiled stdio MCP returned the same status for the same Incoming fixture. The local production fixture used loopback binding because a standalone probe reproduced this Mac's wildcard-bind timeout.
+- The full Web unit run with umask `022` passed 9,345 of 9,346 tests. The failure is the missing `lib/worktree.ts#inspectDeliveryBase` filesystem ownership inventory entry, reproduced at `99b249c8b`. The inventory needs an ownership entry in its owning scope.
+- The full Web integration run reported 6,029 passed, 111 failed, and 523 skipped. Status query and external DTO tests passed. Forty-five of 46 suite setup failures were supervisor startup failures. The supervisor health timeout also reproduced at `99b249c8b`. With loopback binding, the company Flow suite passed 48/48 and the company agent suite passed 66/67. The remaining delegation failure passed all three matching cases on isolated reruns of both revisions. The legacy cutover snapshot, canonical SQL `_triggers.sql`, shared-tree promotion, and reopen failures also reproduced at `99b249c8b`. Keep these suites enabled. The repository-wide follow-up is to rerun the real-fixture suites on a host with working wildcard binding and address the baseline SQL and Git fixture failures in their owning scopes.
+- The named intake-host tasks were represented by local fixtures because an authorized intake-host reader was unavailable.

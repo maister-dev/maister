@@ -8049,9 +8049,9 @@ type WorkTableFixtureRecord = {
   betaName: string;
   alphaKeyRef: string;
   alphaExecutingKeyRef: string;
-  alphaIncomingKeyRef: string;
-  alphaNullTriageKeyRef: string;
-  alphaAbandonedKeyRef: string;
+  betaIncomingKeyRef: string;
+  betaNullTriageKeyRef: string;
+  betaAbandonedKeyRef: string;
   betaKeyRef: string;
   member: UserFixture;
 };
@@ -8189,26 +8189,27 @@ async function seedWorkTableFixture(
     "Work alpha executing task",
     true,
   );
-  const alphaIncoming = await seedTask(alpha, "Work alpha incoming request", false);
-  const alphaNullTriage = await seedTask(alpha, "Work alpha configured request", false);
-  const alphaAbandoned = await seedTask(alpha, "Work alpha abandoned request", false);
+  const betaReady = await seedTask(beta, "Work beta ready task", false);
+
+  // Keep the parity holds outside the Alpha member's quiet Desk fixture.
+  const betaIncoming = await seedTask(beta, "Work beta incoming request", false);
+  const betaNullTriage = await seedTask(beta, "Work beta configured request", false);
+  const betaAbandoned = await seedTask(beta, "Work beta abandoned request", false);
 
   await pool.query(
     `UPDATE tasks SET qualification_mode='required', triage_status='flagged',
      triage_flag_origin='explicit' WHERE project_id=$1 AND number=$2`,
-    [alpha.projectId, alphaIncoming],
+    [beta.projectId, betaIncoming],
   );
   await pool.query(
     "UPDATE tasks SET triage_status=NULL WHERE project_id=$1 AND number=$2",
-    [alpha.projectId, alphaNullTriage],
+    [beta.projectId, betaNullTriage],
   );
   await pool.query(
     `UPDATE tasks SET status='Abandoned', triage_status='flagged',
      triage_flag_origin='explicit', queue_paused=true WHERE project_id=$1 AND number=$2`,
-    [alpha.projectId, alphaAbandoned],
+    [beta.projectId, betaAbandoned],
   );
-  const betaReady = await seedTask(beta, "Work beta ready task", false);
-
   return {
     alphaSlug: WORK_ALPHA_SLUG,
     alphaName: "MAIster E2E Work Alpha",
@@ -8216,9 +8217,9 @@ async function seedWorkTableFixture(
     betaName: "MAIster E2E Work Beta",
     alphaKeyRef: `${alphaKey}-${alphaReady}`,
     alphaExecutingKeyRef: `${alphaKey}-${alphaExecuting}`,
-    alphaIncomingKeyRef: `${alphaKey}-${alphaIncoming}`,
-    alphaNullTriageKeyRef: `${alphaKey}-${alphaNullTriage}`,
-    alphaAbandonedKeyRef: `${alphaKey}-${alphaAbandoned}`,
+    betaIncomingKeyRef: `${betaKey}-${betaIncoming}`,
+    betaNullTriageKeyRef: `${betaKey}-${betaNullTriage}`,
+    betaAbandonedKeyRef: `${betaKey}-${betaAbandoned}`,
     betaKeyRef: `${betaKey}-${betaReady}`,
     member,
   };
