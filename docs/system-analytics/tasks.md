@@ -770,7 +770,7 @@ qualified automation, derived-child authority and frozen execution. This task
 lifecycle page does not redefine those gates. Historical v1 receipts remain
 history/continuation evidence; they do not grant a new v2 launch.
 
-## Product material (Designed)
+## Product material (Implemented)
 
 ```mermaid
 sequenceDiagram

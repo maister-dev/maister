@@ -1,7 +1,6 @@
 # Product workspace
 
-Navigation, project conversations and the Work overview are implemented.
-Preview and handoff follow the acceptance plan linked from the Product analytics.
+**Status:** Implemented.
 
 ## JTBD
 

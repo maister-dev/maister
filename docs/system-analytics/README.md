@@ -22,7 +22,7 @@ One row per file — this table is the **canonical index** of the folder
 
 | Domain | File | What it covers |
 | ------ | ---- | -------------- |
-| Product workspace | [`product-workspace.md`](product-workspace.md) | Designed. Account mode, project conversations, work overview and reviewed material. |
+| Product workspace | [`product-workspace.md`](product-workspace.md) | Implemented. Account mode, project conversations, work overview and reviewed material. |
 | Task launch admission              | [`task-launch-admission.md`](task-launch-admission.md)                                   | Implemented locally: explicit manual authority, qualified automation, immutable requests and dispatch; final combined acceptance tracked by the active plan.                                                                                                                                                                                                                                                                                  |
 | Agent preparation                  | [`agent-preparation.md`](agent-preparation.md)                                           | Implemented locally: fenced physical preparation, baseline, session handoff and cleanup; deployed qualification is separate.                                                                                                                                                                                                                                                                                                                  |
 | Company Brain | [`company-brain.md`](company-brain.md) | Structured ownership, review and EN/RU views. The pinned RAH release has local live depth-two qualification. |

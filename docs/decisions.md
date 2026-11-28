@@ -265,8 +265,8 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-223](#adr-223-prepare-package-mcps-on-the-assigned-supervisor) | Prepare package MCPs on the assigned supervisor | Implemented | 2026-11-24 |
 | [ADR-224](#adr-224-supervisor-diagnostics-snapshot-cache) | Supervisor diagnostics snapshot cache | Implemented | 2026-11-25 |
 | [ADR-225](#adr-225-root-client-message-pruning) | Root client-message pruning | Implemented | 2026-11-25 |
-| [ADR-226](#adr-226-account-scoped-product-workspace) | Account-scoped Product workspace | Designed | 2026-11-28 |
-| [ADR-227](#adr-227-immutable-product-artifact-revisions-and-handoff) | Immutable Product artifact revisions and handoff | Designed | 2026-11-28 |
+| [ADR-226](#adr-226-account-scoped-product-workspace) | Account-scoped Product workspace | Implemented | 2026-11-28 |
+| [ADR-227](#adr-227-immutable-product-artifact-revisions-and-handoff) | Immutable Product artifact revisions and handoff | Implemented | 2026-11-28 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2580,7 +2580,7 @@ Full record: [`decisions/adr-225.md`](decisions/adr-225.md)
 
 ### ADR-226: Account-scoped Product workspace
 
-**Status:** Designed
+**Status:** Implemented
 **Date:** 2026-11-28
 
 Full record: [`decisions/adr-226.md`](decisions/adr-226.md)
@@ -2589,7 +2589,7 @@ Full record: [`decisions/adr-226.md`](decisions/adr-226.md)
 
 ### ADR-227: Immutable Product artifact revisions and handoff
 
-**Status:** Designed
+**Status:** Implemented
 **Date:** 2026-11-28
 
 Full record: [`decisions/adr-227.md`](decisions/adr-227.md)

@@ -536,7 +536,7 @@ decision child.
   (collect + inject wiring), `web/lib/config.ts` + `web/lib/config.schema.ts`
   (engine 2.2.0 floor + `inline` grammar + D12 node-type restriction).
 
-## Product results (Designed)
+## Product results (Implemented)
 
 A Run-bound producer calls `product_artifact_publish` with an intent key and producing turn. The control plane derives assignment and disclosure authority and validates the 65,536-byte UTF-8 limit. Ties on the same intent compare the complete canonical payload. A different payload or competing successor returns CONFLICT. Pinned reads authorize the Run, source and representation, including repository-content permission where required. Legacy artifact downloads retain their existing semantics.
 

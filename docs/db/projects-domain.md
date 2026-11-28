@@ -443,6 +443,6 @@ The source guard rejects embedded HTTPS user information, SSH passwords, query s
 
 Migration 0372 reconciles import selection against the [effective capability rows](capabilities-domain.md). Migration 0373 adds a unique physical setup key and separate script and content evidence. Before cutover, drain workers and setup processes that use the previous receipt format. Keep the database and cached revision directories together. The new writer can match an old receipt to a canonical target, kind and revision using the original script bytes. A changed or missing original script can leave a receipt unidentifiable. Restore the original cached inputs from a verified backup to reconcile an affected historical target before authorizing another dispatch. Preserve the receipt and its recorded outcome throughout recovery. A verified new cache publication with independent revision evidence can proceed while the historical target awaits repair.
 
-## Product workspace (Designed)
+## Product workspace (Implemented)
 
-Account mode and the unique task material receipt are defined in the [schema contract](../database-schema.md#product-workspace-persistence-designed).
+Account mode and the unique task material receipt are defined in the [schema contract](../database-schema.md#product-workspace-persistence-implemented).

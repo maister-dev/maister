@@ -1004,6 +1004,6 @@ localized feedback, not browser console diagnostics or raw server messages.
   `web/lib/db/schema.ts`, `web/lib/supervisor-client.ts`, and
   `supervisor/src/http-api.ts`.
 
-## Product workspace (Designed)
+## Product workspace (Implemented)
 
 Product uses native project scratch admission and message receipts. The draft is scoped to viewer and project before admission, then to the Run. First-send retries compare the original actor, project, retry key and canonical launch input before admitting another Run. See the [Product workspace contract](product-workspace.md).

@@ -128,6 +128,6 @@ indicator names live in the `librarian` namespace (Designed).
   [`../../system-analytics/librarian-surface.md`](../../system-analytics/librarian-surface.md),
   [ADR-191](../../decisions.md#adr-191-librarian-surface-top-navigation-entry-and-right-side-panel).
 
-## Product workspace (Designed)
+## Product workspace (Implemented)
 
 See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.

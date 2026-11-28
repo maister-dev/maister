@@ -273,6 +273,6 @@ The initial viewport distinguishes stopping the current turn from ending the Run
 
 Long USER disclosure presentation: [workbench contract](../../system-analytics/workbench.md#compact-user-presentation-designed).
 
-## Product workspace (Designed)
+## Product workspace (Implemented)
 
 See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.

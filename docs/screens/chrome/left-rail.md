@@ -224,6 +224,6 @@ A separate Agents section shows every active agent-origin run, including Pending
 
 Inbox has a neutral review badge alongside its amber decisions badge. Its accessible label identifies optional reviews. The existing attention connection updates it on visible review changes.
 
-## Product workspace (Designed)
+## Product workspace (Implemented)
 
 See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.

@@ -793,6 +793,6 @@ is injected as content-free diagnostic data in the coordinator prompt, not as
 instructions or a fabricated child result. A partial parent-expression index
 covers these unbound obligations and receipts. There is no new queue or table.
 
-## Product workspace (Designed)
+## Product workspace (Implemented)
 
 The Product overview admits no work. It opens the protected intent receipt until reservation binds a Run. Reservation changes the destination to that Run under current authority. See the [Product workspace contract](product-workspace.md).

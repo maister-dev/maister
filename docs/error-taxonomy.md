@@ -1037,6 +1037,6 @@ and grants no delivery authority.
 | `addressed_native_settings_unavailable` | The addressed Flow node needs an adapter settings file. The current supervisor capability preparation stops before creating an ACP session. |
 | `workspace_context_authority_required` | Web refuses a context declaration whose launching user or current agent attachment lacks authority. A removed project membership retains the existing `launch_authority_revoked` reason. |
 
-## Product workspace (Designed)
+## Product workspace (Implemented)
 
 Use CONFIG for invalid scope cursors or request shape, CONFLICT for an intent reused with changed input or a stale predecessor, and EXECUTOR_UNAVAILABLE for a retryable selected-host outage. PRECONDITION covers unavailable content, with distinct 404 missing, 410 gone and 422 failed-integrity HTTP results. Native authority handlers keep their session and existence-hiding rules. See [Product workspace edge cases](system-analytics/product-workspace.md#edge-cases).

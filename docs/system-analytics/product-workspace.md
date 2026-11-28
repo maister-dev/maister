@@ -1,8 +1,8 @@
 # Product workspace
 
-Navigation, project conversations and the Work overview are implemented. The
-preview, feedback and handoff contracts below are covered by the separate
-[delivery and acceptance plan](../../.ai-factory/plans/feature-product-workspace.md).
+**Status:** Implemented. The
+[delivery and acceptance plan](../../.ai-factory/plans/feature-product-workspace.md)
+records the evidence for each requirement.
 
 ## Purpose
 
@@ -118,7 +118,7 @@ The route and archive actions derive the actor from an active session. The list 
 
 - Invalid cursors or input return [CONFIG](../error-taxonomy.md) with a safe reason.
 - Lost authority returns [UNAUTHORIZED](../error-taxonomy.md) or the owning surface's existence-hidden response. A stale read cannot paint the previous scope.
-- Missing, deleted and unavailable results follow the [artifact contract](artifacts.md#product-results-designed).
+- Missing, deleted and unavailable results follow the [artifact contract](artifacts.md#product-results-implemented).
 - A changed idempotency payload or stale revision returns [CONFLICT](../error-taxonomy.md) and keeps the selected input available.
 - Expanding an empty board renders native empty state. An unavailable board leaves the overview usable with local retry.
 
@@ -127,8 +127,8 @@ The route and archive actions derive the actor from an active session. The list 
 - [Presentation decision](../decisions/adr-226.md)
 - [Delivery decision](../decisions/adr-227.md)
 - [Product screens](../screens/projects/product-workspace.md)
-- [Artifact contract](artifacts.md#product-results-designed)
-- [Task handoff](tasks.md#product-material-designed)
+- [Artifact contract](artifacts.md#product-results-implemented)
+- [Task handoff](tasks.md#product-material-implemented)
 - [Web API](../api/web.openapi.yaml)
 - [External operations](../api/external/operations.openapi.yaml)
 - [Database schema](../database-schema.md)

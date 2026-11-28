@@ -6139,16 +6139,14 @@ See [runs](db/runs-domain.md), [domain events](db/domain-events.md),
 [artifacts](db/artifacts-domain.md), [scheduler](db/scheduler-domain.md),
 [execution hosts](db/execution-hosts-domain.md) and [projects](db/projects-domain.md).
 
-## Product workspace persistence (Designed)
+## Product workspace persistence (Implemented)
 
-Plan the main lineage after `0410_hot_path_indexes`. Apply each additive migration before deploying that slice. Roll back the application independently and retain the expanded schema. There is no Brain migration. Use the main migration journal and snapshots, fresh install and populated predecessor upgrade.
+Migrations 0411–0417 extend the main lineage after `0410_hot_path_indexes`. Apply the additive migrations before deploying the corresponding application. Application rollback retains the expanded schema. The populated upgrade and fresh install use the same main lineage. The Brain lineage is independent.
 
 - `0411_product_workspace_preferences` (Implemented): `users.workspace_mode` is a non-null constrained text value defaulting to `engineering`. The personal archive relation has a composite primary key on user/Run, UTC archival time, and cascade FKs. Index Run cleanup and user archive ordering.
 - `0412_scratch_launch_replay`: Project scratch launch requests can be keyed by actor, project and launch UUID. The admitted scratch row retains the canonical request digest and Run identity.
 - `0413_product_artifact_revisions`: Result series own an ordered set of immutable revisions. A revision has a source Run/turn, prior revision, sealed artifact/object, positive generation and verified digest. Unique Run/intent and series/revision keys guard replay and sequence. The user-facing series head advances conditionally. Object references participate in the native hold and GC protocol.
 - `0414_product_task_material`: Task material owns a pinned artifact or bounded content-guarded discussion. Enforce unique attachment identity and unique actor/project/intent plus immutable normalized request hash and receipt. Keep native task number, activity, domain event and subscription writes in the same transaction as material. A deleted or restricted source is shown as unavailable rather than resolving against a newer source.
-
-
 - `0415_product_scratch_publication` extends the machine-origin constraint for
   Product scratch publication. Its credential has one scope and a bounded expiry.
   The INSERT trigger requires a matching project, scratch creator and keyed launch.

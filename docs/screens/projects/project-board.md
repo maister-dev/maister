@@ -386,6 +386,6 @@ New task follows the [modal interaction contract](../../system-analytics/tasks.m
 
 The project header exposes tasks before retained work details. Open Runs and working copies for grouped attempts and individual workbench links. (Implemented — ADR-209) The disclosure also lists `Done`/`Abandoned` Runs whose workspace is not removed and carries `scheduled_removal_at`, so work that left the active rail stays reachable until GC. Task detail is specified in [`task-detail.md`](task-detail.md).
 
-## Product workspace (Designed)
+## Product workspace (Implemented)
 
 See the [Product workspace screen](product-workspace.md) for view switching and the presentation of this surface.
