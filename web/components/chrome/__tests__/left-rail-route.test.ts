@@ -27,6 +27,9 @@ const WEB_ROOT = path.resolve(__dirname, "../../..");
 /** Every prefix the app serves, and the section it must highlight. */
 const PREFIXES: Array<[string, RailSectionId | null]> = [
   ["/", "home"],
+  ["/product", "home"],
+  ["/product/projects/acme", "projects"],
+  ["/product/projects/acme/new", "projects"],
   ["/projects", "projects"],
   ["/projects/acme", "projects"],
   ["/projects/acme/tasks/7", "projects"],

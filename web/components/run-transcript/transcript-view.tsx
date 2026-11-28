@@ -265,11 +265,13 @@ function ToolGroup({
   labels,
   autoOpen,
   expansion,
+  compact,
 }: {
   tools: TranscriptTool[];
   labels: TranscriptLabels;
   autoOpen: boolean;
   expansion: ToolExpansion;
+  compact: boolean;
 }): ReactElement {
   const counts = useMemo(() => {
     const byName = new Map<string, number>();
@@ -288,11 +290,22 @@ function ToolGroup({
     "min-w-0 max-w-full overflow-hidden rounded-lg border border-line bg-[color-mix(in_oklab,var(--ivory)_45%,var(--paper))] p-2";
 
   // Single call: render the row directly (no group-level collapse needed).
-  if (tools.length === 1) {
+  if (
+    compact
+      ? tools.some((tool) => tool.status === "failed")
+      : tools.length === 1
+  ) {
     return (
       <div className={shell}>
         <ul className="flex min-w-0 list-none flex-col gap-1 p-0">
-          <ToolRow expansion={expansion} labels={labels} tool={tools[0]} />
+          {tools.map((tool) => (
+            <ToolRow
+              key={tool.message.id}
+              expansion={expansion}
+              labels={labels}
+              tool={tool}
+            />
+          ))}
         </ul>
       </div>
     );
@@ -312,6 +325,7 @@ function ToolGroup({
           ))
         : null}
       <button
+        aria-expanded={open}
         className="flex w-full min-w-0 items-center gap-1.5 px-0.5 text-left"
         type="button"
         onClick={() =>
@@ -532,6 +546,7 @@ export function TranscriptView({
   messages,
   labels,
   running = false,
+  compactTools = false,
   userLabel,
   assistantLabel,
   renderAttachments,
@@ -541,6 +556,7 @@ export function TranscriptView({
   messages: TranscriptMessage[];
   labels: TranscriptLabels;
   running?: boolean;
+  compactTools?: boolean;
   userLabel?: string | null;
   assistantLabel?: string | null;
   renderAttachments?: (messageId: string) => ReactElement | null;
@@ -632,7 +648,8 @@ export function TranscriptView({
       return (
         <ToolGroup
           key={block.key}
-          autoOpen={running && block.key === lastToolGroupKey}
+          autoOpen={!compactTools && running && block.key === lastToolGroupKey}
+          compact={compactTools}
           expansion={expansion}
           labels={labels}
           tools={block.tools}
@@ -704,7 +721,11 @@ export function TranscriptView({
     if (isUser && (message.preview || isLongUserText(message.content))) {
       return (
         <UserMessage
-          key={JSON.stringify([message.id, message.content, message.preview?.fullContentHref])}
+          key={JSON.stringify([
+            message.id,
+            message.content,
+            message.preview?.fullContentHref,
+          ])}
           attachments={attachments}
           labels={labels}
           message={message}

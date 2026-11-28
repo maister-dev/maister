@@ -2775,6 +2775,18 @@ table platform_runtime_settings {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table product_run_archives {
+  user_id text [not null]
+  run_id text [not null]
+  archived_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (user_id, run_id) [pk]
+    run_id [name: 'product_run_archives_run_idx']
+    (user_id, archived_at, run_id) [name: 'product_run_archives_user_order_idx']
+  }
+}
+
 table project_config_persist_operations {
   id text [pk, not null]
   project_id text [not null]
@@ -3936,6 +3948,8 @@ table scratch_runs {
   local_package_id text
   name text
   initial_prompt text [not null]
+  launch_key text
+  launch_digest text
   work_mode text [not null, default: 'auto']
   reasoning_effort text [not null, default: 'high']
   plan_mode text [not null, default: 'off']
@@ -3959,6 +3973,8 @@ table scratch_runs {
     (project_id, dialog_status) [name: 'scratch_runs_project_status_idx']
     (local_package_id, dialog_status) [name: 'scratch_runs_local_package_idx']
     (updated_at, run_id) [name: 'scratch_runs_running_intent_sweep_idx']
+    (project_id, created_by_user_id, launch_key) [name: 'scratch_runs_launch_key_unique', unique]
+
 
 
   }
@@ -4869,6 +4885,7 @@ table users {
   image text
   password_hash text
   role text [not null, default: 'member']
+  workspace_mode text [not null, default: 'engineering']
   account_status text [not null, default: 'pending']
   account_status_updated_at "timestamp with time zone"
   account_status_updated_by text
@@ -4881,6 +4898,7 @@ table users {
 
   indexes {
     account_status [name: 'users_account_status_idx']
+
   }
 }
 
@@ -6001,6 +6019,10 @@ ref package_installs_source_local_package_id_local_packages_id_fk: package_insta
 ref platform_runtime_settings_default_runner_id_platform_acp_runners_id_fk: platform_runtime_settings.default_runner_id > platform_acp_runners.id [delete: no action, update: no action]
 
 ref platform_runtime_settings_librarian_runner_id_platform_acp_runners_id_fk: platform_runtime_settings.librarian_runner_id > platform_acp_runners.id [delete: set null, update: no action]
+
+ref product_run_archives_user_id_users_id_fk: product_run_archives.user_id > users.id [delete: cascade, update: no action]
+
+ref product_run_archives_run_id_runs_id_fk: product_run_archives.run_id > runs.id [delete: cascade, update: no action]
 
 ref project_config_persist_operations_project_id_projects_id_fk: project_config_persist_operations.project_id > projects.id [delete: restrict, update: no action]
 

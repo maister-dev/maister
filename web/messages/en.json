@@ -8278,5 +8278,29 @@
       "ms": "ms",
       "entries": "entries"
     }
+  },
+  "productWorkspace": {
+    "newTask": "New task",
+    "suggestReview": "Summarize what I should review in this project.",
+    "suggestPlan": "Help me plan the next piece of work in this project.",
+    "label": "Workspace view",
+    "engineering": "Engineering",
+    "product": "Product",
+    "failed": "Could not save the view. Try again.",
+    "projectWork": "Project work",
+    "newChat": "New conversation",
+    "archive": "Archive",
+    "restore": "Restore",
+    "archived": "Archived conversations",
+    "undo": "Undo",
+    "empty": "No conversations yet.",
+    "more": "Show more",
+    "conversation": "Conversation",
+    "loading": "Loading conversations…",
+    "readFailed": "Could not load conversations.",
+    "retry": "Retry",
+    "archiveFailed": "Could not update the archive. Try again.",
+    "railWidth": "Project rail width",
+    "selectProject": "Choose a project to see its work and conversations."
   }
 }

@@ -1,5 +1,8 @@
 import type { ReactElement, ReactNode } from "react";
 
+import { getDb } from "@/lib/db/client";
+import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
+import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
@@ -97,7 +100,20 @@ export default async function ScratchRunDetailLayout({
     changeSummary = unavailableChangeSummary(t("inspectorUnavailable"));
   }
 
-  const session = await getScratchSessionSummary(detail.runId);
+  const [session, mode] = await Promise.all([
+    getScratchSessionSummary(detail.runId),
+    getWorkspaceMode(user.id),
+  ]);
+  const productPresentation = mode === "product" && role !== "viewer";
+  const productRunner = productPresentation
+    ? (await loadActiveRunSession(getDb(), detail.runId))?.runnerSnapshot
+    : null;
+  const runnerLabel =
+    productPresentation && productRunner
+      ? [productRunner.id, productRunner.model, session?.reasoningEffort]
+          .filter(Boolean)
+          .join(" · ")
+      : undefined;
   const sessionSummary = session
     ? buildScratchSessionFlowSummary(session, {
         title: t("inspectorSessionTitle"),
@@ -259,7 +275,7 @@ export default async function ScratchRunDetailLayout({
             summary={t("scratchOutcome")}
           />
         }
-        projectHref={`/projects/${detail.projectSlug}`}
+        projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
         projectLabel={t("backToBoard")}
         status={detail.status}
         subtitle={shellSubtitle}
@@ -269,12 +285,19 @@ export default async function ScratchRunDetailLayout({
         <div className="grid min-w-0 max-w-full gap-5">
           <div id="scratch-conversation" tabIndex={-1}>
             <ScratchConversation
-              canAct={role === "owner" || role === "admin" || role === "member"}
+              canAct={
+                role === "owner" || role === "admin" || role === "member"
+              }
+              productPresentation={productPresentation}
+              runnerLabel={runnerLabel}
               runId={detail.runId}
             />
           </div>
 
-          <section className="min-w-0 max-w-full" data-testid="run-workbench">
+          <section
+            className={productPresentation ? "hidden" : "min-w-0 max-w-full"}
+            data-testid="run-workbench"
+          >
             <WorkbenchPanel
               diff={
                 <RunDiff labels={workbenchDiffLabels} runId={detail.runId} />

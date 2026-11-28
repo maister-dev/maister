@@ -3,6 +3,7 @@ import type {
   LeftRailNavSection,
   RailBadges,
 } from "@/components/chrome/left-rail-nav";
+import type { ProductWorkspaceMode } from "@/lib/product-workspace/preferences";
 
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -13,6 +14,7 @@ import { LangSwitch } from "@/components/chrome/lang-switch";
 import { MobileRailDrawer } from "@/components/chrome/mobile-rail-drawer";
 import { ThemeSwitch } from "@/components/chrome/theme-switch";
 import { UserMenu, type NavUser } from "@/components/chrome/user-menu";
+import { WorkspaceSwitch } from "@/components/product-workspace/workspace-switch";
 
 export interface TopNavProps {
   crumb?: ReactNode;
@@ -23,6 +25,8 @@ export interface TopNavProps {
   /** ADR-191 D1: the librarian entry, first in the right group. */
   librarianEntry?: ReactNode;
   agentExecutions?: ReactNode;
+  mode?: ProductWorkspaceMode;
+  projectNavigation?: ReactNode;
 }
 
 export async function TopNav({
@@ -33,8 +37,19 @@ export async function TopNav({
   sections = [],
   librarianEntry,
   agentExecutions,
+  mode,
+  projectNavigation,
 }: TopNavProps): Promise<ReactElement> {
-  const t = await getTranslations("nav");
+  const [t, tWorkspace] = await Promise.all([
+    getTranslations("nav"),
+    getTranslations("productWorkspace"),
+  ]);
+  const switchLabels = {
+    engineering: tWorkspace("engineering"),
+    product: tWorkspace("product"),
+    label: tWorkspace("label"),
+    failed: tWorkspace("failed"),
+  };
 
   return (
     <div className="sticky top-0 z-40 border-b border-line bg-[color-mix(in_oklab,var(--paper-warm)_82%,transparent)] backdrop-blur-[14px] backdrop-saturate-[140%]">
@@ -59,7 +74,13 @@ export async function TopNav({
               closeLabel={t("closeNavigation")}
               comingSoon={t("comingSoon")}
               openLabel={t("openNavigation")}
+              projectNavigation={projectNavigation}
               sections={sections}
+              workspaceMode={
+                mode ? (
+                  <WorkspaceSwitch mode={mode} {...switchLabels} mobile />
+                ) : undefined
+              }
             />
           ) : null}
           {/* The logo means HOME and keeps targeting `/` (ADR-172 D3). */}
@@ -69,14 +90,15 @@ export async function TopNav({
                 (`E2E-NAV-07`); it stays the link's accessible name. */}
             <Logo size={logoSize} wordmarkClassName="sr-only md:not-sr-only" />
           </Link>
-          {/* The explicit control for the two meanings `/` used to carry: Desk
-              is `/`, Projects is `/projects` (ADR-172 D3). It is a switch, not
-              a breadcrumb — the crumb below still says where you are. */}
-          <HomeSwitch
-            deskLabel={t("switchDesk")}
-            label={t("switchLabel")}
-            projectsLabel={t("switchProjects")}
-          />
+          {mode ? (
+            <WorkspaceSwitch mode={mode} {...switchLabels} />
+          ) : (
+            <HomeSwitch
+              deskLabel={t("switchDesk")}
+              label={t("switchLabel")}
+              projectsLabel={t("switchProjects")}
+            />
+          )}
           {/* `min-w-0` + `truncate`: the crumb is the left group's only elastic
               member, so a long section label gives way here rather than pushing
               the account controls off the right edge. */}

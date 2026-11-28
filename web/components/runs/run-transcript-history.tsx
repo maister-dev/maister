@@ -214,11 +214,13 @@ export function RunTranscriptHistory({
   runId,
   nodeId,
   live = true,
+  compactTools = false,
   labels: suppliedLabels,
 }: {
   runId: string;
   nodeId: string | null;
   live?: boolean;
+  compactTools?: boolean;
   labels?: TranscriptLabels;
 }): ReactNode {
   const t = useTranslations("runPeek"),
@@ -1358,6 +1360,7 @@ export function RunTranscriptHistory({
             <p>{t("emptyTranscript")}</p>
           ) : null}
           <TranscriptView
+            compactTools={compactTools}
             labels={labels}
             messages={messages}
             running={live && stream.liveness === "live"}

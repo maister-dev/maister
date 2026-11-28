@@ -103,6 +103,8 @@ export function ScratchConversation({
   runId,
   canAct,
   compact = false,
+  productPresentation = false,
+  runnerLabel,
   messageEndpoint,
   messageBodyExtras,
   attachmentsEnabled = true,
@@ -117,6 +119,8 @@ export function ScratchConversation({
   runId: string;
   canAct: boolean;
   compact?: boolean;
+  productPresentation?: boolean;
+  runnerLabel?: string;
   messageEndpoint?: string;
   messageBodyExtras?: Record<string, unknown>;
   attachmentsEnabled?: boolean;
@@ -825,6 +829,7 @@ export function ScratchConversation({
         </div>
       ) : (
         <ScratchTranscript
+          compactTools={productPresentation}
           labels={transcriptLabels}
           messages={detail.messages}
           renderAttachments={renderMessageAttachments}
@@ -950,6 +955,9 @@ export function ScratchConversation({
       ) : null}
       {!compact ? (
         <div className="border-t border-line-soft px-4 pt-2">
+          {runnerLabel ? (
+            <p className="text-xs text-mute">{runnerLabel}</p>
+          ) : null}
           <ContextUsageMeter snapshot={context} />
         </div>
       ) : null}

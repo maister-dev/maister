@@ -251,6 +251,9 @@ export const users = pgTable(
     role: text("role", { enum: ["admin", "member", "viewer"] })
       .notNull()
       .default("member"),
+    workspaceMode: text("workspace_mode", { enum: ["engineering", "product"] })
+      .notNull()
+      .default("engineering"),
     accountStatus: text("account_status", {
       enum: ["pending", "active", "disabled"],
     })
@@ -277,6 +280,34 @@ export const users = pgTable(
   },
   (t) => ({
     idxAccountStatus: index("users_account_status_idx").on(t.accountStatus),
+    workspaceModeCheck: check(
+      "users_workspace_mode_check",
+      sql`${t.workspaceMode} IN ('engineering', 'product')`,
+    ),
+  }),
+);
+
+export const productRunArchives = pgTable(
+  "product_run_archives",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references((): AnyPgColumn => runs.id, { onDelete: "cascade" }),
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.runId] }),
+    run: index("product_run_archives_run_idx").on(t.runId),
+    userOrder: index("product_run_archives_user_order_idx").on(
+      t.userId,
+      t.archivedAt.desc(),
+      t.runId.desc(),
+    ),
   }),
 );
 
@@ -6705,6 +6736,8 @@ export const scratchRuns = pgTable(
     ),
     name: text("name"),
     initialPrompt: text("initial_prompt").notNull(),
+    launchKey: text("launch_key"),
+    launchDigest: text("launch_digest"),
     workMode: text("work_mode", {
       enum: ["auto", "plan_first", "manual_approval"],
     })
@@ -6775,6 +6808,15 @@ export const scratchRuns = pgTable(
     idxRunningIntentSweep: index("scratch_runs_running_intent_sweep_idx")
       .on(t.updatedAt, t.runId)
       .where(sql`${t.dialogStatus} = 'Running'`),
+    launchKeyUnique: uniqueIndex("scratch_runs_launch_key_unique")
+      .on(t.projectId, t.createdByUserId, t.launchKey)
+      .where(sql`${t.launchKey} IS NOT NULL`),
+    launchKeyCheck: check(
+      "scratch_runs_launch_key_check",
+      sql`(${t.launchKey} IS NULL AND ${t.launchDigest} IS NULL) OR
+        (${t.projectId} IS NOT NULL AND ${t.launchKey} IS NOT NULL AND
+         ${t.launchDigest} IS NOT NULL AND ${t.launchDigest} ~ '^[a-f0-9]{64}$')`,
+    ),
     promptIntentShapeCheck: check(
       "scratch_runs_prompt_intent_shape_check",
       sql`${t.activePromptIntent} IS NULL OR coalesce((

@@ -31,6 +31,7 @@ import path from "node:path";
 
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
+import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import {
   assertScratchCreateContinuation,
@@ -937,6 +938,56 @@ export async function* launchScratchRunStaged(
 
   await requireProjectAction(project.id, "launchRun");
 
+  const launchKey = args.body.launchKey;
+  const launchDigest = launchKey
+    ? createHash("sha256").update(canonicalCommandJson(JSON.parse(JSON.stringify({
+        body: args.body,
+        uploads: (args.uploadedFiles ?? []).map((file) => ({
+          name: file.fileName, type: file.mimeType,
+          digest: createHash("sha256").update(file.bytes).digest("hex"),
+        })),
+      })))).digest("hex")
+    : null;
+  async function replay(tx: Db): Promise<ScratchRunResponse | null> {
+    if (!launchKey) return null;
+    const [receipt] = await tx.select({
+      runId: scratchRuns.runId,
+      name: scratchRuns.name,
+      dialogStatus: scratchRuns.dialogStatus,
+      runStatus: runs.status,
+      digest: scratchRuns.launchDigest,
+      branch: workspaces.branch,
+      baseBranch: scratchRuns.baseBranch,
+      baseCommit: scratchRuns.baseCommit,
+      targetBranch: scratchRuns.targetBranch,
+      workMode: scratchRuns.workMode,
+      reasoningEffort: scratchRuns.reasoningEffort,
+      planMode: scratchRuns.planMode,
+    }).from(scratchRuns)
+      .innerJoin(runs, eq(runs.id, scratchRuns.runId))
+      .leftJoin(workspaces, eq(workspaces.runId, scratchRuns.runId))
+      .where(and(
+        eq(scratchRuns.launchKey, launchKey),
+        eq(scratchRuns.projectId, project.id),
+        eq(scratchRuns.createdByUserId, args.userId),
+      ))
+      .orderBy(desc(workspaces.createdAt))
+      .limit(1);
+    if (!receipt) return null;
+    if (receipt.digest !== launchDigest) {
+      throw new MaisterError("CONFLICT", "The launch key was already used for different input");
+    }
+    log.debug({ runId: receipt.runId, projectId: project.id, actorId: args.userId }, "scratch launch replay");
+    return launchResponse({
+      ...receipt,
+      projectId: project.id,
+      branchName: receipt.branch ?? receipt.baseBranch,
+    });
+  }
+
+  const retained = await replay(db);
+  if (retained) return retained;
+
   const { executor, resolution: runnerResolution } = await resolveScratchRunner(
     db,
     args.body,
@@ -1033,7 +1084,13 @@ export async function* launchScratchRunStaged(
       typeof scratchCapabilityProfiles.$inferInsert,
       "materializedPath" | "adapterLaunch"
     > | null,
-  ): Promise<string> => db.transaction(async (tx: Db) => {
+  ): Promise<string | ScratchRunResponse> => db.transaction(async (tx: Db) => {
+    if (launchKey) {
+      const key = JSON.stringify([project.id, args.userId, launchKey]);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297311))`);
+      const existing = await replay(tx);
+      if (existing) return existing;
+    }
     await assertScratchCapacityAvailableInTransaction(tx);
 
     await tx.insert(runs).values({
@@ -1063,6 +1120,8 @@ export async function* launchScratchRunStaged(
       projectId: project.id,
       name,
       initialPrompt: args.body.prompt,
+      launchKey: launchKey ?? null,
+      launchDigest,
       workMode: policy.workMode,
       reasoningEffort: policy.reasoningEffort,
       planMode: policy.planMode,
@@ -1168,7 +1227,8 @@ export async function* launchScratchRunStaged(
         { details: { reason: "workspace_protocol_unsupported" } },
       );
     opts.signal?.throwIfAborted();
-    await persistScratchRun(null);
+    const reservation = await persistScratchRun(null);
+    if (typeof reservation !== "string") return reservation;
 
     return launchResponse({
       runId,
@@ -1213,6 +1273,7 @@ export async function* launchScratchRunStaged(
   // ADR-166: the `launch` generation the run-insert tx mints; the session is
   // created through the client bound to it.
   let launchAssignmentId: string | null = null;
+  let replayedAfterPreparation: ScratchRunResponse | null = null;
 
   try {
     // Cancel here (pre-commit) compensates the worktree+branch via this catch.
@@ -1248,10 +1309,15 @@ export async function* launchScratchRunStaged(
       ...materialized.adapterLaunch,
       env: { ...materialized.adapterLaunch.env, ...adapterHome.env },
     };
-    launchAssignmentId = await persistScratchRun({
+    const reservation = await persistScratchRun({
       materializedPath: materialized.rootPath,
       adapterLaunch,
     });
+    if (typeof reservation !== "string") {
+      replayedAfterPreparation = reservation;
+      throw new MaisterError("CONFLICT", "Another request reserved this scratch launch");
+    }
+    launchAssignmentId = reservation;
   } catch (err) {
     log.warn(
       { runId, err: err instanceof Error ? err.message : String(err) },
@@ -1287,6 +1353,7 @@ export async function* launchScratchRunStaged(
         ),
       );
     }
+    if (replayedAfterPreparation) return replayedAfterPreparation;
     throw err;
   }
 

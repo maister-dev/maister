@@ -5,6 +5,9 @@ import type { ReactElement, ReactNode } from "react";
 import type { NativeInputInspection } from "@/lib/orchestrator/native-input-read";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 
+import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
+import { loadActiveRunSession } from "@/lib/runs/active-run-session";
+import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
@@ -570,7 +573,15 @@ export default async function RunDetailLayout({
   const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(
     role,
   );
-  const [t, locale] = await Promise.all([getTranslations("run"), getLocale()]);
+  const [t, locale, mode] = await Promise.all([
+    getTranslations("run"),
+    getLocale(),
+    getWorkspaceMode(user.id),
+  ]);
+  const productPresentation = mode === "product" && canReadRepoFiles;
+  const productRunner = productPresentation
+    ? (await loadActiveRunSession(getDb(), detail.runId))?.runnerSnapshot
+    : null;
 
   let nativeInput: NativeInputInspection | null = null;
 
@@ -2096,7 +2107,7 @@ export default async function RunDetailLayout({
         }
         policyBadge={projectFlow ? policyBadge : null}
         prHasConflicts={detail.prHasConflicts}
-        projectHref={`/projects/${detail.projectSlug}`}
+        projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
         projectLabel={t("backToBoard")}
         promotionOperation={headerPromotionOperation}
         prState={detail.prState}
@@ -2119,6 +2130,23 @@ export default async function RunDetailLayout({
         title={shellTitle}
       >
         <div className="grid min-w-0 max-w-full gap-5">
+          {productPresentation ? (
+            <section
+              className="min-w-0 rounded-lg border border-line bg-paper p-3"
+              data-testid="product-run-transcript"
+            >
+              {productRunner ? (
+                <p className="mb-2 text-xs text-mute">
+                  {productRunner.id} · {productRunner.model}
+                </p>
+              ) : null}
+              <RunTranscriptHistory
+                compactTools
+                runId={detail.runId}
+                nodeId={null}
+              />
+            </section>
+          ) : null}
           {detail.runnerResolutionWarnings.length > 0 ? (
             <section
               className="flex gap-2 rounded-[10px] border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"

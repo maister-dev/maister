@@ -38,6 +38,7 @@ const optionalNonEmptyString = z.preprocess(
 export const scratchLaunchInputSchema = z
   .object({
     projectId: z.string().guid(),
+    launchKey: z.string().uuid().optional(),
     baseBranch: z.string().min(1).max(255),
     branchName: optionalNonEmptyString,
     name: z.string().max(200).optional(),

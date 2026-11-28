@@ -42,10 +42,11 @@ export function railSectionForPathname(
 ): RailSectionId | null {
   const path = normalizedPathname(pathname);
 
-  if (path === "/") return "home";
+  if (path === "/" || path === "/product") return "home";
 
   if (
     isPathPrefix(path, "/projects") ||
+    isPathPrefix(path, "/product/projects") ||
     isPathPrefix(path, "/runs") ||
     isPathPrefix(path, "/scratch-runs")
   ) {

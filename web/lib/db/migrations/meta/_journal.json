@@ -2850,6 +2850,20 @@
       "when": 1795807161731,
       "tag": "0410_hot_path_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 411,
+      "version": "7",
+      "when": 1795869134305,
+      "tag": "0411_product_workspace_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 412,
+      "version": "7",
+      "when": 1795869618090,
+      "tag": "0412_scratch_launch_replay",
+      "breakpoints": true
     }
   ]
 }

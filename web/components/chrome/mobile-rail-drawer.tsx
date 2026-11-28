@@ -21,8 +21,12 @@ export function MobileRailDrawer({
   openLabel,
   sections,
   activity,
+  workspaceMode,
+  projectNavigation,
 }: {
   activity?: ReactNode;
+  workspaceMode?: ReactNode;
+  projectNavigation?: ReactNode;
   ariaLabel: string;
   closeLabel: string;
   comingSoon: string;
@@ -85,6 +89,7 @@ export function MobileRailDrawer({
                 <XMarkIcon aria-hidden="true" className="h-4 w-4" />
               </button>
             </div>
+            {workspaceMode}
             <LeftRailNav
               ariaLabel={ariaLabel}
               badges={badges}
@@ -93,6 +98,7 @@ export function MobileRailDrawer({
               variant="expanded"
             />
             <div className="mt-4 min-h-0 flex-1 overflow-y-auto border-t border-line pt-4">
+              {projectNavigation}
               {activity}
             </div>
           </div>
