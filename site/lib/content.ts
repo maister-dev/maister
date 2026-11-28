@@ -222,9 +222,9 @@ type LandingContent = {
 const CONTENT = {
   en: {
     meta: {
-      title: "MAIster — Governed AI software delivery",
+      title: "MAIster — A shared workspace for teams and AI agents",
       description:
-        "Self-hosted execution and governance for repeatable AI-powered SDLC processes over private code.",
+        "Coordinate work across projects, run agents on your own hosts, and give teammates one place to follow tasks, answer questions, and review results.",
     },
     nav: {
       why: "Why MAIster",
@@ -245,9 +245,9 @@ const CONTENT = {
     },
     hero: {
       eyebrow: "Open source · self-hosted · MIT licensed · beta until v1.0",
-      title: "Turn AI coding from a terminal habit into",
-      accent: "a delivery system.",
-      body: "MAIster runs versioned software-delivery Flows across your repositories. Agents work in isolated worktrees, humans enter at declared gates, and evidence decides what can ship.",
+      title: "A shared workspace for",
+      accent: "teams and AI agents.",
+      body: "Teams manage their projects in MAIster and choose which of their hosts runs each Flow. Start a task from the board, answer an agent’s question in the Inbox, or pick up a teammate’s work with the Run history in front of you.",
       primary: "Get started",
       secondary: "Read the docs",
       install: {
@@ -269,8 +269,8 @@ const CONTENT = {
           value: "Anthropic · OpenAI · OpenRouter · compatible",
         },
         { label: "interfaces", value: "Web · REST · MCP · ACP" },
-        { label: "runs on", value: "your host · Postgres · git worktrees" },
-        { label: "status", value: "public beta · v1.0 = full multi-host" },
+        { label: "execution today", value: "your project’s configured hosts" },
+        { label: "planned", value: "cloud execution nodes" },
       ],
     },
     problem: {
@@ -304,7 +304,7 @@ const CONTENT = {
     tour: {
       eyebrow: "Product tour",
       title: "One control plane for every project, Run, and decision.",
-      body: "MAIster is designed for a technical owner or small engineering team operating multiple private repositories and coding agents on its own infrastructure. Web for people, REST and MCP for personal agents.",
+      body: "A developer starts a Flow on a project host. A teammate answers a question, and a reviewer opens the pull request from the task card. Teams can also give work to company specialists or use the personal librarian to find a task again.",
       shots: [
         {
           id: "portfolio",
@@ -482,8 +482,8 @@ const CONTENT = {
     },
     compare: {
       eyebrow: "Compare",
-      title: "Not another Kanban for agents. Not an unattended runner.",
-      body: "Boards give you a worktree per agent and a diff to read. Runners give you unattended runs and a pull request to check. MAIster gives your existing agents a repeatable, evidence-gated path through real delivery.",
+      title: "What can the next teammate pick up?",
+      body: "Open a task a colleague started. The Run history shows what the agent did, which checks passed, and where a decision is still needed.",
       columns: {
         criterion: "",
         kanban: "Kanban orchestrators",
@@ -541,7 +541,7 @@ const CONTENT = {
           criterion: "Where it runs",
           kanban: "Your laptop",
           runners: "Their cloud or yours",
-          maister: "Your host, MIT",
+          maister: "A host configured for the project",
         },
       ],
       note: "Kanban orchestrators: Vibe Kanban, Superset, Paseo, and similar tools. Autonomous runners: Symphony, Paperclip, and similar. Categories, not verdicts: several of them are good at what they do.",
@@ -640,8 +640,8 @@ const CONTENT = {
     },
     final: {
       eyebrow: "Start with one real process",
-      title: "Replace one babysat terminal with a Flow you can trust.",
-      body: "Run MAIster on your own host, connect a private repository, and qualify the first repeatable delivery process with evidence and review built in.",
+      title: "Run your team’s first Flow.",
+      body: "Connect a private repository, choose a task from the board, and review the agent’s work together.",
       primary: "Read the quickstart",
       secondary: "Explore the repository",
     },
@@ -692,9 +692,9 @@ const CONTENT = {
   },
   ru: {
     meta: {
-      title: "MAIster — управляемая разработка с ИИ",
+      title: "MAIster — общее рабочее пространство для команд и ИИ-агентов",
       description:
-        "Устанавливаемый в своей инфраструктуре контур исполнения и контроля воспроизводимой разработки с ИИ над приватным кодом.",
+        "Ведите проекты в одной панели, запускайте агентов на своих хостах и вместе с коллегами следите за задачами, отвечайте на вопросы и проверяйте результаты.",
     },
     nav: {
       why: "Зачем MAIster",
@@ -715,9 +715,9 @@ const CONTENT = {
     },
     hero: {
       eyebrow: "Открытый код · на своих серверах · лицензия MIT · бета до v1.0",
-      title: "Превратите разработку с ИИ",
-      accent: "в управляемую систему доставки.",
-      body: "MAIster запускает версионированные процессы разработки над вашими репозиториями. Агенты работают в изолированных Git worktree, человек подключается на заданных контрольных точках, а готовность подтверждается доказательствами.",
+      title: "Общее рабочее пространство",
+      accent: "для команд и ИИ-агентов.",
+      body: "Команды ведут в MAIster разные проекты и выбирают, на каком из своих хостов запустить Flow. Начните задачу с доски, ответьте агенту во «Входящих» или откройте историю запуска, чтобы продолжить работу коллеги.",
       primary: "Начать",
       secondary: "Документация",
       install: {
@@ -736,11 +736,8 @@ const CONTENT = {
           value: "Anthropic · OpenAI · OpenRouter · совместимые",
         },
         { label: "интерфейсы", value: "Web · REST · MCP · ACP" },
-        { label: "работает на", value: "вашем узле · Postgres · Git worktree" },
-        {
-          label: "статус",
-          value: "публичная бета · v1.0 = полная многохостовость",
-        },
+        { label: "исполнение сегодня", value: "на хостах проекта" },
+        { label: "в планах", value: "облачные узлы исполнения" },
       ],
     },
     problem: {
@@ -774,7 +771,7 @@ const CONTENT = {
     tour: {
       eyebrow: "Экскурсия по продукту",
       title: "Один контур управления для всех проектов, запусков и решений.",
-      body: "MAIster создан для технического владельца или небольшой команды, которая ведёт несколько приватных репозиториев и агентов-разработчиков в своей инфраструктуре. Веб-интерфейс для людей, REST и MCP для личных агентов.",
+      body: "Разработчик запускает Flow на хосте проекта, коллега отвечает на вопрос агента, а ревьюер открывает PR из карточки задачи. Здесь же можно дать задание специалисту компании или попросить личного библиотекаря найти нужную задачу.",
       shots: [
         {
           id: "portfolio",
@@ -955,8 +952,8 @@ const CONTENT = {
     },
     compare: {
       eyebrow: "Сравнение",
-      title: "Не ещё одна канбан-доска для агентов. Не автономный исполнитель.",
-      body: "Доски дают worktree на агента и изменения для чтения. Автономные исполнители дают запуски без присмотра и PR для проверки. MAIster проводит уже используемых вами агентов по воспроизводимому процессу с проверкой готовности по доказательствам.",
+      title: "Как продолжить работу коллеги?",
+      body: "Откройте задачу, которую начал коллега. В истории запуска видно, что сделал агент, какие проверки прошли и где ещё нужно принять решение.",
       columns: {
         criterion: "",
         kanban: "Канбан-оркестраторы",
@@ -1016,7 +1013,7 @@ const CONTENT = {
           criterion: "Где работает",
           kanban: "На ноутбуке",
           runners: "В их облаке или у вас",
-          maister: "На вашем узле, MIT",
+          maister: "На хосте, доступном проекту",
         },
       ],
       note: "Канбан-оркестраторы: Vibe Kanban, Superset, Paseo и похожие инструменты. Автономные исполнители: Symphony, Paperclip и похожие. Это категории, а не приговор: многие из них хорошо делают своё дело.",
@@ -1112,9 +1109,8 @@ const CONTENT = {
     },
     final: {
       eyebrow: "Начните с одного реального процесса",
-      title:
-        "Замените один терминал под присмотром на Flow, которому можно доверять.",
-      body: "Запустите MAIster на своём узле, подключите приватный репозиторий и проверьте первый воспроизводимый процесс со встроенными доказательствами и проверкой человеком.",
+      title: "Запустите первый Flow вместе с командой.",
+      body: "Подключите приватный репозиторий, выберите задачу на доске и проверьте результат работы агента вместе с коллегами.",
       primary: "Открыть инструкцию",
       secondary: "Изучить репозиторий",
     },
