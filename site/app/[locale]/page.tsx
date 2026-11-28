@@ -45,6 +45,12 @@ export async function generateMetadata({
 
   if (!isLocale(locale)) notFound();
   const content = getContent(locale);
+  const socialImage = {
+    alt: content.meta.title,
+    height: 630,
+    url: `/social-card-workspace-${locale}.jpg`,
+    width: 1200,
+  };
 
   return {
     metadataBase: siteUrl(),
@@ -59,14 +65,11 @@ export async function generateMetadata({
       title: content.meta.title,
       description: content.meta.description,
       locale: locale === "ru" ? "ru_RU" : "en_US",
-      images: [
-        {
-          alt: "MAIster governed delivery map",
-          height: 864,
-          url: "/governed-delivery-map.png",
-          width: 1536,
-        },
-      ],
+      images: [socialImage],
+    },
+    twitter: {
+      card: "summary_large_image",
+      images: [socialImage],
     },
   };
 }
