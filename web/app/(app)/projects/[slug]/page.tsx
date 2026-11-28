@@ -8,8 +8,7 @@ import { notFound, redirect } from "next/navigation";
 import { IncomingRequests } from "@/components/agents/incoming-requests";
 import { ProjectWorkspaces } from "@/components/projects/project-workspaces";
 import { ProjectAgentsPanel as AgentsAttachPanelLoader } from "@/components/agents/project-agents-panel";
-import { Board } from "@/components/board/board";
-import { BoardTools } from "@/components/board/board-tools";
+import { NativeProjectBoard } from "@/components/board/native-project-board";
 import { ProjectBrainPanel } from "@/components/brain/project-brain-panel";
 import { HitlInboxGrid } from "@/components/inbox/hitl-inbox-list";
 import { NewTaskModal } from "@/components/board/new-task-modal";
@@ -572,29 +571,12 @@ export default async function ProjectBoardPage({
               />
             </section>
           ) : null}
-          <BoardTools
-            labels={{
-              filterFlow: t("filterFlow"),
-              filterAgent: t("filterAgent"),
-              filterPrio: t("filterPrio"),
-              filterTouched: t("filterTouched"),
-              filterAny: t("filterAny"),
-              touchedValue: "7d",
-              layout: t("layout"),
-              layoutBoard: t("layoutBoard"),
-              layoutSwimlanes: t("layoutSwimlanes"),
-              layoutList: t("layoutList"),
-              asOf: t("asOf"),
-              justNow: t("justNow"),
-            }}
-          >
-            <Board
-              canAct={canAct}
-              data={board}
-              platformStatus={platformStatus}
-              slug={slug}
-            />
-          </BoardTools>
+          <NativeProjectBoard
+            canAct={canAct}
+            data={board}
+            platformStatus={platformStatus}
+            slug={slug}
+          />
         </section>
       ) : null}
 

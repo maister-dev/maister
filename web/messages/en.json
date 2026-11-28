@@ -8301,6 +8301,21 @@
     "retry": "Retry",
     "archiveFailed": "Could not update the archive. Try again.",
     "railWidth": "Project rail width",
-    "selectProject": "Choose a project to see its work and conversations."
+    "selectProject": "Choose a project to see its work and conversations.",
+    "inProgress": "Tasks in progress",
+    "pending": "Waiting to start",
+    "working": "Working agents",
+    "noWork": "No tasks in progress.",
+    "noPending": "No work is waiting to start.",
+    "noAgents": "No agents are working here.",
+    "takeover": "Manual takeover · {owner}",
+    "unknownOwner": "Unknown owner",
+    "awaitingReservation": "Awaiting reservation",
+    "awaitingPlacement": "Awaiting supervisor placement",
+    "board": "Task board",
+    "boardLoading": "Loading task board…",
+    "boardFailed": "Could not load the task board.",
+    "needsInput": "Needs your input",
+    "request": "Launch request"
   }
 }

@@ -1,27 +1,66 @@
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
+import Link from "next/link";
+import { Suspense } from "react";
 
+import { FlightProgressSpine } from "@/components/board/flight-card";
+import { HitlInboxGrid } from "@/components/inbox/hitl-inbox-list";
+import { BoardDisclosure } from "@/components/product-workspace/board-disclosure";
+import { DeferredProjectBoard } from "@/components/product-workspace/deferred-board";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { getProductWorkOverview } from "@/lib/product-workspace/work-overview";
+import { getHitlInbox } from "@/lib/queries/hitl";
 import { getVisibleProjects } from "@/lib/queries/visible-projects";
+import { taskLaunchReasonKey } from "@/lib/tasks/launch-reason";
+
+function WorkSection({
+  label,
+  empty,
+  children,
+}: {
+  label: string;
+  empty: string;
+  children: readonly ReactNode[];
+}): ReactElement {
+  return (
+    <section className="min-w-0 rounded-lg border border-line bg-paper p-3">
+      <h2 className="mb-2 text-sm font-semibold">{label}</h2>
+      {children.length ? (
+        <ul className="grid gap-2">{children}</ul>
+      ) : (
+        <p className="text-xs text-mute">{empty}</p>
+      )}
+    </section>
+  );
+}
 
 export default async function ProductProject({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ board?: string }>;
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
-  const [{ slug }, projects, t] = await Promise.all([
+  const [{ slug }, search, projects, t, tRun, tLaunch] = await Promise.all([
     params,
+    searchParams,
     getVisibleProjects(user.id, user.role),
     getTranslations("productWorkspace"),
+    getTranslations("run"),
+    getTranslations("launch"),
   ]);
   const project = projects.find((candidate) => candidate.slug === slug);
   if (!project) notFound();
   const access = await requireProjectAction(project.id, "readBoard");
   const canAct = access.role !== "viewer";
+  const [overview, hitl] = await Promise.all([
+    getProductWorkOverview(project.id),
+    getHitlInbox(project.id, { recipient: { kind: "user", userId: user.id } }),
+  ]);
+  const boardOpen = search.board === "open";
 
   return (
     <div className="grid gap-4 text-ink">
@@ -37,6 +76,131 @@ export default async function ProductProject({
           </Link>
         ) : null}
       </header>
+      {canAct && hitl.count > 0 ? (
+        <section aria-label={t("needsInput")}>
+          <h2 className="mb-2 text-sm font-semibold">{t("needsInput")}</h2>
+          <HitlInboxGrid
+            canAct={canAct}
+            canReadRepoFiles={canAct}
+            currentUserId={user.id}
+            items={hitl.items.slice(0, 8)}
+          />
+        </section>
+      ) : null}
+      <div className="grid min-w-0 gap-3 lg:grid-cols-3">
+        <WorkSection label={t("inProgress")} empty={t("noWork")}>
+          {overview.inProgress.map((item) => (
+            <li
+              key={item.id}
+              className="rounded-md border border-line-soft p-2 text-xs"
+            >
+              <Link
+                prefetch={false}
+                href={item.href}
+                className="block truncate font-semibold"
+              >
+                {item.task}
+              </Link>
+              <p className="mb-1 text-mute">
+                {tRun(`runStatus.${item.status}`)}
+              </p>
+              {item.status === "HumanWorking" ? (
+                <p className="text-accent-3">
+                  {t("takeover", { owner: item.owner ?? t("unknownOwner") })}
+                </p>
+              ) : (
+                <FlightProgressSpine
+                  spine={item.progress.spine}
+                  stepLabel={item.progress.stepLabel}
+                  isNeeds={
+                    item.status === "NeedsInput" ||
+                    item.status === "NeedsInputIdle"
+                  }
+                />
+              )}
+            </li>
+          ))}
+        </WorkSection>
+        <WorkSection label={t("pending")} empty={t("noPending")}>
+          {[
+            ...overview.intents.map((item) => (
+              <li
+                key={item.id}
+                className="rounded-md border border-line-soft p-2 text-xs"
+              >
+                <Link
+                  prefetch={false}
+                  href={`/product/projects/${slug}/requests/${item.id}`}
+                  className="block truncate font-semibold"
+                >
+                  {item.task}
+                </Link>
+                <time
+                  className="text-mute"
+                  dateTime={item.acceptedAt?.toISOString()}
+                >
+                  {item.acceptedAt
+                    ?.toISOString()
+                    .slice(0, 16)
+                    .replace("T", " ")}
+                </time>
+                <p className="text-mute">
+                  {item.reason
+                    ? tLaunch(taskLaunchReasonKey(item.reason))
+                    : t("awaitingReservation")}
+                </p>
+              </li>
+            )),
+            ...overview.pending.map((item) => (
+              <li
+                key={item.id}
+                className="rounded-md border border-line-soft p-2 text-xs"
+              >
+                <Link
+                  prefetch={false}
+                  href={item.href}
+                  className="block truncate font-semibold"
+                >
+                  {item.task ?? t("conversation")}
+                </Link>
+                <p className="text-mute">
+                  {item.host ?? t("awaitingPlacement")}
+                </p>
+              </li>
+            )),
+          ]}
+        </WorkSection>
+        <WorkSection label={t("working")} empty={t("noAgents")}>
+          {overview.working.map((item) => (
+            <li
+              key={item.id}
+              className="rounded-md border border-line-soft p-2 text-xs"
+            >
+              <Link
+                prefetch={false}
+                href={item.href}
+                className="block truncate font-semibold"
+              >
+                {item.agent ?? item.task ?? t("conversation")}
+              </Link>
+              <p className="text-mute">{item.host ?? t("awaitingPlacement")}</p>
+            </li>
+          ))}
+        </WorkSection>
+      </div>
+      <BoardDisclosure open={boardOpen}>
+        {boardOpen ? (
+          <Suspense
+            fallback={
+              <p role="status" className="text-xs text-mute">
+                {t("boardLoading")}
+              </p>
+            }
+          >
+            <DeferredProjectBoard projectId={project.id} slug={project.slug} />
+          </Suspense>
+        ) : null}
+      </BoardDisclosure>
     </div>
   );
 }

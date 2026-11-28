@@ -32,9 +32,9 @@ export function TaskLaunchIntentStatus({
   errorReason: string | null;
   onRefresh: () => Promise<void>;
   onRetryRequest: () => Promise<void>;
-  onCancel: () => Promise<void>;
-  onReplace: () => void;
-  onNewLaunch: () => void;
+  onCancel?: () => Promise<void>;
+  onReplace?: () => void;
+  onNewLaunch?: () => void;
 }): ReactElement {
   const t = useTranslations("launch");
   const locale = useLocale();
@@ -86,7 +86,8 @@ export function TaskLaunchIntentStatus({
   const deliveryStrategy = receipt?.snapshot.deliveryPolicy?.strategy;
   const selectedHost = receipt?.executionHostSelection;
   const observedHost = receipt?.executionHostPlacement;
-  const selectedHostName = observedHost?.savedDisplayName ?? selectedHost?.effectiveExecutionHostId;
+  const selectedHostName =
+    observedHost?.savedDisplayName ?? selectedHost?.effectiveExecutionHostId;
   const deliveryKey =
     deliveryStrategy === "publish_branch"
       ? "strategyPublishBranch"
@@ -128,18 +129,27 @@ export function TaskLaunchIntentStatus({
             {selectedHost && selectedHostName ? (
               <>
                 <div>
-                  <dt className="text-mute">{t("admission.selectedSupervisor")}</dt>
+                  <dt className="text-mute">
+                    {t("admission.selectedSupervisor")}
+                  </dt>
                   <dd className="break-words">
                     {selectedHost.requestedExecutionHostId === null
-                      ? t("executionHostDefaultNamed", { name: selectedHostName })
+                      ? t("executionHostDefaultNamed", {
+                          name: selectedHostName,
+                        })
                       : selectedHostName}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-mute">{t("admission.actualSupervisor")}</dt>
+                  <dt className="text-mute">
+                    {t("admission.actualSupervisor")}
+                  </dt>
                   <dd className="break-words">
                     {observedHost?.actual
-                      ? t("admission.actualSupervisorAtEpoch", observedHost.actual)
+                      ? t(
+                          "admission.actualSupervisorAtEpoch",
+                          observedHost.actual,
+                        )
                       : t("admission.supervisorAwaitingDispatch")}
                   </dd>
                 </div>
@@ -251,7 +261,7 @@ export function TaskLaunchIntentStatus({
             {t("admission.refresh")}
           </Button>
         ) : null}
-        {canChange ? (
+        {canChange && onCancel ? (
           <Button
             isDisabled={busy}
             size="sm"
@@ -263,7 +273,7 @@ export function TaskLaunchIntentStatus({
             {t("admission.cancel")}
           </Button>
         ) : null}
-        {canChange && receipt.state === "held" ? (
+        {canChange && onReplace && receipt.state === "held" ? (
           <Button
             isDisabled={busy}
             size="sm"
@@ -288,7 +298,7 @@ export function TaskLaunchIntentStatus({
             )}
           </Link>
         ) : null}
-        {complete && !uncertain ? (
+        {complete && !uncertain && onNewLaunch ? (
           <Button
             isDisabled={busy}
             size="sm"

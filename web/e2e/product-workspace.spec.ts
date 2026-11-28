@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
 import { countRows } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { invocationFromEnvironment } from "../test-support/process-invocation";
 
 test("PW-01 switches the project presentation and retains the account choice after reload", async ({
   page,
@@ -57,4 +60,56 @@ test("PW-03 a keyed first send opens one native scratch Run after repeated deliv
     data: { ...data, prompt: "Different request" },
   });
   expect(changed.status()).toBe(409);
+});
+
+test("PW-06 defers the native board until explicitly opened @product-browser", async ({
+  page,
+}) => {
+  const { projectId, projectSlug } = loadFixtures().byKey.board;
+  const invocation = invocationFromEnvironment();
+  if (!invocation)
+    throw new Error("Expected an isolated production web fixture");
+  const readCount = async () => {
+    const log = await readFile(
+      path.join(invocation.directory, "e2e-web.log"),
+      "utf8",
+    );
+    return log
+      .split("\n")
+      .filter(
+        (line) =>
+          line.includes('"msg":"full board read"') &&
+          line.includes(`"projectId":"${projectId}"`),
+      ).length;
+  };
+  const requestedBoards: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (
+      url.pathname === `/product/projects/${projectSlug}` &&
+      url.searchParams.get("board") === "open"
+    ) {
+      requestedBoards.push(request.url());
+    }
+  });
+
+  const initial = await readCount();
+  await page.goto(`/product/projects/${projectSlug}`);
+  const disclosure = page.getByRole("button", {
+    name: "Task board",
+    exact: true,
+  });
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  await disclosure.focus();
+  await disclosure.hover();
+  expect(requestedBoards).toHaveLength(0);
+  expect(await readCount()).toBe(initial);
+
+  await disclosure.press("Enter");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    page.locator("#product-board-panel").getByTestId("flight-card").first(),
+  ).toBeVisible();
+  expect(requestedBoards).toHaveLength(1);
+  expect(await readCount()).toBe(initial + 1);
 });

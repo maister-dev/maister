@@ -32,6 +32,7 @@ let web = await startRealWeb({
   authSecret: process.env.AUTH_SECRET,
   env: {
     HOME: path.join(worktreesRoot, ".fixture-home"),
+    LOG_LEVEL: process.env.E2E_LOG_LEVEL ?? "debug",
     ...(process.env.MAISTER_E2E_CATALOG_FIXTURE === "1" && {
       NODE_OPTIONS: [
         process.env.NODE_OPTIONS,

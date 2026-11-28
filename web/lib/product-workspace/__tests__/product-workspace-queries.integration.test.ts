@@ -91,3 +91,35 @@ it("PW-02 pages retained Runs at tied sort positions and scopes archive and curs
     ids[0],
   );
 });
+
+it("PW-05 keeps running and queued project work distinct and withholds execution detail from board-only viewers", async () => {
+  const { getProductWorkOverview } = await import("../work-overview");
+  const projectId = await seedProject(database.db);
+  const [member, viewer] = [randomUUID(), randomUUID()] as const;
+  await database.pool.query(
+    "INSERT INTO users (id, email, account_status) VALUES ($1,$2,'active'),($3,$4,'active')",
+    [member, `${member}@example.test`, viewer, `${viewer}@example.test`],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($4,$1,$2,'member'),($5,$1,$3,'viewer')",
+    [projectId, member, viewer, randomUUID(), randomUUID()],
+  );
+  const working = await seedRun(database.db, { projectId, status: "Running" });
+  const pending = await seedRun(database.db, { projectId, status: "Pending" });
+  await seedRun(database.db, {
+    projectId: await seedProject(database.db),
+    status: "Running",
+  });
+  session.id = member;
+  const detail = await getProductWorkOverview(projectId);
+  expect(detail.working.map((row) => row.id)).toEqual([working]);
+  expect(detail.pending.map((row) => row.id)).toEqual([pending]);
+  expect(detail.pending[0].host).toBeNull();
+  session.id = viewer;
+  expect(await getProductWorkOverview(projectId)).toEqual({
+    inProgress: [],
+    pending: [],
+    intents: [],
+    working: [],
+  });
+});

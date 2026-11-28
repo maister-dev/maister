@@ -154,6 +154,12 @@ For each behavior-changing phase, confirm that `web/vitest.workspace.ts` include
 - Journal integrity and i18n namespace checks passed. Chromium passed account preference persistence on reload and keyed scratch replay with a single native Run and a conflict on changed input. The standard browser harness used explicit Web/supervisor ports and a test-only loopback bind override on this machine. The isolated Postgres conversation fixture verifies two pages at a tied microsecond sort timestamp, cursor scope, repeated archive and independent restore.
 - Phase 1 implementation is recorded independently of the remaining acceptance cases. Full keyboard/narrow layout, per-account mode isolation at the browser boundary, and preservation of a pending draft/history position across presentation changes stay open in T05–T07 as applicable.
 
+### Phase 2 evidence
+
+- PW-05 verifies distinct pending and running work, foreign-project exclusion and withholding execution details from a board-only viewer.
+- PW-06 ran in Chromium and Firefox against the isolated production harness. The test saw zero board requests and server full-board reads before the keyboard expansion, then one of each after expansion. Browser execution also included PW-01 and PW-03 in Chromium. Five tests passed including authenticated setup.
+- The focused Web integration run passed 20/20 across Product projections/task-material, native board takeover and native launch admission. Expanded coverage for every hold reason, resync, retry and the keyboard/account/project switches remains in the checklist.
+
 ## Increment sizing
 
 Relative estimates include implementation and its acceptance tests. They assume the existing selected-host object transport and native board actions can be reused.
