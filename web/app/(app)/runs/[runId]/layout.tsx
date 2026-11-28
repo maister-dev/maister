@@ -586,6 +586,9 @@ export default async function RunDetailLayout({
     getWorkspaceMode(user.id),
   ]);
   const productPresentation = mode === "product" && canReadRepoFiles;
+  const productText = productPresentation
+    ? await getTranslations("productWorkspace")
+    : null;
   const productRunner = productPresentation
     ? (await loadActiveRunSession(getDb(), detail.runId))?.runnerSnapshot
     : null;
@@ -2149,7 +2152,7 @@ export default async function RunDetailLayout({
         title={shellTitle}
       >
         <div className="grid min-w-0 max-w-full gap-5">
-          {productPresentation ? (
+          {productText ? (
             <section
               className="min-w-0 rounded-lg border border-line bg-paper p-3"
               data-testid="product-run-transcript"
@@ -2158,6 +2161,15 @@ export default async function RunDetailLayout({
                 <p className="mb-2 text-xs text-mute">
                   {productRunner.id} · {productRunner.model}
                 </p>
+              ) : null}
+              {canAct && detail.taskNumber != null ? (
+                <Link
+                  prefetch={false}
+                  className="mb-2 inline-block text-xs font-semibold text-ink underline"
+                  href={`/product/projects/${detail.projectSlug}/new?task=${detail.taskNumber}`}
+                >
+                  {productText("discussTask")}
+                </Link>
               ) : null}
               <ResultWorkspace
                 runId={detail.runId}

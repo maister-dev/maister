@@ -1350,11 +1350,12 @@ export function RunTranscriptHistory({
                 <ContextUsageMeter
                   snapshot={latestContextSnapshot(
                     last.context ?? null,
-                    last.attemptId === null
-                      ? (stream.context ?? null)
-                      : stream.attemptContext?.nodeAttemptId === last.attemptId
-                        ? stream.attemptContext
-                        : null,
+                    (last.context?.nodeAttemptId ?? last.attemptId) != null
+                      ? stream.attemptContext?.nodeAttemptId ===
+                        (last.context?.nodeAttemptId ?? last.attemptId)
+                        ? (stream.attemptContext ?? null)
+                        : null
+                      : (stream.context ?? null),
                   )}
                 />
               ) : null}

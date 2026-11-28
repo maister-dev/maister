@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { seedProject, seedRun } from "@/test-support/execution-host-seed";
+import {
+  seedLocalHost,
+  seedProject,
+  seedRun,
+} from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -94,6 +98,83 @@ it("PW-02 pages retained Runs at tied sort positions and scopes archive and curs
   expect((await getProjectConversations(projectId, false)).items[0].id).toBe(
     ids[0],
   );
+});
+
+it("PW-04 reports the current Flow attempt's measured context alongside the whole conversation", async () => {
+  const { readTranscriptPage } = await import("@/lib/runs/transcript-page");
+  const { mintAssignment } = await import("@/lib/execution-host/assignments");
+  const projectId = await seedProject(database.db);
+  const runId = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "Running",
+  });
+  const { id: hostId } = await seedLocalHost(database.db);
+  const assignment = await database.db.transaction((tx) =>
+    mintAssignment(tx, { runId, hostId, reason: "launch" }),
+  );
+  const [member, attempt, runSession, incarnation, hostSession] = Array.from(
+    { length: 5 },
+    () => randomUUID(),
+  );
+  session.id = member;
+  await database.pool.query(
+    "INSERT INTO users (id, email, account_status) VALUES ($1,$2,'active')",
+    [member, `${member}@example.test`],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
+    [randomUUID(), projectId, member],
+  );
+  await database.pool.query(
+    "UPDATE runs SET current_step_id='implementation' WHERE id=$1",
+    [runId],
+  );
+  await database.pool.query(
+    "INSERT INTO node_attempts (id,run_id,node_id,node_type,status) VALUES ($1,$2,'implementation','ai_coding','Running')",
+    [attempt, runId],
+  );
+  await database.pool.query(
+    "INSERT INTO run_sessions (id,run_id,session_name,execution_assignment_id,host_session_id) VALUES ($1,$2,'implementation',$3,$4)",
+    [runSession, runId, assignment.id, hostSession],
+  );
+  await database.pool.query(
+    `INSERT INTO run_session_incarnations (id,run_session_id,run_id,execution_assignment_id,assignment_epoch,execution_host_id,host_session_id,context_node_attempt_id,state,origin)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active','native')`,
+    [
+      incarnation,
+      runSession,
+      runId,
+      assignment.id,
+      assignment.epoch,
+      hostId,
+      hostSession,
+      attempt,
+    ],
+  );
+  await database.pool.query(
+    `INSERT INTO run_context_usage (run_id,execution_host_id,assignment_id,assignment_epoch,host_session_id,node_attempt_id,used_tokens,size_tokens,observed_at,usage_run_sequence,last_run_sequence,active_compactions)
+    VALUES ($1,$2,$3,$4,$5,$6,1200,4000,now(),1,2,1)`,
+    [runId, hostId, assignment.id, assignment.epoch, hostSession, attempt],
+  );
+
+  const page = await readTranscriptPage(member, runId, { scope: "run" });
+  expect(page.attemptId).toBeNull();
+  expect(page.context).toMatchObject({
+    nodeAttemptId: attempt,
+    usage: { used: 1200, size: 4000 },
+    activeCompactions: 1,
+  });
+  await database.pool.query(
+    "UPDATE runs SET current_step_id='review' WHERE id=$1",
+    [runId],
+  );
+  const later = await readTranscriptPage(member, runId, { scope: "run" });
+  expect(later.context).toMatchObject({
+    nodeAttemptId: null,
+    usage: null,
+    activeCompactions: 0,
+  });
 });
 
 it("PW-05 keeps running and queued project work distinct and withholds execution detail from board-only viewers", async () => {

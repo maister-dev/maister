@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { countRows } from "./_seed/db";
+import { countRows, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 import { invocationFromEnvironment } from "../test-support/process-invocation";
 
@@ -88,6 +88,71 @@ test("PW-03 a keyed first send opens one native scratch Run after repeated deliv
     data: { ...data, prompt: "Different request" },
   });
   expect(changed.status()).toBe(409);
+});
+
+test("PW-03 starts a task discussion with its project context and retains the draft after refusal", async ({
+  page,
+}) => {
+  const { projectId, projectSlug, runId } = loadFixtures().byKey.board;
+  if (!runId) throw new Error("Expected a board Run");
+  const {
+    rows: [task],
+  } = await withE2EDb((pool) =>
+    pool.query<{ id: string; number: number }>(
+      "SELECT t.id, t.number FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=$1",
+      [runId],
+    ),
+  );
+  await page.goto(`/runs/${runId}`);
+  const mode = page.getByTestId("workspace-mode-desktop");
+  await mode.getByRole("button", { name: "Product", exact: true }).click();
+  try {
+    await page
+      .getByRole("link", { name: "Discuss task in a new conversation" })
+      .click();
+    await expect(page).toHaveURL(
+      `/product/projects/${projectSlug}/new?task=${task.number}`,
+    );
+    await expect(
+      page.getByRole("main").getByRole("link", { name: /-\d+$/ }),
+    ).toHaveAttribute("href", `/projects/${projectSlug}/tasks/${task.number}`);
+    const draft = "What should I check before approving this task?";
+    const editor = page.getByTestId("capability-composer-input");
+    await editor.fill(draft);
+    const engineering = mode.getByRole("button", {
+      name: "Engineering",
+      exact: true,
+    });
+    const product = mode.getByRole("button", { name: "Product", exact: true });
+    await engineering.click();
+    await expect(engineering).toHaveAttribute("aria-pressed", "true");
+    await expect(editor).toHaveText(draft);
+    await product.click();
+    await expect(product).toHaveAttribute("aria-pressed", "true");
+    await expect(editor).toHaveText(draft);
+    await page.route("**/api/scratch-runs", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fulfill({ status: 503, json: { message: "Try again" } });
+    });
+    const request = page.waitForRequest(
+      (item) =>
+        item.method() === "POST" && item.url().endsWith("/api/scratch-runs"),
+    );
+    await page.getByRole("button", { name: "Launch scratch run" }).click();
+    expect((await request).postDataJSON()).toMatchObject({
+      projectId,
+      linkedTaskId: task.id,
+      prompt: draft,
+    });
+    await expect(
+      page.getByRole("button", { name: "Launch scratch run" }),
+    ).toBeEnabled();
+    await expect(editor).toHaveText(draft);
+  } finally {
+    await mode
+      .getByRole("button", { name: "Engineering", exact: true })
+      .click();
+  }
 });
 
 test("PW-06 defers the native board until explicitly opened @product-browser", async ({

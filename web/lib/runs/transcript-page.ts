@@ -15,7 +15,10 @@ import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/proj
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { readCompactionEvidence } from "@/lib/runs/compaction-evidence";
-import { readContextSnapshot } from "@/lib/runs/context-reader";
+import {
+  readContextSnapshot,
+  readCurrentAttemptId,
+} from "@/lib/runs/context-reader";
 import { projectRunTranscript } from "@/lib/runs/run-transcript-projector";
 
 export type TranscriptPageMessage = TranscriptMessage & {
@@ -198,7 +201,15 @@ export async function readTranscriptPage(
   };
 
   const page = await db.transaction(
-    (tx) => readWindow(tx, { runId, node, query, limit, empty }),
+    (tx) =>
+      readWindow(tx, {
+        runId,
+        node,
+        query,
+        limit,
+        empty,
+        contextForCurrentAttempt: runScope && access.run.runKind === "flow",
+      }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
 
@@ -279,6 +290,7 @@ async function readWindow(
     query: Record<string, string>;
     limit: number;
     empty: TranscriptPage;
+    contextForCurrentAttempt: boolean;
   },
 ): Promise<TranscriptPage> {
   const { runId, node, query, limit } = input;
@@ -367,7 +379,10 @@ async function readWindow(
   const rows = await db.execute<Metadata>(
     sql`SELECT id,role,node_attempt_id AS "nodeAttemptId",to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')` : sql`'0'`} AS event,(prompt_dispatch_key IS NOT NULL) AS prompt,sequence,octet_length(content)::int AS bytes,CASE WHEN octet_length(content)>${TRANSCRIPT_PAGE_BYTES} THEN octet_length(content)+2 ELSE octet_length(to_json(content)::text) END::int + CASE WHEN projection_tool_key LIKE 'compaction:%' THEN 192 ELSE 0 END AS "wireBytes" FROM run_messages WHERE ${scope} ${bounds} ORDER BY ${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint ${ascending ? sql`ASC` : sql`DESC`},(prompt_dispatch_key IS NOT NULL) ${ascending ? sql`ASC` : sql`DESC`},` : sql`created_at ${ascending ? sql`ASC` : sql`DESC`},`} sequence ${ascending ? sql`ASC` : sql`DESC`},id ${ascending ? sql`ASC` : sql`DESC`} LIMIT ${limit}`,
   );
-  const context = await readContextSnapshot(db, runId, attemptId);
+  const contextAttemptId = input.contextForCurrentAttempt
+    ? await readCurrentAttemptId(db, runId)
+    : attemptId;
+  const context = await readContextSnapshot(db, runId, contextAttemptId);
   const { usage } = context;
   const envelope: TranscriptPage = {
     ...empty,

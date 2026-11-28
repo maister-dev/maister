@@ -8289,6 +8289,7 @@
     "failed": "Could not save the view. Try again.",
     "projectWork": "Project work",
     "newChat": "New conversation",
+    "discussTask": "Discuss task in a new conversation",
     "archive": "Archive",
     "restore": "Restore",
     "archived": "Archived conversations",

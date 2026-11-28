@@ -31,11 +31,12 @@ export function WorkspaceSwitch({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState(false);
-  const effectiveMode = pathname.startsWith("/product")
-    ? "product"
-    : /^\/projects\/[^/]+$/.test(pathname)
-      ? "engineering"
-      : mode;
+  const effectiveMode =
+    workspaceModeDestination(pathname, "product") === pathname
+      ? "product"
+      : /^\/projects\/[^/]+$/.test(pathname)
+        ? "engineering"
+        : mode;
 
   function choose(next: ProductWorkspaceMode): void {
     setError(false);

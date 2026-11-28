@@ -95,6 +95,7 @@ type ScratchLaunchResponse = {
 
 export type ScratchLauncherProps = {
   initialProjectId?: string | null;
+  linkedTaskId?: string;
   projectConversation?: boolean;
   initialPrompt?: string;
   productSource?: { revisionId: string; targetId: string };
@@ -342,6 +343,7 @@ function CapabilityGroup({
 
 export function ScratchLauncher({
   initialProjectId,
+  linkedTaskId,
   projectConversation = false,
   initialPrompt = "",
   productSource,
@@ -581,6 +583,7 @@ export function ScratchLauncher({
         runnerId,
         workMode,
         reasoningEffort,
+        linkedTaskId,
         linkedIssueUrl: linkedIssueUrl.trim() || undefined,
         prompt: prompt.trim(),
         ...(productSource ? { productSource } : {}),

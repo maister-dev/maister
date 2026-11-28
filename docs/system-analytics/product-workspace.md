@@ -21,7 +21,9 @@ The compact task conversation uses the native transcript window with
 `scope=run`. This project-only scope merges retained node messages in
 chronological order and preserves the same current read grants. A bounded
 message can still open its exact retained attempt through the full-content
-route. The engineering node view remains scoped to its latest attempt.
+route. The context meter uses the current Flow attempt's recorded context
+and keeps conversation paging independent of that attempt. The engineering
+node view remains scoped to its latest attempt.
 
 Scratch feedback checks the element against the same HTML parser used in the
 browser. The native message append commits the feedback receipt in the same
@@ -67,6 +69,7 @@ flowchart TD
 | Desk or Projects list mode switch | Persist the desired account mode, then navigate to its home. A failed write retains the current mode with retry. |
 | Engineering board / Product work | Keep the project slug and map between the native board and Product overview. Explicit Product URLs remain valid when Engineering is saved. |
 | Scratch, Flow or child Run | Keep the native path and its identity. Change layout within that route. The native reader and action owner determine what is exposed. |
+| Discuss a task from its Run | Open a scoped draft in the same project. Resolve the task number under that project's current grants and submit the exact task through the native scratch launch contract. |
 | Inbox, Activity and other shared pages | Keep the route, its counters and affordances. Browser Back follows the visited location without rewriting the saved preference. |
 | Archive, Undo and Restore | Archive removes a personal rail row. It leaves the open conversation usable and offers Undo. Restore returns the row to the active list. Direct authorized links remain valid. |
 | Project switch, reload or account switch | Re-evaluate current authority. Clear project/account-specific cached rows on scope change. Capture unsent input across view or Preview switches under the same viewer/project/Run. |
