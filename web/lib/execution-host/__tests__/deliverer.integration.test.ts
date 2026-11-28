@@ -17,7 +17,7 @@ import {
   type ProjectionWorker,
 } from "@/lib/execution-host/events/projection-worker";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { ensureAdditionalExecutionDataPlane } from "@/lib/execution-host/event-plane";
@@ -54,6 +54,7 @@ import {
   useRealSupervisorUrl,
 } from "@/test-support/real-supervisor";
 import { seedNodePromptOwner } from "@/test-support/prompt-owner-fixture";
+import { publishViaProductMcp } from "@/test-support/product-artifact-mcp";
 
 const schema = fullSchema as unknown as Record<string, any>;
 
@@ -65,6 +66,11 @@ let restoreUrl: () => void = () => {};
 let hosts: ExecutionHosts;
 let project: { id: string; slug: string; repoPath: string };
 let hostId: string;
+
+vi.mock("@/lib/db/client", async (load) => ({
+  ...(await load<typeof import("@/lib/db/client")>()),
+  getDb: () => db,
+}));
 
 const CREATE_PAYLOAD = {
   stepId: "s1",
@@ -568,7 +574,11 @@ describe("bound client over the real wire", () => {
         expectedRevisionId: first.revisionId,
         html: "<h1>Second version</h1>",
       };
-      await publishProductArtifact(db, publisher, v2);
+      const { version: _version, turnId: _turn, ...toolInput } = v2;
+      const toolReply = await publishViaProductMcp(token.secret, {
+        runId,
+        ...toolInput,
+      });
       await expect
         .poll(
           async () =>
@@ -576,6 +586,10 @@ describe("bound client over the real wire", () => {
           { timeout: 15_000 },
         )
         .toBe("sealed");
+      expect(toolReply).toMatchObject({
+        intentId: (await readProductPublication(db, publisher, v2.intentKey))
+          ?.intentId,
+      });
       await expect(
         publishProductArtifact(db, publisher, {
           ...v2,
@@ -593,6 +607,22 @@ describe("bound client over the real wire", () => {
       });
       expect(object.object.executionHostId).toBe(client.host.id);
       expect(new TextDecoder().decode(object.content.bytes)).toBe(v1.html);
+      const unavailableHost = vi.fn((host: { id: string }) => {
+        expect(host.id).toBe(client.host.id);
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Assigned test host is offline",
+        );
+      });
+      await expect(
+        readRuntimeObjectContent({
+          db,
+          runId,
+          objectId: row.objectId,
+          transportForHost: unavailableHost,
+        }),
+      ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      expect(unavailableHost).toHaveBeenCalledTimes(1);
 
       const detached = { ...v1, intentKey: randomUUID() };
       await testDatabase.pool.query(

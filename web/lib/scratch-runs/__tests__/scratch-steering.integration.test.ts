@@ -550,6 +550,8 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
   }, 120_000);
 
   it("PW-09 accepts one element comment via the native scratch owner and links its successor to v1", async () => {
+    const { publishViaProductMcp } =
+      await import("@/test-support/product-artifact-mcp");
     const { sendProductFeedback } =
       await import("@/lib/product-workspace/artifact-feedback");
     const { publishProductArtifact, readProductPublication } =
@@ -586,7 +588,11 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       title: "Pricing",
       html: "<button>Buy</button>",
     };
-    await publishProductArtifact(executionDb, initial, v1);
+    const { version: _version, turnId: _turn, ...toolInput } = v1;
+    const toolReply = await publishViaProductMcp(
+      server.env.MAISTER_PROJECT_TOKEN,
+      { runId, ...toolInput },
+    );
     await expect
       .poll(
         async () =>
@@ -602,6 +608,7 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
     );
     if (first?.state !== "sealed")
       throw new Error("First result wasn't sealed");
+    expect(toolReply).toMatchObject({ intentId: first.intentId });
     await releasePrompt(runId, 1);
     await done;
     await awaitDialog(runId, "WaitingForUser");
