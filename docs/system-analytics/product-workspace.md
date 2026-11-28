@@ -1,4 +1,8 @@
-# Product workspace (Designed)
+# Product workspace
+
+Navigation, project conversations and the Work overview are implemented. The
+preview, feedback and handoff contracts below are covered by the separate
+[delivery and acceptance plan](../../.ai-factory/plans/feature-product-workspace.md).
 
 ## Purpose
 

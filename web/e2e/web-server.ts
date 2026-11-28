@@ -33,13 +33,19 @@ let web = await startRealWeb({
   env: {
     HOME: path.join(worktreesRoot, ".fixture-home"),
     LOG_LEVEL: process.env.E2E_LOG_LEVEL ?? "debug",
+    MAISTER_E2E_PRODUCT_BOARD_FAULT_ROOT: invocation.directory,
+    NODE_OPTIONS: [
+      process.env.NODE_OPTIONS,
+      `--import=${new URL("./_seed/product-board-fault.mjs", import.meta.url).href}`,
+      ...(process.env.MAISTER_E2E_CATALOG_FIXTURE === "1"
+        ? [
+            `--import=${new URL("./_seed/catalog-upstream.mjs", import.meta.url).href}`,
+          ]
+        : []),
+    ]
+      .filter(Boolean)
+      .join(" "),
     ...(process.env.MAISTER_E2E_CATALOG_FIXTURE === "1" && {
-      NODE_OPTIONS: [
-        process.env.NODE_OPTIONS,
-        `--import=${new URL("./_seed/catalog-upstream.mjs", import.meta.url).href}`,
-      ]
-        .filter(Boolean)
-        .join(" "),
       MAISTER_STUDIO_CATALOG_REPOS: JSON.stringify([
         { id: "fixture-skills", repo: "fixture/catalog-skills", kind: "skill" },
         {

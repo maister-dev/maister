@@ -17,6 +17,7 @@ import {
   flows,
   nodeAttempts,
   runs,
+  scratchRuns,
   tasks,
   taskLaunchIntents,
   users,
@@ -36,6 +37,7 @@ export async function getProductWorkOverview(projectId: string) {
     projectId,
     "viewer",
   );
+
   if (access.role === "viewer")
     return { inProgress: [], pending: [], intents: [], working: [] };
   const db = getDb();
@@ -49,6 +51,7 @@ export async function getProductWorkOverview(projectId: string) {
         node: runs.currentStepId,
         task: tasks.title,
         taskNumber: tasks.number,
+        conversationName: scratchRuns.name,
         startedAt: runs.startedAt,
         manifest: sql<unknown>`coalesce(${flowRevisions.manifest}, ${flows.manifest})`,
         parent: runs.parentRunId,
@@ -67,6 +70,13 @@ export async function getProductWorkOverview(projectId: string) {
       .leftJoin(
         tasks,
         and(eq(tasks.id, runs.taskId), eq(tasks.projectId, runs.projectId)),
+      )
+      .leftJoin(
+        scratchRuns,
+        and(
+          eq(scratchRuns.runId, runs.id),
+          eq(scratchRuns.projectId, runs.projectId),
+        ),
       )
       .leftJoin(flows, eq(flows.id, runs.flowId))
       .leftJoin(flowRevisions, eq(flowRevisions.id, runs.flowRevisionId))
@@ -140,6 +150,7 @@ export async function getProductWorkOverview(projectId: string) {
   ]);
 
   const visible = [];
+
   for (const row of runRows) {
     try {
       if (row.governed)
@@ -163,16 +174,18 @@ export async function getProductWorkOverview(projectId: string) {
           status: nodeAttempts.status,
           startedAt: nodeAttempts.startedAt,
           endedAt: nodeAttempts.endedAt,
-          type: nodeAttempts.nodeType,
-          owner: users.name,
+          owner: sql<string | null>`coalesce(${users.name}, ${users.email})`,
         })
         .from(nodeAttempts)
         .leftJoin(users, eq(users.id, nodeAttempts.ownerUserId))
         .where(inArray(nodeAttempts.runId, visibleIds))
+        .orderBy(desc(nodeAttempts.attempt))
     : [];
   const attemptsByRun = new Map<string, typeof attempts>();
+
   for (const attempt of attempts) {
     const items = attemptsByRun.get(attempt.runId);
+
     if (items) items.push(attempt);
     else attemptsByRun.set(attempt.runId, [attempt]);
   }
@@ -180,14 +193,13 @@ export async function getProductWorkOverview(projectId: string) {
   const entries = visible.map(
     ({ manifest, node, governed: _governed, ...row }) => {
       const currentAttempts = attemptsByRun.get(row.id) ?? [];
+
       return {
         ...row,
         href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
         owner:
-          currentAttempts.find(
-            (attempt) =>
-              attempt.type === "human" && !attempt.endedAt && attempt.owner,
-          )?.owner ?? null,
+          currentAttempts.find((attempt) => !attempt.endedAt && attempt.owner)
+            ?.owner ?? null,
         progress: buildFlightProgress({
           currentStepId: node,
           manifest,
@@ -206,6 +218,7 @@ export async function getProductWorkOverview(projectId: string) {
   const working = entries
     .filter((row) => row.status === "Running")
     .slice(0, 25);
+
   log.debug(
     {
       projectId,
@@ -220,5 +233,6 @@ export async function getProductWorkOverview(projectId: string) {
     },
     "project work loaded",
   );
+
   return { inProgress, pending, intents: intentRows, working };
 }

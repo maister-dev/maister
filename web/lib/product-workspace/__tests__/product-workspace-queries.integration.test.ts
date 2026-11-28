@@ -191,15 +191,57 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
   );
   const working = await seedRun(database.db, { projectId, status: "Running" });
   const pending = await seedRun(database.db, { projectId, status: "Pending" });
+  await database.pool.query(
+    "INSERT INTO scratch_runs (run_id,project_id,created_by_user_id,name,initial_prompt,base_branch,base_commit,dialog_status) VALUES ($1,$2,$3,'Review payment schedule','Review','main',$4,'Running')",
+    [working, projectId, member, "0".repeat(40)],
+  );
   await seedRun(database.db, {
     projectId: await seedProject(database.db),
     status: "Running",
   });
+  const [takeover, waiting, children] = await Promise.all(
+    ["HumanWorking", "Waiting", "WaitingOnChildren"].map(
+      async (status, index) => {
+        const id = await seedRun(database.db, {
+          projectId,
+          runKind: "flow",
+          status,
+        });
+        const task = randomUUID();
+        await database.pool.query(
+          "INSERT INTO tasks (id,project_id,number,title,prompt) VALUES ($1,$2,$3,$4,'Review')",
+          [task, projectId, index + 1, `Review item ${index + 1}`],
+        );
+        await database.pool.query("UPDATE runs SET task_id=$2 WHERE id=$1", [
+          id,
+          task,
+        ]);
+        return id;
+      },
+    ),
+  );
+  await database.pool.query(
+    "UPDATE users SET name='Review owner' WHERE id=$1",
+    [member],
+  );
+  await database.pool.query(
+    "INSERT INTO node_attempts (id,run_id,node_id,node_type,status,owner_user_id) VALUES ($1,$2,'implement','ai_coding','Running',$3)",
+    [randomUUID(), takeover, member],
+  );
   session.id = member;
   const detail = await getProductWorkOverview(projectId);
   expect(detail.working.map((row) => row.id)).toEqual([working]);
+  expect(detail.working[0].conversationName).toBe("Review payment schedule");
   expect(detail.pending.map((row) => row.id)).toEqual([pending]);
   expect(detail.pending[0].host).toBeNull();
+  const byRun = new Map(detail.inProgress.map((item) => [item.id, item]));
+  expect(byRun.get(takeover)).toMatchObject({
+    status: "HumanWorking",
+    owner: "Review owner",
+    href: `/runs/${takeover}`,
+  });
+  expect(byRun.get(waiting)?.status).toBe("Waiting");
+  expect(byRun.get(children)?.status).toBe("WaitingOnChildren");
   session.id = viewer;
   expect(await getProductWorkOverview(projectId)).toEqual({
     inProgress: [],

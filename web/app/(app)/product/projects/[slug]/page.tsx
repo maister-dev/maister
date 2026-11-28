@@ -53,6 +53,7 @@ export default async function ProductProject({
     getTranslations("launch"),
   ]);
   const project = projects.find((candidate) => candidate.slug === slug);
+
   if (!project) notFound();
   const access = await requireProjectAction(project.id, "readBoard");
   const canAct = access.role !== "viewer";
@@ -68,9 +69,9 @@ export default async function ProductProject({
         <h1 className="text-2xl font-semibold">{project.name}</h1>
         {canAct ? (
           <Link
-            prefetch={false}
             className="rounded-md border border-line px-3 py-2 text-sm"
             href={`/product/projects/${slug}/new`}
+            prefetch={false}
           >
             {t("newChat")}
           </Link>
@@ -88,40 +89,40 @@ export default async function ProductProject({
         </section>
       ) : null}
       <div className="grid min-w-0 gap-3 lg:grid-cols-3">
-        <WorkSection label={t("inProgress")} empty={t("noWork")}>
+        <WorkSection empty={t("noWork")} label={t("inProgress")}>
           {overview.inProgress.map((item) => (
             <li
               key={item.id}
               className="rounded-md border border-line-soft p-2 text-xs"
             >
               <Link
-                prefetch={false}
-                href={item.href}
                 className="block truncate font-semibold"
+                href={item.href}
+                prefetch={false}
               >
                 {item.task}
               </Link>
               <p className="mb-1 text-mute">
                 {tRun(`runStatus.${item.status}`)}
+                {item.host ? ` · ${item.host}` : null}
               </p>
               {item.status === "HumanWorking" ? (
                 <p className="text-accent-3">
                   {t("takeover", { owner: item.owner ?? t("unknownOwner") })}
                 </p>
-              ) : (
-                <FlightProgressSpine
-                  spine={item.progress.spine}
-                  stepLabel={item.progress.stepLabel}
-                  isNeeds={
-                    item.status === "NeedsInput" ||
-                    item.status === "NeedsInputIdle"
-                  }
-                />
-              )}
+              ) : null}
+              <FlightProgressSpine
+                isNeeds={
+                  item.status === "NeedsInput" ||
+                  item.status === "NeedsInputIdle"
+                }
+                spine={item.progress.spine}
+                stepLabel={item.progress.stepLabel}
+              />
             </li>
           ))}
         </WorkSection>
-        <WorkSection label={t("pending")} empty={t("noPending")}>
+        <WorkSection empty={t("noPending")} label={t("pending")}>
           {[
             ...overview.intents.map((item) => (
               <li
@@ -129,9 +130,9 @@ export default async function ProductProject({
                 className="rounded-md border border-line-soft p-2 text-xs"
               >
                 <Link
-                  prefetch={false}
-                  href={`/product/projects/${slug}/requests/${item.id}`}
                   className="block truncate font-semibold"
+                  href={`/product/projects/${slug}/requests/${item.id}`}
+                  prefetch={false}
                 >
                   {item.task}
                 </Link>
@@ -157,11 +158,11 @@ export default async function ProductProject({
                 className="rounded-md border border-line-soft p-2 text-xs"
               >
                 <Link
-                  prefetch={false}
-                  href={item.href}
                   className="block truncate font-semibold"
+                  href={item.href}
+                  prefetch={false}
                 >
-                  {item.task ?? t("conversation")}
+                  {item.task ?? item.conversationName ?? t("conversation")}
                 </Link>
                 <p className="text-mute">
                   {item.queueReason
@@ -175,20 +176,23 @@ export default async function ProductProject({
             )),
           ]}
         </WorkSection>
-        <WorkSection label={t("working")} empty={t("noAgents")}>
+        <WorkSection empty={t("noAgents")} label={t("working")}>
           {overview.working.map((item) => (
             <li
               key={item.id}
               className="rounded-md border border-line-soft p-2 text-xs"
             >
               <Link
-                prefetch={false}
-                href={item.href}
                 className="block truncate font-semibold"
+                href={item.href}
+                prefetch={false}
               >
-                {item.agent ?? item.task ?? t("conversation")}
+                {item.agent ??
+                  item.task ??
+                  item.conversationName ??
+                  t("conversation")}
               </Link>
-              <p className="text-mute">{item.host ?? t("awaitingPlacement")}</p>
+              {item.host ? <p className="text-mute">{item.host}</p> : null}
             </li>
           ))}
         </WorkSection>
@@ -197,7 +201,7 @@ export default async function ProductProject({
         {boardOpen ? (
           <Suspense
             fallback={
-              <p role="status" className="text-xs text-mute">
+              <p className="text-xs text-mute" role="status">
                 {t("boardLoading")}
               </p>
             }
