@@ -25,6 +25,11 @@ route. The context meter uses the current Flow attempt's recorded context
 and keeps conversation paging independent of that attempt. The engineering
 node view remains scoped to its latest attempt.
 
+While someone reads an older part of the Product conversation, the browser
+tab retains the visible message and its position for that account and Run.
+Returning from Engineering restores that position through the same guarded,
+bounded transcript route. Jumping to the latest message clears the position.
+
 Scratch feedback checks the element against the same HTML parser used in the
 browser. The native message append commits the feedback receipt in the same
 transaction. A successor from that turn must revise the addressed series.

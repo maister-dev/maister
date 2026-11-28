@@ -2130,7 +2130,7 @@ export default async function RunDetailLayout({
         policyBadge={projectFlow ? policyBadge : null}
         prHasConflicts={detail.prHasConflicts}
         projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
-        projectLabel={t("backToBoard")}
+        projectLabel={productText ? productText("projectWork") : t("backToBoard")}
         promotionOperation={headerPromotionOperation}
         prState={detail.prState}
         reviewHref={
@@ -2181,6 +2181,7 @@ export default async function RunDetailLayout({
                 <RunTranscriptHistory
                   compactTools
                   scope="run"
+                  readerId={user.id}
                   runId={detail.runId}
                   nodeId={null}
                 />

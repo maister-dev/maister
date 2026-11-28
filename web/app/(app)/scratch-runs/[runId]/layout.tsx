@@ -115,6 +115,9 @@ export default async function ScratchRunDetailLayout({
     getWorkspaceMode(user.id),
   ]);
   const productPresentation = mode === "product" && role !== "viewer";
+  const productText = productPresentation
+    ? await getTranslations("productWorkspace")
+    : null;
   const productRunner = productPresentation
     ? (await loadActiveRunSession(getDb(), detail.runId))?.runnerSnapshot
     : null;
@@ -310,7 +313,7 @@ export default async function ScratchRunDetailLayout({
           />
         }
         projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
-        projectLabel={t("backToBoard")}
+        projectLabel={productText ? productText("projectWork") : t("backToBoard")}
         status={detail.status}
         subtitle={shellSubtitle}
         targetBranch={targetBranch}
@@ -324,12 +327,12 @@ export default async function ScratchRunDetailLayout({
             canShare={productPresentation}
             canAnnotate={productPresentation}
           >
-            {basedOn && followup?.source ? (
+            {productText && basedOn && followup?.source ? (
               <a
                 className="mb-2 inline-block text-xs underline"
                 href={`/product/shared/${followup.source.runId}?artifact=${basedOn.revisionId}`}
               >
-                {(await getTranslations("productWorkspace"))("basedOn", {
+                {productText("basedOn", {
                   name: basedOn.title,
                   version: basedOn.number,
                 })}

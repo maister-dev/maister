@@ -45,12 +45,27 @@ type ReadError = {
   direction: Direction | "refresh" | "latest";
 };
 type ScrollAnchor = { id: string; top: number; scroller: HTMLElement };
+type ReadingPosition = Pick<ScrollAnchor, "id" | "top">;
+const productReadingPositions = new Map<string, ReadingPosition>();
 const MAX_PAGES = 5;
 const MAX_RETAINED_RECORDS = MAX_PAGES * 100;
 const MAX_PORTION_BYTES = 380 * 1024;
 const MAX_RETAINED_BYTES = MAX_PAGES * MAX_PORTION_BYTES + 1024;
 const NEAR_EDGE_PX = 240;
 const BOTTOM_PX = 64;
+
+function rememberProductReadingPosition(
+  key: string,
+  position: ReadingPosition | null,
+): void {
+  productReadingPositions.delete(key);
+  if (!position) return;
+  productReadingPositions.set(key, position);
+  if (productReadingPositions.size > 20) {
+    const oldest = productReadingPositions.keys().next().value;
+    if (oldest !== undefined) productReadingPositions.delete(oldest);
+  }
+}
 
 async function fetchTranscriptPage(
   runId: string,
@@ -218,6 +233,7 @@ export function RunTranscriptHistory({
   live = true,
   compactTools = false,
   scope,
+  readerId,
   labels: suppliedLabels,
 }: {
   runId: string;
@@ -225,11 +241,13 @@ export function RunTranscriptHistory({
   live?: boolean;
   compactTools?: boolean;
   scope?: "run";
+  readerId?: string;
   labels?: TranscriptLabels;
 }): ReactNode {
   const t = useTranslations("runPeek"),
     runT = useTranslations("run");
   const stream = useRunPageStream(runId, live);
+  const readingKey = readerId ? `${readerId}\u0000${runId}` : null;
   const peek = useRunPeek();
   const parentPeekOpen = useLatestRef(
     peek?.anchor === runId && peek.selected !== null,
@@ -513,13 +531,55 @@ export function RunTranscriptHistory({
             releaseNavigation();
             setNotice("attemptChanged");
           }
+          const position =
+            !attemptChanged && readingKey
+              ? productReadingPositions.get(readingKey)
+              : undefined;
+          let firstPage = latest;
+          if (
+            position &&
+            !latest.messages.some(({ id }) => id === position.id)
+          ) {
+            try {
+              firstPage = await fetchTranscriptPage(
+                runId,
+                nodeId,
+                new URLSearchParams({ anchor: position.id }),
+                abort.signal,
+                scope,
+              );
+            } catch (failure) {
+              if (!(
+                failure instanceof TranscriptReadFailure &&
+                failure.reason === "invalid_anchor"
+              ))
+                throw failure;
+              if (readingKey) rememberProductReadingPosition(readingKey, null);
+            }
+            if (!valid()) return;
+            if (ownedRevision !== revision.current) {
+              dirty = true;
+              return;
+            }
+          }
+          const scroller = position && scrollOwner();
+          const restored =
+            position &&
+            scroller &&
+            firstPage.messages.some(({ id }) => id === position.id)
+              ? { ...position, scroller }
+              : null;
           seenBoundaries.current.clear();
-          following.current = true;
+          following.current = restored === null;
           liveCatchup.current = false;
-          setReadingEarlier(false);
-          pendingBottom.current = "automatic";
+          setReadingEarlier(restored !== null);
+          pendingAnchor.current = restored;
+          pendingBottom.current = restored ? null : "automatic";
           latestObserved.current = latest.messages.at(-1);
-          publish({ pages: [latest], newerAvailable: false });
+          publish({
+            pages: [firstPage],
+            newerAvailable: Boolean(restored && firstPage.hasLater),
+          });
           publishError(null);
 
           return;
@@ -820,6 +880,8 @@ export function RunTranscriptHistory({
     runId,
     nodeId,
     scope,
+    readingKey,
+    scrollOwner,
     adoptFailure,
     publish,
     publishError,
@@ -1038,6 +1100,7 @@ export function RunTranscriptHistory({
 
       if (owned.signal.aborted || ownedRevision !== revision.current) return;
       previousAttempt.current = latest.attemptId;
+      if (readingKey) rememberProductReadingPosition(readingKey, null);
       following.current = true;
       liveCatchup.current = false;
       setReadingEarlier(false);
@@ -1062,6 +1125,7 @@ export function RunTranscriptHistory({
     runId,
     nodeId,
     scope,
+    readingKey,
     adoptFailure,
     publish,
     publishError,
@@ -1108,8 +1172,10 @@ export function RunTranscriptHistory({
         ) ?? []),
       ].find((item) => item.dataset.transcriptMessageId === saved.id);
 
-      if (element)
+      if (element) {
         owner.scrollTop += element.getBoundingClientRect().top - saved.top;
+        if (readingKey) positioned.current = true;
+      }
     }
     if (owner && (pendingBottom.current || pendingAnchor.current))
       scrollPosition.current = owner.scrollTop;
@@ -1128,6 +1194,7 @@ export function RunTranscriptHistory({
     viewport,
     maybeLoadEarlier,
     parentPeekOpen,
+    readingKey,
   ]);
 
   useEffect(() => {
@@ -1183,6 +1250,17 @@ export function RunTranscriptHistory({
         ) ?? []),
       ].find((item) => item.getBoundingClientRect().bottom > bounds.top);
       const visibleId = visible?.dataset.transcriptMessageId;
+      if (readingKey) {
+        if (atLatest) rememberProductReadingPosition(readingKey, null);
+        else if (visible && visibleId) {
+          const visibleTop = visible.getBoundingClientRect().top;
+          if (visibleTop < bounds.bottom)
+            rememberProductReadingPosition(readingKey, {
+              id: visibleId,
+              top: visibleTop,
+            });
+        }
+      }
       const visiblePage = cached.pages.find((page) =>
         page.messages.some((message) => message.id === visibleId),
       );
@@ -1232,6 +1310,7 @@ export function RunTranscriptHistory({
     };
   }, [
     scrollOwner,
+    readingKey,
     viewport,
     retainScroll,
     publish,
