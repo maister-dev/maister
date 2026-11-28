@@ -10,7 +10,7 @@ Use the same project, Run and source grants as the native screens. Action contro
 
 ## Navigation
 
-The header and mobile menu switch views. The rail starts with Inbox and Activity. Projects open their work overview or a scoped conversation draft. Run links use their native path.
+The header and mobile menu switch views. The rail starts with Inbox and Activity. Projects open their work overview or a scoped conversation draft. Run links use their native path. A task Run can start a separate project conversation with a link to the originating task.
 
 ## Layout & regions
 
@@ -20,7 +20,7 @@ The conversation fills its workspace. Open a result from an artifact link or Pre
 
 ## States
 
-Show local loading, empty, denied and retryable states. The conversation preserves newer drafts on failure. The board disclosure leaves overview usable during loading. Mode or resource changes respect current access.
+Show local loading, empty, denied and retryable states. The conversation preserves newer drafts on failure. The board can close while a load is pending. Mode or resource changes respect current access.
 
 ## Data & APIs
 

@@ -164,8 +164,13 @@ export default async function ProductProject({
                   {item.task ?? t("conversation")}
                 </Link>
                 <p className="text-mute">
-                  {item.host ?? t("awaitingPlacement")}
+                  {item.queueReason
+                    ? tLaunch(taskLaunchReasonKey(item.queueReason))
+                    : (item.host ?? t("awaitingPlacement"))}
                 </p>
+                {item.queueReason && item.host ? (
+                  <p className="text-mute">{item.host}</p>
+                ) : null}
               </li>
             )),
           ]}
@@ -188,7 +193,7 @@ export default async function ProductProject({
           ))}
         </WorkSection>
       </div>
-      <BoardDisclosure open={boardOpen}>
+      <BoardDisclosure key={project.id} open={boardOpen}>
         {boardOpen ? (
           <Suspense
             fallback={

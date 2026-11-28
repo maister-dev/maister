@@ -56,6 +56,7 @@ export async function getProductWorkOverview(projectId: string) {
           string | null
         >`${runs.agentActivitySnapshot}->>'displayName'`,
         host: executionHosts.displayName,
+        queueReason: taskLaunchIntents.reason,
         governed: runDisclosureGovernedSql({
           id: runs.id,
           knowledgeAccess: runs.knowledgeAccess,
@@ -69,6 +70,15 @@ export async function getProductWorkOverview(projectId: string) {
       )
       .leftJoin(flows, eq(flows.id, runs.flowId))
       .leftJoin(flowRevisions, eq(flowRevisions.id, runs.flowRevisionId))
+      .leftJoin(
+        taskLaunchIntents,
+        and(
+          eq(taskLaunchIntents.id, runs.taskLaunchIntentId),
+          eq(taskLaunchIntents.projectId, runs.projectId),
+          eq(taskLaunchIntents.runId, runs.id),
+          eq(taskLaunchIntents.state, "run_bound"),
+        ),
+      )
       .leftJoin(
         executionAssignments,
         and(

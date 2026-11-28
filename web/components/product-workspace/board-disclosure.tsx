@@ -4,7 +4,7 @@ import type { ReactElement, ReactNode } from "react";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useTransition } from "react";
+import { useOptimistic, useTransition } from "react";
 
 export function BoardDisclosure({
   open,
@@ -17,41 +17,43 @@ export function BoardDisclosure({
   const pathname = usePathname();
   const search = useSearchParams();
   const router = useRouter();
+  const [visible, setVisible] = useOptimistic(open);
   const [pending, startTransition] = useTransition();
 
   function toggle(): void {
+    const show = !visible;
     const next = new URLSearchParams(search.toString());
-    if (open) next.delete("board");
-    else next.set("board", "open");
-    startTransition(() =>
+    if (show) next.set("board", "open");
+    else next.delete("board");
+    startTransition(() => {
+      setVisible(show);
       router.replace(next.size ? `${pathname}?${next}` : pathname, {
         scroll: false,
-      }),
-    );
+      });
+    });
   }
 
   return (
     <section className="min-w-0 rounded-lg border border-line bg-paper p-3">
       <button
         type="button"
-        aria-expanded={open}
+        aria-expanded={visible}
         aria-controls="product-board-panel"
         className="flex w-full items-center justify-between text-left text-sm font-semibold"
-        disabled={pending}
         onClick={toggle}
       >
-        {t("board")} <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+        {t("board")} <span aria-hidden="true">{visible ? "▾" : "▸"}</span>
       </button>
       <div
         id="product-board-panel"
-        className={open ? "mt-3 min-w-0" : undefined}
+        className={visible ? "mt-3 min-w-0" : undefined}
       >
-        {pending && !open ? (
+        {pending && visible && !open ? (
           <p role="status" className="pt-2 text-xs text-mute">
             {t("boardLoading")}
           </p>
         ) : null}
-        {open ? children : null}
+        {visible && open ? children : null}
       </div>
     </section>
   );

@@ -205,4 +205,37 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
   ).toBeVisible();
   expect(requestedBoards).toHaveLength(1);
   expect(await readCount()).toBe(initial + 1);
+
+  await page.goto(`/product/projects/${projectSlug}`);
+  const release = Promise.withResolvers<void>();
+  const sent = Promise.withResolvers<void>();
+  await page.route(
+    (url) =>
+      url.pathname === `/product/projects/${projectSlug}` &&
+      url.searchParams.get("board") === "open",
+    async (route) => {
+      try {
+        const response = await route.fetch();
+        await release.promise;
+        await route.fulfill({ response });
+      } finally {
+        sent.resolve();
+      }
+    },
+    { times: 1 },
+  );
+  try {
+    await disclosure.click();
+    await expect(page.getByText("Loading task board…")).toBeVisible();
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await expect(disclosure).toBeEnabled();
+    await disclosure.press("Enter");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    release.resolve();
+  }
+  await sent.promise;
+  await expect(page).toHaveURL(`/product/projects/${projectSlug}`);
+  await expect(page.locator("#product-board-panel")).toBeEmpty();
+  await expect(disclosure).toBeFocused();
 });
