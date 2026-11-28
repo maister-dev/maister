@@ -96,11 +96,7 @@ export type CreateTaskContext = {
   actor?: SocialActor;
 };
 
-export async function createTask(
-  input: CreateTaskInput,
-  ctx: CreateTaskContext,
-  db?: Db,
-): Promise<{
+type CreateTaskResult = {
   taskId: string;
   number: number;
   taskKey: string;
@@ -111,13 +107,13 @@ export async function createTask(
   deduped: boolean;
   // ADR-206: the normalized binding created with the task, or null.
   source: TaskSource | null;
-}> {
-  const _db = (db ?? getDb()) as unknown as {
-    select: any;
-    insert: any;
-    transaction: any;
-  };
+};
 
+async function prepareTaskCreation(
+  input: CreateTaskInput,
+  ctx: CreateTaskContext,
+  db: Db,
+): Promise<{ flowId: string | null; source: TaskSource | null }> {
   let flowId = input.flowId ?? null;
   const source =
     input.source === undefined ? null : requireTaskSource(input.source);
@@ -126,7 +122,7 @@ export async function createTask(
   // `flows.id` UUID or the project's `flows.flow_ref_id`, and it is the resolved
   // id that is stored below.
   if (flowId !== null) {
-    const resolution = await resolveFlowRef(ctx.projectId, flowId, _db);
+    const resolution = await resolveFlowRef(ctx.projectId, flowId, db);
 
     if (!resolution.ok) {
       throw new MaisterError("CONFIG", formatFlowRefError(resolution.detail));
@@ -135,204 +131,234 @@ export async function createTask(
     flowId = resolution.flowId;
   }
 
+  return { flowId, source };
+}
+
+async function writeTask(
+  tx: Db,
+  input: CreateTaskInput,
+  ctx: CreateTaskContext,
+  { flowId, source }: Awaited<ReturnType<typeof prepareTaskCreation>>,
+): Promise<CreateTaskResult> {
   const taskId = randomUUID();
 
-  // ADR-078 D1: number allocation + task insert in ONE transaction. The
-  // projects-row lock serializes concurrent creates; NO KEY UPDATE also lets
-  // concurrent writers hold a project FK reference without lock upgrades.
-  // UNIQUE(project_id, number) is the backstop.
-  const created = await _db.transaction(async (tx: any) => {
-    const locked = await tx
-      .select({ nextTaskNumber: projects.nextTaskNumber })
-      .from(projects)
-      .where(eq(projects.id, ctx.projectId))
-      .for("no key update");
+  // ADR-078 D1: number allocation and native effects share the caller's
+  // transaction. NO KEY UPDATE serializes allocation without a lock upgrade
+  // for concurrent writers holding a project FK reference.
+  const locked = await tx
+    .select({ nextTaskNumber: projects.nextTaskNumber })
+    .from(projects)
+    .where(eq(projects.id, ctx.projectId))
+    .for("no key update");
 
-    if (locked.length === 0) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `project ${ctx.projectId} not found`,
-      );
-    }
-
-    // Read MAX after acquiring the lock, on a fresh READ COMMITTED snapshot.
-    // Never lower the high-water mark, including after tasks are deleted.
-    const allocated = await tx
-      .update(projects)
-      .set({
-        nextTaskNumber: sql`GREATEST(${projects.nextTaskNumber}, COALESCE(
-          (SELECT MAX(${tasks.number}) + 1 FROM ${tasks}
-           WHERE ${tasks.projectId} = ${ctx.projectId}), 1
-        )) + 1`,
-      })
-      .where(eq(projects.id, ctx.projectId))
-      .returning({
-        allocated: projects.nextTaskNumber,
-        taskKey: projects.taskKey,
-      });
-
-    const allocatedNumber = (allocated[0].allocated as number) - 1;
-
-    if (allocatedNumber > locked[0].nextTaskNumber) {
-      log.warn(
-        {
-          projectId: ctx.projectId,
-          previousNextTaskNumber: locked[0].nextTaskNumber,
-          allocated: allocatedNumber,
-        },
-        "[FIX] allocating task above lagging project counter",
-      );
-    }
-
-    log.debug(
-      { projectId: ctx.projectId, allocated: allocatedNumber },
-      "task number allocated",
+  if (locked.length === 0) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `project ${ctx.projectId} not found`,
     );
+  }
 
-    // M39 (ADR-106): onConflictDoNothing on the (agent_id, trigger_event_id)
-    // partial-unique converges a CONCURRENT trigger redelivery to one auto-task.
-    // Other unique violations must surface with their actual constraint. (The
-    // SEQUENTIAL redelivery is already short-circuited by launchAgentRun's run
-    // pre-check before createTask is reached.)
-    const inserted = await tx
-      .insert(tasks)
-      .values({
-        id: taskId,
+  // Read MAX after acquiring the lock, on a fresh READ COMMITTED snapshot.
+  // Never lower the high-water mark, including after tasks are deleted.
+  const allocated = await tx
+    .update(projects)
+    .set({
+      nextTaskNumber: sql`GREATEST(${projects.nextTaskNumber}, COALESCE(
+        (SELECT MAX(${tasks.number}) + 1 FROM ${tasks}
+         WHERE ${tasks.projectId} = ${ctx.projectId}), 1
+      )) + 1`,
+    })
+    .where(eq(projects.id, ctx.projectId))
+    .returning({
+      allocated: projects.nextTaskNumber,
+      taskKey: projects.taskKey,
+    });
+
+  const allocatedNumber = (allocated[0].allocated as number) - 1;
+
+  if (allocatedNumber > locked[0].nextTaskNumber) {
+    log.warn(
+      {
+        projectId: ctx.projectId,
+        previousNextTaskNumber: locked[0].nextTaskNumber,
+        allocated: allocatedNumber,
+      },
+      "[FIX] allocating task above lagging project counter",
+    );
+  }
+
+  log.debug(
+    { projectId: ctx.projectId, allocated: allocatedNumber },
+    "task number allocated",
+  );
+
+  // M39 (ADR-106): onConflictDoNothing on the (agent_id, trigger_event_id)
+  // partial-unique converges a CONCURRENT trigger redelivery to one auto-task.
+  // Other unique violations must surface with their actual constraint. (The
+  // SEQUENTIAL redelivery is already short-circuited by launchAgentRun's run
+  // pre-check before createTask is reached.)
+  const inserted = await tx
+    .insert(tasks)
+    .values({
+      id: taskId,
+      projectId: ctx.projectId,
+      number: allocatedNumber,
+      title: input.title,
+      prompt: input.prompt,
+      flowId,
+      agentId: input.agentId ?? null,
+      triggerEventId: input.triggerEventId ?? null,
+      createdByUserId: ctx.actorUserId ?? null,
+      revision: ctx.librarianOperationId ? 1 : 0,
+      statementRevision: ctx.librarianOperationId ? 1 : null,
+      launchIntent: ctx.librarianOperationId ? "none" : null,
+      createdViaOperationId: ctx.librarianOperationId ?? null,
+      status: "Backlog",
+      stage: "Backlog",
+      // ADR-119 allocates the first run by atomically incrementing this
+      // high-water mark. A newly created task has no attempts yet, so it
+      // must start at zero regardless of the legacy database default.
+      attemptNumber: 0,
+    })
+    .onConflictDoNothing({
+      target: [tasks.agentId, tasks.triggerEventId],
+      where: sql`${tasks.triggerEventId} IS NOT NULL`,
+    })
+    .returning({ id: tasks.id })
+    .catch((error: unknown) => {
+      const pg = pgErrorOf(error);
+
+      if (pg?.code !== "23505") throw error;
+
+      const details = {
         projectId: ctx.projectId,
         number: allocatedNumber,
-        title: input.title,
-        prompt: input.prompt,
-        flowId,
-        agentId: input.agentId ?? null,
-        triggerEventId: input.triggerEventId ?? null,
-        createdByUserId: ctx.actorUserId ?? null,
-        revision: ctx.librarianOperationId ? 1 : 0,
-        statementRevision: ctx.librarianOperationId ? 1 : null,
-        launchIntent: ctx.librarianOperationId ? "none" : null,
-        createdViaOperationId: ctx.librarianOperationId ?? null,
-        status: "Backlog",
-        stage: "Backlog",
-        // ADR-119 allocates the first run by atomically incrementing this
-        // high-water mark. A newly created task has no attempts yet, so it
-        // must start at zero regardless of the legacy database default.
-        attemptNumber: 0,
-      })
-      .onConflictDoNothing({
-        target: [tasks.agentId, tasks.triggerEventId],
-        where: sql`${tasks.triggerEventId} IS NOT NULL`,
-      })
-      .returning({ id: tasks.id })
-      .catch((error: unknown) => {
-        const pg = pgErrorOf(error);
-
-        if (pg?.code !== "23505") throw error;
-
-        const details = {
-          projectId: ctx.projectId,
-          number: allocatedNumber,
-          constraint: pg.constraint,
-          sqlState: pg.code,
-        };
-
-        log.error(details, "[FIX] task insert violated a unique constraint");
-        throw new MaisterError(
-          "CONFLICT",
-          `task insert violates unique constraint ${pg.constraint} for project ${ctx.projectId}, number ${allocatedNumber}`,
-          { cause: error, details },
-        );
-      });
-
-    if (inserted.length === 0) {
-      if (input.agentId == null || input.triggerEventId == null) {
-        throw new MaisterError(
-          "CONFLICT",
-          "task trigger claim conflict without agent/trigger context",
-          { details: { projectId: ctx.projectId, number: allocatedNumber } },
-        );
-      }
-      // Lost the (agent_id, trigger_event_id) claim to a concurrent redelivery —
-      // the winner already created the auto-task AND emitted task.created. Reuse
-      // it; do NOT re-emit activity/event/subscribe. (The allocated number is
-      // consumed — a rare KEY-N gap, acceptable.)
-      const existing = await tx
-        .select({ id: tasks.id, number: tasks.number })
-        .from(tasks)
-        .where(
-          and(
-            eq(tasks.agentId, input.agentId),
-            eq(tasks.triggerEventId, input.triggerEventId),
-          ),
-        );
-
-      if (!existing[0]) {
-        throw new MaisterError(
-          "CONFLICT",
-          `task insert conflicted but no claim row found for agent ${input.agentId} / trigger ${input.triggerEventId}`,
-        );
-      }
-
-      return {
-        taskId: existing[0].id as string,
-        number: existing[0].number as number,
-        taskKey: allocated[0].taskKey as string,
-        deduped: true,
+        constraint: pg.constraint,
+        sqlState: pg.code,
       };
-    }
 
-    const actor = ctx.actor ?? actorForUserId(ctx.actorUserId);
-
-    if (source) {
-      await insertTaskSourceInTx(tx, {
-        projectId: ctx.projectId,
-        taskId,
-        source,
-        origin: "import",
-        actor,
-      });
-    }
-
-    await recordTaskActivity(tx, {
-      taskId,
-      projectId: ctx.projectId,
-      actor,
-      eventKind: "task_created",
-      payload: {},
+      log.error(details, "[FIX] task insert violated a unique constraint");
+      throw new MaisterError(
+        "CONFLICT",
+        `task insert violates unique constraint ${pg.constraint} for project ${ctx.projectId}, number ${allocatedNumber}`,
+        { cause: error, details },
+      );
     });
 
-    await emitDomainEvent({
-      db: tx,
-      kind: "task.created",
-      projectId: ctx.projectId,
-      taskId,
-      runId: ctx.producedByRunId ?? null,
-      actor,
-      payload: {
-        taskKey: `${allocated[0].taskKey as string}-${allocatedNumber}`,
-        title: input.title,
-      },
-    });
+  if (inserted.length === 0) {
+    if (input.agentId == null || input.triggerEventId == null) {
+      throw new MaisterError(
+        "CONFLICT",
+        "task trigger claim conflict without agent/trigger context",
+        { details: { projectId: ctx.projectId, number: allocatedNumber } },
+      );
+    }
+    // Lost the (agent_id, trigger_event_id) claim to a concurrent redelivery —
+    // the winner already created the auto-task AND emitted task.created. Reuse
+    // it; do NOT re-emit activity/event/subscribe. (The allocated number is
+    // consumed — a rare KEY-N gap, acceptable.)
+    const existing = await tx
+      .select({ id: tasks.id, number: tasks.number })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.agentId, input.agentId),
+          eq(tasks.triggerEventId, input.triggerEventId),
+        ),
+      );
 
-    if (actor.type === "user") {
-      await subscribe(tx, {
-        taskId,
-        subscriber: { type: "user", id: actor.id },
-        reason: "creator",
-      });
+    if (!existing[0]) {
+      throw new MaisterError(
+        "CONFLICT",
+        `task insert conflicted but no claim row found for agent ${input.agentId} / trigger ${input.triggerEventId}`,
+      );
     }
 
     return {
-      taskId,
-      number: allocatedNumber,
+      taskId: existing[0].id as string,
+      number: existing[0].number as number,
       taskKey: allocated[0].taskKey as string,
-      deduped: false,
+      deduped: true,
+      source: null,
     };
+  }
+
+  const actor = ctx.actor ?? actorForUserId(ctx.actorUserId);
+
+  if (source) {
+    await insertTaskSourceInTx(tx, {
+      projectId: ctx.projectId,
+      taskId,
+      source,
+      origin: "import",
+      actor,
+    });
+  }
+
+  await recordTaskActivity(tx, {
+    taskId,
+    projectId: ctx.projectId,
+    actor,
+    eventKind: "task_created",
+    payload: {},
   });
+
+  await emitDomainEvent({
+    db: tx,
+    kind: "task.created",
+    projectId: ctx.projectId,
+    taskId,
+    runId: ctx.producedByRunId ?? null,
+    actor,
+    payload: {
+      taskKey: `${allocated[0].taskKey as string}-${allocatedNumber}`,
+      title: input.title,
+    },
+  });
+
+  if (actor.type === "user") {
+    await subscribe(tx, {
+      taskId,
+      subscriber: { type: "user", id: actor.id },
+      reason: "creator",
+    });
+  }
+
+  return {
+    taskId,
+    number: allocatedNumber,
+    taskKey: allocated[0].taskKey as string,
+    deduped: false,
+    source,
+  };
+}
+
+/** The caller owns commit, rollback and the final operation log. */
+export async function createTaskInTransaction(
+  input: CreateTaskInput,
+  ctx: CreateTaskContext,
+  tx: QualificationDb,
+): Promise<CreateTaskResult> {
+  const prepared = await prepareTaskCreation(input, ctx, tx);
+  return writeTask(tx, input, ctx, prepared);
+}
+
+export async function createTask(
+  input: CreateTaskInput,
+  ctx: CreateTaskContext,
+  db?: Db,
+): Promise<CreateTaskResult> {
+  const _db = db ?? getDb();
+  const prepared = await prepareTaskCreation(input, ctx, _db);
+  const created: CreateTaskResult = await _db.transaction((tx: Db) =>
+    writeTask(tx, input, ctx, prepared),
+  );
 
   log.info(
     {
       projectId: ctx.projectId,
       taskId: created.taskId,
-      flowId,
+      flowId: prepared.flowId,
       taskKey: created.taskKey,
       number: created.number,
       deduped: created.deduped,
@@ -340,13 +366,7 @@ export async function createTask(
     created.deduped ? "task trigger redelivery deduped" : "task created",
   );
 
-  return {
-    taskId: created.taskId,
-    number: created.number,
-    taskKey: created.taskKey,
-    deduped: created.deduped,
-    source: created.deduped ? null : source,
-  };
+  return created;
 }
 
 export type TaskDTO = {

@@ -12,6 +12,7 @@ import type {
   PromotionTrigger,
 } from "@/lib/runs/execution-policy";
 
+import { readProductTaskMaterials } from "@/lib/product-workspace/task-material";
 import { QuestionMarkCircleIcon } from "@heroicons/react/24/outline";
 import { and, eq, inArray } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
@@ -180,6 +181,10 @@ export default async function TaskDetailPage({
 
   // Hide existence from non-members (mirrors the project board page).
   if (!role) notFound();
+  const [tProduct, reviewed] = await Promise.all([
+    getTranslations("productWorkspace"),
+    readProductTaskMaterials(detail.task.id, detail.project.id, user.id),
+  ]);
 
   const canAct = role === "owner" || role === "admin" || role === "member";
   const clarificationUserIds = [
@@ -1038,6 +1043,55 @@ export default async function TaskDetailPage({
             ))}
           </div>
         </details>
+      ) : null}
+
+      {reviewed.length ? (
+        <section
+          className="grid gap-2 rounded-lg border border-line bg-paper p-3"
+          aria-label={tProduct("taskMaterial")}
+        >
+          <h2 className="text-sm font-semibold">{tProduct("taskMaterial")}</h2>
+          <ul className="grid gap-2 text-sm">
+            {reviewed.map((item) => (
+              <li key={item.id}>
+                {item.state === "unavailable" ? (
+                  <p className="text-mute">{tProduct("materialUnavailable")}</p>
+                ) : (
+                  <>
+                    <Link
+                      prefetch={false}
+                      href={item.href}
+                      className="text-amber hover:underline"
+                    >
+                      {tProduct(
+                        item.kind === "artifact"
+                          ? "openArtifact"
+                          : "openDiscussion",
+                      )}
+                    </Link>
+                    {item.discussion?.length ? (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-xs text-mute">
+                          {tProduct("discussionSelection", {
+                            count: item.discussion.length,
+                          })}
+                        </summary>
+                        {item.discussion.map((message) => (
+                          <p
+                            key={message.id}
+                            className="mt-2 whitespace-pre-wrap break-words text-xs"
+                          >
+                            {message.content}
+                          </p>
+                        ))}
+                      </details>
+                    ) : null}
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       <section className="flex flex-col gap-2">

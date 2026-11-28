@@ -15,13 +15,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export async function DeferredProjectBoard({
-  projectId,
-  slug,
-}: {
-  projectId: string;
-  slug: string;
-}): Promise<ReactElement> {
+async function readDeferredBoard(projectId: string) {
   const started = performance.now();
   try {
     const access = await requireProjectAction(projectId, "readBoard");
@@ -38,19 +32,25 @@ export async function DeferredProjectBoard({
       },
       "product board load complete",
     );
-    return (
-      <NativeProjectBoard
-        data={data}
-        slug={slug}
-        canAct={access.role !== "viewer"}
-        platformStatus={platformStatus}
-      />
-    );
+    return { data, platformStatus, canAct: access.role !== "viewer" };
   } catch (error) {
     log.warn(
       { projectId, code: isMaisterError(error) ? error.code : "CRASH" },
       "product board load failed",
     );
-    return <BoardRetry />;
+    return null;
   }
+}
+
+export async function DeferredProjectBoard({
+  projectId,
+  slug,
+}: {
+  projectId: string;
+  slug: string;
+}): Promise<ReactElement> {
+  const board = await readDeferredBoard(projectId);
+  if (!board) return <BoardRetry />;
+
+  return <NativeProjectBoard {...board} slug={slug} />;
 }

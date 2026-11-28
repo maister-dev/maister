@@ -6,6 +6,10 @@ import type { NativeInputInspection } from "@/lib/orchestrator/native-input-read
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 
 import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
+import {
+  productDiscussionSelection,
+  listProductHandoffTasks,
+} from "@/lib/product-workspace/task-material";
 import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
@@ -600,6 +604,15 @@ export default async function RunDetailLayout({
   const artifactLinks = productPresentation
     ? await listProductArtifactLinks(detail.runId)
     : [];
+  const handoff =
+    productPresentation && canAct && detail.projectId
+      ? {
+          projectSlug: detail.projectSlug,
+          runId: detail.runId,
+          discussion: await productDiscussionSelection(detail.runId),
+          tasks: await listProductHandoffTasks(detail.projectId),
+        }
+      : undefined;
   const scheduledRequest = canReadRepoFiles
     ? await loadRunScheduledRequest(getDb(), runId, detail.projectId)
     : null;
@@ -2149,10 +2162,13 @@ export default async function RunDetailLayout({
               <ResultWorkspace
                 runId={detail.runId}
                 links={artifactLinks}
+                handoff={handoff}
+                canShare={productPresentation}
                 followupProjectSlug={canAct ? detail.projectSlug : undefined}
               >
                 <RunTranscriptHistory
                   compactTools
+                  scope="run"
                   runId={detail.runId}
                   nodeId={null}
                 />

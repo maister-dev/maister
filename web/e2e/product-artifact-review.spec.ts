@@ -1,0 +1,195 @@
+import { createHash, randomUUID } from "node:crypto";
+
+import { expect, test } from "@playwright/test";
+
+import { withE2EDb } from "./_seed/db";
+import { loadFixtures } from "./_seed/fixtures";
+
+test("PW-08/PW-10 opens a pinned preview on demand and checks current reader authority @product-browser", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const fixtures = loadFixtures();
+  const { runId, projectId } = fixtures.byKey.board;
+  const colleague = fixtures.users.member;
+  const grantId = randomUUID();
+  if (!runId) throw new Error("Board fixture needs a Run");
+  const id = randomUUID();
+  const replyId = randomUUID();
+  const html =
+    "<h1>Pricing review</h1><button>Continue to checkout</button><img src='https://preview.invalid/counter.png'><script>document.title='Unexpected'</script>";
+  const digest = createHash("sha256").update(html).digest("hex");
+  await withE2EDb(async (pool) => {
+    await pool.query(
+      "INSERT INTO project_members (id, project_id, user_id, role) VALUES ($1,$2,$3,'member')",
+      [grantId, projectId, colleague.id],
+    );
+    await pool.query(
+      "INSERT INTO artifact_instances (id,run_id,kind,producer,locator) VALUES ($1,$2,'preview','runner',$3)",
+      [
+        id,
+        runId,
+        JSON.stringify({ kind: "execution-object", objectId: randomUUID() }),
+      ],
+    );
+    await pool.query(
+      `INSERT INTO product_artifact_revisions (id,run_id,result_id,revision,intent_key,request_digest,content_digest,assignment_id,assignment_epoch,turn_id,title,object_id,artifact_id)
+       VALUES ($1,$2,$1,1,$1,$3,$3,'test-host-receipt',1,'test-turn','Pricing prototype',$4,$1)`,
+      [id, runId, digest, randomUUID()],
+    );
+    await pool.query(
+      `INSERT INTO run_messages(id,run_id,sequence,role,content)
+       SELECT $1,$2,coalesce(max(sequence),0)+1,'assistant',$3 FROM run_messages WHERE run_id=$2`,
+      [replyId, runId, `[Open the pricing draft](?artifact=${id})`],
+    );
+  });
+  let payloadReads = 0;
+  const external: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("preview.invalid")) external.push(request.url());
+  });
+  await page.route(`**/artifacts/${id}/payload?view=preview`, async (route) => {
+    payloadReads += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/octet-stream",
+      body: html,
+    });
+  });
+  const shared = `/product/shared/${runId}`;
+  try {
+    await page.goto(shared);
+    await expect(
+      page.getByRole("heading", { name: "Shared conversation" }),
+    ).toBeVisible();
+    expect(payloadReads).toBe(0);
+    const detail = page.getByRole("main").getByText("Preview", { exact: true });
+    await detail.click();
+    const chip = page.getByRole("button", { name: "Pricing prototype · v1" });
+    await chip.click();
+    const frame = page.frameLocator("iframe[title='Pricing prototype']");
+    await expect(
+      frame.getByRole("heading", { name: "Pricing review" }),
+    ).toBeVisible();
+    await frame.getByRole("button", { name: "Continue to checkout" }).click();
+    const targetList = page
+      .getByRole("main")
+      .getByRole("combobox", { name: "Element", exact: true });
+    await expect(targetList).toHaveValue("2");
+    await targetList.focus();
+    await targetList.press("ArrowUp");
+    await expect(targetList).toHaveValue("1");
+    await targetList.press("ArrowDown");
+    await expect(targetList).toHaveValue("2");
+    await expect(frame.locator("img")).toHaveCount(0);
+    await expect(external).toEqual([]);
+    await expect(
+      page.locator("iframe[title='Pricing prototype']"),
+    ).toHaveAttribute("sandbox", "allow-scripts");
+    await page.getByRole("button", { name: "Back to conversation" }).click();
+    await expect(chip).toBeFocused();
+    expect(payloadReads).toBe(1);
+    const reply = page.getByRole("button", {
+      name: "Open the pricing draft",
+      exact: true,
+    });
+    await reply.click();
+    await expect(
+      frame.getByRole("heading", { name: "Pricing review" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Back to conversation" }).click();
+    await expect(reply).toBeFocused();
+    expect(payloadReads).toBe(2);
+
+    await page.goto(`${shared}?artifact=${id}`);
+    await expect(
+      frame.getByRole("heading", { name: "Pricing review" }),
+    ).toBeVisible();
+    expect(payloadReads).toBe(3);
+    const recipient = await browser.newContext({
+      baseURL,
+      storageState: { cookies: [], origins: [] },
+      viewport: { width: 412, height: 820 },
+      colorScheme: "dark",
+    });
+    try {
+      const reader = await recipient.newPage();
+      await reader.goto("/login");
+      await reader.locator('input[name="email"]').fill(colleague.email);
+      await reader.locator('input[name="password"]').fill(colleague.password);
+      await reader.locator('form button[type="submit"]').click();
+      await reader.waitForURL((url) => !url.pathname.startsWith("/login"));
+      await reader.route(`**/artifacts/${id}/payload?view=preview`, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/octet-stream",
+          body: html,
+        }),
+      );
+      await reader.goto(`${shared}?artifact=${id}`);
+      await expect(
+        reader
+          .frameLocator("iframe[title='Pricing prototype']")
+          .getByRole("heading", { name: "Pricing review" }),
+      ).toBeVisible();
+      await expect(
+        reader.getByRole("button", { name: "Send feedback" }),
+      ).toHaveCount(0);
+      await withE2EDb((pool) =>
+        pool.query("UPDATE project_members SET role='viewer' WHERE id=$1", [
+          grantId,
+        ]),
+      );
+      const forbidden = await reader.request.get(
+        `/api/runs/${runId}/artifacts/${id}/payload?view=preview`,
+      );
+      expect(forbidden.status()).toBe(403);
+      await reader.reload();
+      await expect(
+        reader.getByRole("heading", { name: "Shared conversation" }),
+      ).toHaveCount(0);
+    } finally {
+      await recipient.close();
+    }
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new DOMException("Denied", "NotAllowedError");
+          },
+        },
+      });
+    });
+    await page.goto(`/runs/${runId}`);
+    const mode = page.getByTestId("workspace-mode-desktop");
+    try {
+      await mode.getByRole("button", { name: "Product", exact: true }).click();
+      const share = page.getByTestId("product-run-transcript");
+      await share.getByText("Share", { exact: true }).click();
+      await share
+        .getByRole("button", { name: "Copy link", exact: true })
+        .click();
+      await expect(
+        share.getByRole("textbox", { name: "Copy link" }),
+      ).toHaveValue(new URL(shared, page.url()).href);
+      await expect(share.getByText("Link copied", { exact: true })).toHaveCount(
+        0,
+      );
+    } finally {
+      await mode
+        .getByRole("button", { name: "Engineering", exact: true })
+        .click();
+    }
+  } finally {
+    await withE2EDb(async (pool) => {
+      await pool.query("DELETE FROM project_members WHERE id=$1", [grantId]);
+      await pool.query("DELETE FROM run_messages WHERE id=$1", [replyId]);
+      await pool.query("DELETE FROM product_artifact_revisions WHERE id=$1", [
+        id,
+      ]);
+      await pool.query("DELETE FROM artifact_instances WHERE id=$1", [id]);
+    });
+  }
+});

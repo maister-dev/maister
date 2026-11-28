@@ -57,11 +57,13 @@ async function fetchTranscriptPage(
   nodeId: string | null,
   query: URLSearchParams,
   signal: AbortSignal,
+  scope?: "run",
 ): Promise<TranscriptPage> {
   const params = new URLSearchParams(query);
 
   if (nodeId) params.set("node", nodeId);
   params.set("limit", "100");
+  if (scope) params.set("scope", scope);
   const response = await fetch(
     `/api/runs/${encodeURIComponent(runId)}/transcript?${params}`,
     { signal },
@@ -215,12 +217,14 @@ export function RunTranscriptHistory({
   nodeId,
   live = true,
   compactTools = false,
+  scope,
   labels: suppliedLabels,
 }: {
   runId: string;
   nodeId: string | null;
   live?: boolean;
   compactTools?: boolean;
+  scope?: "run";
   labels?: TranscriptLabels;
 }): ReactNode {
   const t = useTranslations("runPeek"),
@@ -381,6 +385,7 @@ export function RunTranscriptHistory({
         nodeId,
         new URLSearchParams({ anchor }),
         signal,
+        scope,
       );
 
       if (centered.attemptId !== pages[0]?.attemptId)
@@ -395,6 +400,7 @@ export function RunTranscriptHistory({
                 nodeId,
                 new URLSearchParams({ before: centered.beforeCursor }),
                 signal,
+                scope,
               )
           : null;
 
@@ -427,7 +433,7 @@ export function RunTranscriptHistory({
 
       return recentered;
     },
-    [runId, nodeId, viewport],
+    [runId, nodeId, scope, viewport],
   );
   const releaseNavigation = useCallback((): void => {
     navigation.current?.abort();
@@ -485,6 +491,7 @@ export function RunTranscriptHistory({
           nodeId,
           new URLSearchParams(),
           abort.signal,
+          scope,
         );
 
         if (!valid()) return;
@@ -543,30 +550,35 @@ export function RunTranscriptHistory({
           ? new URLSearchParams({ anchor: visibleAnchor })
           : retainedQuery(selected);
         const refreshed = query
-          ? await fetchTranscriptPage(runId, nodeId, query, abort.signal).catch(
-              async (failure: unknown) => {
-                if (
-                  nodeId &&
-                  failure instanceof TranscriptReadFailure &&
-                  failure.reason === "invalid_anchor"
-                ) {
-                  // The current attempt can change between the latest and anchored reads.
-                  const current = await fetchTranscriptPage(
-                    runId,
-                    nodeId,
-                    new URLSearchParams(),
-                    abort.signal,
-                  );
+          ? await fetchTranscriptPage(
+              runId,
+              nodeId,
+              query,
+              abort.signal,
+              scope,
+            ).catch(async (failure: unknown) => {
+              if (
+                nodeId &&
+                failure instanceof TranscriptReadFailure &&
+                failure.reason === "invalid_anchor"
+              ) {
+                // The current attempt can change between the latest and anchored reads.
+                const current = await fetchTranscriptPage(
+                  runId,
+                  nodeId,
+                  new URLSearchParams(),
+                  abort.signal,
+                  scope,
+                );
 
-                  if (current.attemptId !== latest.attemptId)
-                    throw new TranscriptReadFailure(
-                      409,
-                      "transcript_attempt_changed",
-                    );
-                }
-                throw failure;
-              },
-            )
+                if (current.attemptId !== latest.attemptId)
+                  throw new TranscriptReadFailure(
+                    409,
+                    "transcript_attempt_changed",
+                  );
+              }
+              throw failure;
+            })
           : null;
 
         if (!valid()) return;
@@ -646,6 +658,7 @@ export function RunTranscriptHistory({
             nodeId,
             new URLSearchParams({ after: last.afterCursor }),
             abort.signal,
+            scope,
           );
 
           if (!valid()) return;
@@ -806,6 +819,7 @@ export function RunTranscriptHistory({
   }, [
     runId,
     nodeId,
+    scope,
     adoptFailure,
     publish,
     publishError,
@@ -878,6 +892,7 @@ export function RunTranscriptHistory({
             [direction === "earlier" ? "before" : "after"]: cursor,
           }),
           owned.signal,
+          scope,
         );
 
         if (owned.signal.aborted || ownedRevision !== revision.current) return;
@@ -982,6 +997,7 @@ export function RunTranscriptHistory({
     [
       runId,
       nodeId,
+      scope,
       adoptFailure,
       publish,
       publishError,
@@ -1017,6 +1033,7 @@ export function RunTranscriptHistory({
         nodeId,
         new URLSearchParams(),
         owned.signal,
+        scope,
       );
 
       if (owned.signal.aborted || ownedRevision !== revision.current) return;
@@ -1044,6 +1061,7 @@ export function RunTranscriptHistory({
   }, [
     runId,
     nodeId,
+    scope,
     adoptFailure,
     publish,
     publishError,

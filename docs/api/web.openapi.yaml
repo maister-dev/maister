@@ -9341,7 +9341,10 @@ paths:
         `readRepoFiles` gate as the rest of the transcript. `?node=`
         is server-state validated against the run's compiled flow graph — an
         unknown node is a `409` PRECONDITION. No internal handles (e.g.
-        `acpSessionId`) are serialized.
+        `acpSessionId`) are serialized. The Product presentation sets `scope=run`
+        for a bounded, chronological history across a project Run's retained
+        messages. Current content/source authorization still applies. Combine this
+        scope with the pagination parameters and omit `node`.
       operationId: getRunTranscript
       parameters:
         - name: runId
@@ -9353,6 +9356,10 @@ paths:
           required: false
           description: Node id belonging to this run's compiled flow graph.
           schema: { type: string }
+        - name: scope
+          in: query
+          description: Whole-Run Product history for project Runs. Mutually exclusive with node.
+          schema: { type: string, enum: [run] }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 200 }
@@ -9414,7 +9421,7 @@ paths:
         private/no-store, nosniff and sandbox headers. Reads at most 16384 Unicode
         characters (65536 UTF-8 bytes) per backpressured database chunk; no whole
         record is buffered. Every chunk checks the captured database row version
-        and current node attempt. A concurrent change aborts the download instead
+        and the selected attempt. The native per-node download also requires it to remain current. A concurrent change aborts the download instead
         of combining versions; retrieve the message again. Content-Length allows
         the browser to reject incomplete downloads. Cancellation stops future reads.
       operationId: downloadRunTranscriptMessage
@@ -9429,8 +9436,12 @@ paths:
           schema: { type: string, minLength: 1, maxLength: 512 }
         - name: attempt
           in: query
-          description: Required for a node transcript message and must name the current attempt; omitted for standalone messages.
+          description: Required for messages from a node attempt. Native per-node reads require the latest attempt. Whole-Run Product history names the exact retained attempt.
           schema: { type: string, format: uuid }
+        - name: scope
+          in: query
+          description: Use the exact attempt addressed by a whole-Run Product history record.
+          schema: { type: string, enum: [run] }
       responses:
         "200":
           description: Complete record content as a streaming attachment.

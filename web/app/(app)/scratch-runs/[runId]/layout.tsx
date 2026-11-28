@@ -6,6 +6,10 @@ import { getDb } from "@/lib/db/client";
 import { scratchRuns } from "@/lib/db/schema";
 import { readPinnedProductArtifact } from "@/lib/product-workspace/artifact-read";
 import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
+import {
+  productDiscussionSelection,
+  listProductHandoffTasks,
+} from "@/lib/product-workspace/task-material";
 import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
@@ -117,6 +121,15 @@ export default async function ScratchRunDetailLayout({
   const artifactLinks = productPresentation
     ? await listProductArtifactLinks(detail.runId)
     : [];
+  const handoff =
+    productPresentation && detail.projectId
+      ? {
+          projectSlug: detail.projectSlug,
+          runId: detail.runId,
+          discussion: await productDiscussionSelection(detail.runId),
+          tasks: await listProductHandoffTasks(detail.projectId),
+        }
+      : undefined;
   const [followup] = productPresentation
     ? await getDb()
         .select({ source: scratchRuns.productSource })
@@ -307,6 +320,8 @@ export default async function ScratchRunDetailLayout({
           <ResultWorkspace
             runId={detail.runId}
             links={artifactLinks}
+            handoff={handoff}
+            canShare={productPresentation}
             canAnnotate={productPresentation}
           >
             {basedOn && followup?.source ? (

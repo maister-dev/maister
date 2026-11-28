@@ -37,6 +37,7 @@ export async function openTranscriptMessageContent(input: {
   runId: string;
   messageId: string;
   attempt: string | undefined;
+  scope?: string;
   signal: AbortSignal;
   onError: (error: unknown) => void;
 }): Promise<TranscriptMessageDownload> {
@@ -47,7 +48,13 @@ export async function openTranscriptMessageContent(input: {
       "UNAUTHORIZED",
       "Transcript requires repository read access",
     );
+  const runScope = input.scope === "run";
   if (
+    (input.scope !== undefined &&
+      (!runScope ||
+        !access.run.projectId ||
+        access.run.companyId ||
+        access.run.localPackageId)) ||
     !messageIdSchema.safeParse(input.messageId).success ||
     (input.attempt !== undefined &&
       !attemptSchema.safeParse(input.attempt).success)
@@ -77,7 +84,8 @@ export async function openTranscriptMessageContent(input: {
     );
   if (
     message.attemptId !== (input.attempt ?? null) ||
-    (message.attemptId !== null &&
+    (!runScope &&
+      message.attemptId !== null &&
       message.attemptId !== message.latestAttemptId)
   )
     throw new MaisterError("CONFLICT", "Transcript attempt changed", {
@@ -118,7 +126,7 @@ export async function openTranscriptMessageContent(input: {
             FROM run_messages m
             WHERE m.run_id=${input.runId} AND m.id=${input.messageId}
               AND m.xmin::text=${message.revision}
-              ${message.attemptId === null ? sql`` : sql`AND m.node_attempt_id=(SELECT newest.id FROM node_attempts newest JOIN node_attempts selected ON selected.id=${message.attemptId} WHERE newest.run_id=m.run_id AND newest.node_id=selected.node_id ORDER BY newest.attempt DESC LIMIT 1)`}
+              ${message.attemptId === null ? sql`` : runScope ? sql`AND m.node_attempt_id=${message.attemptId}` : sql`AND m.node_attempt_id=(SELECT newest.id FROM node_attempts newest JOIN node_attempts selected ON selected.id=${message.attemptId} WHERE newest.run_id=m.run_id AND newest.node_id=selected.node_id ORDER BY newest.attempt DESC LIMIT 1)`}
           `);
 
           if (cancelled) return;

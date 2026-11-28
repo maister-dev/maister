@@ -54,7 +54,12 @@ export default async function SharedProductRun({
         </Link>
       </header>
       <ResultWorkspace runId={runId} links={links}>
-        <RunTranscriptHistory compactTools runId={runId} nodeId={null} />
+        <RunTranscriptHistory
+          compactTools
+          runId={runId}
+          nodeId={null}
+          scope="run"
+        />
       </ResultWorkspace>
     </section>
   );

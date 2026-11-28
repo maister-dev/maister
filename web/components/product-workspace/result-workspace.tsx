@@ -3,7 +3,7 @@
 import type { ReactElement, ReactNode } from "react";
 import type { ProductArtifactLink } from "@/lib/product-workspace/artifact-read";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -17,6 +17,8 @@ import { buildStaticPreview, type PreviewTarget } from "./static-preview";
 import { submitProductFeedback } from "@/lib/product-workspace/feedback-actions";
 import { lookupPinnedArtifact } from "@/lib/product-workspace/actions";
 import { ProductArtifactSelection } from "./artifact-selection";
+import { ShareResult } from "./share-result";
+import { TaskHandoff, type HandoffContext } from "./task-handoff";
 
 type LoadedFrame = {
   document: string;
@@ -41,29 +43,39 @@ function ArtifactPreview({
   runId,
   close,
   controls,
+  canShare,
+  handoff,
 }: {
   item: ProductArtifactLink;
   runId: string;
   close: () => void;
   controls: PreviewControls;
+  canShare: boolean;
+  handoff?: HandoffContext;
 }): ReactElement {
   const t = useTranslations("productWorkspace");
   const iframe = useRef<HTMLIFrameElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const preview = useRef<HTMLElement>(null);
   const [state, setState] = useState<PayloadState>({ kind: "loading" });
-  const [target, setTarget] = useState<PreviewTarget | null>(null);
+  const [target, setTarget] = useState<PreviewTarget | null>();
   const [attempt, setAttempt] = useState(0);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<
     "accepted" | "superseded" | "failed" | null
   >(null);
   const selected =
-    target ??
-    (state.kind === "ready"
-      ? state.frame.targets.find((item) => item.id === controls.draft?.targetId)
-      : undefined);
+    target !== undefined
+      ? target
+      : state.kind === "ready"
+        ? state.frame.targets.find(
+            (item) => item.id === controls.draft?.targetId,
+          )
+        : undefined;
   const retainedDraft = useRef(controls.draft);
-  retainedDraft.current = controls.draft;
+  useLayoutEffect(() => {
+    retainedDraft.current = controls.draft;
+  }, [controls.draft]);
 
   function choose(next: PreviewTarget | null): void {
     setTarget(next);
@@ -108,6 +120,19 @@ function ArtifactPreview({
   }
 
   useEffect(() => closeButton.current?.focus(), []);
+  useEffect(() => {
+    function closeOnEscape(event: KeyboardEvent): void {
+      if (
+        event.key === "Escape" &&
+        event.target instanceof Node &&
+        preview.current?.contains(event.target)
+      )
+        close();
+    }
+
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [close]);
   useEffect(() => {
     const abort = new AbortController();
     const url = `/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(item.artifactId)}/payload?view=preview`;
@@ -172,9 +197,7 @@ function ArtifactPreview({
     <aside
       aria-label={t("preview")}
       className="min-w-0 rounded-lg border border-line bg-paper p-3"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") close();
-      }}
+      ref={preview}
     >
       <header className="mb-2 flex items-center justify-between gap-2">
         <h2 className="truncate text-sm font-semibold">
@@ -189,6 +212,10 @@ function ArtifactPreview({
           {t("closePreview")}
         </button>
       </header>
+      {canShare ? (
+        <ShareResult runId={runId} revisionId={item.revisionId} />
+      ) : null}
+      {handoff ? <TaskHandoff context={handoff} selected={item} /> : null}
       {state.kind === "loading" ? (
         <p role="status" className="text-sm text-mute">
           {t("previewLoading")}
@@ -229,6 +256,22 @@ function ArtifactPreview({
               {t("previewElement")}
               <select
                 value={selected?.id ?? ""}
+                onKeyDown={(event) => {
+                  if (
+                    event.altKey ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+                  )
+                    return;
+                  event.preventDefault();
+                  const index = state.frame.targets.findIndex(
+                    (row) => row.id === selected?.id,
+                  );
+                  const next = index + (event.key === "ArrowDown" ? 1 : -1);
+                  if (next >= -1 && next < state.frame.targets.length)
+                    choose(state.frame.targets[next] ?? null);
+                }}
                 onChange={(event) =>
                   choose(
                     state.frame.targets.find(
@@ -322,12 +365,16 @@ export function ResultWorkspace({
   children,
   links,
   runId,
+  handoff,
+  canShare = false,
   canAnnotate = false,
   followupProjectSlug,
 }: {
   children: ReactNode;
   links: readonly ProductArtifactLink[];
   runId: string;
+  handoff?: HandoffContext;
+  canShare?: boolean;
   canAnnotate?: boolean;
   followupProjectSlug?: string;
 }): ReactElement {
@@ -385,6 +432,10 @@ export function ResultWorkspace({
       )}
     >
       <div className={clsx("min-w-0", item && "hidden lg:block")}>
+        {canShare ? <ShareResult runId={runId} /> : null}
+        {handoff?.discussion && !item ? (
+          <TaskHandoff context={handoff} />
+        ) : null}
         {links.length ? (
           <details
             ref={list}
@@ -431,6 +482,8 @@ export function ResultWorkspace({
           key={item.revisionId}
           runId={runId}
           close={close}
+          canShare={canShare}
+          handoff={handoff}
           controls={{
             canAnnotate,
             followupProjectSlug,

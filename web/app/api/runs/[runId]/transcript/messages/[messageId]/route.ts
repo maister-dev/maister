@@ -22,12 +22,13 @@ export async function GET(
 
   try {
     const user = await requireActiveSession();
-    const query = peekQuery(request, ["attempt"]);
+    const query = peekQuery(request, ["attempt", "scope"]);
     const download = await openTranscriptMessageContent({
       userId: user.id,
       runId: parsePeekRunId(runId),
       messageId,
       attempt: query.attempt,
+      scope: query.scope,
       signal: request.signal,
       onError: (error) =>
         log.error(

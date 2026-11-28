@@ -17,6 +17,12 @@ source authorization as the native Run. The presentation links back to the
 native Run. A sealed producer receipt adds a typed `reference` whose relative
 `href` may appear in the assistant's persisted Markdown reply.
 
+The compact task conversation uses the native transcript window with
+`scope=run`. This project-only scope merges retained node messages in
+chronological order and preserves the same current read grants. A bounded
+message can still open its exact retained attempt through the full-content
+route. The engineering node view remains scoped to its latest attempt.
+
 Scratch feedback checks the element against the same HTML parser used in the
 browser. The native message append commits the feedback receipt in the same
 transaction. A successor from that turn must revise the addressed series.
@@ -83,7 +89,7 @@ The route and archive actions derive the actor from an active session. The list 
 | PW-08 | Chat starts full-width, zero preview bytes before activation. Explicit open loads only the named revision. Close/reopen, rapid selection, a later reply and narrow-screen Back preserve drafts/focus/scroll. Render only complete eligible HTML; denied, unavailable, clipped and unsupported results have actionable states. Isolated rendering makes no external requests or privileged actions. | T13–T14 | `product-artifact-review.spec.ts` (new browser journey). Payload route integration owns status and size limits |
 | PW-09 | Pointer and keyboard can target the same labeled element in v1. Feedback cannot retarget v2 silently. A missing target, change in authority, failed delivery or retry stays attributable to the original request. Same-Run feedback can produce v2. A read-only source can open a writable linked scratch with a separately owned result. Denied creation preserves the draft. Only confirmed publication offers a result. | T15 | Extend `scratch-steering.integration.test.ts` for receipts and revision binding. Pointer and keyboard selection use PW-08 |
 | PW-10 | An authorized colleague opens the exact Run or v1 from a different account/browser. Viewer-only, revoked, creator-only, offline and expired cases honor their distinct source policies throughout read/stream. Clipboard failure has a usable recovery action. | T16 | Two sessions in `product-artifact-review.spec.ts`. The payload refusal cases remain in PW-08 |
-| PW-11 | Discussion only, pinned artifact only and both work for new/eligible existing tasks in the same project. Lost response, concurrent repeat, changed intent payload and rollback produce the specified task count and receipts. A task-only reader sees no protected material. | T17 | New task-material route `route.integration.test.ts` for destination/material combinations and concurrency. PW-08 follows its task and source links |
+| PW-11 | Discussion only, pinned artifact only and both work for new/eligible existing tasks in the same project. Lost response, concurrent repeat, changed intent payload and rollback produce the specified task count and receipts. A task-only reader sees no protected material. | T17 | The PW-11 case in `product-workspace-queries.integration.test.ts` exercises the task-material route for both destinations, rollback and concurrency. PW-08 follows its task and source links |
 | PW-12 | A populated installation upgrades additively and the previous app can still read the old records. Production UI retains keyboard focus, meaningful accessible names, EN/RU, both themes and narrow layouts. Logs correlate operations and omit private content. | T03–T04, T11–T18 | `migration-product-workspace.integration.test.ts` (new) for populated upgrades. Existing journeys own targeted locale/theme variants. Capture representative structured logs |
 
 ## Expectations

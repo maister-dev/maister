@@ -55,6 +55,10 @@ it("PW-02 pages retained Runs at tied sort positions and scopes archive and curs
   );
 
   session.id = first;
+  const { setWorkspaceMode, getWorkspaceMode } = await import("../preferences");
+  await setWorkspaceMode("product");
+  expect(await getWorkspaceMode(first)).toBe("product");
+  expect(await getWorkspaceMode(second)).toBe("engineering");
   const page = await getProjectConversations(projectId, false);
   expect(page.items).toHaveLength(25);
   expect(page.next).toBeTruthy();
@@ -122,4 +126,173 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
     intents: [],
     working: [],
   });
+});
+
+it("PW-11 commits one native task and pinned discussion per intent, then rechecks source access", async () => {
+  const { POST } =
+    await import("@/app/api/projects/[slug]/task-material/route");
+  const { productDiscussionSelection, readProductTaskMaterials } =
+    await import("../task-material");
+  const projectId = await seedProject(database.db);
+  const [{ slug }] = (
+    await database.pool.query<{ slug: string }>(
+      "SELECT slug FROM projects WHERE id = $1",
+      [projectId],
+    )
+  ).rows;
+  const actor = randomUUID();
+  const taskOnly = randomUUID();
+  await database.pool.query(
+    "INSERT INTO users (id,email,account_status) VALUES ($1,$2,'active'),($3,$4,'active')",
+    [actor, `${actor}@example.test`, taskOnly, `${taskOnly}@example.test`],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($4,$1,$2,'member'),($5,$1,$3,'viewer')",
+    [projectId, actor, taskOnly, randomUUID(), randomUUID()],
+  );
+  const runId = await seedRun(database.db, { projectId, status: "Done" });
+  const messageId = randomUUID();
+  await database.pool.query(
+    "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES ($1,$2,1,'assistant','Frozen discussion')",
+    [messageId, runId],
+  );
+  session.id = actor;
+  const selected = await productDiscussionSelection(runId);
+  expect(selected?.messageIds).toEqual([messageId]);
+  const body = {
+    runId,
+    intentKey: randomUUID(),
+    destination: { kind: "create", title: "Review this result" },
+    discussion: { messageIds: selected?.messageIds, digest: selected?.digest },
+  };
+  function write(value: unknown) {
+    return POST(
+      new Request("http://localhost/task-material", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(value),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+  }
+  const responses = await Promise.all([write(body), write(body)]);
+  expect(responses.map((response) => response.status).sort()).toEqual([
+    200, 201,
+  ]);
+  const [first, second] = await Promise.all(
+    responses.map((response) => response.json()),
+  );
+  expect(first).toEqual(second);
+  expect(
+    (
+      await database.pool.query("SELECT id FROM tasks WHERE project_id=$1", [
+        projectId,
+      ])
+    ).rows,
+  ).toEqual([{ id: first.taskId }]);
+  await database.pool.query(
+    "UPDATE run_messages SET content='Later edit' WHERE id=$1",
+    [messageId],
+  );
+  expect(
+    await readProductTaskMaterials(first.taskId, projectId, actor),
+  ).toEqual([
+    expect.objectContaining({
+      state: "available",
+      discussion: [
+        { id: messageId, role: "assistant", content: "Frozen discussion" },
+      ],
+    }),
+  ]);
+  expect(
+    await readProductTaskMaterials(first.taskId, projectId, taskOnly),
+  ).toEqual([{ id: first.materialIds[0], state: "unavailable" }]);
+  expect(
+    (
+      await write({
+        ...body,
+        destination: { kind: "create", title: "Different input" },
+      })
+    ).status,
+  ).toBe(409);
+  const revisionId = randomUUID();
+  await database.pool.query(
+    "INSERT INTO artifact_instances(id,run_id,kind,producer,locator) VALUES ($1,$2,'preview','runner',$3)",
+    [
+      revisionId,
+      runId,
+      JSON.stringify({ kind: "execution-object", objectId: randomUUID() }),
+    ],
+  );
+  await database.pool.query(
+    `INSERT INTO product_artifact_revisions(id,run_id,result_id,revision,intent_key,request_digest,content_digest,assignment_id,assignment_epoch,turn_id,title,object_id,artifact_id)
+     VALUES ($1,$2,$1,1,$1,$3,$3,'fixture-owner',1,'fixture-turn','Reviewed design',$4,$1)`,
+    [revisionId, runId, "0".repeat(64), randomUUID()],
+  );
+  await database.pool.query("UPDATE tasks SET status='Done' WHERE id=$1", [
+    first.taskId,
+  ]);
+  const latestDiscussion = await productDiscussionSelection(runId);
+  const artifactResponse = await write({
+    ...(latestDiscussion
+      ? {
+          discussion: {
+            messageIds: latestDiscussion.messageIds,
+            digest: latestDiscussion.digest,
+          },
+        }
+      : {}),
+    runId,
+    revisionId,
+    intentKey: randomUUID(),
+    destination: { kind: "attach", taskId: first.taskId },
+  });
+  expect(artifactResponse.status).toBe(200);
+  expect(
+    await readProductTaskMaterials(first.taskId, projectId, actor),
+  ).toContainEqual(
+    expect.objectContaining({
+      state: "available",
+      revisionId,
+      href: `/product/shared/${runId}?artifact=${revisionId}`,
+    }),
+  );
+  expect(
+    (
+      await database.pool.query("SELECT status FROM tasks WHERE id=$1", [
+        first.taskId,
+      ])
+    ).rows,
+  ).toEqual([{ status: "Done" }]);
+
+  const rollback = {
+    runId,
+    revisionId,
+    intentKey: randomUUID(),
+    destination: { kind: "create", title: "Retry after write failure" },
+  };
+  await database.pool.query(
+    "ALTER TABLE product_task_materials ADD CONSTRAINT test_refuse_material CHECK (false) NOT VALID",
+  );
+  try {
+    expect((await write(rollback)).status).toBe(500);
+    expect(
+      (
+        await database.pool.query("SELECT id FROM tasks WHERE project_id=$1", [
+          projectId,
+        ])
+      ).rows,
+    ).toEqual([{ id: first.taskId }]);
+  } finally {
+    await database.pool.query(
+      "ALTER TABLE product_task_materials DROP CONSTRAINT test_refuse_material",
+    );
+  }
+  expect((await write(rollback)).status).toBe(201);
+
+  await database.pool.query(
+    "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [projectId, actor],
+  );
+  expect((await write(body)).status).toBe(403);
 });

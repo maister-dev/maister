@@ -73,6 +73,7 @@ export async function GET(
 
   if (
     [
+      "scope",
       "limit",
       "before",
       "after",
@@ -89,6 +90,7 @@ export async function GET(
         parsePeekRunId(runId),
         peekQuery(req, [
           "node",
+          "scope",
           "limit",
           "before",
           "after",

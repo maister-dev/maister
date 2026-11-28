@@ -30,7 +30,14 @@ function Skills({
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
-      <summary className="cursor-pointer font-mono text-[11px] text-amber">
+      <summary
+        className="cursor-pointer font-mono text-[11px] text-amber"
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          if (!event.repeat) setOpen(!open);
+        }}
+      >
         {t("skills", { count: segment.count })}
       </summary>
       {open ? (
@@ -231,6 +238,13 @@ export function UserMessage({
           className="cursor-pointer font-mono text-[11px] text-amber"
           onClick={() => {
             if (!open && !complete) void loadContent();
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            if (event.repeat) return;
+            if (!open && !complete) void loadContent();
+            setOpen(!open);
           }}
         >
           {!open && repeated

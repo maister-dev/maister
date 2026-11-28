@@ -27,12 +27,40 @@ test("PW-01 switches the project presentation and retains the account choice aft
   ).toHaveAttribute("aria-pressed", "true");
   await mode.getByRole("button", { name: "Engineering", exact: true }).click();
   await expect(page).toHaveURL(`/projects/${projectSlug}`);
+
+  await page.setViewportSize({ width: 412, height: 820 });
+  const drawerToggle = page.getByTestId("mobile-rail-toggle");
+  const mobile = page.getByTestId("workspace-mode-mobile");
+  await drawerToggle.click();
+  await mobile.getByRole("button", { name: "Product", exact: true }).click();
+  await expect(page).toHaveURL(`/product/projects/${projectSlug}`);
+  await expect(page.getByTestId("mobile-rail-drawer")).toHaveCount(0);
+  expect(
+    await page.locator("body").evaluate((body) => body.scrollWidth),
+  ).toBeLessThanOrEqual(413);
+
+  await drawerToggle.click();
+  await mobile
+    .getByRole("button", { name: "Engineering", exact: true })
+    .click();
+  await expect(page).toHaveURL(`/projects/${projectSlug}`);
 });
 
 test("PW-03 a keyed first send opens one native scratch Run after repeated delivery", async ({
+  page,
   request,
 }) => {
-  const { projectId, runnerId } = loadFixtures().byKey.scratch;
+  const { projectId, projectSlug, runnerId } = loadFixtures().byKey.scratch;
+  const before = await countRows("scratch_runs", "project_id = $1", [
+    projectId,
+  ]);
+  await page.goto(`/product/projects/${projectSlug}/new`);
+  const suggestion = "Summarize what I should review in this project.";
+  await page.getByRole("button", { name: suggestion }).click();
+  await expect(page.getByTestId("scratch-composer")).toContainText(suggestion);
+  expect(await countRows("scratch_runs", "project_id = $1", [projectId])).toBe(
+    before,
+  );
   const launchKey = randomUUID();
   const data = {
     projectId,

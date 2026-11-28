@@ -8335,6 +8335,19 @@
     "previewGone": "This result is no longer available.",
     "previewFailed": "Could not open this result.",
     "previewElement": "Element",
-    "chooseElement": "Choose an element"
+    "chooseElement": "Choose an element",
+    "handoffFailed": "Could not send the selected material. Check the destination or try again.",
+    "sendToTask": "Send to task",
+    "sendingMaterial": "Sending…",
+    "destination": "Destination",
+    "taskTitle": "Task title",
+    "discussionSelection": "Recent discussion ({count} messages)",
+    "taskMaterial": "Reviewed material",
+    "materialUnavailable": "This source is unavailable.",
+    "share": "Share",
+    "shareAudience": "People who already have access can open this link.",
+    "copyLink": "Copy link",
+    "linkCopied": "Link copied",
+    "openArtifact": "Open pinned artifact"
   }
 }
