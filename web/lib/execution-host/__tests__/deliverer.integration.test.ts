@@ -26,7 +26,17 @@ import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { listCommandsForRun } from "@/lib/execution-host/commands";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
-import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
+import {
+  publishRuntimeObject,
+  readRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
+import { issueNativeNodeRunToken } from "@/lib/agents/tokens";
+import { authorizeProductPublisher } from "@/lib/product-workspace/artifact-publisher";
+import {
+  publishProductArtifact,
+  readProductPublication,
+} from "@/lib/product-workspace/artifact-publication";
+import { verifyToken } from "@/lib/tokens/verify";
 import { scratchUploadLogicalName } from "@/lib/scratch-runs/attachments";
 import {
   seedProjectRow,
@@ -424,6 +434,93 @@ describe("bound client over the real wire", () => {
     expect(fenced[0].state).toBe("fenced");
     expect(fenced[0].assignmentEpoch).toBe(first.epoch);
   }, 120_000);
+
+  it("PW-07 seals the authorized Flow result on its host and keeps v1 addressable after v2", async () => {
+    const runId = await seedRun(testDatabase.db, {
+      projectId: project.id,
+      runKind: "flow",
+    });
+    await db
+      .update(fullSchema.runs)
+      .set({ currentStepId: "write-preview" })
+      .where(eq(fullSchema.runs.id, runId));
+    const turnId = randomUUID();
+    await db.insert(fullSchema.nodeAttempts).values({
+      id: turnId,
+      runId,
+      nodeId: "write-preview",
+      nodeType: "ai_coding",
+      status: "Running",
+    });
+    const client = await hosts.forRun(runId, { reason: "launch" });
+    const token = await issueNativeNodeRunToken({
+      db,
+      runId,
+      projectId: project.id,
+      nodeAttemptId: turnId,
+      publicationAssignmentId: client.assignment.id,
+    });
+    const actor = await verifyToken(token.secret, db);
+    const publisher = await authorizeProductPublisher(db, actor, runId);
+    expect(publisher.assignmentId).toBe(client.assignment.id);
+    await expect(
+      authorizeProductPublisher(db, actor, randomUUID()),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+    const v1 = {
+      version: 1 as const,
+      intentKey: randomUUID(),
+      turnId: "current",
+      title: "Design",
+      html: "<h1>First version</h1>",
+    };
+    await publishProductArtifact(db, publisher, v1);
+    const first = await expect
+      .poll(
+        async () =>
+          (await readProductPublication(db, publisher, v1.intentKey))?.state,
+        { timeout: 15_000 },
+      )
+      .toBe("sealed")
+      .then(() => readProductPublication(db, publisher, v1.intentKey));
+    if (first?.state !== "sealed")
+      throw new Error("Expected a sealed first version");
+    expect((await publishProductArtifact(db, publisher, v1)).receipt).toEqual(
+      first,
+    );
+    await expect(
+      publishProductArtifact(db, publisher, { ...v1, html: "different" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const v2 = {
+      ...v1,
+      intentKey: randomUUID(),
+      resultId: first.resultId,
+      expectedRevisionId: first.revisionId,
+      html: "<h1>Second version</h1>",
+    };
+    await publishProductArtifact(db, publisher, v2);
+    await expect
+      .poll(
+        async () =>
+          (await readProductPublication(db, publisher, v2.intentKey))?.state,
+        { timeout: 15_000 },
+      )
+      .toBe("sealed");
+    await expect(
+      publishProductArtifact(db, publisher, { ...v2, intentKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const [row] = await db
+      .select()
+      .from(fullSchema.productArtifactRevisions)
+      .where(eq(fullSchema.productArtifactRevisions.id, first.revisionId));
+    const object = await readRuntimeObjectContent({
+      db,
+      runId,
+      objectId: row.objectId,
+    });
+    expect(object.object.executionHostId).toBe(client.host.id);
+    expect(new TextDecoder().decode(object.content.bytes)).toBe(v1.html);
+  }, 90_000);
 
   it("D3: runtime-object reserve, upload, and delete use the assignment-bound command ledger", async () => {
     const runId = await seedFlowRun("runtime-object");

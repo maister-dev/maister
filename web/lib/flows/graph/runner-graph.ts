@@ -235,6 +235,7 @@ import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import {
   issueOrchestratorRunToken,
   issueNativeNodeRunToken,
+  issueProductPublicationNodeToken,
   issueCompanyFlowNodeRunToken,
   revokeOrchestratorRunTokensForRun,
 } from "@/lib/agents/tokens";
@@ -4201,10 +4202,14 @@ export async function runGraph(
           // M37 (ADR-098): an orchestrator delegates through the maister MCP
           // facade. Mint and inject only when the owned-session create prepares
           // a new descriptor; replay must preserve the live session credential.
+          const productTaskNode = !isCompanyFlowRun(loaded) &&
+            node.nodeType === "ai_coding" && loaded.run.taskId != null &&
+            loaded.run.agentId == null &&
+            !(node.settings as { agent?: string } | undefined)?.agent;
           if (
             materialized &&
             (node.nodeType === "orchestrator" ||
-              usesStructuredKnowledgeContext(loaded.run)) &&
+              usesStructuredKnowledgeContext(loaded.run) || productTaskNode) &&
             (!isCompanyFlowRun(loaded) ||
               materialized.enforcementProfile?.mcps?.allowServers.includes(
                 "maister",
@@ -4217,6 +4222,7 @@ export async function runGraph(
 
             prepareSessionCapabilities = async () => {
               const company = isCompanyFlowRun(loaded);
+              const artifactOnly = productTaskNode && !usesStructuredKnowledgeContext(loaded.run);
               const issued = company
                 ? await issueCompanyFlowNodeRunToken({
                     runId,
@@ -4226,18 +4232,21 @@ export async function runGraph(
                 : await (
                     node.nodeType === "orchestrator"
                       ? issueOrchestratorRunToken
-                      : issueNativeNodeRunToken
+                      : artifactOnly
+                        ? issueProductPublicationNodeToken
+                        : issueNativeNodeRunToken
                   )({
                     projectId: requireRepositoryFlowRun(loaded).run.projectId,
                     runId,
                     nodeAttemptId,
+                    publicationAssignmentId: (await ensureExecution()).client.assignment.id,
                     db,
                   });
               const facadeServer = await agentFacadeMcpServerForRun(
                 db,
                 runId,
                 issued.secret,
-                company ? "company" : "project-run",
+                company ? "company" : artifactOnly ? "product-artifact" : "product-flow",
               );
 
               if (!facadeServer && usesStructuredKnowledgeContext(loaded.run))

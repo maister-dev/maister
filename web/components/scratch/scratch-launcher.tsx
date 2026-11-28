@@ -96,6 +96,8 @@ type ScratchLaunchResponse = {
 export type ScratchLauncherProps = {
   initialProjectId?: string | null;
   projectConversation?: boolean;
+  initialPrompt?: string;
+  productSource?: { revisionId: string; targetId: string };
   onLaunched?: (response: ScratchLaunchResponse) => void;
   // embedded: rendered inside the launch modal, which already supplies the
   // panel chrome — drop the launcher's own shell/border so it reads as one
@@ -341,6 +343,8 @@ function CapabilityGroup({
 export function ScratchLauncher({
   initialProjectId,
   projectConversation = false,
+  initialPrompt = "",
+  productSource,
   onLaunched,
   embedded = false,
 }: ScratchLauncherProps = {}): ReactElement {
@@ -364,7 +368,7 @@ export function ScratchLauncher({
   const [reasoningEffort, setReasoningEffort] =
     useState<ReasoningEffort>("high");
   const [linkedIssueUrl, setLinkedIssueUrl] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt);
   const [attachments, setAttachments] = useState<AttachmentInput[]>([]);
   const [files, setFiles] = useState<File[]>([]);
   const launchIntent = useRef<{
@@ -579,6 +583,7 @@ export function ScratchLauncher({
         reasoningEffort,
         linkedIssueUrl: linkedIssueUrl.trim() || undefined,
         prompt: prompt.trim(),
+        ...(productSource ? { productSource } : {}),
         attachments: cleanedAttachments,
         capabilities: {
           // skillIds omitted: scratch materializes ALL project skills (broad,

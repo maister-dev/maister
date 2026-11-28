@@ -2864,6 +2864,41 @@
       "when": 1795869618090,
       "tag": "0412_scratch_launch_replay",
       "breakpoints": true
+    },
+    {
+      "idx": 413,
+      "version": "7",
+      "when": 1795870383508,
+      "tag": "0413_product_artifact_revisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 414,
+      "version": "7",
+      "when": 1795870631418,
+      "tag": "0414_product_task_material",
+      "breakpoints": true
+    },
+    {
+      "idx": 415,
+      "version": "7",
+      "when": 1795871045196,
+      "tag": "0415_product_scratch_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 416,
+      "version": "7",
+      "when": 1795871504353,
+      "tag": "0416_product_artifact_feedback",
+      "breakpoints": true
+    },
+    {
+      "idx": 417,
+      "version": "7",
+      "when": 1795871935880,
+      "tag": "0417_product_scratch_source",
+      "breakpoints": true
     }
   ]
 }

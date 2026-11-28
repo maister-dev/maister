@@ -1,6 +1,12 @@
 import type { ReactElement, ReactNode } from "react";
 
+import { eq } from "drizzle-orm";
+
 import { getDb } from "@/lib/db/client";
+import { scratchRuns } from "@/lib/db/schema";
+import { readPinnedProductArtifact } from "@/lib/product-workspace/artifact-read";
+import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
+import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { getLocale, getTranslations } from "next-intl/server";
@@ -107,6 +113,21 @@ export default async function ScratchRunDetailLayout({
   const productPresentation = mode === "product" && role !== "viewer";
   const productRunner = productPresentation
     ? (await loadActiveRunSession(getDb(), detail.runId))?.runnerSnapshot
+    : null;
+  const artifactLinks = productPresentation
+    ? await listProductArtifactLinks(detail.runId)
+    : [];
+  const [followup] = productPresentation
+    ? await getDb()
+        .select({ source: scratchRuns.productSource })
+        .from(scratchRuns)
+        .where(eq(scratchRuns.runId, detail.runId))
+    : [];
+  const basedOn = followup?.source
+    ? await readPinnedProductArtifact(
+        followup.source.runId,
+        followup.source.revisionId,
+      )
     : null;
   const runnerLabel =
     productPresentation && productRunner
@@ -283,16 +304,33 @@ export default async function ScratchRunDetailLayout({
         title={session?.name ?? detail.branch}
       >
         <div className="grid min-w-0 max-w-full gap-5">
-          <div id="scratch-conversation" tabIndex={-1}>
-            <ScratchConversation
-              canAct={
-                role === "owner" || role === "admin" || role === "member"
-              }
-              productPresentation={productPresentation}
-              runnerLabel={runnerLabel}
-              runId={detail.runId}
-            />
-          </div>
+          <ResultWorkspace
+            runId={detail.runId}
+            links={artifactLinks}
+            canAnnotate={productPresentation}
+          >
+            {basedOn && followup?.source ? (
+              <a
+                className="mb-2 inline-block text-xs underline"
+                href={`/product/shared/${followup.source.runId}?artifact=${basedOn.revisionId}`}
+              >
+                {(await getTranslations("productWorkspace"))("basedOn", {
+                  name: basedOn.title,
+                  version: basedOn.number,
+                })}
+              </a>
+            ) : null}
+            <div id="scratch-conversation" tabIndex={-1}>
+              <ScratchConversation
+                canAct={
+                  role === "owner" || role === "admin" || role === "member"
+                }
+                productPresentation={productPresentation}
+                runnerLabel={runnerLabel}
+                runId={detail.runId}
+              />
+            </div>
+          </ResultWorkspace>
 
           <section
             className={productPresentation ? "hidden" : "min-w-0 max-w-full"}

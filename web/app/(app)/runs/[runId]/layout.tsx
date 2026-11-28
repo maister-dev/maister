@@ -5,6 +5,8 @@ import type { ReactElement, ReactNode } from "react";
 import type { NativeInputInspection } from "@/lib/orchestrator/native-input-read";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 
+import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
+import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
@@ -289,11 +291,12 @@ async function buildAddressedReviewPanelData(
       workspace,
       signal: AbortSignal.timeout(8_000),
     }),
-    deliveryPolicy.strategy === "publish_branch" ? null :
-      readAddressedWorkspacePublicationTarget(db, workspace, {
-        remoteId: workspace.projectId,
-        targetRef: `refs/heads/${targetBranch}`,
-      }),
+    deliveryPolicy.strategy === "publish_branch"
+      ? null
+      : readAddressedWorkspacePublicationTarget(db, workspace, {
+          remoteId: workspace.projectId,
+          targetRef: `refs/heads/${targetBranch}`,
+        }),
   ]);
   const { workspace: after } = await readAddressedWorkspaceStatus(
     db,
@@ -594,6 +597,9 @@ export default async function RunDetailLayout({
     }
   }
 
+  const artifactLinks = productPresentation
+    ? await listProductArtifactLinks(detail.runId)
+    : [];
   const scheduledRequest = canReadRepoFiles
     ? await loadRunScheduledRequest(getDb(), runId, detail.projectId)
     : null;
@@ -2140,11 +2146,17 @@ export default async function RunDetailLayout({
                   {productRunner.id} · {productRunner.model}
                 </p>
               ) : null}
-              <RunTranscriptHistory
-                compactTools
+              <ResultWorkspace
                 runId={detail.runId}
-                nodeId={null}
-              />
+                links={artifactLinks}
+                followupProjectSlug={canAct ? detail.projectSlug : undefined}
+              >
+                <RunTranscriptHistory
+                  compactTools
+                  runId={detail.runId}
+                  nodeId={null}
+                />
+              </ResultWorkspace>
             </section>
           ) : null}
           {detail.runnerResolutionWarnings.length > 0 ? (

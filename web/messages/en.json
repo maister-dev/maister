@@ -8316,6 +8316,25 @@
     "boardLoading": "Loading task board…",
     "boardFailed": "Could not load the task board.",
     "needsInput": "Needs your input",
-    "request": "Launch request"
+    "request": "Launch request",
+    "basedOn": "Based on {name} · v{version}",
+    "followup": "Start a follow-up conversation",
+    "followupPrompt": "Revise “{target}” in a new version. ",
+    "sharedConversation": "Shared conversation",
+    "feedbackOn": "Comment on {target}",
+    "sendFeedback": "Send feedback",
+    "sendingFeedback": "Sending…",
+    "feedbackAccepted": "Feedback added to the conversation.",
+    "feedbackSuperseded": "A newer revision is available. Open it before sending feedback.",
+    "feedbackFailed": "Could not send feedback. Your comment is still here.",
+    "openDiscussion": "Open source conversation",
+    "preview": "Preview",
+    "closePreview": "Back to conversation",
+    "previewLoading": "Loading preview…",
+    "previewDenied": "You no longer have access to this result.",
+    "previewGone": "This result is no longer available.",
+    "previewFailed": "Could not open this result.",
+    "previewElement": "Element",
+    "chooseElement": "Choose an element"
   }
 }

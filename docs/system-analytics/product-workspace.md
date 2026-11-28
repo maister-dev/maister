@@ -9,7 +9,19 @@ A project member can discuss work, understand execution, review a concrete resul
 - Account workspace mode and personal archive membership belong to the signed-in account.
 - Projects own task and Run identity. Scratch conversations have their own Run and may link to a task. Flow nodes and child Runs retain native execution identity.
 - An accepted request has a launch-intent receipt before a Run is reserved.
-- A result series owns an immutable revision head. Each revision points to a Run, producing turn and sealed runtime object. Task material pins a guarded source.
+- A result series has an immutable ordered history and a guarded current head. Each revision points to a Run, producing turn and sealed runtime object. Task material pins a guarded source.
+
+The authenticated presentation is `/product/shared/{runId}`, with optional
+`?artifact={revisionId}`. It opens in either workspace view and uses the same
+source authorization as the native Run. The presentation links back to the
+native Run. A sealed producer receipt adds a typed `reference` whose relative
+`href` may appear in the assistant's persisted Markdown reply.
+
+Scratch feedback checks the element against the same HTML parser used in the
+browser. The native message append commits the feedback receipt in the same
+transaction. A successor from that turn must revise the addressed series.
+The read-only follow-up starts a keyed, source-checked scratch conversation.
+Its own result series and the source revision retain distinct owners.
 
 ## State machine
 

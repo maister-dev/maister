@@ -9,12 +9,13 @@ import type {
   ScratchToolStatus,
 } from "@/lib/run-transcript/transcript";
 
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import clsx from "clsx";
 import { useTranslations } from "next-intl";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { ProductArtifactSelection, productArtifactReference } from "@/components/product-workspace/artifact-selection";
 import { UserMessage } from "./user-message";
 import { isLongUserText, repeatedUserIds } from "./user-message-presentation";
 
@@ -56,8 +57,19 @@ export type TranscriptLabels = {
   deliveryBadge?: (delivery: "queued" | "steered") => string;
 };
 
-const markdownComponents: Components = {
-  a: ({ children, href }) => (
+function TranscriptLink({ children, href }: { children: React.ReactNode; href?: string }) {
+  const selectArtifact = useContext(ProductArtifactSelection);
+  const revisionId = productArtifactReference(href);
+  if (revisionId && selectArtifact) return (
+    <button
+      type="button"
+      className="rounded border border-line bg-ivory px-2 py-0.5 text-xs font-semibold text-ink"
+      onClick={(event) => selectArtifact(revisionId, event.currentTarget)}
+    >
+      {children}
+    </button>
+  );
+  return (
     <a
       className="text-amber underline decoration-amber-line underline-offset-2 hover:text-amber-2"
       href={href}
@@ -66,7 +78,11 @@ const markdownComponents: Components = {
     >
       {children}
     </a>
-  ),
+  );
+}
+
+const markdownComponents: Components = {
+  a: ({ children, href }) => <TranscriptLink href={href}>{children}</TranscriptLink>,
   code: ({ className, children }) => {
     const isBlock = (className ?? "").includes("language-");
 

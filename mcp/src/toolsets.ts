@@ -77,18 +77,20 @@ export const LIBRARIAN_TOOLSET = [
   "relation_remove",
 ] as const;
 
+const projectRunExcluded = [
+  "project_list",
+  "project_get",
+  "project_members_list",
+  ...PERSONAL_KNOWLEDGE_TOOLS,
+] as const;
+
 export const TOOLSETS = {
   // Project Run tokens use the flow and runner catalogs for routing. The
   // project directory and membership tools require projects:read.
-  "project-run": {
-    exclude: [
-      "project_list",
-      "project_get",
-      "project_members_list",
-      ...PERSONAL_KNOWLEDGE_TOOLS,
-    ],
-  },
+  "project-run": { exclude: [...projectRunExcluded, "product_artifact_publish"] },
+  "product-flow": { exclude: projectRunExcluded },
   "flow-node": ["ask_human"],
+  "product-artifact": ["product_artifact_publish"],
   company: COMPANY_FLOW_TOOL_CONTRACT.map((tool) => tool.name),
   librarian: LIBRARIAN_TOOLSET,
   installation: installationToolNames(Object.keys(INSTALLATION_SCOPE_TOOLS)),

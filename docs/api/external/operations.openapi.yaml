@@ -9819,9 +9819,9 @@ components:
       required: [version, intentKey, turnId, title, html]
       description: Supply both resultId and expectedRevisionId for a successor. Omit both to start a series. The server measures html bytes before reservation.
       properties:
-        version: { type: integer, enum: [1] }
+        version: { type: integer, enum: [1], x-maister-mcp-server-owned: true }
         intentKey: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$" }
-        turnId: { type: string, minLength: 1, maxLength: 128 }
+        turnId: { type: string, minLength: 1, maxLength: 128, x-maister-mcp-server-owned: true, description: "Expected active attempt or current to resolve it on the server." }
         title: { type: string, minLength: 1, maxLength: 120 }
         html: { type: string, minLength: 1, maxLength: 65536 }
         resultId: { type: string, format: uuid }
@@ -9843,10 +9843,18 @@ components:
         revisionId: { type: string, format: uuid }
         artifactId: { type: string }
         digest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        reference:
+          type: object
+          additionalProperties: false
+          required: [kind, revisionId, href]
+          properties:
+            kind: { type: string, enum: [product_artifact_revision] }
+            revisionId: { type: string, format: uuid }
+            href: { type: string, pattern: '^\?artifact=[0-9a-f-]{36}$' }
       oneOf:
         - properties: { state: { enum: [pending] } }
         - properties: { state: { enum: [sealed] } }
-          required: [resultId, revisionId, artifactId, digest]
+          required: [resultId, revisionId, artifactId, digest, reference]
     HumanKnowledgeOwner:
       type: object
       additionalProperties: false

@@ -1,0 +1,328 @@
+import "server-only";
+
+import type { Db } from "@/lib/execution-host/db";
+
+import { createHash, randomUUID } from "node:crypto";
+
+import { and, desc, eq } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
+
+import { canonicalCommandJson } from "../../../runtime/command-json";
+import {
+  artifactInstances,
+  executionRuntimeObjects,
+  productArtifactFeedback,
+  productArtifactRevisions,
+  runs,
+} from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { createExecutionHosts } from "@/lib/execution-host";
+import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
+import { ARTIFACT_PREVIEW_MAX_BYTES } from "@/lib/http/artifact-preview";
+
+export const productPublicationSchema = z
+  .object({
+    version: z.literal(1),
+    intentKey: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[A-Za-z0-9._-]+$/),
+    turnId: z.string().min(1).max(128),
+    title: z.string().trim().min(1).max(120),
+    html: z
+      .string()
+      .min(1)
+      .refine(
+        (value) =>
+          Buffer.byteLength(value, "utf8") <= ARTIFACT_PREVIEW_MAX_BYTES,
+      ),
+    resultId: z.string().uuid().optional(),
+    expectedRevisionId: z.string().uuid().optional(),
+  })
+  .strict()
+  .refine(
+    (value) => Boolean(value.resultId) === Boolean(value.expectedRevisionId),
+  );
+
+export type ProductPublication = z.infer<typeof productPublicationSchema>;
+type Revision = typeof productArtifactRevisions.$inferSelect;
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export interface ProductPublisher {
+  runId: string;
+  assignmentId: string;
+  assignmentEpoch: number;
+  turnId: string;
+  recheck: (tx: Tx) => Promise<void>;
+}
+export type ProductPublicationReceipt =
+  | { state: "pending"; intentId: string }
+  | {
+      state: "sealed";
+      intentId: string;
+      resultId: string;
+      revisionId: string;
+      artifactId: string;
+      digest: string;
+      reference: {
+        kind: "product_artifact_revision";
+        revisionId: string;
+        href: string;
+      };
+    };
+
+const log = pino({
+  name: "product-artifact-publication",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+const sha = (value: string): string =>
+  createHash("sha256").update(value).digest("hex");
+
+function receipt(row: Revision): ProductPublicationReceipt {
+  return row.artifactId
+    ? {
+        state: "sealed",
+        intentId: row.id,
+        revisionId: row.id,
+        resultId: row.resultId,
+        artifactId: row.artifactId,
+        digest: row.contentDigest,
+        reference: {
+          kind: "product_artifact_revision",
+          revisionId: row.id,
+          href: `?artifact=${row.id}`,
+        },
+      }
+    : { state: "pending", intentId: row.id };
+}
+
+async function reserve(
+  db: Db,
+  publisher: ProductPublisher,
+  input: ProductPublication,
+): Promise<Revision> {
+  const requestDigest = sha(
+    canonicalCommandJson(JSON.parse(JSON.stringify(input))),
+  );
+  return db.transaction(async (tx) => {
+    const [owner] = await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, publisher.runId))
+      .for("update");
+    if (!owner) throw new MaisterError("PRECONDITION", "Run unavailable");
+    await publisher.recheck(tx);
+    const [prior] = await tx
+      .select()
+      .from(productArtifactRevisions)
+      .where(
+        and(
+          eq(productArtifactRevisions.runId, publisher.runId),
+          eq(productArtifactRevisions.intentKey, input.intentKey),
+        ),
+      );
+    if (prior) {
+      if (
+        prior.requestDigest !== requestDigest ||
+        prior.turnId !== publisher.turnId
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "Publication intent already has different input",
+        );
+      if (
+        !prior.artifactId &&
+        (prior.assignmentId !== publisher.assignmentId ||
+          prior.assignmentEpoch !== publisher.assignmentEpoch)
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "Publication intent belongs to a previous assignment",
+        );
+      return prior;
+    }
+    const [head] = input.resultId
+      ? await tx
+          .select()
+          .from(productArtifactRevisions)
+          .where(
+            and(
+              eq(productArtifactRevisions.runId, publisher.runId),
+              eq(productArtifactRevisions.resultId, input.resultId),
+            ),
+          )
+          .orderBy(desc(productArtifactRevisions.revision))
+          .limit(1)
+      : [];
+    if (
+      input.resultId &&
+      (!head?.artifactId || head.id !== input.expectedRevisionId)
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "The result head changed or is pending",
+      );
+    }
+    const [feedback] = await tx
+      .select({ revisionId: productArtifactFeedback.revisionId })
+      .from(productArtifactFeedback)
+      .where(
+        and(
+          eq(productArtifactFeedback.runId, publisher.runId),
+          eq(productArtifactFeedback.messageId, publisher.turnId),
+        ),
+      );
+    if (feedback && head?.id !== feedback.revisionId)
+      throw new MaisterError(
+        "CONFLICT",
+        "The feedback turn must revise its selected result",
+      );
+    const id = randomUUID();
+    const [row] = await tx
+      .insert(productArtifactRevisions)
+      .values({
+        id,
+        runId: publisher.runId,
+        resultId: head?.resultId ?? id,
+        revision: (head?.revision ?? 0) + 1,
+        predecessorId: head?.id,
+        turnId: publisher.turnId,
+        assignmentId: publisher.assignmentId,
+        assignmentEpoch: publisher.assignmentEpoch,
+        title: input.title,
+        objectId: randomUUID(),
+        intentKey: input.intentKey,
+        contentDigest: sha(input.html),
+        requestDigest,
+      })
+      .returning();
+    log.debug(
+      { runId: row.runId, revisionId: row.id, number: row.revision },
+      "publication reserved",
+    );
+    return row;
+  });
+}
+
+async function settle(
+  db: Db,
+  publisher: ProductPublisher,
+  revision: Revision,
+): Promise<ProductPublicationReceipt> {
+  return db.transaction(async (tx) => {
+    const [owner] = await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, publisher.runId))
+      .for("update");
+    if (!owner) throw new MaisterError("PRECONDITION", "Run unavailable");
+    await publisher.recheck(tx);
+    const [row] = await tx
+      .select()
+      .from(productArtifactRevisions)
+      .where(eq(productArtifactRevisions.id, revision.id))
+      .for("update");
+    if (!row)
+      throw new MaisterError("PRECONDITION", "Publication no longer exists");
+    if (row.artifactId) return receipt(row);
+    if (
+      row.assignmentId !== publisher.assignmentId ||
+      row.assignmentEpoch !== publisher.assignmentEpoch
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "Publication belongs to a previous assignment",
+      );
+    const [object] = await tx
+      .select()
+      .from(executionRuntimeObjects)
+      .where(eq(executionRuntimeObjects.id, row.objectId))
+      .for("update");
+    if (!object || object.state === "pending") return receipt(row);
+    if (
+      object.state !== "available" ||
+      object.runId !== row.runId ||
+      object.executionAssignmentId !== row.assignmentId ||
+      object.assignmentEpoch !== row.assignmentEpoch ||
+      object.generation !== 1 ||
+      object.sha256 !== row.contentDigest ||
+      object.sizeBytes === null ||
+      object.sizeBytes <= 0n ||
+      object.sizeBytes > BigInt(ARTIFACT_PREVIEW_MAX_BYTES)
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Publication receipt does not match the sealed object",
+        {
+          details: { reason: "runtime_object_integrity_mismatch" },
+        },
+      );
+    }
+    await assertRuntimeObjectsReferenceable(tx, [object.id]);
+    await tx.insert(artifactInstances).values({
+      id: row.id,
+      runId: row.runId,
+      kind: "preview",
+      producer: "runner",
+      locator: { kind: "execution-object", objectId: object.id },
+      hash: row.contentDigest,
+      sizeBytes: Number(object.sizeBytes),
+    });
+    const [sealed] = await tx
+      .update(productArtifactRevisions)
+      .set({ artifactId: row.id })
+      .where(eq(productArtifactRevisions.id, row.id))
+      .returning();
+    log.info(
+      { runId: row.runId, revisionId: row.id, size: Number(object.sizeBytes) },
+      "publication sealed",
+    );
+    return receipt(sealed);
+  });
+}
+
+export async function publishProductArtifact(
+  db: Db,
+  publisher: ProductPublisher,
+  input: ProductPublication,
+): Promise<{ receipt: ProductPublicationReceipt; replayed: boolean }> {
+  if (input.turnId !== "current" && input.turnId !== publisher.turnId)
+    throw new MaisterError("CONFLICT", "Producing turn changed");
+  const pending = await reserve(db, publisher, input);
+  const prior = await settle(db, publisher, pending);
+  if (prior.state === "sealed") return { receipt: prior, replayed: true };
+  const client = await createExecutionHosts({ db }).forAssignment({
+    id: pending.assignmentId,
+  });
+  await publishRuntimeObject({
+    client,
+    objectId: pending.objectId,
+    kind: "generated_artifact",
+    logicalName: "preview.html",
+    mimeType: "text/html; charset=utf-8",
+    retentionClass: "run",
+    bytes: new TextEncoder().encode(input.html),
+  });
+  await projectCanonicalRuntimeObjects({ db, runId: publisher.runId });
+  return { receipt: await settle(db, publisher, pending), replayed: false };
+}
+
+export async function readProductPublication(
+  db: Db,
+  publisher: ProductPublisher,
+  intentKey: string,
+): Promise<ProductPublicationReceipt | null> {
+  const [row] = await db
+    .select()
+    .from(productArtifactRevisions)
+    .where(
+      and(
+        eq(productArtifactRevisions.runId, publisher.runId),
+        eq(productArtifactRevisions.intentKey, intentKey),
+      ),
+    );
+  return row?.turnId === publisher.turnId ? settle(db, publisher, row) : null;
+}

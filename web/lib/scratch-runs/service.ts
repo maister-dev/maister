@@ -31,6 +31,9 @@ import path from "node:path";
 
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
+import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { readProductArtifactTarget } from "@/lib/product-workspace/artifact-target";
+import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import {
@@ -67,6 +70,7 @@ import {
   resolveRunner,
   type RunnerCatalogEntry,
 } from "@/lib/acp-runners/resolve";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import {
   mergeRunnerAdapterLaunch,
@@ -939,6 +943,8 @@ export async function* launchScratchRunStaged(
   await requireProjectAction(project.id, "launchRun");
 
   const launchKey = args.body.launchKey;
+  if (args.body.productSource && !launchKey)
+    throw new MaisterError("CONFIG", "Product source requires a launch intent");
   const launchDigest = launchKey
     ? createHash("sha256").update(canonicalCommandJson(JSON.parse(JSON.stringify({
         body: args.body,
@@ -977,6 +983,8 @@ export async function* launchScratchRunStaged(
     if (receipt.digest !== launchDigest) {
       throw new MaisterError("CONFLICT", "The launch key was already used for different input");
     }
+    if (args.body.productSource)
+      await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: args.userId }, [receipt.runId]);
     log.debug({ runId: receipt.runId, projectId: project.id, actorId: args.userId }, "scratch launch replay");
     return launchResponse({
       ...receipt,
@@ -987,6 +995,12 @@ export async function* launchScratchRunStaged(
 
   const retained = await replay(db);
   if (retained) return retained;
+
+  const productSource = args.body.productSource
+    ? await readProductArtifactTarget({
+        ...args.body.productSource, actorId: args.userId, projectId: project.id,
+      })
+    : null;
 
   const { executor, resolution: runnerResolution } = await resolveScratchRunner(
     db,
@@ -1091,6 +1105,11 @@ export async function* launchScratchRunStaged(
       const existing = await replay(tx);
       if (existing) return existing;
     }
+    if (productSource) {
+      if (!(await lockProjectWriteGrant(tx, project.id, args.userId, ["launchRun", "readRepoFiles"])))
+        throw new MaisterError("UNAUTHORIZED", "Follow-up source access changed");
+      await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: args.userId }, [productSource.revision.runId]);
+    }
     await assertScratchCapacityAvailableInTransaction(tx);
 
     await tx.insert(runs).values({
@@ -1122,6 +1141,13 @@ export async function* launchScratchRunStaged(
       initialPrompt: args.body.prompt,
       launchKey: launchKey ?? null,
       launchDigest,
+      productSource: productSource ? {
+        runId: productSource.revision.runId,
+        revisionId: productSource.revision.id,
+        digest: productSource.revision.contentDigest,
+        targetId: productSource.target.id,
+        targetLabel: productSource.target.label,
+      } : null,
       workMode: policy.workMode,
       reasoningEffort: policy.reasoningEffort,
       planMode: policy.planMode,
@@ -1429,7 +1455,9 @@ export async function* launchScratchRunStaged(
       instructionsPath: materialized.instructionsPath,
     });
     const launchPrompt = appendPackageSkillsPrompt(
-      normalizeScratchPrompt(prompt, executor.agent, { runId }),
+      normalizeScratchPrompt(productSource
+        ? `Based on artifact revision ${productSource.revision.id} from Run ${productSource.revision.runId}, element ${productSource.target.id}: ${productSource.target.label}. Publish any new result as a new result series in this conversation.\n\n${prompt}`
+        : prompt, executor.agent, { runId }),
       await workspacePackageSkillsPrompt(worktreePath, runId),
     );
     const launchPayload = {
@@ -1455,7 +1483,9 @@ export async function* launchScratchRunStaged(
     };
     const session = await client.createOwnedSession(
       createOwner,
-      async () => ({
+      async () => {
+        const facade = launchKey ? await productScratchFacade(db, client) : null;
+        return {
         stepId: scratchStepId(),
         executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
         runner: runnerSupervisorInput({
@@ -1467,8 +1497,9 @@ export async function* launchScratchRunStaged(
           runnerResolution.runnerSnapshot,
           adapterLaunch,
         ),
-        mcpServers: gated.mcpServers,
-      }),
+        mcpServers: [...gated.mcpServers, ...(facade ? [facade] : [])],
+        };
+      },
       {
         prepareContinuation: async () => createContinuation,
         assertCommit: (tx) =>

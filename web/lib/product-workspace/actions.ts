@@ -3,6 +3,10 @@
 import { refresh } from "next/cache";
 import pino from "pino";
 
+import {
+  readPinnedProductArtifact,
+  type ProductArtifactLink,
+} from "./artifact-read";
 import { getProjectConversations } from "./conversations";
 import { setPersonalRunArchive, setWorkspaceMode } from "./preferences";
 import type { ConversationPage } from "./conversations";
@@ -59,5 +63,21 @@ export async function changePersonalArchive(
       "personal archive change failed",
     );
     return false;
+  }
+}
+
+export async function lookupPinnedArtifact(
+  runId: string,
+  revisionId: string,
+): Promise<ProductArtifactLink | null> {
+  try {
+    if (runId.length > 128 || revisionId.length > 128) return null;
+    return await readPinnedProductArtifact(runId, revisionId);
+  } catch (error) {
+    log.debug(
+      { runId, code: isMaisterError(error) ? error.code : "CRASH" },
+      "pinned result unavailable",
+    );
+    return null;
   }
 }

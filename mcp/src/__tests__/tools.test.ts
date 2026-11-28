@@ -120,6 +120,7 @@ describe("TOOL_SPECS registry", () => {
         "proposal_review_decide",
         "personal_vault_list",
         "personal_vault_view",
+        "product_artifact_publish",
         "personal_vault_revisions",
         "personal_vault_revision_get",
         "memory_clusters",

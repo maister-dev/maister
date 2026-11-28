@@ -35035,6 +35035,18 @@ components:
         ACP session and leaves the dialog waiting for the first user message.
       properties:
         projectId: { type: string, format: uuid }
+        launchKey:
+          type: string
+          format: uuid
+          description: Optional per-user and per-project launch intent. Repeating the same keyed input opens the original Run. Changed input under the same key returns CONFLICT.
+        productSource:
+          type: object
+          additionalProperties: false
+          required: [revisionId, targetId]
+          description: Optional follow-up to a readable pinned revision in the same project. Requires launchKey. The server verifies the target from the exact sealed bytes and derives the Run and digest.
+          properties:
+            revisionId: { type: string, format: uuid }
+            targetId: { type: string, pattern: '^[1-9][0-9]{0,2}$' }
         baseBranch: { type: string, minLength: 1, maxLength: 255 }
         branchName:
           type: string

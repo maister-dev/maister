@@ -8316,6 +8316,25 @@
     "boardLoading": "Загружается доска задач…",
     "boardFailed": "Не удалось загрузить доску задач.",
     "needsInput": "Требуется ваше решение",
-    "request": "Запрос на запуск"
+    "request": "Запрос на запуск",
+    "basedOn": "На основе «{name}» · v{version}",
+    "followup": "Начать беседу для доработки",
+    "followupPrompt": "Доработай «{target}» в новой версии. ",
+    "sharedConversation": "Общая беседа",
+    "feedbackOn": "Комментарий к элементу «{target}»",
+    "sendFeedback": "Отправить комментарий",
+    "sendingFeedback": "Отправка…",
+    "feedbackAccepted": "Комментарий добавлен в беседу.",
+    "feedbackSuperseded": "Доступна новая версия. Откройте её перед отправкой комментария.",
+    "feedbackFailed": "Не удалось отправить комментарий. Текст сохранён.",
+    "openDiscussion": "Открыть беседу",
+    "preview": "Превью",
+    "closePreview": "Вернуться к беседе",
+    "previewLoading": "Загружается превью…",
+    "previewDenied": "Доступ к этому результату закрыт.",
+    "previewGone": "Этот результат больше недоступен.",
+    "previewFailed": "Не удалось открыть результат.",
+    "previewElement": "Элемент",
+    "chooseElement": "Выберите элемент"
   }
 }

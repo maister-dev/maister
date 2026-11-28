@@ -160,6 +160,12 @@ For each behavior-changing phase, confirm that `web/vitest.workspace.ts` include
 - PW-06 ran in Chromium and Firefox against the isolated production harness. The test saw zero board requests and server full-board reads before the keyboard expansion, then one of each after expansion. Browser execution also included PW-01 and PW-03 in Chromium. Five tests passed including authenticated setup.
 - The focused Web integration run passed 20/20 across Product projections/task-material, native board takeover and native launch admission. Expanded coverage for every hold reason, resync, retry and the keyboard/account/project switches remains in the checklist.
 
+### Phase 3 evidence
+
+- The final three-suite PostgreSQL/Supervisor run passed 9/9, including the populated upgrade, project authority, concurrent discussion handoff and actual native runtime-object transport. PW-07 proves assigned-host sealing, replay, stale predecessor refusal and byte-for-byte access to v1 after v2.
+- The MCP unit lane passed 572/572 and stdio integration passed 21/21. The scoped tool contract is also enforced by the MCP and OpenAPI parity suite.
+- The initial preview Playwright attempt built successfully but a concurrent full integration build replaced the shared `.next` output before startup. Browser acceptance requires an independent production build. The secondary-host/primary-unavailable, full feedback retry and revocation journeys stay open pending executed evidence.
+
 ## Increment sizing
 
 Relative estimates include implementation and its acceptance tests. They assume the existing selected-host object transport and native board actions can be reused.

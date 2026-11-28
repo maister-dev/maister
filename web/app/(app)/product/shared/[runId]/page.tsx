@@ -1,0 +1,61 @@
+import type { ReactElement } from "react";
+
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { getTranslations } from "next-intl/server";
+
+import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
+import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
+import { requireActiveSession } from "@/lib/authz";
+import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
+import { isMaisterError } from "@/lib/errors";
+import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
+import { authorizePeekRun } from "@/lib/runs/peek-read-model";
+
+export default async function SharedProductRun({
+  params,
+}: {
+  params: Promise<{ runId: string }>;
+}): Promise<ReactElement> {
+  const [viewer, { runId }, t] = await Promise.all([
+    requireActiveSession(),
+    params,
+    getTranslations("productWorkspace"),
+  ]);
+  if (runId.length > 128) notFound();
+  let access;
+  try {
+    access = await authorizePeekRun(viewer.id, runId);
+  } catch (error) {
+    if (
+      isRunKnowledgeUnavailable(error) ||
+      (isMaisterError(error) &&
+        ["PRECONDITION", "UNAUTHORIZED"].includes(error.code))
+    )
+      notFound();
+    throw error;
+  }
+  const { run, canReadTranscript } = access;
+  if (
+    !canReadTranscript ||
+    !run.projectId ||
+    run.companyId ||
+    run.localPackageId
+  )
+    notFound();
+  const links = await listProductArtifactLinks(runId);
+  const nativeHref = `/${run.runKind === "scratch" ? "scratch-runs" : "runs"}/${encodeURIComponent(runId)}`;
+  return (
+    <section className="grid min-w-0 gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold">{t("sharedConversation")}</h1>
+        <Link href={nativeHref} prefetch={false} className="text-sm underline">
+          {t("openDiscussion")}
+        </Link>
+      </header>
+      <ResultWorkspace runId={runId} links={links}>
+        <RunTranscriptHistory compactTools runId={runId} nodeId={null} />
+      </ResultWorkspace>
+    </section>
+  );
+}
