@@ -308,3 +308,7 @@ page. Preview more and next/latest window navigation carry the displayed runner.
 Clearing the runner does not request a default preview; submitting fresh work is
 disabled until its displayed runner matches the canonical requests. New windows
 retain the initial eligible-row selection behavior.
+
+## Product workspace (Designed)
+
+Product uses an authorized project projection and separates actual working executions from waits and human takeover. Placement and child links derive from current Run/assignment facts. See the [Product workspace contract](product-workspace.md).

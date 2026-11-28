@@ -26341,6 +26341,39 @@ paths:
         "422": { $ref: "#/components/responses/AgentVault422" }
         "500": { description: Unexpected transient server failure. The selection can be retried. }
 
+  /api/projects/{slug}/task-material:
+    post:
+      operationId: attachProductTaskMaterial
+      summary: Create or attach reviewed Product material (Designed)
+      description: Requires an active session, createTask or editTask, and current Run and source disclosure before every commit or replay.
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProductTaskMaterialRequest" }
+            example:
+              intentKey: "handoff-1"
+              runId: "6b36f5db-dd72-41c4-b193-8579c1e0d246"
+              destination: { kind: create, title: "Review the mockup" }
+              revisionId: "895e1d9b-f14a-4a0f-801c-c556ed7e8ca6"
+      responses:
+        "200":
+          description: Attachment or repeat of a committed intent
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialReceipt" } } }
+        "201":
+          description: Task and selected material committed together
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialReceipt" } } }
+        "401": { description: Active session required }
+        "403": { description: Task or source authority refused }
+        "404": { description: "Project, task or source unavailable" }
+        "409": { description: Changed source or intent input }
+        "422": { description: Invalid selection or request shape }
+
 components:
   securitySchemes:
     cbHelperCredential:
@@ -26702,6 +26735,49 @@ components:
             properties:
               ok: { type: boolean, enum: [true] }
   schemas:
+    ProductTaskMaterialRequest:
+      type: object
+      additionalProperties: false
+      required: [intentKey, runId, destination]
+      anyOf:
+        - required: [revisionId]
+        - required: [discussion]
+      properties:
+        intentKey: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$" }
+        runId: { type: string, format: uuid }
+        revisionId: { type: string, format: uuid }
+        discussion:
+          type: object
+          additionalProperties: false
+          required: [messageIds, digest]
+          properties:
+            messageIds: { type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: { type: string, maxLength: 128 } }
+            digest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        destination:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, title]
+              properties:
+                kind: { type: string, enum: [create] }
+                title: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string, maxLength: 10000 }
+            - type: object
+              additionalProperties: false
+              required: [kind, taskId]
+              properties:
+                kind: { type: string, enum: [attach] }
+                taskId: { type: string, format: uuid }
+    ProductTaskMaterialReceipt:
+      type: object
+      additionalProperties: false
+      required: [receiptId, taskId, number, taskKey, materialIds]
+      properties:
+        receiptId: { type: string, format: uuid }
+        taskId: { type: string, format: uuid }
+        number: { type: integer, minimum: 1 }
+        taskKey: { type: string }
+        materialIds: { type: array, minItems: 1, maxItems: 2, items: { type: string, format: uuid } }
     CatalogAppliedReceipt:
       type: object
       additionalProperties: false

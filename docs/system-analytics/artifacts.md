@@ -535,3 +535,26 @@ decision child.
   (`artifactContents` → `ctx.artifacts[id].content`), `web/lib/flows/graph/runner-graph.ts`
   (collect + inject wiring), `web/lib/config.ts` + `web/lib/config.schema.ts`
   (engine 2.2.0 floor + `inline` grammar + D12 node-type restriction).
+
+## Product results (Designed)
+
+A Run-bound producer calls `product_artifact_publish` with an intent key and producing turn. The control plane derives assignment and disclosure authority and validates the 65,536-byte UTF-8 limit. Ties on the same intent compare the complete canonical payload. A different payload or competing successor returns CONFLICT. Pinned reads authorize the Run, source and representation, including repository-content permission where required. Legacy artifact downloads retain their existing semantics.
+
+```mermaid
+sequenceDiagram
+    participant Agent
+    participant Web
+    participant Host as Assigned supervisor
+    participant Catalog
+    Agent->>Web: Publish requested revision
+    Web->>Catalog: Reserve scoped intent
+    Web->>Host: Seal runtime object
+    Host-->>Catalog: Durable receipt
+    Web->>Catalog: Verify receipt and compare revision head
+    Web-->>Agent: Stable revision and artifact IDs
+    Note over Web,Catalog: Retry reconciles an uncertain receipt before publishing
+```
+
+A sealed revision is readable while its source and retained object remain available. The recipient may lose access while reading. Use the native disclosure guard before returning and during streamed delivery. Return a neutral refusal and discard data already staged by the preview client on authorization loss. Missing (404), gone (410), integrity failure (422) and temporarily offline (503) have separate recovery.
+
+The viewer sanitizes a static document and renders it under an opaque origin with an application-controlled pointer bridge and keyboard target mapping. Feedback pins the source Run, revision and target. An authorized linked scratch may produce a separately owned result referencing the original revision.

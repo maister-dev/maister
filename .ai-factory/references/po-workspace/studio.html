@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru" class="dark font-sans-system font-mono-system">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">
+<title>Беседы проекта · MAIster</title><link rel="stylesheet" href="studio.css"><script defer src="studio.js"></script>
+</head><body>
+<header class="top">
+<button class="icon" data-action="rail" id="navbtn" aria-label="Свернуть список проектов"></button><span class="brand"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 28 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12 a8 8 0 1 1 -2.34 -5.66"/><polyline points="22 5 22 9 18 9"/><path d="M14 2v2.5"/><g fill="currentColor" stroke="none"><circle cx="14" cy="1.6" r="1"/><circle cx="11" cy="12" r="1.2"/><circle cx="16" cy="12" r="1.2"/></g></svg><span class="wm">m<strong>ai</strong>ster</span></span>
+<nav class="modes" aria-label="Вид пространства"><button data-mode="business">Продуктовый</button><button data-mode="engineering">Инженерный</button></nav>
+<span class="spacer"></span><span class="demo">Локальный макет</span><button class="icon" data-action="theme" aria-label="Сменить тему"></button><span class="avatar">АК</span>
+</header>
+<main id="workspace"><aside id="projects"><nav class="primarynav" aria-label="Основная навигация"><a target="_blank" rel="noopener" href="https://app.imaister.dev/inbox">Инбокс</a><a target="_blank" rel="noopener" href="https://app.imaister.dev/activity">Активность</a></nav><div class="rail-label">Проекты</div><nav id="tree" aria-label="Проекты и беседы"></nav><div class="globalnav"><button type="button" id="archive-nav" data-action="archives">Архив бесед</button></div></aside>
+<div id="split" tabindex="0" role="separator" aria-label="Ширина списка проектов" aria-orientation="vertical" aria-valuemin="170" aria-valuemax="350"></div>
+<section class="desk"><section id="work-view" aria-label="Работа проекта" hidden></section><div class="contextbar"><div class="titles"><div id="crumb"></div><h1 id="title"></h1></div><div id="actions"></div></div>
+<div id="panes"><section id="chat" aria-label="Беседа"><div class="panehead" id="chathead"></div><div id="history"></div><div id="compose"></div><div id="chat-meta" aria-label="Текущая сессия беседы"></div></section>
+<section id="result" aria-label="Превью макета"><div class="panehead" id="previewhead"></div><div class="canvas" id="canvas"></div></section></div></section></main>
+<dialog id="modal" aria-labelledby="dialog-title"></dialog><div id="toast" role="status" aria-live="polite"></div>
+</body></html>

@@ -592,3 +592,7 @@ The Run layout follows the [Flow verification contract](../../system-analytics/r
 The initial viewport shows the Run outcome and its next applicable action. Results and checks provides recorded verification and retained output even when execution fails.
 
 Long USER disclosure presentation: [workbench contract](../../system-analytics/workbench.md#compact-user-presentation-designed).
+
+## Product workspace (Designed)
+
+See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.

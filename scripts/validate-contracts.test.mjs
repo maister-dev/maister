@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import YAML from "yaml";
 import Ajv from "ajv";
+import addFormats from "ajv-formats";
 
 import { HITL_RESPOND_REASONS } from "../web/lib/hitl-response-contract.ts";
 
@@ -57,6 +58,39 @@ test("rejects an AsyncAPI document that fails official meta-schema validation", 
 function readContract(file) {
   return YAML.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
 }
+
+test("Product publication and task handoff examples obey their request discriminants", () => {
+  const ajv = addFormats(new Ajv({ strict: false }));
+  const operations = readContract("../docs/api/external/operations.openapi.yaml");
+  const publication =
+    operations.paths["/api/v1/ext/runs/{runId}/product-artifacts"].post.requestBody
+      .content["application/json"];
+  const validatePublication = ajv.compile(
+    operations.components.schemas.ProductArtifactPublication,
+  );
+  assert.equal(validatePublication(publication.example), true);
+  assert.equal(
+    validatePublication({ ...publication.example, resultId: crypto.randomUUID() }),
+    false,
+  );
+
+  const web = readContract("../docs/api/web.openapi.yaml");
+  const handoff = web.paths["/api/projects/{slug}/task-material"].post
+    .requestBody.content["application/json"];
+  const validateHandoff = ajv.compile(
+    web.components.schemas.ProductTaskMaterialRequest,
+  );
+  assert.equal(validateHandoff(handoff.example), true);
+  const { revisionId: _revision, ...withoutSelection } = handoff.example;
+  assert.equal(validateHandoff(withoutSelection), false);
+  assert.equal(
+    validateHandoff({
+      ...handoff.example,
+      destination: { kind: "attach", title: "Unexpected creation" },
+    }),
+    false,
+  );
+});
 
 test("Stage C rejects an incomplete or effect-duplicating workspace replay fixture", () => {
   const profile = readContract("../docs/api/stage-c-workspace.schema.yaml");

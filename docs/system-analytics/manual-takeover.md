@@ -350,3 +350,7 @@ see ADR-160's consequences.
   `web/lib/runs/state-transitions.ts` (`markHumanWorking`/`markReturnedToRunning`/
   `releaseHumanWorking`), `web/lib/queries/run.ts` (`getRunTimeline`),
   `web/lib/scheduler.ts` (cap predicates), `web/lib/runs/resume-recovery.ts`.
+
+## Product workspace (Designed)
+
+Product uses native task progress and takeover ownership. A claimed takeover shows its human owner and next permitted action. It does not count as a working agent. See the [Product workspace contract](product-workspace.md).

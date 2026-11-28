@@ -769,3 +769,20 @@ See [the governing contract](execution-policy.md).
 qualified automation, derived-child authority and frozen execution. This task
 lifecycle page does not redefine those gates. Historical v1 receipts remain
 history/continuation evidence; they do not grant a new v2 launch.
+
+## Product material (Designed)
+
+```mermaid
+sequenceDiagram
+    participant PO
+    participant Web
+    participant DB
+    PO->>Web: Send selected discussion or revision
+    Web->>DB: Begin transaction and verify task/source
+    Web->>DB: Record or replay actor-project intent
+    Web->>DB: Allocate task if needed, then attach pinned source
+    DB-->>Web: Commit receipt and native task effects
+    Web-->>PO: Stable destination
+```
+
+An existing task retains its status. Require `createTask` for a new task and `editTask` for an existing task. Use an immutable discussion witness or a bounded protected excerpt whose selection digest still matches. Opening task material checks its original source's current access. A task reader with restricted source access receives a neutral unavailable state. See [Product workspace](product-workspace.md).

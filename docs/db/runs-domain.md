@@ -1108,3 +1108,7 @@ the attempt at activation. A logical wake and first result share the
 resolution transaction.
 
 See the [storage contract](../database-schema.md#flow-waits-publication-and-autonomous-decisions-designed).
+
+## Product workspace (Designed)
+
+Account and Run both own the personal archive relation. Both foreign keys cascade. The Run identity remains independent of its active workspace. See the [schema contract](../database-schema.md#product-workspace-persistence-designed).

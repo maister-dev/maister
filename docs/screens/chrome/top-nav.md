@@ -127,3 +127,7 @@ indicator names live in the `librarian` namespace (Designed).
 - Librarian entry (Designed): [`librarian-panel.md`](librarian-panel.md),
   [`../../system-analytics/librarian-surface.md`](../../system-analytics/librarian-surface.md),
   [ADR-191](../../decisions.md#adr-191-librarian-surface-top-navigation-entry-and-right-side-panel).
+
+## Product workspace (Designed)
+
+See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.

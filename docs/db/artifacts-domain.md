@@ -138,3 +138,7 @@ ID. Its content digest is immutable on replay. Scope raw payload and
 derived presentation to the same project and source guards.
 
 See the [storage contract](../database-schema.md#flow-waits-publication-and-autonomous-decisions-designed).
+
+## Product workspace (Designed)
+
+Product revisions use a write-once artifact locator with source digest, generation and immutable receipt. See the [schema contract](../database-schema.md#product-workspace-persistence-designed).
