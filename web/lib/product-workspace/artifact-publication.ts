@@ -4,7 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, lte } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -103,7 +103,7 @@ async function reserve(
   db: Db,
   publisher: ProductPublisher,
   input: ProductPublication,
-): Promise<Revision> {
+): Promise<{ revision: Revision; replayed: boolean }> {
   const requestDigest = sha(
     canonicalCommandJson(JSON.parse(JSON.stringify(input))),
   );
@@ -142,7 +142,7 @@ async function reserve(
           "CONFLICT",
           "Publication intent belongs to a previous assignment",
         );
-      return prior;
+      return { revision: prior, replayed: true };
     }
     const [head] = input.resultId
       ? await tx
@@ -203,8 +203,59 @@ async function reserve(
       { runId: row.runId, revisionId: row.id, number: row.revision },
       "publication reserved",
     );
-    return row;
+    return { revision: row, replayed: false };
   });
+}
+
+async function sealFromWitness(
+  tx: Tx,
+  row: Revision,
+): Promise<ProductPublicationReceipt> {
+  const [object] = await tx
+    .select()
+    .from(executionRuntimeObjects)
+    .where(eq(executionRuntimeObjects.id, row.objectId))
+    .for("update");
+  if (!object || object.state === "pending") return receipt(row);
+  if (
+    object.state !== "available" ||
+    object.kind !== "generated_artifact" ||
+    object.retentionClass !== "run" ||
+    object.runId !== row.runId ||
+    object.executionAssignmentId !== row.assignmentId ||
+    object.assignmentEpoch !== row.assignmentEpoch ||
+    object.generation !== 1 ||
+    object.sha256 !== row.contentDigest ||
+    object.sizeBytes === null ||
+    object.sizeBytes <= 0n ||
+    object.sizeBytes > BigInt(ARTIFACT_PREVIEW_MAX_BYTES)
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Publication receipt does not match the sealed object",
+      { details: { reason: "runtime_object_integrity_mismatch" } },
+    );
+  }
+  await assertRuntimeObjectsReferenceable(tx, [object.id]);
+  await tx.insert(artifactInstances).values({
+    id: row.id,
+    runId: row.runId,
+    kind: "preview",
+    producer: "runner",
+    locator: { kind: "execution-object", objectId: object.id },
+    hash: row.contentDigest,
+    sizeBytes: Number(object.sizeBytes),
+  });
+  const [sealed] = await tx
+    .update(productArtifactRevisions)
+    .set({ artifactId: row.id })
+    .where(eq(productArtifactRevisions.id, row.id))
+    .returning();
+  log.info(
+    { runId: row.runId, revisionId: row.id, size: Number(object.sizeBytes) },
+    "publication sealed",
+  );
+  return receipt(sealed);
 }
 
 async function settle(
@@ -236,52 +287,58 @@ async function settle(
         "CONFLICT",
         "Publication belongs to a previous assignment",
       );
-    const [object] = await tx
-      .select()
-      .from(executionRuntimeObjects)
-      .where(eq(executionRuntimeObjects.id, row.objectId))
-      .for("update");
-    if (!object || object.state === "pending") return receipt(row);
-    if (
-      object.state !== "available" ||
-      object.runId !== row.runId ||
-      object.executionAssignmentId !== row.assignmentId ||
-      object.assignmentEpoch !== row.assignmentEpoch ||
-      object.generation !== 1 ||
-      object.sha256 !== row.contentDigest ||
-      object.sizeBytes === null ||
-      object.sizeBytes <= 0n ||
-      object.sizeBytes > BigInt(ARTIFACT_PREVIEW_MAX_BYTES)
-    ) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Publication receipt does not match the sealed object",
-        {
-          details: { reason: "runtime_object_integrity_mismatch" },
-        },
-      );
-    }
-    await assertRuntimeObjectsReferenceable(tx, [object.id]);
-    await tx.insert(artifactInstances).values({
-      id: row.id,
-      runId: row.runId,
-      kind: "preview",
-      producer: "runner",
-      locator: { kind: "execution-object", objectId: object.id },
-      hash: row.contentDigest,
-      sizeBytes: Number(object.sizeBytes),
-    });
-    const [sealed] = await tx
-      .update(productArtifactRevisions)
-      .set({ artifactId: row.id })
-      .where(eq(productArtifactRevisions.id, row.id))
-      .returning();
-    log.info(
-      { runId: row.runId, revisionId: row.id, size: Number(object.sizeBytes) },
-      "publication sealed",
-    );
-    return receipt(sealed);
+    return sealFromWitness(tx, row);
   });
+}
+
+/** Recover already accepted host evidence without the producing session. */
+export async function reconcileProductArtifactPublications(
+  db: Db,
+): Promise<number> {
+  const pending = productArtifactRevisions;
+  const object = executionRuntimeObjects;
+  const candidates = await db
+    .select({ id: pending.id, runId: pending.runId })
+    .from(pending)
+    .innerJoin(object, eq(pending.objectId, object.id))
+    .where(
+      and(
+        isNull(pending.artifactId),
+        eq(object.state, "available"),
+        eq(object.kind, "generated_artifact"),
+        eq(object.retentionClass, "run"),
+        eq(object.runId, pending.runId),
+        eq(object.executionAssignmentId, pending.assignmentId),
+        eq(object.assignmentEpoch, pending.assignmentEpoch),
+        eq(object.generation, 1),
+        eq(object.sha256, pending.contentDigest),
+        gt(object.sizeBytes, 0n),
+        lte(object.sizeBytes, BigInt(ARTIFACT_PREVIEW_MAX_BYTES)),
+      ),
+    )
+    .orderBy(asc(pending.createdAt), asc(pending.id))
+    .limit(32);
+  let reconciled = 0;
+  for (const candidate of candidates) {
+    const recovered = await db.transaction(async (tx) => {
+      const [owner] = await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.id, candidate.runId))
+        .for("update", { skipLocked: true });
+      if (!owner) return false;
+      const [revision] = await tx
+        .select()
+        .from(pending)
+        .where(and(eq(pending.id, candidate.id), isNull(pending.artifactId)))
+        .for("update");
+      return revision
+        ? (await sealFromWitness(tx, revision)).state === "sealed"
+        : false;
+    });
+    if (recovered) reconciled++;
+  }
+  return reconciled;
 }
 
 export async function publishProductArtifact(
@@ -291,7 +348,7 @@ export async function publishProductArtifact(
 ): Promise<{ receipt: ProductPublicationReceipt; replayed: boolean }> {
   if (input.turnId !== "current" && input.turnId !== publisher.turnId)
     throw new MaisterError("CONFLICT", "Producing turn changed");
-  const pending = await reserve(db, publisher, input);
+  const { revision: pending, replayed } = await reserve(db, publisher, input);
   const prior = await settle(db, publisher, pending);
   if (prior.state === "sealed") return { receipt: prior, replayed: true };
   const client = await createExecutionHosts({ db }).forAssignment({
@@ -307,7 +364,7 @@ export async function publishProductArtifact(
     bytes: new TextEncoder().encode(input.html),
   });
   await projectCanonicalRuntimeObjects({ db, runId: publisher.runId });
-  return { receipt: await settle(db, publisher, pending), replayed: false };
+  return { receipt: await settle(db, publisher, pending), replayed };
 }
 
 export async function readProductPublication(

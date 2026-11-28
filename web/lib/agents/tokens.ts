@@ -575,7 +575,7 @@ async function issueNodeRunToken(
     await lockMintingRun(tx, binding);
     const publicationAssignment = args.nodeAttemptId &&
       args.publicationAssignmentId &&
-      (scopes === ORCHESTRATOR_TOKEN_SCOPES || scopes === AGENT_TOKEN_SCOPES || scopes.includes("product_artifact:publish"))
+      (scopes === AGENT_TOKEN_SCOPES || scopes.includes("product_artifact:publish"))
       ? args.publicationAssignmentId
       : null;
     if (publicationAssignment) {

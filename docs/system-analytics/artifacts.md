@@ -540,6 +540,11 @@ decision child.
 
 A Run-bound producer calls `product_artifact_publish` with an intent key and producing turn. The control plane derives assignment and disclosure authority and validates the 65,536-byte UTF-8 limit. Ties on the same intent compare the complete canonical payload. A different payload or competing successor returns CONFLICT. Pinned reads authorize the Run, source and representation, including repository-content permission where required. Legacy artifact downloads retain their existing semantics.
 
+A project task Flow exposes publication only in an `ai_coding` node whose
+pinned settings declare `productArtifacts: true`. Existing coordinator
+credentials keep their delegation lifecycle. A Product project scratch receives
+its own publication-only credential through its keyed native launch.
+
 ```mermaid
 sequenceDiagram
     participant Agent
@@ -552,8 +557,14 @@ sequenceDiagram
     Host-->>Catalog: Durable receipt
     Web->>Catalog: Verify receipt and compare revision head
     Web-->>Agent: Stable revision and artifact IDs
-    Note over Web,Catalog: Retry reconciles an uncertain receipt before publishing
+    Note over Web,Catalog: Retry or system sweep reconciles accepted host evidence
 ```
+
+The registered system sweep can finish a pending catalog row after the
+producer's session closes. It works in bounded batches, checks the retained
+Run, original assignment, generation, size and digest, and takes the native
+object-retention lock before inserting the exact same artifact identity. It
+uses only canonical host evidence. It sends no commands to the execution host.
 
 A sealed revision is readable while its source and retained object remain available. The recipient may lose access while reading. Use the native disclosure guard before returning and during streamed delivery. Return a neutral refusal and discard data already staged by the preview client on authorization loss. Missing (404), gone (410), integrity failure (422) and temporarily offline (503) have separate recovery.
 

@@ -224,11 +224,13 @@ function ArtifactPreview({
       {state.kind === "error" ? (
         <div role="alert" className="text-sm text-mute">
           {t(
-            state.http === 403 || state.http === 401
+            state.http === 403 || state.http === 401 || state.http === 409
               ? "previewDenied"
               : state.http === 410 || state.http === 404
                 ? "previewGone"
-                : "previewFailed",
+                : state.http === 503
+                  ? "previewHostUnavailable"
+                  : "previewFailed",
           )}{" "}
           <button
             type="button"

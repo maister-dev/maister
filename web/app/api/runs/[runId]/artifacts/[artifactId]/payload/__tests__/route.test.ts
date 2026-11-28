@@ -391,6 +391,23 @@ describe("GET /api/runs/[runId]/artifacts/[artifactId]/payload", () => {
     },
   );
 
+  it("returns a retryable refusal for an unavailable artifact host", async () => {
+    const id = seedArtifact({
+      locator: { kind: "execution-object", objectId: "assigned-object" },
+    });
+    vi.mocked(openRuntimeObjectContent).mockRejectedValueOnce(
+      new MaisterError("EXECUTOR_UNAVAILABLE", "private supervisor locator"),
+    );
+
+    const res = await invokeGet(id, RUN_ID, undefined, "?view=preview");
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({
+      code: "EXECUTOR_UNAVAILABLE",
+      message: "The artifact's execution host is unavailable.",
+    });
+  });
+
   it("execution-object locator → 200 uses the manager-authorized opaque content contract", async () => {
     const objectId = "d0b23d15-a3de-49e8-a73f-5e9e96c847cb";
     const body = new TextEncoder().encode("host-owned artifact");

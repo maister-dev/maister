@@ -9440,7 +9440,13 @@ paths:
       summary: Publish a Product result revision (Designed)
       security:
         - projectToken: []
-      description: Requires the explicit publication scope and matching current Run, assignment and producing turn. A personal or installation token cannot supply Run identity.
+      description: |
+        Requires the explicit publication scope and matching current Run,
+        assignment and producing turn. A project task Flow issues the scope to
+        an `ai_coding` node whose pinned settings declare
+        `productArtifacts: true`. A keyed Product project scratch receives its
+        own publication-only credential. A personal or installation token
+        cannot supply Run identity.
       requestBody:
         required: true
         content:

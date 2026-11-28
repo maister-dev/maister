@@ -99,6 +99,7 @@ CREATE TRIGGER librarian_memory_items_content_immutable BEFORE UPDATE OF content
 CREATE TRIGGER node_attempts_knowledge_actor_immutable BEFORE UPDATE OF knowledge_actor ON public.node_attempts FOR EACH ROW EXECUTE FUNCTION guard_native_knowledge_actor();
 CREATE TRIGGER node_attempts_peek_hint AFTER INSERT OR DELETE OR UPDATE ON public.node_attempts FOR EACH ROW EXECUTE FUNCTION maister_run_peek_hint('execution', 'run_id,node_id,node_type,attempt,status,decision,error_code,started_at,ended_at');
 CREATE TRIGGER specialist_flow_question_resume_guard BEFORE INSERT OR UPDATE ON public.node_attempts FOR EACH ROW EXECUTE FUNCTION guard_specialist_flow_question_resume();
+CREATE TRIGGER product_artifact_revision_immutable BEFORE UPDATE ON public.product_artifact_revisions FOR EACH ROW EXECUTE FUNCTION enforce_product_immutable_revision();
 CREATE TRIGGER project_config_persist_guard_before_update BEFORE UPDATE ON public.project_config_persist_operations FOR EACH ROW EXECUTE FUNCTION project_config_guard_intent();
 CREATE TRIGGER project_config_push_guard_before_update BEFORE UPDATE ON public.project_config_push_intents FOR EACH ROW EXECUTE FUNCTION project_config_guard_intent();
 CREATE TRIGGER project_dependency_attempt_before_write BEFORE INSERT OR UPDATE ON public.project_dependency_attempts FOR EACH ROW EXECUTE FUNCTION project_dependency_guard_attempt();

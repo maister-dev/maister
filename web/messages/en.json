@@ -8335,6 +8335,7 @@
     "previewDenied": "You no longer have access to this result.",
     "previewGone": "This result is no longer available.",
     "previewFailed": "Could not open this result.",
+    "previewHostUnavailable": "The host storing this result is unavailable. Try again later.",
     "previewElement": "Element",
     "chooseElement": "Choose an element",
     "handoffFailed": "Could not send the selected material. Check the destination or try again.",

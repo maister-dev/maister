@@ -325,6 +325,31 @@ describe("runGraph — capability materialization → createSession (T4.1)", () 
     expect(settings.permissions.allow).toBeUndefined();
   }, 60_000);
 
+  it("discloses only the publication capability for an opted-in task node", async () => {
+    const flow = {
+      ...settingsLessFlow,
+      nodes: settingsLessFlow.nodes.map((node) => ({
+        ...node,
+        settings: { productArtifacts: true },
+      })),
+    };
+    const seeded = await seedGraphRun(flow, "codex");
+    const api = await makeSupervisorSpy(seeded.runId);
+    await runFlow(seeded.runId, {
+      db,
+      runtimeRoot: seeded.runtimeRoot,
+      executionHosts: api.hosts,
+    });
+    const arg = api.createSpy.mock.calls[0]?.[0] as
+      { mcpServers?: AgentMcpServer[] } | undefined;
+    expect(
+      arg?.mcpServers?.map((server) => ({
+        name: server.name,
+        toolset: server.env?.MAISTER_MCP_TOOLSET,
+      })),
+    ).toEqual([{ name: "maister", toolset: "product-artifact" }]);
+  }, 60_000);
+
   it("does NOT write settings.local.json for a settings-less CODEX node (pins supervisor-side)", async () => {
     const seeded = await seedGraphRun(settingsLessFlow, "codex");
     const api = await makeSupervisorSpy(seeded.runId);

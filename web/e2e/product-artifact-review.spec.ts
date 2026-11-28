@@ -107,6 +107,40 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
       frame.getByRole("heading", { name: "Pricing review" }),
     ).toBeVisible();
     expect(payloadReads).toBe(3);
+
+    const release = Promise.withResolvers<void>();
+    const served = Promise.withResolvers<void>();
+    await page.route(
+      `**/artifacts/${id}/payload?view=preview`,
+      async (route) => {
+        await release.promise;
+        try {
+          await route.fulfill({ status: 200, body: html });
+        } finally {
+          served.resolve();
+        }
+      },
+      { times: 1 },
+    );
+    try {
+      await page.getByRole("button", { name: "Back to conversation" }).click();
+      const read = page.waitForRequest((request) =>
+        new URL(request.url()).pathname.endsWith(`/artifacts/${id}/payload`),
+      );
+      await reply.click();
+      await read;
+      await expect(page.getByText("Loading preview…")).toBeVisible();
+      await page.getByRole("button", { name: "Back to conversation" }).click();
+      await expect(reply).toBeFocused();
+    } finally {
+      release.resolve();
+    }
+    await served.promise;
+    await expect(page.locator("iframe[title='Pricing prototype']")).toHaveCount(
+      0,
+    );
+    await expect(reply).toBeFocused();
+
     const recipient = await browser.newContext({
       baseURL,
       storageState: { cookies: [], origins: [] },

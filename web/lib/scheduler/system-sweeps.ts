@@ -75,6 +75,7 @@ import { recoverInterruptedStandOperations } from "@/lib/stand-operations/recove
 import { stopRunForUser } from "@/lib/runs/stop";
 import { reconcileAssignmentCancellations } from "@/lib/specialist-assignments/controls";
 import { runWaitDeadlineSweep } from "@/lib/scheduler/handlers/wait-deadline";
+import { reconcileProductArtifactPublications } from "@/lib/product-workspace/artifact-publication";
 
 export type GcCompatibilitySummary = {
   worktreesPreserved: number;
@@ -456,6 +457,18 @@ export async function runSystemSweep(
     errors.push(`reconcile sweep failed: ${message}`);
     bundleErrors.push(`reconcile sweep failed: ${message}`);
     log.error({ err: message }, "system_sweep reconcile threw");
+  }
+
+  try {
+    await reconcileProductArtifactPublications(getDb());
+  } catch (error) {
+    const message = "product artifact publication reconciliation failed";
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
   }
 
   try {

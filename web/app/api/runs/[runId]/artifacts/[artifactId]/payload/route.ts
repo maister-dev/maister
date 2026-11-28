@@ -151,6 +151,15 @@ function errorResponse(err: unknown, runId: string): NextResponse {
         { status: 422 },
       );
     }
+    if (err.code === "EXECUTOR_UNAVAILABLE") {
+      return NextResponse.json(
+        {
+          code: err.code,
+          message: "The artifact's execution host is unavailable.",
+        },
+        { status: 503, headers: { "cache-control": "private, no-store" } },
+      );
+    }
   }
   const message = err instanceof Error ? err.message : String(err);
 

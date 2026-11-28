@@ -2219,6 +2219,16 @@ type MaterializedNodeCapabilities = {
   enforcementProfile?: SessionEnforcementProfile;
 };
 
+function productArtifactsEnabled(node: CompiledNode, loaded: LoadedRun): boolean {
+  const definition = node.source.node;
+  return (
+    !isCompanyFlowRun(loaded) &&
+    loaded.run.taskId != null &&
+    definition.type === "ai_coding" &&
+    definition.settings?.productArtifacts === true
+  );
+}
+
 async function materializeNodeCapabilities(
   node: CompiledNode,
   loaded: LoadedRun,
@@ -2308,6 +2318,7 @@ async function materializeNodeCapabilities(
     !scoped &&
     !declares &&
     !pinModelOnly &&
+    !productArtifactsEnabled(node, loaded) &&
     !usesStructuredKnowledgeContext(loaded.run)
   )
     return undefined;
@@ -4202,14 +4213,11 @@ export async function runGraph(
           // M37 (ADR-098): an orchestrator delegates through the maister MCP
           // facade. Mint and inject only when the owned-session create prepares
           // a new descriptor; replay must preserve the live session credential.
-          const productTaskNode = !isCompanyFlowRun(loaded) &&
-            node.nodeType === "ai_coding" && loaded.run.taskId != null &&
-            loaded.run.agentId == null &&
-            !(node.settings as { agent?: string } | undefined)?.agent;
+          const productTaskNode = productArtifactsEnabled(node, loaded);
+          const structuredKnowledge = usesStructuredKnowledgeContext(loaded.run);
           if (
             materialized &&
-            (node.nodeType === "orchestrator" ||
-              usesStructuredKnowledgeContext(loaded.run) || productTaskNode) &&
+            (node.nodeType === "orchestrator" || structuredKnowledge || productTaskNode) &&
             (!isCompanyFlowRun(loaded) ||
               materialized.enforcementProfile?.mcps?.allowServers.includes(
                 "maister",
@@ -4222,34 +4230,50 @@ export async function runGraph(
 
             prepareSessionCapabilities = async () => {
               const company = isCompanyFlowRun(loaded);
-              const artifactOnly = productTaskNode && !usesStructuredKnowledgeContext(loaded.run);
-              const issued = company
-                ? await issueCompanyFlowNodeRunToken({
-                    runId,
-                    nodeAttemptId,
-                    db,
-                  })
-                : await (
-                    node.nodeType === "orchestrator"
-                      ? issueOrchestratorRunToken
-                      : artifactOnly
-                        ? issueProductPublicationNodeToken
-                        : issueNativeNodeRunToken
-                  )({
+              const publicationAssignmentId = productTaskNode
+                ? (await ensureExecution()).client.assignment.id
+                : undefined;
+              const artifactOnly = productTaskNode && !structuredKnowledge;
+              const nodeTokenInput = { runId, nodeAttemptId, db };
+              const projectTokenInput = company
+                ? null
+                : {
+                    ...nodeTokenInput,
                     projectId: requireRepositoryFlowRun(loaded).run.projectId,
-                    runId,
-                    nodeAttemptId,
-                    publicationAssignmentId: (await ensureExecution()).client.assignment.id,
-                    db,
-                  });
+                  };
+              const issued = !projectTokenInput
+                ? await issueCompanyFlowNodeRunToken(nodeTokenInput)
+                : node.nodeType === "orchestrator"
+                  ? await issueOrchestratorRunToken(projectTokenInput)
+                  : publicationAssignmentId && !structuredKnowledge
+                    ? await issueProductPublicationNodeToken({
+                        ...projectTokenInput,
+                        publicationAssignmentId,
+                      })
+                    : await issueNativeNodeRunToken({
+                        ...projectTokenInput,
+                        publicationAssignmentId,
+                      });
               const facadeServer = await agentFacadeMcpServerForRun(
                 db,
                 runId,
                 issued.secret,
-                company ? "company" : artifactOnly ? "product-artifact" : "product-flow",
+                company
+                  ? "company"
+                  : artifactOnly
+                    ? "product-artifact"
+                    : productTaskNode
+                      ? "product-flow"
+                      : "project-run",
               );
 
-              if (!facadeServer && usesStructuredKnowledgeContext(loaded.run))
+              if (!facadeServer && productTaskNode)
+                throw new MaisterError(
+                  "PRECONDITION",
+                  "Product artifact publication requires the built MAIster MCP facade before dispatch",
+                  { details: { reason: "product_artifact_facade_unavailable" } },
+                );
+              if (!facadeServer && structuredKnowledge)
                 throw new MaisterError(
                   "PRECONDITION",
                   "Native Flow execution requires the built MAIster MCP facade before dispatch",

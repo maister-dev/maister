@@ -9724,6 +9724,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: The execution host storing the artifact is unavailable. The reader can retry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
 
   /api/runs/{runId}/runtime-objects/{objectId}:
     get:

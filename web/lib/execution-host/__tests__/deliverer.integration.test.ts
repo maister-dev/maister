@@ -593,6 +593,33 @@ describe("bound client over the real wire", () => {
       });
       expect(object.object.executionHostId).toBe(client.host.id);
       expect(new TextDecoder().decode(object.content.bytes)).toBe(v1.html);
+
+      const detached = { ...v1, intentKey: randomUUID() };
+      await testDatabase.pool.query(
+        "ALTER TABLE product_artifact_revisions ADD CONSTRAINT test_detached_seal CHECK (artifact_id IS NULL) NOT VALID",
+      );
+      try {
+        try {
+          await publishProductArtifact(db, publisher, detached);
+        } catch (error) {
+          expect(error).toMatchObject({
+            cause: { code: "23514", constraint: "test_detached_seal" },
+          });
+        }
+        await expect
+          .poll(async () => {
+            const { rows } = await testDatabase.pool.query(
+              "SELECT o.state FROM execution_runtime_objects o JOIN product_artifact_revisions r ON r.object_id=o.id WHERE r.run_id=$1 AND r.intent_key=$2",
+              [runId, detached.intentKey],
+            );
+            return rows[0]?.state;
+          })
+          .toBe("available");
+      } finally {
+        await testDatabase.pool.query(
+          "ALTER TABLE product_artifact_revisions DROP CONSTRAINT test_detached_seal",
+        );
+      }
       await db.transaction((tx) =>
         mintAssignment(tx, {
           runId,
@@ -603,6 +630,17 @@ describe("bound client over the real wire", () => {
       await expect(
         authorizeProductPublisher(db, actor, runId),
       ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+      const { reconcileProductArtifactPublications } =
+        await import("@/lib/product-workspace/artifact-publication");
+      expect(await reconcileProductArtifactPublications(db)).toBe(1);
+      expect(await reconcileProductArtifactPublications(db)).toBe(0);
+      const {
+        rows: [retained],
+      } = await testDatabase.pool.query(
+        "SELECT id, artifact_id AS artifact FROM product_artifact_revisions WHERE run_id=$1 AND intent_key=$2",
+        [runId, detached.intentKey],
+      );
+      expect(retained.artifact).toBe(retained.id);
     } finally {
       vi.unstubAllEnvs();
       await secondarySupervisor.stop();
