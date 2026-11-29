@@ -3,8 +3,24 @@
 - **Kind:** primitive (reusable building blocks shared across screens, blocks
   and chrome — not a route).
 - **Status:** Implemented.
-- **Source:** `web/components/navigation/tabs.tsx` and the token conventions
-  documented below.
+- **Source:** `web/components/ui/primitives.ts` (`Designed`), `web/components/ui/*` (`Designed`), `web/components/filters/*` (`Designed`), `web/components/navigation/{tabs,numbered-pagination,cursor-pager}.tsx` (`cursor-pager`: `Designed`), and the token conventions documented below.
+
+## Primitives layer and form wrappers (`Designed` — UI cleanup A-scope)
+
+`web/components/ui/primitives.ts` (RSC-safe, `tailwind-variants`) is the single source of variant geometry and forest tokens across HeroUI v3 wrappers so `@heroui/styles`'s default `rounded-3xl` (`18px`) and blue `--accent` never drift across screens.
+
+- **Button scale (`buttonRecipe` / `web/components/ui/button.tsx`):** `sm` = `h-7 rounded-md px-2.5 text-[11px]` (`28px`, `r=6px`); `md` = `h-9 rounded-lg px-3.5 text-[12.5px]` (`36px`, `r=10px`); `lg` = `h-10 rounded-lg px-4 text-[13px]` (`40px`, `r=10px`); `isIconOnly` uses square widths (`w-7`/`w-9`/`w-10`, `px-0`). Default `type="button"`.
+- **Field scale (`fieldRecipe` / `select-field.tsx`, `text-field.tsx`):** `sm` = `h-8 rounded-md px-2.5 text-[11.5px]` (`32px`, `r=6px`) for dense inline toolbars; `md` = `h-9 rounded-lg px-3 text-[12px]` (`36px`, `r=10px`) for filter bars, forms, and modals; `surface` = `"paper"` (default) | `"ivory"`; `multiline` = `h-auto min-h-[72px] py-2`.
+- **`SelectField` (`web/components/ui/select-field.tsx`):** HeroUI `Select` + `ListBox` accepting typed `options[]`; supports controlled (`value`/`onChange`) and uncontrolled GET-form (`name` + hidden `<input>` + render-time `defaultValue` reconciliation + internal empty-string sentinel for `"All"` options).
+- **`TextField` / `SearchField` / `TextareaField` (`web/components/ui/text-field.tsx`):** HeroUI wrappers over `fieldRecipe`; `SearchField` exposes `SearchField.ClearButton`; `TextField` forwards native `list` for `<datalist>`.
+- **`CheckboxField` / `SwitchField` (`web/components/ui/checkbox-field.tsx`):** HeroUI v3.2.6 wrappers including mandatory `Checkbox.Content` / `Switch.Content` so a real visually-hidden `<input>` (`display !== "none"`) stays keyboard-reachable (`Tab`/`Space`) in the accessibility tree.
+- **`FilterBar`, `useUrlFilters`, `ClearFiltersButton` (`web/components/filters/*`):** Generalize the auto-apply filter rules below using pure `url-filter-state.ts`, `pendingRef` in-flight composition, 300ms debounced text (folded atomically on discrete filter changes), automatic `page`/`cursor` stripping, `aria-busy` + `role="status"` pending indicator, and `ClearFiltersButton` (hidden when inactive; localized via `common.clearFilters`).
+- **`CursorPager` (`web/components/navigation/cursor-pager.tsx`):** RSC-safe pager (First / Prev / Next + `pageExpired` `role="status"` recovery; suppressed when empty) matching `NumberedPagination` chrome. Rule: when `total` is known, use `NumberedPagination`; use `CursorPager` only for cursor-only lists.
+- **`StatusChip` (`web/components/ui/status-chip.tsx`):** RSC-safe chip (`<span>` or `<Link>`) + `statusChipClass` over 6 dark-mode-safe forest tones (`neutral | muted | good | attention | danger | info`), replacing local colliding `Chip` and light-only status classes.
+- **`ModalSurface` (`web/components/ui/modal.tsx`):** Shared HeroUI `Modal` shell guaranteeing forest surface tokens, `aria-modal="true"`, busy-lock dismissal guards, `XMarkIcon` close trigger, and optional `disableTransform` (`animate-none !will-change-auto`) for modals hosting `position: fixed` caret popovers.
+- **`PageHeader` (`web/components/ui/page-header.tsx`):** RSC-safe header standardizing the amber-dash eyebrow (`before:h-px before:w-[18px] before:bg-amber`) and `<h1>` scale (`md`: `30px`, `compact`: `24px`).
+
+**Documented exceptions (do not force into generic wrappers):** `web/components/workbench/lifecycle-actions.tsx` (custom compact workbench dialog), `web/components/mcp/mcp-select.tsx` (grouped multi-select badge grid), `web/components/workbench/branch-select.tsx` (URL-routing searchable combobox), `web/components/flows/node-form/multi-select-field.tsx` (creatable chip-picker), `web/components/flows/editor/editor-top-bar.tsx` (toolbar toggle group), and `web/components/flows/code-editor-inner.tsx` (CodeMirror syntax theme).
 
 > This is the canonical reference for the small, cross-cutting UI building
 > blocks that must look the **same everywhere**. When a screen needs a tab bar,
@@ -93,9 +109,7 @@ interface TabsProps {
   equal columns (the run-inspector sidebar). Everything else uses `inline`.
 - **Counts** render through the shared chip (amber-tinted when active, neutral
   otherwise) — do not add a second count visual.
-- **Active state** is `aria-selected` (`role="tablist"`/`role="tab"`). Tests pin
-  the role + `aria-selected` + (for href mode) the `href`, so those are the
-  stable contract.
+- **Active state & ARIA modes (`Designed` extension):** default `mode="tabs"` preserves `role="tablist"`/`role="tab"`/`aria-selected`; optional closed modes support `mode="nav"` (`<nav>` + `aria-current="page"` + `prefetch`), `mode="radio"` (`role="radiogroup"`/`role="radio"`/`aria-checked`), and `mode="group"` (`role="group"`/`aria-pressed`), plus `size?: "sm" | "md"`, `tone?: "default" | "sans"`, and `testId`. Tests pin the mode-specific ARIA contract and `href`.
 
 ### Choosing the mode
 

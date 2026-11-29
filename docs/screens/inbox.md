@@ -406,7 +406,7 @@ Agent problems have one stable project/agent card with distinct cause episodes, 
 
 ## Knowledge and memory review
 
-Eligible reviewers see a neutral Knowledge & memory group. URL filters retain the proposal source and target. Large vault and Brain previews show a next-page action until the last page. A batch returns a result per selected row. If delivery is uncertain, the same batch can be retried after the list refreshes. Review actions revalidate authority and show stale proposals without applying them. EN and RU labels distinguish this group from amber blocked work.
+Eligible reviewers see a neutral Knowledge & memory group. URL filters retain the proposal source and target (`Designed`: rendered through shared `Tabs mode="nav"` with visible active highlight, conditional Clear including `kind`, and no stray `?` on empty query). Large vault and Brain previews show a next-page action until the last page. A batch returns a result per selected row. If delivery is uncertain, the same batch can be retried after the list refreshes. Review actions revalidate authority and show stale proposals without applying them. EN and RU labels distinguish this group from amber blocked work.
 
 The [Knowledge workspace](company-brain.md#knowledge-workspace) opens an exact
 proposal by kind and ID. The pending queue contains work requiring this

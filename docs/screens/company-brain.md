@@ -147,4 +147,4 @@ shared route skeleton and error boundary.
 
 ## Proposal review (Implemented)
 
-Read authorized proposal and decision history here. Pending items link to the filtered Inbox review group.
+Read authorized proposal and decision history here. Pending items link to the filtered Inbox review group (`Designed`: filter tabs use shared `Tabs mode="nav"` with active highlight and `kind`-aware clear; `KnowledgeHeader` delegates to shared `PageHeader` and every `/knowledge*` route exports `generateMetadata`).

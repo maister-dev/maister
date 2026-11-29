@@ -221,7 +221,7 @@ flowchart TD
 | [`runs/run-inspector.md`](runs/run-inspector.md) | Run inspector block | shared | Implemented |
 | [`runs/git-panel.md`](runs/git-panel.md) | Run git panel block (commit, discard, publish under a public name, update, PR, reattach) | shared (`?git=<section>`) | Implemented (ADR-181) |
 | [`runs/workbench.md`](runs/workbench.md) | Run workbench block | shared | Implemented (Timeline/Evidence tabs + collapsible Files/Diff) |
-| [`components.md`](components.md) | Shared UI primitives (Tabs, chips/badges, card shells) | shared | Implemented |
+| [`components.md`](components.md) | Shared UI primitives (`primitives.ts`, form wrappers, `FilterBar`, `Tabs`, `CursorPager`, `StatusChip`, `ModalSurface`, `PageHeader`, card shells) | shared | Implemented (Tabs/feedback/chips/cards); A-scope primitives `Designed` |
 
 Going forward, **each screen work-item updates its screens doc** in the same
 phase that ships the screen. New screens add a row here and a file following the
