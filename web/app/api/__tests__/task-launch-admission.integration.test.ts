@@ -325,6 +325,35 @@ it("LA13 accepts a recoverable intent-only response, replays its key, and GET ex
   }
 });
 
+it("PW-05 moves an admitted request to its exact queued Run and keeps its capacity reason", async () => {
+  const { getProductWorkOverview } =
+    await import("@/lib/product-workspace/work-overview");
+  const accepted = await (await POST(request(await body()))).json();
+  await database.pool.query(
+    "UPDATE task_launch_intents SET reason='launch_execution_host_capacity', state_version=state_version+1 WHERE id=$1",
+    [accepted.intentId],
+  );
+
+  const before = await getProductWorkOverview(fixture.projectId);
+  expect(
+    before.intents.find((item) => item.id === accepted.intentId)?.reason,
+  ).toBe("launch_execution_host_capacity");
+  const { runId } = await bindPendingTaskLaunchFixture(
+    database,
+    accepted.intentId,
+  );
+
+  const after = await getProductWorkOverview(fixture.projectId);
+  expect(
+    after.intents.find((item) => item.id === accepted.intentId),
+  ).toBeUndefined();
+  expect(after.pending.find((item) => item.id === runId)).toMatchObject({
+    href: `/runs/${runId}`,
+    queueReason: "launch_execution_host_capacity",
+    host: null,
+  });
+});
+
 it("LA06 reports the existing request and its basis without accepting a competing decision", async () => {
   const input = await body();
   const accepted = await (await POST(request(input))).json();

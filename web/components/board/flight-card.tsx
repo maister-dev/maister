@@ -154,6 +154,43 @@ function segClass(seg: SpineSegment, needs: boolean): string {
   return "bg-line";
 }
 
+export function FlightProgressSpine({
+  spine,
+  stepLabel,
+  isNeeds,
+}: {
+  spine: readonly SpineSegment[];
+  stepLabel: string;
+  isNeeds: boolean;
+}): ReactElement {
+  return (
+    <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-[5px]">
+        {spine.map((seg, idx) => (
+          <span
+            key={idx}
+            className={clsx(
+              "h-1 flex-1 rounded-[2px]",
+              segClass(seg, isNeeds),
+              seg.state === "active" &&
+                "animate-[pulse-seg_2.4s_ease-out_infinite] motion-reduce:animate-none",
+            )}
+            data-spine-state={seg.state}
+            data-spine-tone={
+              seg.state === "active"
+                ? activeSegmentTone(seg, isNeeds)
+                : undefined
+            }
+          />
+        ))}
+      </div>
+      <span className="max-w-[48%] flex-none truncate font-mono text-[10px] tracking-[0.02em] text-mute">
+        {stepLabel}
+      </span>
+    </div>
+  );
+}
+
 export function FlightCard({
   card,
   slug,
@@ -435,30 +472,11 @@ export function FlightCard({
       ) : null}
 
       {!isDone && !isHumanWorking ? (
-        <div className="flex items-center gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-[5px]">
-            {card.spine.map((seg, idx) => (
-              <span
-                key={idx}
-                className={clsx(
-                  "h-1 flex-1 rounded-[2px]",
-                  segClass(seg, isNeeds),
-                  seg.state === "active" &&
-                    "animate-[pulse-seg_2.4s_ease-out_infinite] motion-reduce:animate-none",
-                )}
-                data-spine-state={seg.state}
-                data-spine-tone={
-                  seg.state === "active"
-                    ? activeSegmentTone(seg, isNeeds)
-                    : undefined
-                }
-              />
-            ))}
-          </div>
-          <span className="max-w-[48%] flex-none truncate font-mono text-[10px] tracking-[0.02em] text-mute">
-            {card.stepLabel}
-          </span>
-        </div>
+        <FlightProgressSpine
+          spine={card.spine}
+          stepLabel={card.stepLabel}
+          isNeeds={isNeeds}
+        />
       ) : null}
 
       {canAct ? (

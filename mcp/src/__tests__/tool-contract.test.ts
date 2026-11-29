@@ -37,6 +37,7 @@ type JsonSchema = {
   additionalProperties?: boolean | JsonSchema;
   propertyNames?: JsonSchema;
   "x-propertyNames"?: JsonSchema;
+  "x-maister-mcp-server-owned"?: boolean;
   maxProperties?: number;
   $ref?: string;
   minimum?: number;
@@ -177,6 +178,7 @@ function deref<T extends { $ref?: string }>(node: T): T {
 // the same routing `resolveRouting` encodes; restating it here as the contract
 // anchor means a divergence in either place is caught.
 const TOOL_OP: Record<string, { method: string; path: string }> = {
+  product_artifact_publish: { method: "post", path: "/api/v1/ext/runs/{runId}/product-artifacts" },
   assignment_question_ask: {
     method: "post",
     path: "/api/v1/ext/specialist-assignments/{assignmentId}/questions",
@@ -525,7 +527,7 @@ function implementedEntries(
   props: Record<string, JsonSchema>,
 ): Record<string, JsonSchema> {
   return Object.fromEntries(
-    Object.entries(props).filter(([, schema]) => !isDesigned(schema)),
+    Object.entries(props).filter(([, schema]) => !isDesigned(schema) && !schema["x-maister-mcp-server-owned"]),
   );
 }
 

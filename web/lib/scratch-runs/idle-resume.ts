@@ -20,6 +20,10 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { mintPlacement } from "@/lib/execution-host";
 import { assertUserHoldsLock } from "@/lib/local-packages/lock";
 import {
+  productScratchPrompt,
+  readProductScratchInitialSource,
+} from "@/lib/product-workspace/scratch-source";
+import {
   countLiveAssistantRuns,
   countLiveRuns,
   effectivePoolCap,
@@ -39,8 +43,7 @@ import {
   type ScratchClaimObserved,
 } from "@/lib/scratch-runs/respawn";
 
-const { runMessages, runs, scratchAttachments, scratchRuns } =
-  schemaModule as unknown as Record<string, any>;
+const { runs, scratchRuns } = schemaModule as unknown as Record<string, any>;
 
 const log = pino({
   name: "scratch-idle-resume",
@@ -229,6 +232,7 @@ export async function driveScratchIdleResume(args: {
   recordSuccessAudit?: (tx: Db) => Promise<void>;
 }): Promise<void> {
   const { db, hosts, runId, observed } = args;
+  const { runMessages, scratchAttachments } = schemaModule;
   let rows: Awaited<ReturnType<typeof loadScratchRecoveryRows>>;
   let acpSessionId: string;
 
@@ -252,8 +256,8 @@ export async function driveScratchIdleResume(args: {
     );
     throw err;
   }
-  const turn = await db
-    .transaction(async (tx: Db) => {
+  const turn = await (db as ExecutionDb)
+    .transaction(async (tx) => {
       await lockScratchRunRows(tx, runId);
       const [message] = await tx
         .select({
@@ -307,6 +311,28 @@ export async function driveScratchIdleResume(args: {
         } | null,
         attachments: promptAttachmentOrder(attachments),
       };
+    })
+    .then(async (turn) => {
+      if (!turn.message) return turn;
+      const source = await readProductScratchInitialSource(
+        db,
+        runId,
+        turn.message.id,
+      );
+
+      return source
+        ? {
+            ...turn,
+            payload: {
+              stepId: turn.payload.stepId,
+              ...productScratchPrompt(
+                turn.payload.prompt,
+                turn.payload.contentBlocks,
+                source.preview,
+              ),
+            },
+          }
+        : turn;
     })
     .catch(async (error: unknown) => {
       await rollbackScratchClaim(

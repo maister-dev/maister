@@ -129,8 +129,8 @@ export async function verifyToken(
     (hasRunOrigin &&
       (!row.bound_run_id ||
         !row.project_id ||
-        !["orchestrator_run", "agent_run"].includes(row.origin_kind) ||
-        (row.origin_kind === "orchestrator_run" &&
+        !["orchestrator_run", "agent_run", "product_scratch"].includes(row.origin_kind) ||
+        ((row.origin_kind === "orchestrator_run" || row.origin_kind === "product_scratch") &&
           (tokenKind !== "project" || agentId !== null)) ||
         (row.origin_kind === "agent_run" &&
           (tokenKind !== "agent" || agentId === null))))

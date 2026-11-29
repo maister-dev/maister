@@ -289,7 +289,12 @@ async function startProductionFaultFixture(
       supervisorUrl: proxy.url,
       runtimeRoot: path.join(root, "web"),
       worktreesRoot,
-      env: { ...options.webEnvironment, MAISTER_CRON_TOKEN: cronToken },
+      env: {
+        // Partition and restart scenarios do not depend on a public Git remote.
+        MAISTER_DEFAULT_PACKAGE_SOURCES: "",
+        ...options.webEnvironment,
+        MAISTER_CRON_TOKEN: cronToken,
+      },
     });
     const cookie = await signInWithCredentials(web.url, WORKER_ADMIN);
     const api = (route: string, init: RequestInit = {}): Promise<Response> =>

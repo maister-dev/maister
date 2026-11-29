@@ -135,13 +135,7 @@ test("E2E-NAV-01 the Desk is home, and every region it promises is on it", async
       .first(),
   ).toBeVisible();
 
-  // The Desk | Projects switch is the explicit control for the two meanings
-  // `/` used to carry.
-  await expect(page.getByTestId("home-switch-desk")).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
-  await page.getByTestId("home-switch-projects").click();
+  await page.getByRole("link", { name: "Projects", exact: true }).first().click();
   await expect(page).toHaveURL(/\/projects$/);
   await expect(
     page.getByRole("heading", { level: 1, name: "Projects", exact: true }),

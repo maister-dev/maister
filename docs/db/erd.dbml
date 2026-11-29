@@ -2775,6 +2775,101 @@ table platform_runtime_settings {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table product_artifact_feedback {
+  id text [pk, not null]
+  run_id text [not null]
+  revision_id text [not null]
+  actor_id text [not null]
+  message_id text [not null]
+  target_id text [not null]
+  target_label text [not null]
+  request_digest text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    revision_id [name: 'product_artifact_feedback_revision_idx']
+    run_id [name: 'product_artifact_feedback_run_idx']
+    actor_id [name: 'product_artifact_feedback_actor_idx']
+    message_id [name: 'product_artifact_feedback_message_idx', unique]
+
+  }
+}
+
+table product_artifact_revisions {
+  id text [pk, not null]
+  run_id text [not null]
+  result_id text [not null]
+  revision integer [not null]
+  predecessor_id text
+  intent_key text [not null]
+  request_digest text [not null]
+  content_digest text [not null]
+  assignment_id text [not null]
+  assignment_epoch integer [not null]
+  turn_id text [not null]
+  title text [not null]
+  object_id text [not null]
+  artifact_id text
+  abandoned_at "timestamp with time zone"
+  reconcile_after "timestamp with time zone"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, intent_key) [name: 'product_artifact_revisions_intent_idx', unique]
+    (run_id, result_id, revision) [name: 'product_artifact_revisions_series_idx', unique]
+    artifact_id [name: 'product_artifact_revisions_artifact_idx', unique]
+
+
+  }
+}
+
+table product_run_archives {
+  user_id text [not null]
+  run_id text [not null]
+  archived_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (user_id, run_id) [pk]
+    run_id [name: 'product_run_archives_run_idx']
+    (user_id, archived_at, run_id) [name: 'product_run_archives_user_order_idx']
+  }
+}
+
+table product_task_material_receipts {
+  id text [pk, not null]
+  actor_id text [not null]
+  project_id text [not null]
+  intent_key text [not null]
+  request_digest text [not null]
+  task_id text [not null]
+  material_ids jsonb [not null]
+
+  indexes {
+    (actor_id, project_id, intent_key) [name: 'product_task_material_receipts_intent_idx', unique]
+    task_id [name: 'product_task_material_receipts_task_idx']
+    project_id [name: 'product_task_material_receipts_project_idx']
+
+  }
+}
+
+table product_task_materials {
+  id text [pk, not null]
+  task_id text [not null]
+  run_id text
+  revision_id text
+  kind text [not null]
+  fingerprint text [not null]
+  discussion jsonb
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (task_id, fingerprint) [name: 'product_task_materials_source_idx', unique]
+    run_id [name: 'product_task_materials_run_idx']
+    revision_id [name: 'product_task_materials_revision_idx']
+
+  }
+}
+
 table project_config_persist_operations {
   id text [pk, not null]
   project_id text [not null]
@@ -3936,6 +4031,9 @@ table scratch_runs {
   local_package_id text
   name text
   initial_prompt text [not null]
+  launch_key text
+  launch_digest text
+  product_source jsonb
   work_mode text [not null, default: 'auto']
   reasoning_effort text [not null, default: 'high']
   plan_mode text [not null, default: 'off']
@@ -3959,6 +4057,8 @@ table scratch_runs {
     (project_id, dialog_status) [name: 'scratch_runs_project_status_idx']
     (local_package_id, dialog_status) [name: 'scratch_runs_local_package_idx']
     (updated_at, run_id) [name: 'scratch_runs_running_intent_sweep_idx']
+    (project_id, created_by_user_id, launch_key) [name: 'scratch_runs_launch_key_unique', unique]
+
 
 
   }
@@ -4869,6 +4969,7 @@ table users {
   image text
   password_hash text
   role text [not null, default: 'member']
+  workspace_mode text [not null, default: 'engineering']
   account_status text [not null, default: 'pending']
   account_status_updated_at "timestamp with time zone"
   account_status_updated_by text
@@ -4881,6 +4982,7 @@ table users {
 
   indexes {
     account_status [name: 'users_account_status_idx']
+
   }
 }
 
@@ -6001,6 +6103,34 @@ ref package_installs_source_local_package_id_local_packages_id_fk: package_insta
 ref platform_runtime_settings_default_runner_id_platform_acp_runners_id_fk: platform_runtime_settings.default_runner_id > platform_acp_runners.id [delete: no action, update: no action]
 
 ref platform_runtime_settings_librarian_runner_id_platform_acp_runners_id_fk: platform_runtime_settings.librarian_runner_id > platform_acp_runners.id [delete: set null, update: no action]
+
+ref product_artifact_feedback_run_id_runs_id_fk: product_artifact_feedback.run_id > runs.id [delete: cascade, update: no action]
+
+ref product_artifact_feedback_revision_id_product_artifact_revisions_id_fk: product_artifact_feedback.revision_id > product_artifact_revisions.id [delete: cascade, update: no action]
+
+ref product_artifact_feedback_actor_id_users_id_fk: product_artifact_feedback.actor_id > users.id [delete: cascade, update: no action]
+
+ref product_artifact_feedback_message_id_run_messages_id_fk: product_artifact_feedback.message_id > run_messages.id [delete: cascade, update: no action]
+
+ref product_artifact_revisions_run_id_runs_id_fk: product_artifact_revisions.run_id > runs.id [delete: cascade, update: no action]
+
+ref product_artifact_revisions_artifact_id_artifact_instances_id_fk: product_artifact_revisions.artifact_id > artifact_instances.id [delete: set null, update: no action]
+
+ref product_run_archives_user_id_users_id_fk: product_run_archives.user_id > users.id [delete: cascade, update: no action]
+
+ref product_run_archives_run_id_runs_id_fk: product_run_archives.run_id > runs.id [delete: cascade, update: no action]
+
+ref product_task_material_receipts_actor_id_users_id_fk: product_task_material_receipts.actor_id > users.id [delete: cascade, update: no action]
+
+ref product_task_material_receipts_project_id_projects_id_fk: product_task_material_receipts.project_id > projects.id [delete: cascade, update: no action]
+
+ref product_task_material_receipts_task_id_tasks_id_fk: product_task_material_receipts.task_id > tasks.id [delete: cascade, update: no action]
+
+ref product_task_materials_task_id_tasks_id_fk: product_task_materials.task_id > tasks.id [delete: cascade, update: no action]
+
+ref product_task_materials_run_id_runs_id_fk: product_task_materials.run_id > runs.id [delete: set null, update: no action]
+
+ref product_task_materials_revision_id_product_artifact_revisions_id_fk: product_task_materials.revision_id > product_artifact_revisions.id [delete: set null, update: no action]
 
 ref project_config_persist_operations_project_id_projects_id_fk: project_config_persist_operations.project_id > projects.id [delete: restrict, update: no action]
 

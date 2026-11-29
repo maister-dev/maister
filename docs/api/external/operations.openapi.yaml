@@ -9429,6 +9429,72 @@ paths:
         "422": { $ref: "#/components/responses/AgentVault422" }
         "500": { description: Unexpected transient server failure. The selection can be retried. }
 
+  /api/v1/ext/runs/{runId}/product-artifacts:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: publishProductArtifact
+      summary: Publish a Product result revision
+      security:
+        - projectToken: []
+      description: |
+        Requires the explicit publication scope and matching current Run,
+        assignment and producing turn. A project task Flow issues the scope to
+        an `ai_coding` node whose pinned settings declare
+        `productArtifacts: true`. A keyed Product project scratch receives its
+        own publication-only credential. A personal or installation token
+        cannot supply Run identity.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProductArtifactPublication" }
+            example: { version: 1, intentKey: "preview-1", turnId: "current", title: "Project summary", html: "<p>Ready</p>" }
+      responses:
+        "200":
+          description: Sealed receipt replay
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductArtifactReceipt" } } }
+        "201":
+          description: New sealed revision
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductArtifactReceipt" } } }
+        "202":
+          description: Pending seal reconciliation
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductArtifactReceipt" } } }
+        "400": { description: Invalid request or UTF-8 byte limit exceeded }
+        "401": { description: Invalid or expired execution credential }
+        "403": { description: Publication refused }
+        "404": { description: Run or revision unavailable to this credential }
+        "409": { description: "Changed intent payload, predecessor or current producer" }
+        "503": { description: Assigned host temporarily unavailable }
+
+  /api/v1/ext/runs/{runId}/product-artifacts/intents/{intentKey}:
+    get:
+      operationId: getProductArtifactReceipt
+      summary: Read a Run's scoped publication receipt
+      security:
+        - projectToken: []
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: intentKey
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$" }
+      responses:
+        "200":
+          description: Current scoped receipt
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductArtifactReceipt" } } }
+        "400": { description: Invalid publication intent key }
+        "401": { description: Invalid or expired execution credential }
+        "403": { description: Publication authority has changed }
+        "404": { description: Receipt unavailable to this credential }
+        "409": { description: The pending publication belongs to a previous or retired assignment }
+
 components:
   securitySchemes:
     projectToken:
@@ -9755,6 +9821,48 @@ components:
           schema: { $ref: "#/components/schemas/ExtErrorBody" }
 
   schemas:
+    ProductArtifactPublication:
+      type: object
+      additionalProperties: false
+      required: [version, intentKey, turnId, title, html]
+      description: Supply both resultId and expectedRevisionId for a successor. Omit both to start a series. The server measures html bytes before reservation.
+      properties:
+        version: { type: integer, enum: [1], x-maister-mcp-server-owned: true }
+        intentKey: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$" }
+        turnId: { type: string, minLength: 1, maxLength: 128, x-maister-mcp-server-owned: true, description: "Expected active attempt or current to resolve it on the server." }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        html: { type: string, minLength: 1, maxLength: 65536 }
+        resultId: { type: string, format: uuid }
+        expectedRevisionId: { type: string, format: uuid }
+      oneOf:
+        - required: [resultId, expectedRevisionId]
+        - not:
+            anyOf:
+              - required: [resultId]
+              - required: [expectedRevisionId]
+    ProductArtifactReceipt:
+      type: object
+      additionalProperties: false
+      required: [intentId, state]
+      properties:
+        intentId: { type: string, format: uuid }
+        state: { type: string, enum: [pending, sealed] }
+        resultId: { type: string, format: uuid }
+        revisionId: { type: string, format: uuid }
+        artifactId: { type: string }
+        digest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        reference:
+          type: object
+          additionalProperties: false
+          required: [kind, revisionId, href]
+          properties:
+            kind: { type: string, enum: [product_artifact_revision] }
+            revisionId: { type: string, format: uuid }
+            href: { type: string, pattern: '^\?artifact=[0-9a-f-]{36}$' }
+      oneOf:
+        - properties: { state: { enum: [pending] } }
+        - properties: { state: { enum: [sealed] } }
+          required: [resultId, revisionId, artifactId, digest, reference]
     HumanKnowledgeOwner:
       type: object
       additionalProperties: false

@@ -18,6 +18,7 @@ export interface ScratchSessionSummary {
   // back to these when the workspace row's columns are null (legacy rows).
   baseBranch: string | null;
   targetBranch: string | null;
+  reasoningEffort?: string;
 }
 
 export interface ScratchSessionLabels {
@@ -59,6 +60,7 @@ export async function getScratchSessionSummary(
         name: scratchRuns.name,
         baseBranch: scratchRuns.baseBranch,
         targetBranch: scratchRuns.targetBranch,
+        reasoningEffort: scratchRuns.reasoningEffort,
       })
       .from(scratchRuns)
       .where(eq(scratchRuns.runId, runId)),
@@ -85,5 +87,6 @@ export async function getScratchSessionSummary(
     ruleCount: profile?.selectedRuleIds?.length ?? 0,
     baseBranch: scratch.baseBranch ?? null,
     targetBranch: scratch.targetBranch ?? null,
+    reasoningEffort: scratch.reasoningEffort,
   };
 }

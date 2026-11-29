@@ -45,6 +45,8 @@ type ReadError = {
   direction: Direction | "refresh" | "latest";
 };
 type ScrollAnchor = { id: string; top: number; scroller: HTMLElement };
+type ReadingPosition = Pick<ScrollAnchor, "id" | "top">;
+const productReadingPositions = new Map<string, ReadingPosition>();
 const MAX_PAGES = 5;
 const MAX_RETAINED_RECORDS = MAX_PAGES * 100;
 const MAX_PORTION_BYTES = 380 * 1024;
@@ -52,16 +54,31 @@ const MAX_RETAINED_BYTES = MAX_PAGES * MAX_PORTION_BYTES + 1024;
 const NEAR_EDGE_PX = 240;
 const BOTTOM_PX = 64;
 
+function rememberProductReadingPosition(
+  key: string,
+  position: ReadingPosition | null,
+): void {
+  productReadingPositions.delete(key);
+  if (!position) return;
+  productReadingPositions.set(key, position);
+  if (productReadingPositions.size > 20) {
+    const oldest = productReadingPositions.keys().next().value;
+    if (oldest !== undefined) productReadingPositions.delete(oldest);
+  }
+}
+
 async function fetchTranscriptPage(
   runId: string,
   nodeId: string | null,
   query: URLSearchParams,
   signal: AbortSignal,
+  scope?: "run",
 ): Promise<TranscriptPage> {
   const params = new URLSearchParams(query);
 
   if (nodeId) params.set("node", nodeId);
   params.set("limit", "100");
+  if (scope) params.set("scope", scope);
   const response = await fetch(
     `/api/runs/${encodeURIComponent(runId)}/transcript?${params}`,
     { signal },
@@ -214,16 +231,23 @@ export function RunTranscriptHistory({
   runId,
   nodeId,
   live = true,
+  compactTools = false,
+  scope,
+  readerId,
   labels: suppliedLabels,
 }: {
   runId: string;
   nodeId: string | null;
   live?: boolean;
+  compactTools?: boolean;
+  scope?: "run";
+  readerId?: string;
   labels?: TranscriptLabels;
 }): ReactNode {
   const t = useTranslations("runPeek"),
     runT = useTranslations("run");
   const stream = useRunPageStream(runId, live);
+  const readingKey = readerId ? `${readerId}\u0000${runId}` : null;
   const peek = useRunPeek();
   const parentPeekOpen = useLatestRef(
     peek?.anchor === runId && peek.selected !== null,
@@ -379,6 +403,7 @@ export function RunTranscriptHistory({
         nodeId,
         new URLSearchParams({ anchor }),
         signal,
+        scope,
       );
 
       if (centered.attemptId !== pages[0]?.attemptId)
@@ -393,6 +418,7 @@ export function RunTranscriptHistory({
                 nodeId,
                 new URLSearchParams({ before: centered.beforeCursor }),
                 signal,
+                scope,
               )
           : null;
 
@@ -425,7 +451,7 @@ export function RunTranscriptHistory({
 
       return recentered;
     },
-    [runId, nodeId, viewport],
+    [runId, nodeId, scope, viewport],
   );
   const releaseNavigation = useCallback((): void => {
     navigation.current?.abort();
@@ -483,6 +509,7 @@ export function RunTranscriptHistory({
           nodeId,
           new URLSearchParams(),
           abort.signal,
+          scope,
         );
 
         if (!valid()) return;
@@ -504,13 +531,55 @@ export function RunTranscriptHistory({
             releaseNavigation();
             setNotice("attemptChanged");
           }
+          const position =
+            !attemptChanged && readingKey
+              ? productReadingPositions.get(readingKey)
+              : undefined;
+          let firstPage = latest;
+          if (
+            position &&
+            !latest.messages.some(({ id }) => id === position.id)
+          ) {
+            try {
+              firstPage = await fetchTranscriptPage(
+                runId,
+                nodeId,
+                new URLSearchParams({ anchor: position.id }),
+                abort.signal,
+                scope,
+              );
+            } catch (failure) {
+              if (!(
+                failure instanceof TranscriptReadFailure &&
+                failure.reason === "invalid_anchor"
+              ))
+                throw failure;
+              if (readingKey) rememberProductReadingPosition(readingKey, null);
+            }
+            if (!valid()) return;
+            if (ownedRevision !== revision.current) {
+              dirty = true;
+              return;
+            }
+          }
+          const scroller = position && scrollOwner();
+          const restored =
+            position &&
+            scroller &&
+            firstPage.messages.some(({ id }) => id === position.id)
+              ? { ...position, scroller }
+              : null;
           seenBoundaries.current.clear();
-          following.current = true;
+          following.current = restored === null;
           liveCatchup.current = false;
-          setReadingEarlier(false);
-          pendingBottom.current = "automatic";
+          setReadingEarlier(restored !== null);
+          pendingAnchor.current = restored;
+          pendingBottom.current = restored ? null : "automatic";
           latestObserved.current = latest.messages.at(-1);
-          publish({ pages: [latest], newerAvailable: false });
+          publish({
+            pages: [firstPage],
+            newerAvailable: Boolean(restored && firstPage.hasLater),
+          });
           publishError(null);
 
           return;
@@ -541,30 +610,35 @@ export function RunTranscriptHistory({
           ? new URLSearchParams({ anchor: visibleAnchor })
           : retainedQuery(selected);
         const refreshed = query
-          ? await fetchTranscriptPage(runId, nodeId, query, abort.signal).catch(
-              async (failure: unknown) => {
-                if (
-                  nodeId &&
-                  failure instanceof TranscriptReadFailure &&
-                  failure.reason === "invalid_anchor"
-                ) {
-                  // The current attempt can change between the latest and anchored reads.
-                  const current = await fetchTranscriptPage(
-                    runId,
-                    nodeId,
-                    new URLSearchParams(),
-                    abort.signal,
-                  );
+          ? await fetchTranscriptPage(
+              runId,
+              nodeId,
+              query,
+              abort.signal,
+              scope,
+            ).catch(async (failure: unknown) => {
+              if (
+                nodeId &&
+                failure instanceof TranscriptReadFailure &&
+                failure.reason === "invalid_anchor"
+              ) {
+                // The current attempt can change between the latest and anchored reads.
+                const current = await fetchTranscriptPage(
+                  runId,
+                  nodeId,
+                  new URLSearchParams(),
+                  abort.signal,
+                  scope,
+                );
 
-                  if (current.attemptId !== latest.attemptId)
-                    throw new TranscriptReadFailure(
-                      409,
-                      "transcript_attempt_changed",
-                    );
-                }
-                throw failure;
-              },
-            )
+                if (current.attemptId !== latest.attemptId)
+                  throw new TranscriptReadFailure(
+                    409,
+                    "transcript_attempt_changed",
+                  );
+              }
+              throw failure;
+            })
           : null;
 
         if (!valid()) return;
@@ -644,6 +718,7 @@ export function RunTranscriptHistory({
             nodeId,
             new URLSearchParams({ after: last.afterCursor }),
             abort.signal,
+            scope,
           );
 
           if (!valid()) return;
@@ -804,6 +879,9 @@ export function RunTranscriptHistory({
   }, [
     runId,
     nodeId,
+    scope,
+    readingKey,
+    scrollOwner,
     adoptFailure,
     publish,
     publishError,
@@ -876,6 +954,7 @@ export function RunTranscriptHistory({
             [direction === "earlier" ? "before" : "after"]: cursor,
           }),
           owned.signal,
+          scope,
         );
 
         if (owned.signal.aborted || ownedRevision !== revision.current) return;
@@ -980,6 +1059,7 @@ export function RunTranscriptHistory({
     [
       runId,
       nodeId,
+      scope,
       adoptFailure,
       publish,
       publishError,
@@ -1015,10 +1095,12 @@ export function RunTranscriptHistory({
         nodeId,
         new URLSearchParams(),
         owned.signal,
+        scope,
       );
 
       if (owned.signal.aborted || ownedRevision !== revision.current) return;
       previousAttempt.current = latest.attemptId;
+      if (readingKey) rememberProductReadingPosition(readingKey, null);
       following.current = true;
       liveCatchup.current = false;
       setReadingEarlier(false);
@@ -1042,6 +1124,8 @@ export function RunTranscriptHistory({
   }, [
     runId,
     nodeId,
+    scope,
+    readingKey,
     adoptFailure,
     publish,
     publishError,
@@ -1088,8 +1172,10 @@ export function RunTranscriptHistory({
         ) ?? []),
       ].find((item) => item.dataset.transcriptMessageId === saved.id);
 
-      if (element)
+      if (element) {
         owner.scrollTop += element.getBoundingClientRect().top - saved.top;
+        if (readingKey) positioned.current = true;
+      }
     }
     if (owner && (pendingBottom.current || pendingAnchor.current))
       scrollPosition.current = owner.scrollTop;
@@ -1108,6 +1194,7 @@ export function RunTranscriptHistory({
     viewport,
     maybeLoadEarlier,
     parentPeekOpen,
+    readingKey,
   ]);
 
   useEffect(() => {
@@ -1163,6 +1250,17 @@ export function RunTranscriptHistory({
         ) ?? []),
       ].find((item) => item.getBoundingClientRect().bottom > bounds.top);
       const visibleId = visible?.dataset.transcriptMessageId;
+      if (readingKey) {
+        if (atLatest) rememberProductReadingPosition(readingKey, null);
+        else if (visible && visibleId) {
+          const visibleTop = visible.getBoundingClientRect().top;
+          if (visibleTop < bounds.bottom)
+            rememberProductReadingPosition(readingKey, {
+              id: visibleId,
+              top: visibleTop,
+            });
+        }
+      }
       const visiblePage = cached.pages.find((page) =>
         page.messages.some((message) => message.id === visibleId),
       );
@@ -1212,6 +1310,7 @@ export function RunTranscriptHistory({
     };
   }, [
     scrollOwner,
+    readingKey,
     viewport,
     retainScroll,
     publish,
@@ -1330,11 +1429,12 @@ export function RunTranscriptHistory({
                 <ContextUsageMeter
                   snapshot={latestContextSnapshot(
                     last.context ?? null,
-                    last.attemptId === null
-                      ? (stream.context ?? null)
-                      : stream.attemptContext?.nodeAttemptId === last.attemptId
-                        ? stream.attemptContext
-                        : null,
+                    (last.context?.nodeAttemptId ?? last.attemptId) != null
+                      ? stream.attemptContext?.nodeAttemptId ===
+                        (last.context?.nodeAttemptId ?? last.attemptId)
+                        ? (stream.attemptContext ?? null)
+                        : null
+                      : (stream.context ?? null),
                   )}
                 />
               ) : null}
@@ -1358,6 +1458,7 @@ export function RunTranscriptHistory({
             <p>{t("emptyTranscript")}</p>
           ) : null}
           <TranscriptView
+            compactTools={compactTools}
             labels={labels}
             messages={messages}
             running={live && stream.liveness === "live"}

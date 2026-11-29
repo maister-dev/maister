@@ -1021,6 +1021,22 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       required: ["tasks", "operationKey"],
     },
   },
+  product_artifact_publish: {
+    description: "Publish a self-contained static HTML result for this Run. Use a stable intent key. To revise a result, supply both its result ID and the expected current revision. The server binds the active attempt. If sealed, use the exact reference.href in a descriptive Markdown link in your reply. If pending, repeat with identical input and intentKey.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["runId", "intentKey", "title", "html"],
+      properties: {
+        runId: { type: "string", format: "uuid" },
+        intentKey: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$" },
+        title: { type: "string", minLength: 1, maxLength: 120 },
+        html: { type: "string", minLength: 1, maxLength: 65536 },
+        resultId: { type: "string", format: "uuid" },
+        expectedRevisionId: { type: "string", format: "uuid" },
+      },
+    },
+  },
   run_collect: {
     description:
       "Collect results, status, and produced artifacts from the orchestrator's delegated child runs. Pass exactly one of childRunId (one child) or all:true (every child). result.value is the validated public result — use it, not outputText (deprecated); resultStatus says why it is absent (pending|valid|absent|missing|stale|invalid|unavailable) and resultFailure carries the reason. Collect is idempotent and shows only your DIRECT children. Research flow children finish by themselves when they publish a result and change nothing; collect BEFORE run_cancel — a failure-terminal child reports unavailable. Operational agents (engine >=3.9.0) return operationalOutcome with reported/effective outcomes, counts, references, diagnostics, integrity and cleanup evidence. Partial/blocked/failed operations remain failure-terminal with resultStatus unavailable; operationalOutcome is diagnostic evidence, never a success substitute. Operational delegation cannot use persistent, shared writable workspace, or resultProfile. Native children also return assignmentWork with exact work, input and business revisions for rework. A project caller with only assignment scope must name the exact childRunId. Returns an array of { childRunId, status, settled, resultStatus, result, resultRevision, assignmentWork?, resultFailure, operationalOutcome, artifacts, diffRef?, outputText? }.",
@@ -2472,6 +2488,14 @@ function resolveRouting(
         body: { tasks },
       };
     }
+    case "product_artifact_publish": {
+      const { runId, ...input } = args as { runId: string } & Record<string, unknown>;
+      return {
+        method: "POST",
+        path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/product-artifacts`,
+        body: { ...input, version: 1, turnId: "current" },
+      };
+    }
     case "run_collect": {
       const { childRunId, all } = args as {
         childRunId?: string;
@@ -2902,7 +2926,7 @@ export function toolNamesForToolset(
   if (!isToolsetName(toolset)) {
     const personal = new Set<string>(PERSONAL_KNOWLEDGE_TOOLS);
 
-    return names.filter((name) => !personal.has(name));
+    return names.filter((name) => !personal.has(name) && name !== "product_artifact_publish");
   }
 
   const selection =

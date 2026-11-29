@@ -38,6 +38,7 @@ export const CLIENT_NAMESPACES = [
   "operationalAgents",
   "packages",
   "portfolio",
+  "productWorkspace",
   "projectMembers",
   "projectSchedules",
   "projects",

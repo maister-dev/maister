@@ -1612,3 +1612,7 @@ See [the governing contract](waits.md).
 ## Child Run peek (Implemented)
 
 See the [navigation contract](run-peek-navigation.md) and [authorized data/live-delivery contract](run-peek-data.md). Existing execution/result lifecycle semantics remain authoritative.
+
+## Product workspace (Implemented)
+
+Product and Engineering use the same native Run identity and reader/action grants. The presented runner and model come from the recorded session when known. Product groups routine tools and skill traces without suppressing decisions, errors and results. See the [Product workspace contract](product-workspace.md).

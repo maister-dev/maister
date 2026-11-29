@@ -44,7 +44,7 @@ type RunBinding = Readonly<{
 }>;
 
 function stampedBinding(token: RunTokenRow): RunBinding | null {
-  if (!token.bound_run_id || !token.origin_kind || !token.project_id)
+  if (!token.bound_run_id || !token.origin_kind || !token.project_id || token.origin_kind === "product_scratch")
     return null;
   if (
     (token.origin_kind === "orchestrator_run" &&
@@ -481,6 +481,7 @@ type NodeRunTokenInput = Readonly<{
   projectId: string;
   runId: string;
   nodeAttemptId?: string;
+  publicationAssignmentId?: string;
   db?: Db;
 }>;
 
@@ -495,6 +496,12 @@ export async function issueNativeNodeRunToken(
   args: NodeRunTokenInput & Readonly<{ nodeAttemptId: string }>,
 ): Promise<IssuedAgentToken> {
   return issueNodeRunToken(args, AGENT_TOKEN_SCOPES);
+}
+
+export async function issueProductPublicationNodeToken(
+  args: NodeRunTokenInput & Readonly<{ nodeAttemptId: string; publicationAssignmentId: string }>,
+): Promise<IssuedAgentToken> {
+  return issueNodeRunToken(args, ["product_artifact:publish"]);
 }
 
 export function flowQuestionTokenPrefix(
@@ -550,7 +557,7 @@ async function appointedProjectCoordinatorScope(
 
 async function issueNodeRunToken(
   args: NodeRunTokenInput,
-  scopes: readonly (typeof TOKEN_SCOPES)[number][],
+  scopes: readonly ((typeof TOKEN_SCOPES)[number] | "product_artifact:publish")[],
   name = `orchestrator-run:${args.runId}`,
 ): Promise<IssuedAgentToken> {
   const _db = args.db ?? getDb();
@@ -566,6 +573,17 @@ async function issueNodeRunToken(
     };
 
     await lockMintingRun(tx, binding);
+    const publicationAssignment = args.nodeAttemptId &&
+      args.publicationAssignmentId &&
+      (scopes === AGENT_TOKEN_SCOPES || scopes.includes("product_artifact:publish"))
+      ? args.publicationAssignmentId
+      : null;
+    if (publicationAssignment) {
+      const [current] = await tx.select({ id: runs.executionAssignmentId })
+        .from(runs).where(eq(runs.id, args.runId));
+      if (current?.id !== publicationAssignment)
+        throw new MaisterError("CONFLICT", "Product publication assignment changed");
+    }
     const attempt =
       args.nodeAttemptId && !scopes.includes("runs:delegate")
         ? eq(projectTokens.knowledge_node_attempt_id, args.nodeAttemptId)
@@ -596,13 +614,14 @@ async function issueNodeRunToken(
       project_id: args.projectId,
       bound_run_id: args.runId,
       origin_kind: "orchestrator_run",
-      name,
+      name: publicationAssignment ? `${name}:product:${publicationAssignment}` : name,
       token_kind: "project",
       prefix,
       token_hash: hash,
       knowledge_node_attempt_id: args.nodeAttemptId ?? null,
       scopes: [
         ...scopes,
+        ...(publicationAssignment && !scopes.includes("product_artifact:publish") ? ["product_artifact:publish"] : []),
         ...(scopes.includes("runs:delegate")
           ? await appointedProjectCoordinatorScope(tx, args)
           : []),

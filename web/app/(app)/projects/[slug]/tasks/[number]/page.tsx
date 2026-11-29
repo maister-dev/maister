@@ -18,6 +18,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 
+import { readProductTaskMaterials } from "@/lib/product-workspace/task-material";
 import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission";
 import { TaskQualificationControl } from "@/components/agents/task-qualification-control";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
@@ -180,6 +181,10 @@ export default async function TaskDetailPage({
 
   // Hide existence from non-members (mirrors the project board page).
   if (!role) notFound();
+  const [tProduct, reviewed] = await Promise.all([
+    getTranslations("productWorkspace"),
+    readProductTaskMaterials(detail.task.id, detail.project.id, user.id),
+  ]);
 
   const canAct = role === "owner" || role === "admin" || role === "member";
   const clarificationUserIds = [
@@ -1038,6 +1043,53 @@ export default async function TaskDetailPage({
             ))}
           </div>
         </details>
+      ) : null}
+
+      {reviewed.length ? (
+        <section
+          aria-label={tProduct("taskMaterial")}
+          className="grid gap-2 rounded-lg border border-line bg-paper p-3"
+        >
+          <h2 className="text-sm font-semibold">{tProduct("taskMaterial")}</h2>
+          <ul className="grid gap-2 text-sm">
+            {reviewed.map((item) => (
+              <li key={item.id}>
+                {item.state === "unavailable" ? (
+                  <p className="text-mute">{tProduct("materialUnavailable")}</p>
+                ) : (
+                  <>
+                    <Link
+                      className="text-amber hover:underline"
+                      href={item.href}
+                      prefetch={false}
+                    >
+                      {item.kind === "artifact"
+                        ? `${item.revisionTitle} · v${item.revisionNumber}`
+                        : tProduct("openDiscussion")}
+                    </Link>
+                    {item.discussion?.length ? (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-xs text-mute">
+                          {tProduct("discussionSelection", {
+                            count: item.discussion.length,
+                          })}
+                        </summary>
+                        {item.discussion.map((message) => (
+                          <p
+                            key={message.id}
+                            className="mt-2 whitespace-pre-wrap break-words text-xs"
+                          >
+                            {message.content}
+                          </p>
+                        ))}
+                      </details>
+                    ) : null}
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       <section className="flex flex-col gap-2">

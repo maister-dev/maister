@@ -251,6 +251,9 @@ export const users = pgTable(
     role: text("role", { enum: ["admin", "member", "viewer"] })
       .notNull()
       .default("member"),
+    workspaceMode: text("workspace_mode", { enum: ["engineering", "product"] })
+      .notNull()
+      .default("engineering"),
     accountStatus: text("account_status", {
       enum: ["pending", "active", "disabled"],
     })
@@ -277,6 +280,34 @@ export const users = pgTable(
   },
   (t) => ({
     idxAccountStatus: index("users_account_status_idx").on(t.accountStatus),
+    workspaceModeCheck: check(
+      "users_workspace_mode_check",
+      sql`${t.workspaceMode} IN ('engineering', 'product')`,
+    ),
+  }),
+);
+
+export const productRunArchives = pgTable(
+  "product_run_archives",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references((): AnyPgColumn => runs.id, { onDelete: "cascade" }),
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.runId] }),
+    run: index("product_run_archives_run_idx").on(t.runId),
+    userOrder: index("product_run_archives_user_order_idx").on(
+      t.userId,
+      t.archivedAt.desc(),
+      t.runId.desc(),
+    ),
   }),
 );
 
@@ -6705,6 +6736,15 @@ export const scratchRuns = pgTable(
     ),
     name: text("name"),
     initialPrompt: text("initial_prompt").notNull(),
+    launchKey: text("launch_key"),
+    launchDigest: text("launch_digest"),
+    productSource: jsonb("product_source").$type<{
+      runId: string;
+      revisionId: string;
+      digest: string;
+      targetId: string;
+      targetLabel: string;
+    }>(),
     workMode: text("work_mode", {
       enum: ["auto", "plan_first", "manual_approval"],
     })
@@ -6775,6 +6815,15 @@ export const scratchRuns = pgTable(
     idxRunningIntentSweep: index("scratch_runs_running_intent_sweep_idx")
       .on(t.updatedAt, t.runId)
       .where(sql`${t.dialogStatus} = 'Running'`),
+    launchKeyUnique: uniqueIndex("scratch_runs_launch_key_unique")
+      .on(t.projectId, t.createdByUserId, t.launchKey)
+      .where(sql`${t.launchKey} IS NOT NULL`),
+    launchKeyCheck: check(
+      "scratch_runs_launch_key_check",
+      sql`(${t.launchKey} IS NULL AND ${t.launchDigest} IS NULL) OR
+        (${t.projectId} IS NOT NULL AND ${t.launchKey} IS NOT NULL AND
+         ${t.launchDigest} IS NOT NULL AND ${t.launchDigest} ~ '^[a-f0-9]{64}$')`,
+    ),
     promptIntentShapeCheck: check(
       "scratch_runs_prompt_intent_shape_check",
       sql`${t.activePromptIntent} IS NULL OR coalesce((
@@ -8149,6 +8198,116 @@ export const artifactInstances = pgTable(
     idxRunValidity: index("artifact_instances_run_validity_idx").on(
       t.runId,
       t.validity,
+    ),
+  }),
+);
+
+export const productArtifactRevisions = pgTable(
+  "product_artifact_revisions",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+    resultId: text("result_id").notNull(),
+    revision: integer("revision").notNull(),
+    predecessorId: text("predecessor_id"),
+    intentKey: text("intent_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    contentDigest: text("content_digest").notNull(),
+    assignmentId: text("assignment_id").notNull(),
+    assignmentEpoch: integer("assignment_epoch").notNull(),
+    turnId: text("turn_id").notNull(),
+    title: text("title").notNull(),
+    objectId: text("object_id").notNull(),
+    artifactId: text("artifact_id").references(() => artifactInstances.id, { onDelete: "set null" }),
+    abandonedAt: timestamp("abandoned_at", { withTimezone: true, mode: "date" }),
+    reconcileAfter: timestamp("reconcile_after", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => ({
+    intent: uniqueIndex("product_artifact_revisions_intent_idx").on(t.runId, t.intentKey),
+    series: uniqueIndex("product_artifact_revisions_series_idx").on(t.runId, t.resultId, t.revision),
+    artifact: uniqueIndex("product_artifact_revisions_artifact_idx").on(t.artifactId),
+    settlement: check(
+      "product_artifact_revisions_settlement_check",
+      sql`${t.artifactId} IS NULL OR ${t.abandonedAt} IS NULL`,
+    ),
+    identity: check(
+      "product_artifact_revisions_identity_check",
+      sql`${t.assignmentEpoch} > 0 AND ${t.revision} > 0 AND
+        ((${t.revision} = 1 AND ${t.predecessorId} IS NULL) OR
+         (${t.revision} > 1 AND ${t.predecessorId} IS NOT NULL)) AND
+        ${t.requestDigest} ~ '^[a-f0-9]{64}$' AND ${t.contentDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+  }),
+);
+
+export const productArtifactFeedback = pgTable(
+  "product_artifact_feedback",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+    revisionId: text("revision_id").notNull().references(() => productArtifactRevisions.id, { onDelete: "cascade" }),
+    actorId: text("actor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    messageId: text("message_id").notNull().references(() => runMessages.id, { onDelete: "cascade" }),
+    targetId: text("target_id").notNull(),
+    targetLabel: text("target_label").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => ({
+    revision: index("product_artifact_feedback_revision_idx").on(t.revisionId),
+    run: index("product_artifact_feedback_run_idx").on(t.runId),
+    actor: index("product_artifact_feedback_actor_idx").on(t.actorId),
+    message: uniqueIndex("product_artifact_feedback_message_idx").on(t.messageId),
+    shape: check(
+      "product_artifact_feedback_shape_check",
+      sql`${t.targetId} ~ '^[1-9][0-9]{0,2}$' AND length(${t.targetLabel}) BETWEEN 1 AND 96 AND ${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+  }),
+);
+
+export const productTaskMaterials = pgTable(
+  "product_task_materials",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }),
+    runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
+    revisionId: text("revision_id").references(() => productArtifactRevisions.id, { onDelete: "set null" }),
+    kind: text("kind", { enum: ["artifact", "discussion"] }).notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    discussion: jsonb("discussion").$type<readonly { id: string; role: "assistant" | "user"; content: string }[]>(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => ({
+    identity: uniqueIndex("product_task_materials_source_idx").on(t.taskId, t.fingerprint),
+    run: index("product_task_materials_run_idx").on(t.runId),
+    revision: index("product_task_materials_revision_idx").on(t.revisionId),
+    payload: check(
+      "product_task_materials_payload_check",
+      sql`((${t.kind}='artifact' AND ${t.discussion} IS NULL) OR
+        (${t.kind}='discussion' AND ${t.revisionId} IS NULL AND ${t.discussion} IS NOT NULL AND
+          jsonb_typeof(${t.discussion})='array' AND octet_length(${t.discussion}::text) <= 65536)) IS TRUE`,
+    ),
+  }),
+);
+
+export const productTaskMaterialReceipts = pgTable(
+  "product_task_material_receipts",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    intentKey: text("intent_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    taskId: text("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }),
+    materialIds: jsonb("material_ids").$type<readonly string[]>().notNull(),
+  },
+  (t) => ({
+    identity: uniqueIndex("product_task_material_receipts_intent_idx").on(t.actorId, t.projectId, t.intentKey),
+    task: index("product_task_material_receipts_task_idx").on(t.taskId),
+    project: index("product_task_material_receipts_project_idx").on(t.projectId),
+    shape: check("product_task_material_receipts_shape_check",
+      sql`${t.requestDigest} ~ '^[a-f0-9]{64}$' AND jsonb_typeof(${t.materialIds})='array' AND jsonb_array_length(${t.materialIds}) BETWEEN 1 AND 2`,
     ),
   }),
 );
@@ -9708,7 +9867,7 @@ export const projectTokens = pgTable(
     // Machine INSERT-only opaque binding; retained independently of Run pruning.
     bound_run_id: text("bound_run_id"),
     origin_kind: text("origin_kind", {
-      enum: ["orchestrator_run", "agent_run"],
+      enum: ["orchestrator_run", "agent_run", "product_scratch"],
     }),
     revocation_reason: text("revocation_reason", {
       enum: ["rotation", "revoked"],
@@ -9769,7 +9928,10 @@ export const projectTokens = pgTable(
       sql`((${t.origin_kind} IS NULL AND ${t.bound_run_id} IS NULL) OR (
         ${t.bound_run_id} IS NOT NULL AND length(${t.bound_run_id}) > 0 AND ${t.project_id} IS NOT NULL
         AND ((${t.origin_kind} = 'orchestrator_run' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL)
-          OR (${t.origin_kind} = 'agent_run' AND ${t.token_kind} = 'agent' AND ${t.agent_id} IS NOT NULL)))) IS TRUE`,
+          OR (${t.origin_kind} = 'agent_run' AND ${t.token_kind} = 'agent' AND ${t.agent_id} IS NOT NULL)
+          OR (${t.origin_kind} = 'product_scratch' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
+            AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
+            AND ${t.scopes} = '["product_artifact:publish"]'::jsonb)))) IS TRUE`,
     ),
     revocationReasonCheck: check(
       "project_tokens_revocation_reason_check",

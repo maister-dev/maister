@@ -9,7 +9,6 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 
 import { assertNativeWorkspaceMode } from "./knowledge-workspace-policy";
-import { usesNativeKnowledgeTransport } from "./knowledge-execution-access";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
 import {
   lockKnowledgeReadConsumer,
@@ -54,7 +53,9 @@ export function runDisclosureGovernedSql(refs: {
   knowledgeAccess: AnyColumn | ReturnType<typeof sql>;
   resultContract: AnyColumn | ReturnType<typeof sql>;
 }): ReturnType<typeof sql<boolean>> {
-  return sql<boolean>`COALESCE(${runKnowledgeEnrolledSql(refs.knowledgeAccess, refs.resultContract)} OR ${runHasPrivateMemorySql(refs.id)}, false)`;
+  return sql<boolean>`COALESCE(${runKnowledgeEnrolledSql(refs.knowledgeAccess, refs.resultContract)} OR ${runHasPrivateMemorySql(refs.id)} OR EXISTS (
+    SELECT 1 FROM scratch_runs product_followup WHERE product_followup.run_id=${refs.id}
+      AND product_followup.product_source IS NOT NULL), false)`;
 }
 
 async function vaultRunRestrictions(
@@ -82,6 +83,7 @@ export async function authorizeRunsKnowledgeDisclosure(
   tx: SqlTransaction,
   recipient: KnowledgePrincipal | undefined,
   runIds: readonly string[],
+  runLocks?: { noWait: true },
 ): Promise<void> {
   if (recipient?.kind === "execution")
     throw new MaisterError(
@@ -99,14 +101,33 @@ export async function authorizeRunsKnowledgeDisclosure(
   // Classification precedes locks so an enrolled parent is always locked before its children.
   const classifications = (
     await tx.execute(
-      sql`SELECT id,project_id,
-        ${runKnowledgeEnrolledSql(sql`knowledge_access`, sql`result_contract`)} AS enrolled,
+      sql`WITH RECURSIVE product_sources(id, lineage, refused) AS (
+        SELECT id, ARRAY[id], false FROM runs WHERE ${predicate}
+        UNION ALL
+        SELECT COALESCE(source.id, ''), walk.lineage || COALESCE(source.id, ''),
+          source.id IS NULL OR source.id = ANY(walk.lineage) OR cardinality(walk.lineage) >= 64
+        FROM product_sources walk
+        JOIN scratch_runs followup ON followup.run_id=walk.id AND followup.product_source IS NOT NULL
+        LEFT JOIN product_artifact_revisions result ON result.id=followup.product_source->>'revisionId'
+          AND result.run_id=followup.product_source->>'runId' AND result.content_digest=followup.product_source->>'digest'
+          AND result.artifact_id IS NOT NULL
+        LEFT JOIN runs source ON source.id=result.run_id AND source.project_id=followup.project_id
+        WHERE NOT walk.refused
+      )
+      SELECT DISTINCT walk.refused, runs.id, runs.project_id,
+        ${runKnowledgeEnrolledSql(sql`runs.knowledge_access`, sql`runs.result_contract`)} AS enrolled,
         ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault
-        FROM runs WHERE ${predicate}`,
+        FROM product_sources walk LEFT JOIN runs ON runs.id=walk.id`,
     )
   ).rows;
 
-  if (classifications.length !== ids.length)
+  const classified = new Set(classifications.map((row) => row.id));
+
+  if (
+    classifications.some((row) => row.refused) ||
+    classifications.length > 256 ||
+    ids.some((id) => !classified.has(id))
+  )
     throw unavailableKnowledgeReference();
   const governed = classifications
     .filter((row) => row.enrolled === true)
@@ -132,7 +153,7 @@ export async function authorizeRunsKnowledgeDisclosure(
             sql`SELECT knowledge_access,workspace_mode FROM runs WHERE id IN (${sql.join(
               governed.map((id) => sql`${id}`),
               sql`, `,
-            )}) ORDER BY id FOR SHARE`,
+            )}) ORDER BY id FOR SHARE${runLocks ? sql` NOWAIT` : sql.empty()}`,
           )
         ).rows;
 
@@ -212,7 +233,9 @@ export async function readableKnowledgeRunIds(
     for (let offset = 0; offset < ids.length; offset += 256) {
       const page = ids.slice(offset, offset + 256);
       const rows = (
-        await tx.execute(sql`SELECT id,knowledge_access,workspace_mode FROM runs
+        await tx.execute(sql`SELECT id,knowledge_access,workspace_mode,
+        ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
+        EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND follow.product_source IS NOT NULL) AS product_followup FROM runs
         WHERE id IN (${sql.join(
           page.map((id) => sql`${id}`),
           sql`, `,
@@ -220,6 +243,18 @@ export async function readableKnowledgeRunIds(
       ).rows;
 
       for (const row of rows) {
+        if (
+          (row.product_followup || row.has_vault) &&
+          typeof row.id === "string"
+        ) {
+          try {
+            await authorizeRunsKnowledgeDisclosure(tx, recipient, [row.id]);
+            readable.add(row.id);
+          } catch (error) {
+            if (!isRunKnowledgeUnavailable(error)) throw error;
+          }
+          continue;
+        }
         if (row.workspace_mode === "shared") continue;
         const capture = knowledgeAccessCaptureSchema.safeParse(
           row.knowledge_access,
@@ -336,21 +371,26 @@ export async function protectRunKnowledgeStream(
   runId: string,
   body: ReadableStream<Uint8Array>,
 ): Promise<ReadableStream<Uint8Array>> {
-  let enrolled: boolean;
+  let governed: boolean;
 
   try {
-    enrolled =
-      (await usesNativeKnowledgeTransport(db, runId)) ||
-      (
-        await db.execute(
-          sql`SELECT 1 WHERE ${runHasPrivateMemorySql(sql`${runId}`)}`,
-        )
-      ).rows.length > 0;
-    if (enrolled) await assertRunKnowledgeDisclosure(db, recipient, runId);
+    const [run] = (
+      await db.execute(sql`
+        SELECT ${runDisclosureGovernedSql({
+          id: sql`runs.id`,
+          knowledgeAccess: sql`runs.knowledge_access`,
+          resultContract: sql`runs.result_contract`,
+        })} AS governed FROM runs WHERE id=${runId}
+      `)
+    ).rows;
+
+    if (!run) throw unavailableKnowledgeReference();
+    governed = run.governed === true;
+    if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
   } catch (error) {
     return cancelUnservedContent(body, error);
   }
-  if (!enrolled) return body;
+  if (!governed) return body;
   const reader = body.getReader();
   let cancelled = false;
 

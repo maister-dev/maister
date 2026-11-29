@@ -18,15 +18,24 @@ import { NavCrumb } from "@/components/chrome/nav-crumb";
 import { buildLeftRailSections } from "@/components/chrome/left-rail-sections";
 import { StatusBar } from "@/components/chrome/status-bar";
 import { TopNav } from "@/components/chrome/top-nav";
+import { ProductDesktopRail } from "@/components/product-workspace/product-desktop-rail";
+import { ProjectRail } from "@/components/product-workspace/project-rail";
+import { WorkspaceRail } from "@/components/product-workspace/workspace-rail";
 import { summarizeAdapterReadiness } from "@/lib/acp-runners/readiness-summary";
 import { loadRunnerReadinessRows } from "@/lib/acp-runners/runner-readiness-rows";
 import { getSessionUser } from "@/lib/authz";
+import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { readLibrarianIndicator } from "@/lib/librarian/view";
+import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
 import { getDecisionsCount } from "@/lib/queries/decisions";
 import { getUpdatesCount } from "@/lib/queries/updates";
 import { getProposalReviewCounter } from "@/lib/queries/knowledge-memory-reviews";
 import { getRailWorkspaceGroups } from "@/lib/queries/portfolio";
+import {
+  getActionableProjectIds,
+  getVisibleProjects,
+} from "@/lib/queries/visible-projects";
 import {
   getPlatformDiagnostics,
   getPlatformStatus,
@@ -50,7 +59,7 @@ export default async function AppLayout({
   // ADR-171 D7: the render's cursor, taken before any read. Everything this
   // render shows was read at or after it, so the attention stream's scan from
   // here misses nothing the page could be stale about.
-  const renderedAt = Date.now();
+  const renderedAt = readServerClockMs();
   const sessionUser = await getSessionUser();
 
   if (sessionUser && sessionUser.accountStatus !== "active") {
@@ -61,6 +70,19 @@ export default async function AppLayout({
   if (sessionUser?.mustChangePassword) {
     redirect("/change-password");
   }
+  const mode = sessionUser ? await getWorkspaceMode(sessionUser.id) : undefined;
+  const [visibleProjects, actionableProjectIds] = sessionUser
+    ? await Promise.all([
+        getVisibleProjects(sessionUser.id, sessionUser.role),
+        getActionableProjectIds(sessionUser.id, sessionUser.role),
+      ])
+    : [[], []];
+  const railProjects = visibleProjects
+    .map((project) => ({
+      ...project,
+      canStart: actionableProjectIds.includes(project.id),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   // ATN-05 / ADR-169 D7: BOTH counters are computed here, once, and passed
   // down. No surface recomputes its own number, and no badge derives one from
@@ -161,6 +183,12 @@ export default async function AppLayout({
           />
         }
         librarianEntry={sessionUser ? <LibrarianTrigger /> : undefined}
+        mode={mode}
+        projectNavigation={
+          sessionUser ? (
+            <ProjectRail mobile projects={railProjects} />
+          ) : undefined
+        }
         sections={railSections}
         user={navUser}
       />
@@ -170,15 +198,29 @@ export default async function AppLayout({
         className="grid flex-1 grid-cols-1 md:grid-cols-[auto_1fr] xl:grid-cols-[auto_1fr_auto]"
         data-density="comfy"
       >
-        <LeftRail
-          agentExecutionCount={activeExecutions.length}
-          agentExecutions={<ActiveAgentExecutions items={activeExecutions} />}
-          badges={railBadges}
-          platformStatus={platformStatus}
-          runnersReadiness={runnersReadiness}
-          sections={railSections}
-          userRole={sessionUser?.role}
-          workspaceGroups={railWorkspaceGroups}
+        <WorkspaceRail
+          engineering={
+            <LeftRail
+              agentExecutionCount={activeExecutions.length}
+              agentExecutions={
+                <ActiveAgentExecutions items={activeExecutions} />
+              }
+              badges={railBadges}
+              platformStatus={platformStatus}
+              runnersReadiness={runnersReadiness}
+              sections={railSections}
+              userRole={sessionUser?.role}
+              workspaceGroups={railWorkspaceGroups}
+            />
+          }
+          preference={mode}
+          product={
+            <ProductDesktopRail
+              badges={railBadges}
+              projects={railProjects}
+              sections={railSections}
+            />
+          }
         />
         <main className="min-w-0 px-4 pb-12 pt-7 md:px-9">{children}</main>
         {sessionUser ? <LibrarianPanel /> : null}

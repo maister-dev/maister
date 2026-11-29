@@ -805,6 +805,7 @@ export const aiCodingSettingsSchema = z
     executors: z.never().optional(),
     model: z.string().min(1).optional(),
     thinkingEffort: thinkingEffortSchema.optional(),
+    productArtifacts: z.literal(true).optional(),
     mcps: nodeMcpsSchema.optional(),
     tools: agentToolsSchema.optional(),
     settingsProfile: z.string().min(1).optional(),
@@ -824,6 +825,7 @@ export const aiCodingSettingsSchema = z
 // optional `delegation` block bounding the run-tree (defaults from the env
 // MAISTER_MAX_ORCHESTRATOR_FANOUT / MAISTER_ORCHESTRATOR_MAX_DEPTH at runtime).
 export const orchestratorSettingsSchema = aiCodingSettingsSchema
+  .omit({ productArtifacts: true })
   .extend({
     delegation: z
       .object({

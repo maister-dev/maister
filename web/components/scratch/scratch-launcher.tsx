@@ -95,6 +95,10 @@ type ScratchLaunchResponse = {
 
 export type ScratchLauncherProps = {
   initialProjectId?: string | null;
+  linkedTaskId?: string;
+  projectConversation?: boolean;
+  initialPrompt?: string;
+  productSource?: { revisionId: string; targetId: string };
   onLaunched?: (response: ScratchLaunchResponse) => void;
   // embedded: rendered inside the launch modal, which already supplies the
   // panel chrome — drop the launcher's own shell/border so it reads as one
@@ -339,10 +343,15 @@ function CapabilityGroup({
 
 export function ScratchLauncher({
   initialProjectId,
+  linkedTaskId,
+  projectConversation = false,
+  initialPrompt = "",
+  productSource,
   onLaunched,
   embedded = false,
 }: ScratchLauncherProps = {}): ReactElement {
   const t = useTranslations("scratch");
+  const workspace = useTranslations("productWorkspace");
   const router = useRouter();
   const searchParams = useSearchParams();
   const routeProjectId = searchParams.get("projectId");
@@ -361,9 +370,14 @@ export function ScratchLauncher({
   const [reasoningEffort, setReasoningEffort] =
     useState<ReasoningEffort>("high");
   const [linkedIssueUrl, setLinkedIssueUrl] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt);
   const [attachments, setAttachments] = useState<AttachmentInput[]>([]);
   const [files, setFiles] = useState<File[]>([]);
+  const launchIntent = useRef<{
+    key: string;
+    payload: string;
+    files: readonly File[];
+  } | null>(null);
   const [filePreviews, setFilePreviews] = useState<Map<string, string>>(
     () => new Map(),
   );
@@ -561,7 +575,7 @@ export function ScratchLauncher({
       .filter((attachment) => attachment.value.length > 0);
 
     try {
-      const launchPayload = {
+      const input = {
         projectId,
         baseBranch,
         branchName: branchName.trim() || undefined,
@@ -569,8 +583,10 @@ export function ScratchLauncher({
         runnerId,
         workMode,
         reasoningEffort,
+        linkedTaskId,
         linkedIssueUrl: linkedIssueUrl.trim() || undefined,
         prompt: prompt.trim(),
+        ...(productSource ? { productSource } : {}),
         attachments: cleanedAttachments,
         capabilities: {
           // skillIds omitted: scratch materializes ALL project skills (broad,
@@ -581,6 +597,20 @@ export function ScratchLauncher({
           restrictionIds,
         },
       };
+      const snapshot = JSON.stringify(input);
+      const sameIntent =
+        launchIntent.current?.payload === snapshot &&
+        launchIntent.current.files === files;
+      if (projectConversation && !sameIntent) {
+        launchIntent.current = {
+          key: crypto.randomUUID(),
+          payload: snapshot,
+          files,
+        };
+      }
+      const launchPayload = projectConversation
+        ? { ...input, launchKey: launchIntent.current?.key }
+        : input;
       const requestInit: RequestInit =
         files.length > 0
           ? (() => {
@@ -709,6 +739,22 @@ export function ScratchLauncher({
           />
         </div>
 
+        {projectConversation && !prompt.trim() ? (
+          <div className="flex flex-wrap gap-2 px-4 pt-3">
+            {[workspace("suggestReview"), workspace("suggestPlan")].map(
+              (suggestion) => (
+                <button
+                  className="rounded-full border border-line px-2 py-1 text-xs text-mute hover:text-ink"
+                  key={suggestion}
+                  type="button"
+                  onClick={() => setPrompt(suggestion)}
+                >
+                  {suggestion}
+                </button>
+              ),
+            )}
+          </div>
+        ) : null}
         <div
           className={clsx(
             "m-4 flex min-h-[280px] flex-col p-3",
@@ -994,6 +1040,7 @@ export function ScratchLauncher({
             <select
               aria-label={t("project")}
               className={invisibleSelect}
+              disabled={projectConversation}
               value={projectId}
               onChange={(event) => setProjectId(event.target.value)}
             >

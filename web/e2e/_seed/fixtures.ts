@@ -312,6 +312,7 @@ export type E2EFixtures = {
     workbenchGit: E2EWorkbenchGitFixture;
     board: E2EProjectFixture;
     scratch: E2EProjectFixture;
+    scratchDetail: { scratchRunId: string };
     registration: E2ERegistrationFixture;
     m17: E2EM17Fixture;
     planReview: E2EPlanReviewFixture;

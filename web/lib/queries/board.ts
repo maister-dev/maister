@@ -12,6 +12,7 @@ import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import pino from "pino";
 
 import { crashActionFor, deriveStage } from "@/lib/board";
 import {
@@ -357,7 +358,10 @@ function emptyColumn(column: BoardColumn): BoardColumnData {
   return { column, backlog: [], flight: [], total: 0 };
 }
 
+const boardReadLog = pino({ name: "board-query", level: process.env.LOG_LEVEL ?? "info" });
+
 export async function getBoardData(projectId: string): Promise<BoardData> {
+  boardReadLog.debug({ projectId }, "full board read");
   const now = new Date();
   const client = db();
 

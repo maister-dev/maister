@@ -9341,7 +9341,10 @@ paths:
         `readRepoFiles` gate as the rest of the transcript. `?node=`
         is server-state validated against the run's compiled flow graph — an
         unknown node is a `409` PRECONDITION. No internal handles (e.g.
-        `acpSessionId`) are serialized.
+        `acpSessionId`) are serialized. The Product presentation sets `scope=run`
+        for a bounded, chronological history across a project Run's retained
+        messages. Current content/source authorization still applies. Combine this
+        scope with the pagination parameters and omit `node`.
       operationId: getRunTranscript
       parameters:
         - name: runId
@@ -9353,6 +9356,10 @@ paths:
           required: false
           description: Node id belonging to this run's compiled flow graph.
           schema: { type: string }
+        - name: scope
+          in: query
+          description: Whole-Run Product history for project Runs. Mutually exclusive with node.
+          schema: { type: string, enum: [run] }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 200 }
@@ -9414,7 +9421,7 @@ paths:
         private/no-store, nosniff and sandbox headers. Reads at most 16384 Unicode
         characters (65536 UTF-8 bytes) per backpressured database chunk; no whole
         record is buffered. Every chunk checks the captured database row version
-        and current node attempt. A concurrent change aborts the download instead
+        and the selected attempt. The native per-node download also requires it to remain current. A concurrent change aborts the download instead
         of combining versions; retrieve the message again. Content-Length allows
         the browser to reject incomplete downloads. Cancellation stops future reads.
       operationId: downloadRunTranscriptMessage
@@ -9429,8 +9436,12 @@ paths:
           schema: { type: string, minLength: 1, maxLength: 512 }
         - name: attempt
           in: query
-          description: Required for a node transcript message and must name the current attempt; omitted for standalone messages.
+          description: Required for messages from a node attempt. Native per-node reads require the latest attempt. Whole-Run Product history names the exact retained attempt.
           schema: { type: string, format: uuid }
+        - name: scope
+          in: query
+          description: Use the exact attempt addressed by a whole-Run Product history record.
+          schema: { type: string, enum: [run] }
       responses:
         "200":
           description: Complete record content as a streaming attachment.
@@ -9710,6 +9721,11 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "500":
           description: The payload could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: The execution host storing the artifact is unavailable. The reader can retry.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -26341,6 +26357,41 @@ paths:
         "422": { $ref: "#/components/responses/AgentVault422" }
         "500": { description: Unexpected transient server failure. The selection can be retried. }
 
+  /api/projects/{slug}/task-material:
+    post:
+      operationId: attachProductTaskMaterial
+      summary: Create or attach reviewed Product material
+      description: Requires an active session, createTask or editTask, and current Run and source disclosure before every commit or replay.
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProductTaskMaterialRequest" }
+            example:
+              intentKey: "handoff-1"
+              runId: "6b36f5db-dd72-41c4-b193-8579c1e0d246"
+              destination: { kind: create, title: "Review the mockup" }
+              revisionId: "895e1d9b-f14a-4a0f-801c-c556ed7e8ca6"
+      responses:
+        "200":
+          description: Attachment or repeat of a committed intent
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialReceipt" } } }
+        "201":
+          description: Task and selected material committed together
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialReceipt" } } }
+        "401": { description: Active session required }
+        "403": { description: Task or source authority refused }
+        "404": { description: "Project, task or source unavailable" }
+        "409":
+          description: Changed source or intent input, or a concurrent execution update. Refresh the selected message snapshot for discussion_selection_changed. Repeat the same intent for run_write_busy.
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialConflict" } } }
+        "422": { description: Invalid selection or request shape }
+
 components:
   securitySchemes:
     cbHelperCredential:
@@ -26702,6 +26753,57 @@ components:
             properties:
               ok: { type: boolean, enum: [true] }
   schemas:
+    ProductTaskMaterialConflict:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [CONFLICT] }
+        message: { type: string }
+        reason: { type: string, enum: [discussion_selection_changed, run_write_busy] }
+    ProductTaskMaterialRequest:
+      type: object
+      additionalProperties: false
+      required: [intentKey, runId, destination]
+      anyOf:
+        - required: [revisionId]
+        - required: [discussion]
+      properties:
+        intentKey: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$" }
+        runId: { type: string, format: uuid }
+        revisionId: { type: string, format: uuid }
+        discussion:
+          type: object
+          additionalProperties: false
+          required: [messageIds, digest]
+          properties:
+            messageIds: { type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: { type: string, maxLength: 128 } }
+            digest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        destination:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, title]
+              properties:
+                kind: { type: string, enum: [create] }
+                title: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string, maxLength: 10000 }
+            - type: object
+              additionalProperties: false
+              required: [kind, taskId]
+              properties:
+                kind: { type: string, enum: [attach] }
+                taskId: { type: string, format: uuid }
+    ProductTaskMaterialReceipt:
+      type: object
+      additionalProperties: false
+      required: [receiptId, taskId, number, taskKey, materialIds]
+      properties:
+        receiptId: { type: string, format: uuid }
+        taskId: { type: string, format: uuid }
+        number: { type: integer, minimum: 1 }
+        taskKey: { type: string }
+        materialIds: { type: array, minItems: 1, maxItems: 2, items: { type: string, format: uuid } }
     CatalogAppliedReceipt:
       type: object
       additionalProperties: false
@@ -34959,6 +35061,18 @@ components:
         ACP session and leaves the dialog waiting for the first user message.
       properties:
         projectId: { type: string, format: uuid }
+        launchKey:
+          type: string
+          format: uuid
+          description: Optional per-user and per-project launch intent. Repeating the same keyed input opens the original Run. Changed input under the same key returns CONFLICT.
+        productSource:
+          type: object
+          additionalProperties: false
+          required: [revisionId, targetId]
+          description: Optional follow-up to a readable pinned revision in the same project. Requires launchKey and a nonblank initial prompt. The server verifies the target from the exact sealed bytes, derives the Run and digest, and delivers the HTML as a separate untrusted ACP text block. Host-managed initial preparation refuses this combination before reservation.
+          properties:
+            revisionId: { type: string, format: uuid }
+            targetId: { type: string, pattern: '^[1-9][0-9]{0,2}$' }
         baseBranch: { type: string, minLength: 1, maxLength: 255 }
         branchName:
           type: string

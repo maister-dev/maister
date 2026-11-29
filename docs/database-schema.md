@@ -6138,3 +6138,30 @@ before rolling back readers that cannot interpret these states.
 See [runs](db/runs-domain.md), [domain events](db/domain-events.md),
 [artifacts](db/artifacts-domain.md), [scheduler](db/scheduler-domain.md),
 [execution hosts](db/execution-hosts-domain.md) and [projects](db/projects-domain.md).
+
+## Product workspace persistence (Implemented)
+
+Migrations 0411–0418 extend the main lineage after `0410_hot_path_indexes`. Apply the migrations before deploying the corresponding application. Application rollback retains the expanded schema. The populated upgrade and fresh install use the same main lineage. The Brain lineage is independent.
+
+- `0411_product_workspace_preferences` (Implemented): `users.workspace_mode` is a non-null constrained text value defaulting to `engineering`. The personal archive relation has a composite primary key on user/Run, UTC archival time, and cascade FKs. Index Run cleanup and user archive ordering.
+- `0412_scratch_launch_replay`: Project scratch launch requests can be keyed by actor, project and launch UUID. The admitted scratch row retains the canonical request digest and Run identity.
+- `0413_product_artifact_revisions`: Result series own an ordered set of immutable revisions. A revision has a source Run/turn, prior revision, sealed artifact/object, positive generation and verified digest. Unique Run/intent and series/revision keys guard replay and sequence. The user-facing series head advances conditionally. Object references participate in the native hold and GC protocol.
+- `0414_product_task_material`: Task material owns a pinned artifact or bounded content-guarded discussion. Enforce unique attachment identity and unique actor/project/intent plus immutable normalized request hash and receipt. Keep native task number, activity, domain event and subscription writes in the same transaction as material. A deleted or restricted source is shown as unavailable rather than resolving against a newer source.
+- `0415_product_scratch_publication` extends the machine-origin constraint for
+  Product scratch publication. Its credential has one scope and a bounded expiry.
+  The INSERT trigger requires a matching project, scratch creator and keyed launch.
+  The authorization query checks live assignment, turn and current source.
+- `0416_product_artifact_feedback` records the immutable revision, selected
+  element and idempotent acceptance receipt in the same transaction as the
+  native scratch message. The receipt is removed with its Run or source revision.
+- `0417_product_scratch_source` adds a nullable same-project follow-up source
+  to a scratch Run. Retained references include the source Run, revision,
+  digest and target. The read guard expands the source chain up to 64 links and
+  requires each pinned receipt to remain applicable. The migration also
+  enforces immutable revision metadata on UPDATE.
+- `0418_product_publication_recovery` adds nullable `abandoned_at` and
+  `reconcile_after` to the revision ledger. A reservation can be sealed or
+  retired once. The trigger rejects later mutation of its source or terminal
+  state. Defer retries independently per pending revision. The migration also
+  aligns feedback target ID validation with the API and indexes `run_id` for
+  cascade cleanup.

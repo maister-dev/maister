@@ -18,6 +18,38 @@ erDiagram
     PROJECT_DEPENDENCY_DECLARATIONS ||--o{ PROJECT_DEPENDENCY_ATTEMPTS : "generation and attempt"
     USERS ||--o{ PROJECT_DEPENDENCY_ATTEMPTS : authorizes
     PROJECT_PACKAGE_ATTACHMENTS o|--o| PROJECT_DEPENDENCY_DECLARATIONS : "effective attachment"
+    PROJECTS ||--o{ PRODUCT_TASK_MATERIAL_RECEIPTS : "handoff intent namespace"
+    USERS ||--o{ PRODUCT_TASK_MATERIAL_RECEIPTS : "request actor"
+    TASKS ||--o{ PRODUCT_TASK_MATERIAL_RECEIPTS : "destination receipt"
+    TASKS ||--o{ PRODUCT_TASK_MATERIALS : "retained attachments"
+    RUNS o|--o{ PRODUCT_TASK_MATERIALS : "original conversation"
+    PRODUCT_ARTIFACT_REVISIONS o|--o{ PRODUCT_TASK_MATERIALS : "exact revision"
+
+    USERS {
+        text id PK
+        text workspace_mode "engineering or product"
+    }
+
+    PRODUCT_TASK_MATERIALS {
+        text id PK
+        text task_id FK
+        text run_id FK
+        text revision_id FK
+        text kind
+        text fingerprint
+        jsonb discussion
+        timestamptz created_at
+    }
+
+    PRODUCT_TASK_MATERIAL_RECEIPTS {
+        text id PK
+        text actor_id FK
+        text project_id FK
+        text intent_key
+        text request_digest
+        text task_id FK
+        jsonb material_ids
+    }
 
     PROJECT_DEPENDENCY_DECLARATIONS {
         text id PK
@@ -442,3 +474,7 @@ Migration 0374 records pending Flow links in `project_flow_link_publications`. A
 The source guard rejects embedded HTTPS user information, SSH passwords, query strings, fragments and unsupported remote schemes. Upgrade diagnostics identify only the project, declaration and attachment. For a pre-0369 database repair the indicated installed source and retry the transaction. For already applied 0369 or 0370, correct the indicated declaration and native coordinates before retrying. The corrected 0370 preflight accepts bracketed IPv6 addresses with an embedded IPv4 suffix. Boot and migration checks also recognize the original 0370 checksum at its exact journal position. Migration 0371 validates the same textual formats as registration and package edits. Network URLs accept ports 0 through 65535. Use percent encoding for URL path spaces. Absolute filesystem paths can contain literal spaces. If an immutable attempt already contains unsafe coordinates, restore the matching pre-cutover backup and repair its source before upgrade.
 
 Migration 0372 reconciles import selection against the [effective capability rows](capabilities-domain.md). Migration 0373 adds a unique physical setup key and separate script and content evidence. Before cutover, drain workers and setup processes that use the previous receipt format. Keep the database and cached revision directories together. The new writer can match an old receipt to a canonical target, kind and revision using the original script bytes. A changed or missing original script can leave a receipt unidentifiable. Restore the original cached inputs from a verified backup to reconcile an affected historical target before authorizing another dispatch. Preserve the receipt and its recorded outcome throughout recovery. A verified new cache publication with independent revision evidence can proceed while the historical target awaits repair.
+
+## Product workspace (Implemented)
+
+Account mode and the unique task material receipt are defined in the [schema contract](../database-schema.md#product-workspace-persistence-implemented).

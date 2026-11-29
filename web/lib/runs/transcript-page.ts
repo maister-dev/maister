@@ -15,7 +15,10 @@ import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/proj
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { readCompactionEvidence } from "@/lib/runs/compaction-evidence";
-import { readContextSnapshot } from "@/lib/runs/context-reader";
+import {
+  readContextSnapshot,
+  readCurrentAttemptId,
+} from "@/lib/runs/context-reader";
 import { projectRunTranscript } from "@/lib/runs/run-transcript-projector";
 
 export type TranscriptPageMessage = TranscriptMessage & {
@@ -72,6 +75,7 @@ type Cursor = z.infer<typeof cursorSchema>;
 type Position = z.infer<typeof positionSchema>;
 type Metadata = Position & {
   role: TranscriptMessage["role"];
+  nodeAttemptId: string | null;
   bytes: number;
   wireBytes: number;
 };
@@ -157,6 +161,16 @@ export async function readTranscriptPage(
   )
     throw invalid("invalid_query");
   const node = query.node ?? null;
+  const runScope = query.scope === "run";
+  if (
+    query.scope !== undefined &&
+    (!runScope ||
+      node !== null ||
+      !access.run.projectId ||
+      access.run.companyId ||
+      access.run.localPackageId)
+  )
+    throw invalid("invalid_transcript_scope");
 
   if (node === "") throw invalid("invalid_node");
   let incompatibility: FlowManifestIncompatibility | null = null;
@@ -168,7 +182,8 @@ export async function readTranscriptPage(
     if (!loaded.compatible) incompatibility = loaded.incompatibility;
     else if (!compileManifest(loaded.manifest).nodes.has(node))
       throw invalid("invalid_node");
-  } else if (access.run.runKind === "flow") throw invalid("node_required");
+  } else if (access.run.runKind === "flow" && !runScope)
+    throw invalid("node_required");
   const db = getDb();
   const projection = await projectCapturedHead(runId, query.through);
   const empty: TranscriptPage = {
@@ -186,7 +201,15 @@ export async function readTranscriptPage(
   };
 
   const page = await db.transaction(
-    (tx) => readWindow(tx, { runId, node, query, limit, empty }),
+    (tx) =>
+      readWindow(tx, {
+        runId,
+        node,
+        query,
+        limit,
+        empty,
+        contextForCurrentAttempt: runScope && access.run.runKind === "flow",
+      }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
 
@@ -267,6 +290,7 @@ async function readWindow(
     query: Record<string, string>;
     limit: number;
     empty: TranscriptPage;
+    contextForCurrentAttempt: boolean;
   },
 ): Promise<TranscriptPage> {
   const { runId, node, query, limit } = input;
@@ -353,9 +377,12 @@ async function readWindow(
   const bounds = sql`${before ? sql`AND ${order}<${tuple(before, node)}` : sql``} ${after ? sql`AND ${order}>${tuple(after, node)}` : sql``} ${lower && upper ? sql`AND ${order}>=LEAST(${tuple(lower, node)},${tuple(upper, node)}) AND ${order}<=GREATEST(${tuple(lower, node)},${tuple(upper, node)})` : sql``} ${anchor ? sql`AND ${order}>=${tuple(anchor, node)}` : sql``}`;
   const ascending = after !== null || lower !== null || anchor !== null;
   const rows = await db.execute<Metadata>(
-    sql`SELECT id,role,to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')` : sql`'0'`} AS event,(prompt_dispatch_key IS NOT NULL) AS prompt,sequence,octet_length(content)::int AS bytes,CASE WHEN octet_length(content)>${TRANSCRIPT_PAGE_BYTES} THEN octet_length(content)+2 ELSE octet_length(to_json(content)::text) END::int + CASE WHEN projection_tool_key LIKE 'compaction:%' THEN 192 ELSE 0 END AS "wireBytes" FROM run_messages WHERE ${scope} ${bounds} ORDER BY ${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint ${ascending ? sql`ASC` : sql`DESC`},(prompt_dispatch_key IS NOT NULL) ${ascending ? sql`ASC` : sql`DESC`},` : sql`created_at ${ascending ? sql`ASC` : sql`DESC`},`} sequence ${ascending ? sql`ASC` : sql`DESC`},id ${ascending ? sql`ASC` : sql`DESC`} LIMIT ${limit}`,
+    sql`SELECT id,role,node_attempt_id AS "nodeAttemptId",to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')` : sql`'0'`} AS event,(prompt_dispatch_key IS NOT NULL) AS prompt,sequence,octet_length(content)::int AS bytes,CASE WHEN octet_length(content)>${TRANSCRIPT_PAGE_BYTES} THEN octet_length(content)+2 ELSE octet_length(to_json(content)::text) END::int + CASE WHEN projection_tool_key LIKE 'compaction:%' THEN 192 ELSE 0 END AS "wireBytes" FROM run_messages WHERE ${scope} ${bounds} ORDER BY ${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint ${ascending ? sql`ASC` : sql`DESC`},(prompt_dispatch_key IS NOT NULL) ${ascending ? sql`ASC` : sql`DESC`},` : sql`created_at ${ascending ? sql`ASC` : sql`DESC`},`} sequence ${ascending ? sql`ASC` : sql`DESC`},id ${ascending ? sql`ASC` : sql`DESC`} LIMIT ${limit}`,
   );
-  const context = await readContextSnapshot(db, runId, attemptId);
+  const contextAttemptId = input.contextForCurrentAttempt
+    ? await readCurrentAttemptId(db, runId)
+    : attemptId;
+  const context = await readContextSnapshot(db, runId, contextAttemptId);
   const { usage } = context;
   const envelope: TranscriptPage = {
     ...empty,
@@ -412,7 +439,12 @@ async function readWindow(
   }
   if (!admitted.length) return envelope;
   const chronological = ascending ? admitted : admitted.toReversed();
-  const messages = await readMessageBodies(db, runId, chronological, attemptId);
+  const messages = await readMessageBodies(
+    db,
+    runId,
+    chronological,
+    query.scope === "run" ? "run" : "native",
+  );
   const first = chronological[0].row;
   const last = chronological.at(-1)!.row;
   const counts = await db.execute<{ earlier: boolean; later: boolean }>(
@@ -482,7 +514,7 @@ async function readMessageBodies(
   db: ReadDb,
   runId: string,
   records: { row: Metadata; preview: boolean }[],
-  attemptId: string | null,
+  scope: "run" | "native",
 ): Promise<TranscriptPageMessage[]> {
   const bodies = await db.execute<{ id: string; content: string }>(
     sql`SELECT m.id,CASE WHEN a.preview THEN ${previewContent()} ELSE m.content END AS content FROM run_messages m JOIN (VALUES ${sql.join(
@@ -520,12 +552,16 @@ async function readMessageBodies(
         : body,
     );
 
+    const params = new URLSearchParams();
+    if (scope === "run") params.set("scope", "run");
+    if (row.nodeAttemptId) params.set("attempt", row.nodeAttemptId);
+
     return preview
       ? {
           ...message,
           preview: {
             originalBytes: row.bytes,
-            fullContentHref: `/api/runs/${runId}/transcript/messages/${encodeURIComponent(row.id)}${attemptId ? `?attempt=${encodeURIComponent(attemptId)}` : ""}`,
+            fullContentHref: `/api/runs/${runId}/transcript/messages/${encodeURIComponent(row.id)}${params.size ? `?${params}` : ""}`,
           },
         }
       : message;

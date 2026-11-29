@@ -635,6 +635,13 @@ class LifecycleAgent {
           requestSha256: createHash("sha256")
             .update(JSON.stringify(params))
             .digest("hex"),
+          ...(params.prompt.at(-1)?.type === "text"
+            ? {
+                lastTextBlockSha256: createHash("sha256")
+                  .update(params.prompt.at(-1).text)
+                  .digest("hex"),
+              }
+            : {}),
           ...(terminalBarrier !== undefined ? { terminalBarrier } : {}),
           ...(steerHoldFile ? { duringSteer: steersHeld > 0 } : {}),
         })}\n`,

@@ -8,7 +8,7 @@ import type { RealSupervisor } from "@/test-support/real-supervisor";
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
 import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
@@ -17,16 +17,28 @@ import {
   type ProjectionWorker,
 } from "@/lib/execution-host/events/projection-worker";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { ensureAdditionalExecutionDataPlane } from "@/lib/execution-host/event-plane";
 import { assertCurrentSessionBinding } from "@/lib/execution-host/session-binding";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { listCommandsForRun } from "@/lib/execution-host/commands";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
-import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
+import {
+  publishRuntimeObject,
+  readRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
+import { issueNativeNodeRunToken } from "@/lib/agents/tokens";
+import { authorizeProductPublisher } from "@/lib/product-workspace/artifact-publisher";
+import {
+  publishProductArtifact,
+  readProductPublication,
+  reconcileProductArtifactPublications,
+} from "@/lib/product-workspace/artifact-publication";
+import { verifyToken } from "@/lib/tokens/verify";
 import { scratchUploadLogicalName } from "@/lib/scratch-runs/attachments";
 import {
   seedProjectRow,
@@ -43,6 +55,7 @@ import {
   useRealSupervisorUrl,
 } from "@/test-support/real-supervisor";
 import { seedNodePromptOwner } from "@/test-support/prompt-owner-fixture";
+import { publishViaProductMcp } from "@/test-support/product-artifact-mcp";
 
 const schema = fullSchema as unknown as Record<string, any>;
 
@@ -54,6 +67,11 @@ let restoreUrl: () => void = () => {};
 let hosts: ExecutionHosts;
 let project: { id: string; slug: string; repoPath: string };
 let hostId: string;
+
+vi.mock("@/lib/db/client", async (load) => ({
+  ...(await load<typeof import("@/lib/db/client")>()),
+  getDb: () => db,
+}));
 
 const CREATE_PAYLOAD = {
   stepId: "s1",
@@ -424,6 +442,377 @@ describe("bound client over the real wire", () => {
     expect(fenced[0].state).toBe("fenced");
     expect(fenced[0].assignmentEpoch).toBe(first.epoch);
   }, 120_000);
+
+  it("PW-07 seals the authorized Flow result on the secondary with the primary address unavailable and keeps v1 addressable after v2", async () => {
+    const secondarySupervisor = await startRealSupervisor({
+      workspaceRoots: [sup.runtimeRoot],
+      env: {
+        MAISTER_WORKSPACE_DIRECTORIES: JSON.stringify({
+          qualification: project.repoPath,
+        }),
+      },
+    });
+    const health = async (
+      url: string,
+    ): Promise<{ host: { hostKey: string } }> =>
+      (await fetch(`${url}/health?includeStream=false`)).json();
+
+    try {
+      const [{ host: primaryHost }, { host: peerHost }] = await Promise.all([
+        health(sup.url),
+        health(secondarySupervisor.url),
+      ]);
+      const peer = {
+        url: secondarySupervisor.url,
+        hostKey: peerHost.hostKey,
+        displayName: "Product secondary",
+      };
+
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", primaryHost.hostKey);
+      vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([peer]));
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+      const secondary = await ensureAdditionalExecutionDataPlane(peer, { db });
+
+      if (secondary.status !== "registered")
+        throw new Error(
+          `Secondary supervisor did not register: ${secondary.status === "unavailable" ? secondary.reason : secondary.status}`,
+        );
+      const runId = await seedRun(testDatabase.db, {
+        projectId: project.id,
+        runKind: "flow",
+      });
+
+      await db
+        .update(fullSchema.runs)
+        .set({ currentStepId: "write-preview" })
+        .where(eq(fullSchema.runs.id, runId));
+      const turnId = randomUUID();
+
+      await db.insert(fullSchema.nodeAttempts).values({
+        id: turnId,
+        runId,
+        nodeId: "write-preview",
+        nodeType: "ai_coding",
+        status: "Running",
+      });
+      const assignment = await db.transaction((tx) =>
+        mintAssignment(tx, {
+          runId,
+          hostId: secondary.host.id,
+          reason: "launch",
+        }),
+      );
+      const client = await hosts.forAssignment(assignment);
+      const token = await issueNativeNodeRunToken({
+        db,
+        runId,
+        projectId: project.id,
+        nodeAttemptId: turnId,
+        publicationAssignmentId: client.assignment.id,
+      });
+      const actor = await verifyToken(token.secret, db);
+      const publisher = await authorizeProductPublisher(db, actor, runId);
+
+      expect(publisher.assignmentId).toBe(client.assignment.id);
+      const { GET: getPublicationReceipt } =
+        await import("@/app/api/v1/ext/runs/[runId]/product-artifacts/intents/[intentKey]/route");
+      const invalidIntent = {
+        params: Promise.resolve({ runId, intentKey: "invalid key" }),
+      };
+
+      expect(
+        (
+          await getPublicationReceipt(
+            new Request("http://localhost/receipt"),
+            invalidIntent,
+          )
+        ).status,
+      ).toBe(401);
+      const authorizedReceiptRequest = new Request("http://localhost/receipt", {
+        headers: { Authorization: `Bearer ${token.secret}` },
+      });
+
+      expect(
+        (await getPublicationReceipt(authorizedReceiptRequest, invalidIntent))
+          .status,
+      ).toBe(400);
+      await expect(
+        authorizeProductPublisher(db, actor, randomUUID()),
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+      const v1 = {
+        version: 1 as const,
+        intentKey: randomUUID(),
+        turnId: "current",
+        title: "Design",
+        html: "<h1>First version</h1>",
+      };
+
+      await testDatabase.pool.query(
+        "ALTER TABLE product_artifact_revisions ADD CONSTRAINT test_pause_manager_seal CHECK (artifact_id IS NULL) NOT VALID",
+      );
+      try {
+        // The host may acknowledge before the projection is visible. Both
+        // orders must retain the original intent and exact sealed bytes.
+        await publishProductArtifact(db, publisher, v1).catch(
+          (error: unknown) => {
+            const cause = error instanceof Error ? error.cause : undefined;
+
+            if (!(
+              cause &&
+              typeof cause === "object" &&
+              "constraint" in cause &&
+              cause.constraint === "test_pause_manager_seal"
+            ))
+              throw error;
+          },
+        );
+        await expect
+          .poll(
+            async () =>
+              (
+                await testDatabase.pool.query(
+                  "SELECT o.state FROM execution_runtime_objects o JOIN product_artifact_revisions r ON r.object_id=o.id WHERE r.run_id=$1 AND r.intent_key=$2",
+                  [runId, v1.intentKey],
+                )
+              ).rows[0]?.state,
+            { timeout: 15_000 },
+          )
+          .toBe("available");
+        await expect(
+          readProductPublication(db, publisher, v1.intentKey),
+        ).rejects.toMatchObject({
+          cause: { code: "23514", constraint: "test_pause_manager_seal" },
+        });
+      } finally {
+        await testDatabase.pool.query(
+          "ALTER TABLE product_artifact_revisions DROP CONSTRAINT test_pause_manager_seal",
+        );
+      }
+      const first = (await publishProductArtifact(db, publisher, v1)).receipt;
+
+      if (first?.state !== "sealed")
+        throw new Error("Expected a sealed first version");
+      expect((await publishProductArtifact(db, publisher, v1)).receipt).toEqual(
+        first,
+      );
+      await expect(
+        publishProductArtifact(db, publisher, { ...v1, html: "different" }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      const v2 = {
+        ...v1,
+        intentKey: randomUUID(),
+        resultId: first.resultId,
+        expectedRevisionId: first.revisionId,
+        html: "<h1>Second version</h1>",
+      };
+      const { version: _version, turnId: _turn, ...toolInput } = v2;
+      const toolReply = await publishViaProductMcp(token.secret, {
+        runId,
+        ...toolInput,
+      });
+
+      await expect
+        .poll(
+          async () =>
+            (await readProductPublication(db, publisher, v2.intentKey))?.state,
+          { timeout: 15_000 },
+        )
+        .toBe("sealed");
+      expect(toolReply).toMatchObject({
+        intentId: (await readProductPublication(db, publisher, v2.intentKey))
+          ?.intentId,
+      });
+      await expect(
+        publishProductArtifact(db, publisher, {
+          ...v2,
+          intentKey: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      const [row] = await db
+        .select()
+        .from(fullSchema.productArtifactRevisions)
+        .where(eq(fullSchema.productArtifactRevisions.id, first.revisionId));
+      const object = await readRuntimeObjectContent({
+        db,
+        runId,
+        objectId: row.objectId,
+      });
+
+      expect(object.object.executionHostId).toBe(client.host.id);
+      expect(new TextDecoder().decode(object.content.bytes)).toBe(v1.html);
+      const unavailableHost = vi.fn((host: { id: string }) => {
+        expect(host.id).toBe(client.host.id);
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Assigned test host is offline",
+        );
+      });
+
+      await expect(
+        readRuntimeObjectContent({
+          db,
+          runId,
+          objectId: row.objectId,
+          transportForHost: unavailableHost,
+        }),
+      ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      expect(unavailableHost).toHaveBeenCalledTimes(1);
+
+      const detached = { ...v1, intentKey: randomUUID() };
+      const poison = {
+        ...v1,
+        intentKey: randomUUID(),
+        title: "Temporarily unreconcilable",
+      };
+
+      await testDatabase.pool.query(
+        "ALTER TABLE product_artifact_revisions ADD CONSTRAINT test_detached_seal CHECK (artifact_id IS NULL) NOT VALID",
+      );
+      try {
+        for (const input of [poison, detached]) {
+          await publishProductArtifact(db, publisher, input).catch(
+            (error: unknown) => {
+              expect(error).toMatchObject({
+                cause: { code: "23514", constraint: "test_detached_seal" },
+              });
+            },
+          );
+          await expect
+            .poll(async () => {
+              const { rows } = await testDatabase.pool.query(
+                "SELECT o.state FROM execution_runtime_objects o JOIN product_artifact_revisions r ON r.object_id=o.id WHERE r.run_id=$1 AND r.intent_key=$2",
+                [runId, input.intentKey],
+              );
+
+              return rows[0]?.state;
+            })
+            .toBe("available");
+        }
+      } finally {
+        await testDatabase.pool.query(
+          "ALTER TABLE product_artifact_revisions DROP CONSTRAINT test_detached_seal",
+        );
+      }
+      const second = await readProductPublication(db, publisher, v2.intentKey);
+
+      if (second?.state !== "sealed")
+        throw new Error("Expected a sealed predecessor");
+      const failedId = randomUUID();
+      const failedIntent = randomUUID();
+
+      // Retain the reservation left by an upload that failed before the host
+      // recorded an object. The wire-tested successor uses a new assignment.
+      await db.insert(fullSchema.productArtifactRevisions).values({
+        id: failedId,
+        runId,
+        resultId: second.resultId,
+        revision: 3,
+        predecessorId: second.revisionId,
+        turnId,
+        assignmentId: publisher.assignmentId,
+        assignmentEpoch: publisher.assignmentEpoch,
+        title: "Upload failed before host receipt",
+        objectId: randomUUID(),
+        intentKey: failedIntent,
+        contentDigest: "0".repeat(64),
+        requestDigest: "0".repeat(64),
+      });
+      const resumed = await db.transaction((tx) =>
+        mintAssignment(tx, {
+          runId,
+          hostId: secondary.host.id,
+          reason: "resume",
+        }),
+      );
+
+      await expect(
+        authorizeProductPublisher(db, actor, runId),
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+      await testDatabase.pool.query(
+        "ALTER TABLE product_artifact_revisions ADD CONSTRAINT test_poison_seal CHECK (title <> 'Temporarily unreconcilable' OR artifact_id IS NULL) NOT VALID",
+      );
+      try {
+        expect(await reconcileProductArtifactPublications(db)).toBe(1);
+        expect(await reconcileProductArtifactPublications(db)).toBe(0);
+        const {
+          rows: [blocked],
+        } = await testDatabase.pool.query(
+          "SELECT artifact_id, reconcile_after FROM product_artifact_revisions WHERE run_id=$1 AND intent_key=$2",
+          [runId, poison.intentKey],
+        );
+
+        expect(blocked.artifact_id).toBeNull();
+        expect(blocked.reconcile_after).toBeInstanceOf(Date);
+      } finally {
+        await testDatabase.pool.query(
+          "ALTER TABLE product_artifact_revisions DROP CONSTRAINT test_poison_seal",
+        );
+      }
+      const {
+        rows: [retained],
+      } = await testDatabase.pool.query(
+        "SELECT id, artifact_id AS artifact FROM product_artifact_revisions WHERE run_id=$1 AND intent_key=$2",
+        [runId, detached.intentKey],
+      );
+
+      expect(retained.artifact).toBe(retained.id);
+
+      const resumedToken = await issueNativeNodeRunToken({
+        db,
+        runId,
+        projectId: project.id,
+        nodeAttemptId: turnId,
+        publicationAssignmentId: resumed.id,
+      });
+      const nextPublisher = await authorizeProductPublisher(
+        db,
+        await verifyToken(resumedToken.secret, db),
+        runId,
+      );
+      const successor = {
+        ...v2,
+        intentKey: randomUUID(),
+        expectedRevisionId: second.revisionId,
+        html: "<h1>Recovered publication</h1>",
+      };
+
+      await publishProductArtifact(db, nextPublisher, successor);
+      await expect
+        .poll(
+          async () =>
+            readProductPublication(db, nextPublisher, successor.intentKey),
+          { timeout: 15_000 },
+        )
+        .toMatchObject({ state: "sealed", resultId: second.resultId });
+      const {
+        rows: [latest],
+      } = await testDatabase.pool.query(
+        "SELECT revision, predecessor_id FROM product_artifact_revisions WHERE run_id=$1 AND intent_key=$2",
+        [runId, successor.intentKey],
+      );
+
+      expect(latest).toEqual({
+        revision: 4,
+        predecessor_id: second.revisionId,
+      });
+      const [abandoned] = await db
+        .select()
+        .from(fullSchema.productArtifactRevisions)
+        .where(eq(fullSchema.productArtifactRevisions.id, failedId));
+
+      expect(abandoned).toMatchObject({
+        artifactId: null,
+        abandonedAt: expect.any(Date),
+      });
+      await expect(
+        readProductPublication(db, nextPublisher, failedIntent),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+    } finally {
+      vi.unstubAllEnvs();
+      await secondarySupervisor.stop();
+    }
+  }, 90_000);
 
   it("D3: runtime-object reserve, upload, and delete use the assignment-bound command ledger", async () => {
     const runId = await seedFlowRun("runtime-object");

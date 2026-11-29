@@ -70,12 +70,12 @@ function decodeCursor(raw: string): Cursor {
   throw new MaisterError("CONFIG", "invalid search cursor");
 }
 
-function escapeLike(value: string): string {
+export function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
 // `KEY-12` (or a bare `12`) addresses a task by its board identity.
-function parseTaskRef(
+export function parseTaskRef(
   q: string,
 ): { key: string | null; number: number } | null {
   const match = /^(?:([A-Za-z][A-Za-z0-9]*)-)?(\d{1,9})$/.exec(q.trim());

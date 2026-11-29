@@ -1,0 +1,224 @@
+import "server-only";
+
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+
+import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
+
+import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import {
+  readableKnowledgeRunIds,
+  runDisclosureGovernedSql,
+} from "@/lib/brain/knowledge-run-disclosure";
+import { cursorSignature } from "@/lib/cursor-signature";
+import { getDb } from "@/lib/db/client";
+import {
+  productRunArchives,
+  projects,
+  runs,
+  scratchRuns,
+  tasks,
+} from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+
+const log = pino({
+  name: "product-conversations",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+const cursorSchema = z.object({
+  viewer: z.string(),
+  project: z.string(),
+  archived: z.boolean(),
+  position: z.string().datetime(),
+  id: z.string().max(128),
+});
+const scanSize = 100;
+
+type ConversationCursor = z.infer<typeof cursorSchema>;
+
+function encodeCursor(position: ConversationCursor): string {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv(
+    "aes-256-gcm",
+    cursorSignature("maister.product-conversations.v1", "key"),
+    nonce,
+  );
+  const data = Buffer.concat([
+    cipher.update(JSON.stringify(position), "utf8"),
+    cipher.final(),
+  ]);
+
+  return Buffer.concat([nonce, cipher.getAuthTag(), data]).toString(
+    "base64url",
+  );
+}
+
+function decodeCursor(cursor: string): ConversationCursor {
+  if (!/^[a-zA-Z0-9_-]{39,1024}$/.test(cursor))
+    throw new MaisterError("CONFIG", "Invalid conversation cursor");
+
+  const key = cursorSignature("maister.product-conversations.v1", "key");
+
+  try {
+    const bytes = Buffer.from(cursor, "base64url");
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      key,
+      bytes.subarray(0, 12),
+    );
+
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    const data = Buffer.concat([
+      decipher.update(bytes.subarray(28)),
+      decipher.final(),
+    ]);
+
+    return cursorSchema.parse(JSON.parse(data.toString("utf8")));
+  } catch {
+    throw new MaisterError("CONFIG", "Invalid conversation cursor");
+  }
+}
+
+export interface ProjectConversation {
+  id: string;
+  title: string | null;
+  href: string;
+  task: { key: string; href: string } | null;
+}
+
+export interface ConversationPage {
+  items: ProjectConversation[];
+  next: string | null;
+}
+
+export async function getProjectConversations(
+  projectId: string,
+  archived: boolean,
+  cursor?: string,
+  limit = 25,
+): Promise<ConversationPage> {
+  const viewer = await requireActiveSession();
+
+  await requireProjectAction(projectId, "readRepoFiles");
+  if (!Number.isInteger(limit) || limit < 1 || limit > scanSize)
+    throw new MaisterError("CONFIG", "Invalid conversation page size");
+  const started = performance.now();
+  const db = getDb();
+  const position = cursor === undefined ? null : decodeCursor(cursor);
+
+  if (
+    position &&
+    (position.viewer !== viewer.id ||
+      position.project !== projectId ||
+      position.archived !== archived)
+  )
+    throw new MaisterError("CONFIG", "Invalid conversation cursor");
+
+  const sortAt = archived ? productRunArchives.archivedAt : runs.startedAt;
+  const rows = await db
+    .select({
+      id: runs.id,
+      sortAt: sql<string>`to_char(${sortAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      kind: runs.runKind,
+      governed: runDisclosureGovernedSql({
+        id: sql`${runs.id}`,
+        knowledgeAccess: sql`${runs.knowledgeAccess}`,
+        resultContract: sql`${runs.resultContract}`,
+      }),
+      title: sql<string | null>`coalesce(${scratchRuns.name}, ${tasks.title})`,
+      taskNumber: tasks.number,
+      taskKey: projects.taskKey,
+      slug: projects.slug,
+    })
+    .from(runs)
+    .innerJoin(
+      projects,
+      and(eq(runs.projectId, projects.id), isNull(projects.archivedAt)),
+    )
+    .leftJoin(scratchRuns, eq(runs.id, scratchRuns.runId))
+    .leftJoin(
+      tasks,
+      and(
+        eq(tasks.projectId, projects.id),
+        sql`${tasks.id} = COALESCE(${scratchRuns.linkedTaskId}, ${runs.taskId})`,
+      ),
+    )
+    .leftJoin(
+      productRunArchives,
+      and(
+        eq(productRunArchives.runId, runs.id),
+        eq(productRunArchives.userId, viewer.id),
+      ),
+    )
+    .where(
+      and(
+        eq(runs.projectId, projectId),
+        isNull(runs.companyId),
+        isNull(runs.localPackageId),
+        archived
+          ? isNotNull(productRunArchives.runId)
+          : isNull(productRunArchives.runId),
+        position
+          ? sql`(${sortAt}, ${runs.id}) < (${position.position}::timestamptz, ${position.id})`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(sortAt), desc(runs.id))
+    .limit(scanSize);
+
+  const readable = await readableKnowledgeRunIds(
+    db,
+    { kind: "user", userId: viewer.id },
+    rows.filter((row) => row.governed).map((row) => row.id),
+  );
+
+  const items: ProjectConversation[] = [];
+  let scanned = 0;
+
+  for (const row of rows) {
+    scanned++;
+    if (row.governed && !readable.has(row.id)) continue;
+    const task =
+      row.taskNumber === null
+        ? null
+        : {
+            key: `${row.taskKey}-${row.taskNumber}`,
+            href: `/projects/${row.slug}/tasks/${row.taskNumber}`,
+          };
+
+    items.push({
+      id: row.id,
+      title: row.title,
+      href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
+      task,
+    });
+    if (items.length === limit) break;
+  }
+  const last = rows[scanned - 1];
+  const next =
+    last && (scanned < rows.length || rows.length === scanSize)
+      ? encodeCursor({
+          viewer: viewer.id,
+          project: projectId,
+          archived,
+          position: last.sortAt,
+          id: last.id,
+        })
+      : null;
+
+  log.debug(
+    {
+      projectId,
+      viewerId: viewer.id,
+      archived,
+      count: items.length,
+      scanned,
+      cursor: Boolean(cursor),
+      durationMs: performance.now() - started,
+    },
+    "[FIX] project conversations read",
+  );
+
+  return { items, next };
+}

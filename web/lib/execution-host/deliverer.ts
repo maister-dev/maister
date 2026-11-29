@@ -50,6 +50,7 @@ import {
 
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { runs } from "@/lib/db/schema";
+import { assertProductScratchSourceAccess } from "@/lib/product-workspace/scratch-source";
 
 const defaultLog = pino({
   name: "execution-host",
@@ -863,6 +864,21 @@ export async function startAsyncPrompt(
     let failure: ReturnType<typeof classifyPromptTransportFailure>;
 
     try {
+      if (claimed.row.ownerKind === "scratch_message") {
+        try {
+          await assertProductScratchSourceAccess(opts.db, claimed.row.runId);
+        } catch (error) {
+          if (
+            !isMaisterError(error) ||
+            !["UNAUTHORIZED", "PRECONDITION"].includes(error.code)
+          )
+            throw error;
+          throw new MaisterError(error.code, error.message, {
+            cause: error,
+            details: { ...error.details, transport: "not_sent" },
+          });
+        }
+      }
       const accepted = await opts.start(envelope);
 
       if (accepted.commandId !== commandId || accepted.state !== "accepted")

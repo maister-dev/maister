@@ -62,6 +62,9 @@ failure targets. See [wait for CI and complete a Flow](/guides/flow-waits-and-ci
 
 ## Authoring rules
 
+Set `settings.productArtifacts: true` on an `ai_coding` node in a project task
+Flow to let that node publish a versioned Product preview.
+
 - Give every node a stable unique identifier.
 - Declare all transition targets.
 - Bound every rework loop.

@@ -71,6 +71,9 @@ vi.mock("@/lib/agents/trigger-attempts", () => ({
     unknown: 0,
   })),
 }));
+vi.mock("@/lib/product-workspace/artifact-publication", () => ({
+  reconcileProductArtifactPublications: vi.fn(async () => 0),
+}));
 vi.mock("@/lib/reconcile", () => ({
   runReconcileSweep: runReconcileSweepMock,
 }));

@@ -49,7 +49,8 @@ test.beforeEach(async () => {
   });
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
+  if (!page.isClosed()) await page.close();
   await withE2EDb((pool) =>
     pool.query("DELETE FROM runs WHERE id=ANY($1::text[])", [
       [fixture.agentRunId, fixture.flowRunId],
@@ -63,6 +64,69 @@ function history(page: Page): Locator {
     .getByTestId("run-shell-main")
     .getByTestId("run-transcript-history");
 }
+
+test("restores the Product reading position after switching presentation @product-browser", async ({
+  page,
+}) => {
+  await withE2EDb((pool) =>
+    pool.query(
+      `INSERT INTO run_messages(id,run_id,node_attempt_id,sequence,role,content,created_at)
+     SELECT $1 || n::text,$2,$3,n,'assistant','Project discussion entry ' || n::text,
+       '2026-05-06 10:00:00+00'::timestamptz + n * interval '1 second'
+     FROM generate_series(2,145) AS n`,
+      [randomUUID(), fixture.flowRunId, fixture.nodeAttemptId],
+    ),
+  );
+  await page.goto(`/runs/${fixture.flowRunId}`);
+  const mode = page.getByTestId("workspace-mode-desktop");
+  const product = mode.getByRole("button", { name: "Product", exact: true });
+  const engineering = mode.getByRole("button", {
+    name: "Engineering",
+    exact: true,
+  });
+  const transcript = page.getByTestId("product-run-transcript");
+
+  await product.click();
+  try {
+    await expect(
+      transcript.getByText("Project discussion entry 145", { exact: true }),
+    ).toBeVisible();
+    const anchor = transcript.getByText("Project discussion entry 20", {
+      exact: true,
+    });
+    await expect
+      .poll(async () => {
+        if (await anchor.count()) return true;
+        await transcript.evaluate((element) => {
+          const earlier = element.querySelector<HTMLButtonElement>(
+            '[data-testid="transcript-earlier"]',
+          );
+          if (earlier && !earlier.disabled) earlier.click();
+        });
+        return false;
+      })
+      .toBe(true);
+    await scrollWithinDocument(anchor, 0.35);
+    await expect(anchor).toBeInViewport();
+    const before = (await anchor.boundingBox())?.y ?? -1;
+
+    await engineering.click();
+    await expect(transcript).toHaveCount(0);
+    await product.click();
+    await expect(anchor).toBeInViewport();
+    await expect
+      .poll(async () =>
+        Math.abs(((await anchor.boundingBox())?.y ?? -1) - before),
+      )
+      .toBeLessThan(32);
+  } finally {
+    if (
+      !page.isClosed() &&
+      (await product.getAttribute("aria-pressed")) === "true"
+    )
+      await engineering.click();
+  }
+});
 
 async function scrollWithinDocument(
   message: Locator,

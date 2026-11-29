@@ -917,10 +917,10 @@ and [`supervisor.md`](supervisor.md) — not restated here (R7).
 **`ai_coding` / `judge` settings** (agent-capability shape):
 
 `judge` carries the same capability shape MINUS `runner_type`, `runner`,
-`settingsProfile`, `workspaceAccess`, and `artifactAccess` — those five are
-`ai_coding`-only. The shared subset is `model`, `thinkingEffort`, `mcps`,
+`settingsProfile`, `workspaceAccess`, `artifactAccess`, and `productArtifacts`.
+The shared subset is `model`, `thinkingEffort`, `mcps`,
 `tools`, `permissionMode`, `limits`, `restrictions`, and
-`enforcement`. `.strict()` parsing rejects any of the five `ai_coding`-only
+`enforcement`. `.strict()` parsing rejects the `ai_coding`-only
 fields on a `judge` node.
 
 | Field             | Type                                                                                                                                      | Notes                                                                                                                                                                                                                                                                   |
@@ -934,6 +934,7 @@ fields on a `judge` node.
 | `settingsProfile` | `string`                                                                                                                                  | **`ai_coding` only.** Named `agent_definition` capability reference. Registry resolution is **Implemented (ADR-041)**.                                                                                                                                                  |
 | `workspaceAccess` | `read \| write \| none`                                                                                                                   | **`ai_coding` only.** Capability class.                                                                                                                                                                                                                                 |
 | `artifactAccess`  | `string[]`                                                                                                                                | **`ai_coding` only.** Artifact ids the node may read/write.                                                                                                                                                                                                             |
+| `productArtifacts` | `true` | **`ai_coding` only.** Enables the run-scoped Product artifact publication tool for this node in a project task Run. The declaration is optional. |
 | `permissionMode`  | `ask \| allow \| deny`                                                                                                                    | Capability class. Unknown value rejected.                                                                                                                                                                                                                               |
 | `limits`          | `{ maxDurationMinutes?: number > 0; maxCostUsd?: number > 0 }`                                                                            | Out-of-range rejected. `maxDurationMinutes` is the watchdog cap (below); `maxCostUsd` is record-only.                                                                                                                                                                   |
 | `restrictions`    | `string[]`                                                                                                                                | Capability class. Registry resolution is **Implemented (ADR-041)**.                                                                                                                                                                                                     |

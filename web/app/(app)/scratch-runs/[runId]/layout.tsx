@@ -1,8 +1,18 @@
 import type { ReactElement, ReactNode } from "react";
 
+import { eq } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
+import { readServerClockMs } from "@/lib/server-clock";
+import { getDb } from "@/lib/db/client";
+import { scratchRuns } from "@/lib/db/schema";
+import { readPinnedProductArtifact } from "@/lib/product-workspace/artifact-read";
+import { ScratchResultWorkspace } from "@/components/product-workspace/scratch-result-workspace";
+import { loadProductTaskHandoff } from "@/lib/product-workspace/task-material";
+import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
+import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
+import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { LiveRunInspector } from "@/components/runs/live-run-inspector";
 import {
   type RunInspectorAction,
@@ -12,7 +22,6 @@ import {
 import { RunOutcome } from "@/components/runs/run-outcome";
 import { RunShell, type RunShellLabels } from "@/components/runs/run-shell";
 import { RunStreamProvider } from "@/components/runs/run-stream-provider";
-import { ScratchConversation } from "@/components/scratch/scratch-conversation";
 import { ScratchInspectorActions } from "@/components/scratch/scratch-inspector-actions";
 import FileTree, {
   type FileTreeLabels,
@@ -97,7 +106,42 @@ export default async function ScratchRunDetailLayout({
     changeSummary = unavailableChangeSummary(t("inspectorUnavailable"));
   }
 
-  const session = await getScratchSessionSummary(detail.runId);
+  const [session, mode] = await Promise.all([
+    getScratchSessionSummary(detail.runId),
+    getWorkspaceMode(user.id),
+  ]);
+  const productPresentation = mode === "product" && role !== "viewer";
+  const productText = productPresentation
+    ? await getTranslations("productWorkspace")
+    : null;
+  const productRunner = productPresentation
+    ? (await loadActiveRunSession(getDb(), detail.runId))?.runnerSnapshot
+    : null;
+  const artifactLinks = productPresentation
+    ? await listProductArtifactLinks(detail.runId)
+    : [];
+  const handoff =
+    productPresentation && detail.projectId
+      ? await loadProductTaskHandoff(detail.projectSlug, detail.runId)
+      : undefined;
+  const [followup] = productPresentation
+    ? await getDb()
+        .select({ source: scratchRuns.productSource })
+        .from(scratchRuns)
+        .where(eq(scratchRuns.runId, detail.runId))
+    : [];
+  const basedOn = followup?.source
+    ? await readPinnedProductArtifact(
+        followup.source.runId,
+        followup.source.revisionId,
+      )
+    : null;
+  const runnerLabel =
+    productPresentation && productRunner
+      ? [productRunner.id, productRunner.model, session?.reasoningEffort]
+          .filter(Boolean)
+          .join(" · ")
+      : undefined;
   const sessionSummary = session
     ? buildScratchSessionFlowSummary(session, {
         title: t("inspectorSessionTitle"),
@@ -168,7 +212,7 @@ export default async function ScratchRunDetailLayout({
   );
   const wallDurationMs = detail.endedAt
     ? Math.max(0, detail.endedAt.getTime() - detail.startedAt.getTime())
-    : Math.max(0, Date.now() - detail.startedAt.getTime());
+    : Math.max(0, readServerClockMs() - detail.startedAt.getTime());
   const costLabels = {
     tokenTotal: t("tokenTotal"),
     inputTokens: t("inputTokens"),
@@ -259,38 +303,56 @@ export default async function ScratchRunDetailLayout({
             summary={t("scratchOutcome")}
           />
         }
-        projectHref={`/projects/${detail.projectSlug}`}
-        projectLabel={t("backToBoard")}
+        projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
+        projectLabel={
+          productText ? productText("projectWork") : t("backToBoard")
+        }
         status={detail.status}
         subtitle={shellSubtitle}
         targetBranch={targetBranch}
         title={session?.name ?? detail.branch}
       >
         <div className="grid min-w-0 max-w-full gap-5">
-          <div id="scratch-conversation" tabIndex={-1}>
-            <ScratchConversation
-              canAct={role === "owner" || role === "admin" || role === "member"}
-              runId={detail.runId}
-            />
-          </div>
+          <ScratchResultWorkspace
+            canAct={role === "owner" || role === "admin" || role === "member"}
+            handoff={handoff}
+            links={artifactLinks}
+            productPresentation={productPresentation}
+            runId={detail.runId}
+            runnerLabel={runnerLabel}
+          >
+            {productText && basedOn && followup?.source ? (
+              <a
+                className="mb-2 inline-block text-xs underline"
+                href={`/product/shared/${followup.source.runId}?artifact=${basedOn.revisionId}`}
+              >
+                {productText("basedOn", {
+                  name: basedOn.title,
+                  version: basedOn.number,
+                })}
+              </a>
+            ) : null}
+          </ScratchResultWorkspace>
 
-          <section className="min-w-0 max-w-full" data-testid="run-workbench">
-            <WorkbenchPanel
-              diff={
-                <RunDiff labels={workbenchDiffLabels} runId={detail.runId} />
-              }
-              filesPane={children}
-              filesTree={
-                <FileTree
-                  filesApiBase={`/api/runs/${detail.runId}/files`}
-                  labels={workbenchFilesLabels}
-                />
-              }
-              runId={detail.runId}
-              tabLabels={workbenchTabLabels}
-              tabs={["files", "diff"]}
-            />
-          </section>
+          {productPresentation ? null : (
+            <section className="min-w-0 max-w-full" data-testid="run-workbench">
+              <WorkbenchPanel
+                diff={
+                  <RunDiff labels={workbenchDiffLabels} runId={detail.runId} />
+                }
+                filesPane={children}
+                filesTree={
+                  <FileTree
+                    filesApiBase={`/api/runs/${detail.runId}/files`}
+                    labels={workbenchFilesLabels}
+                  />
+                }
+                runId={detail.runId}
+                tabLabels={workbenchTabLabels}
+                tabs={["files", "diff"]}
+              />
+            </section>
+          )}
         </div>
       </RunShell>
     </RunStreamProvider>

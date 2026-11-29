@@ -168,6 +168,8 @@ the metadata.
   \`workspaceAccess\`, \`artifactAccess\`, \`permissionMode\`, \`limits\`,
   \`restrictions\`, \`enforcement\`, \`hooks\`, \`context_repos\`
   (orchestrator also: \`delegation\`).
+- In a project task Flow, an **ai_coding** node can opt in with
+  \`settings.productArtifacts: true\` to publish a versioned Product preview.
 - **judge**: \`runner\`, \`mcps\`, \`tools\`, \`restrictions\`,
   \`permissionMode\`, \`thinkingEffort\`, \`limits\`, \`enforcement\`, \`hooks\`,
   \`context_repos\` (\`settings.model\` was REMOVED — judge is runner-bearing).
