@@ -435,6 +435,55 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("provides the shared batch checkbox and uses the reason field inside a focus-restoring dialog", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      Response.json({
+        ...first,
+        summary: "Proposed changes",
+        detail: { operationId: "operation-1", changeCount: 1, vaultHref: null },
+        decision: { by: null, at: null, reason: null, reviewedVersion: null },
+        nextCursor: null,
+        outcome: null,
+      }),
+    ),
+  );
+  render([first]);
+  const checkbox = container.querySelector<HTMLInputElement>(
+    'input[type="checkbox"]',
+  )!;
+  const preview = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "preview",
+  )!;
+
+  await act(async () => checkbox.click());
+  expect(checkbox.checked).toBe(true);
+  expect(container.textContent).toContain("selected");
+  await act(async () => {
+    preview.focus();
+    preview.click();
+  });
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const reason = dialog.querySelector<HTMLInputElement>("input")!;
+  const heading = document.getElementById(
+    dialog.getAttribute("aria-labelledby") ?? "",
+  );
+
+  expect(heading?.textContent).toBe(first.title);
+  expect(checkbox.closest('[data-slot="checkbox"]')).not.toBeNull();
+  act(() => reason.focus());
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  await act(async () =>
+    reason.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
+  );
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(preview);
+  expect(checkbox.checked).toBe(true);
+});
+
 it("replays the same batch after partial settlement removes a selected row and the response is lost", async () => {
   const fetcher = vi
     .fn<(url: string, options: RequestInit) => Promise<Response>>()

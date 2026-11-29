@@ -10,7 +10,6 @@ import type {
   ReviewSelector,
 } from "@/lib/queries/knowledge-memory-reviews";
 
-import { Button, Modal, Input } from "@heroui/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -23,6 +22,11 @@ import {
 import { ClearFiltersButton } from "@/components/filters/clear-filters-button";
 import { ProposalReviewDetails } from "@/components/inbox/proposal-review-details";
 import { Tabs } from "@/components/navigation/tabs";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { buttonRecipe } from "@/components/ui/primitives";
+import { TextField } from "@/components/ui/text-field";
 
 type Page = Awaited<ReturnType<typeof listProposalReviews>>;
 type VisibleFilters = Omit<ReviewFilter, "limit">;
@@ -330,15 +334,15 @@ function ReviewPreview({
       ) : null}
       {pending && detail && detail.allowed.length ? (
         <div className="space-y-2">
-          <label className="grid gap-1 text-sm">
-            {t(kind === "knowledge" ? "requiredReason" : "decisionReason")}
-            <Input
-              disabled={submitting || command !== null}
-              maxLength={2000}
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-            />
-          </label>
+          <TextField
+            disabled={submitting || command !== null}
+            label={t(
+              kind === "knowledge" ? "requiredReason" : "decisionReason",
+            )}
+            maxLength={2000}
+            value={reason}
+            onChange={setReason}
+          />
           <div className="flex flex-wrap gap-2">
             {detail.allowed.includes("accept") ? (
               <Button
@@ -470,7 +474,10 @@ function ReviewPreview({
             </p>
           ) : null}
           {nextReview ? (
-            <Link className="underline" href={nextReview.href}>
+            <Link
+              className={buttonRecipe({ variant: "secondary", size: "sm" })}
+              href={nextReview.href}
+            >
               {t(nextReview.label)}
             </Link>
           ) : null}
@@ -502,24 +509,16 @@ function ReviewPreview({
     );
 
   return (
-    <Modal
+    <ModalSurface
       isOpen
-      onOpenChange={(open) => {
-        if (!open) close();
-      }}
+      busy={submitting}
+      closeLabel={t("close")}
+      size="md"
+      title={title}
+      onClose={close}
     >
-      <Modal.Backdrop>
-        <Modal.Container placement="center" scroll="inside">
-          <Modal.Dialog className="w-full max-w-3xl rounded-xl border border-line bg-paper">
-            <Modal.Header>
-              <Modal.Heading>{title}</Modal.Heading>
-              <Modal.CloseTrigger aria-label={t("close")} />
-            </Modal.Header>
-            <Modal.Body>{body}</Modal.Body>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
-    </Modal>
+      {body}
+    </ModalSurface>
   );
 }
 
@@ -802,15 +801,13 @@ export function ProposalReviews({
                 </div>
               ) : null}
               {chosen.length ? (
-                <label className="grid max-w-lg gap-1 text-sm">
-                  {t(needsReason ? "requiredReason" : "decisionReason")}
-                  <Input
-                    disabled={busy || submitted !== null}
-                    maxLength={2000}
-                    value={reason}
-                    onChange={(event) => setReason(event.target.value)}
-                  />
-                </label>
+                <TextField
+                  disabled={busy || submitted !== null}
+                  label={t(needsReason ? "requiredReason" : "decisionReason")}
+                  maxLength={2000}
+                  value={reason}
+                  onChange={setReason}
+                />
               ) : null}
               <ul className="m-0 list-none divide-y divide-line rounded-xl border border-line bg-paper p-0">
                 {page.items.map((row) => {
@@ -821,25 +818,25 @@ export function ProposalReviews({
                       key={key}
                       className="flex flex-wrap items-center gap-3 p-3"
                     >
-                      <label className="flex min-w-0 items-center gap-2">
-                        {row.allowed.length ? (
-                          <input
-                            checked={selected.includes(key)}
-                            disabled={busy || submitted !== null}
-                            type="checkbox"
-                            onChange={(event) => {
-                              const checked = event.target.checked;
-
-                              setSelected((current) =>
-                                checked
-                                  ? [...current, key]
-                                  : current.filter((value) => value !== key),
-                              );
-                            }}
-                          />
-                        ) : null}
-                        <span className="break-all">{row.title}</span>
-                      </label>
+                      {row.allowed.length ? (
+                        <CheckboxField
+                          className="min-w-0"
+                          disabled={busy || submitted !== null}
+                          isSelected={selected.includes(key)}
+                          labelClassName="min-w-0 break-all text-ink-2"
+                          onChange={(checked) =>
+                            setSelected((current) =>
+                              checked
+                                ? [...current, key]
+                                : current.filter((value) => value !== key),
+                            )
+                          }
+                        >
+                          {row.title}
+                        </CheckboxField>
+                      ) : (
+                        <span className="min-w-0 break-all">{row.title}</span>
+                      )}
                       <span className="ml-auto text-xs text-mute">
                         {row.owner.kind === "company"
                           ? knowledge("company")
@@ -877,6 +874,7 @@ export function ProposalReviews({
               </ul>
               {page.nextCursor ? (
                 <Link
+                  className={buttonRecipe({ variant: "secondary", size: "sm" })}
                   href={href({
                     ...scoped,
                     ...(filters.kind && { kind: filters.kind }),

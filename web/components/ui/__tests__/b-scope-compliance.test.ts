@@ -26,7 +26,12 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/chrome/theme-switch.tsx",
   "components/chrome/user-menu-popover.tsx",
   "components/chrome/user-menu.tsx",
+  "components/inbox/decision-card.tsx",
+  "components/inbox/hitl-card.tsx",
+  "components/inbox/hitl-panel.tsx",
+  "components/inbox/proposal-reviews.tsx",
   "components/librarian/librarian-trigger.tsx",
+  "components/portfolio/inbox-panel.tsx",
   "components/product-workspace/workspace-switch.tsx",
   "components/schedules/schedule-edit-modal.tsx",
   "components/schedules/schedules-panel.tsx",
@@ -55,7 +60,10 @@ const BARE_HEROUI = new Set([
 ]);
 const NATIVE_CONTROLS = new Set(["button", "select", "textarea"]);
 const LEGACY_OVERLAYS = new Set(["useModalFocusTrap", "AutoCloseDetails"]);
-const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set();
+const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
+  // The complete card is a native keyboard disclosure and contains no actions.
+  "components/inbox/hitl-card.tsx:110:native-control:<button",
+]);
 
 function isCheckbox(
   node: ts.JsxOpeningElement | ts.JsxSelfClosingElement,

@@ -7,6 +7,7 @@ import clsx from "clsx";
 
 import { AgentIncidentCard } from "@/components/agents/agent-incident-card";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { WorkStageChip } from "@/components/work/work-stage-chip";
 
 export interface DecisionCardLabels {
@@ -99,7 +100,7 @@ export function DecisionCard({
           item.kind === "wait") &&
         item.runId !== null ? (
           <Link
-            className="inline-flex h-8 items-center rounded-[10px] border border-line bg-ivory px-3 text-[12.5px] font-semibold text-ink no-underline"
+            className={buttonRecipe({ variant: "secondary", size: "sm" })}
             href={`/runs/${item.runId}`}
           >
             {labels.review}
@@ -108,7 +109,7 @@ export function DecisionCard({
         {(item.kind === "flagged" || item.kind === "clarification") &&
         taskHref !== null ? (
           <Link
-            className="inline-flex h-8 items-center rounded-[10px] border border-line bg-ivory px-3 text-[12.5px] font-semibold text-ink no-underline"
+            className={buttonRecipe({ variant: "secondary", size: "sm" })}
             href={taskHref}
           >
             {labels.openTask}

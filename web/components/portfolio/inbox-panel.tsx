@@ -3,9 +3,11 @@
 import type { ReactElement } from "react";
 import type { InboxItemView } from "@/lib/queries/inbox";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { StatusChip } from "@/components/ui/status-chip";
 
 export interface InboxPanelLabels {
   title: string;
@@ -56,19 +58,20 @@ export function InboxPanel({
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-mute">
           {labels.title}
-          <span className="ml-2 rounded-full border border-amber-line bg-amber-soft px-2 py-px text-amber">
+          <StatusChip className="ml-2" tone="attention">
             {count}
-          </span>
+          </StatusChip>
         </h2>
         {count > 0 ? (
-          <button
-            className="rounded-md border border-line bg-paper px-2 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-mute transition hover:border-amber hover:text-amber disabled:opacity-50"
+          <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void readAll()}
           >
             {busy ? labels.readAllBusy : labels.readAll}
-          </button>
+          </Button>
         ) : null}
       </div>
       {items.length === 0 ? (
@@ -91,8 +94,9 @@ export function InboxPanel({
               <span className="flex-none text-mute">
                 {item.projectName ?? labels.company}
               </span>
-              <Link
-                className="flex-none rounded border border-line bg-paper px-1 py-px text-[10px] font-bold tracking-[0.05em] text-ink-2 hover:border-amber hover:text-amber"
+              <StatusChip
+                casing="normal"
+                className="flex-none"
                 href={
                   "incidentId" in item
                     ? `/specialist-assignments/${encodeURIComponent(item.assignmentId)}#stand-incident-${encodeURIComponent(item.incidentId)}`
@@ -100,12 +104,14 @@ export function InboxPanel({
                       ? `/runs/${item.runId}`
                       : `/projects/${item.projectSlug}/tasks/${item.taskNumber}`
                 }
+                shape="tag"
+                tone="neutral"
                 onClick={() => void markRead(item.id)}
               >
                 {"incidentId" in item
                   ? labels.eventKind[item.eventKind]
                   : (item.keyRef ?? labels.run)}
-              </Link>
+              </StatusChip>
               <span className="min-w-0 flex-1 truncate text-ink-2">
                 {item.taskTitle}
               </span>

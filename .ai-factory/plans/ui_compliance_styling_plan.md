@@ -321,7 +321,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** Three RED DOM cases reproduced the unannounced errors and missing shared keyboard press behavior. All three passed after the migration, including the native email, password, redirect and confirmation values. The compliance guard, touched-file lint and Web typecheck passed. The eight Chromium auth cases verified sign-in, invalid and inactive accounts, forced password change, pending registration, password visibility and the Tab/Space checkbox interaction.
 <!-- Commit checkpoint: PR #3 (B2 Auth) -->
 
-- [ ] **Task 4 (`B3` / `UIB-08`): Migrate Desk (`/`) & Inbox (`/inbox`) controls** (depends on 0c, 0d)
+- [x] **Task 4 (`B3` / `UIB-08`): Migrate Desk (`/`) & Inbox (`/inbox`) controls** (depends on 0c, 0d)
   - **RED → GREEN:**
     - **RED:** Add B3 files to `MIGRATED_B_SCOPE_FILES`; extend `proposal-reviews.dom.test.ts` and `hitl-panel.dom.test.ts` with assertions for `ProposalReviews` batch `CheckboxField` selection + `ModalSurface` decision dialog focus-inside-before-Escape + focus restore.
     - **GREEN:**
@@ -334,6 +334,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** `web/components/inbox/{hitl-panel,hitl-card,decision-card,proposal-reviews}.tsx`, `web/components/portfolio/inbox-panel.tsx`, tests & `docs/screens/{desk,inbox}.md`, `b-scope-compliance.test.ts`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `role="status"` and `role="alert"` on HITL loading/failure and proposal review batch outcomes.
   - **Verification:** `vitest` (`components/inbox`, `components/portfolio`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{desk,inbox,m17-hitl-hybrid,plan-review-decisions}.spec.ts`.
+  - **Evidence:** RED reproduced the legacy retry control and raw batch checkbox. The final Phase 2 focused run passed 357 tests in 37 files, including the Inbox receipt replay, reason field focus and Escape restoration. Typecheck, touched-file lint and docs links passed. All 28 Desk, Inbox, hybrid HITL and plan-decision cases passed across the production fixture run and the focused rerun of the narrow-header accessible name case.
 <!-- Commit checkpoint: PR #4 (B3 Desk / Inbox) -->
 
 - [ ] **Task 5 (`B4` / `UIB-09`): Migrate Projects Portfolio (`/projects`) & New Project (`/projects/new`)** (depends on 0c)
