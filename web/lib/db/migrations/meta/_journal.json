@@ -2906,6 +2906,13 @@
       "when": 1795944366446,
       "tag": "0418_product_publication_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 419,
+      "version": "7",
+      "when": 1795978836047,
+      "tag": "0419_rework_claim_failed_crashed",
+      "breakpoints": true
     }
   ]
 }

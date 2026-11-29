@@ -300,7 +300,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
 
 > **Phase 1 Exit Criteria**: `T-FC1`, `T-FC2`, `T-FC3` pass RED → GREEN → REFACTOR; `drizzle-kit generate` reports zero diff; `pnpm --filter maister-web db:erd --check`, `typecheck`, `lint`, and touched unit/integration suites are green.
 
-- [ ] **Task 4: Migration `0419_rework_claim_failed_crashed` + Drizzle schema + ERD (TDD: `T-FC1`)** (depends on 3)
+- [x] **Task 4: Migration `0419_rework_claim_failed_crashed` + Drizzle schema + ERD (TDD: `T-FC1`)** (depends on 3)
   - **Traces to**: `REQ-FC4`, `REQ-FC8` · `AC-FC1`
   - **RED (`T-FC1`, `--project integration`)**: Create `web/lib/db/__tests__/migration-rework-claim-failed-crashed.integration.test.ts` (real PG16 via `test-support/pg-container.ts`) asserting:
     1. `workspaces` accepts all-null and all-non-null `(handoff_branch, handoff_remote, handoff_at)` and rejects partial sets with `23514` (`workspaces_handoff_shape_check`).
@@ -315,7 +315,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
   - **Files**: `web/lib/db/schema.ts`, `web/lib/db/migrations/0419_rework_claim_failed_crashed.sql`, `web/lib/db/migrations/meta/_journal.json`, `web/lib/db/migrations/meta/0419_snapshot.json`, `docs/db/erd.dbml`, `web/lib/db/__tests__/migration-rework-claim-failed-crashed.integration.test.ts` (new)
   - **Logging requirements**: Integration test logs container/migration failure causes cleanly without uncaught pool rejections.
 
-- [ ] **Task 5: Provenance decisions, ledger helpers & `rework.maxLoops` / Observatory exclusion (TDD: `T-FC2`)** (depends on 4)
+- [x] **Task 5: Provenance decisions, ledger helpers & `rework.maxLoops` / Observatory exclusion (TDD: `T-FC2`)** (depends on 4)
   - **Traces to**: `REQ-FC5`, `REQ-FC15`, `REQ-FC17` · `AC-FC2`
   - **RED (`T-FC2`, `--project unit`)**: Extend `web/lib/flows/graph/__tests__/operator-restart-budget.test.ts` and `web/lib/queries/__tests__/observatory-operator-restarts.test.ts` with `T-FC2` cases verifying:
     - `isReworkClaimDecision`, `reworkClaimOriginStatus`, `reworkClaimDecisionForStatus` round-trip all 3 decisions and reject unknown/null values.
@@ -334,7 +334,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
     - `DEBUG` in `ledger.ts`: `[ledger.claimTakeover]` `{ runId, nodeId, attempt, decision, inheritedReworkBaseline }`, `[ledger.recordTakeoverReturn]` `{ nodeAttemptId, hasStdout, status }`, `[ledger.appendHumanReworkGatesAttempt]` `{ nodeAttemptId, runId, nodeId, assignmentId }`.
     - `DEBUG` in `rework-baseline.ts` / `observatory-core.ts`: log non-zero human-rework exclusions via `LOG_LEVEL`-controlled logger (pure helpers stay logger-free).
 
-- [ ] **Task 6: Durable handoff branch recording in `createWorkbenchHandoffBranch` & `WorkbenchGitFacts` (TDD: `T-FC3`)** (depends on 4)
+- [x] **Task 6: Durable handoff branch recording in `createWorkbenchHandoffBranch` & `WorkbenchGitFacts` (TDD: `T-FC3`)** (depends on 4)
   - **Traces to**: `REQ-FC8` · `AC-FC3`
   - **RED (`T-FC3`, `--project unit`)**: Extend `web/lib/workbench-lifecycle/__tests__/handoff.test.ts` with `T-FC3` cases asserting:
     - On push success, `createWorkbenchHandoffBranch` records `{ handoffBranch, handoffRemote: remote, handoffAt }` atomically with releasing the `"handoffBranch"` lifecycle claim.

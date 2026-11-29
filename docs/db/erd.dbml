@@ -5180,6 +5180,9 @@ table workspaces {
   published_branch text
   published_remote text
   published_at "timestamp with time zone"
+  handoff_branch text
+  handoff_remote text
+  handoff_at "timestamp with time zone"
   branch_delivery jsonb
 
   indexes {
@@ -5192,6 +5195,7 @@ table workspaces {
 
     (project_id, run_id, id) [name: 'workspaces_publication_owner_uq', unique]
     (lifecycle_operation_state, lifecycle_operation_lease_expires_at) [name: 'workspaces_lifecycle_claim_idx']
+
 
 
 

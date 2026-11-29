@@ -206,6 +206,9 @@ export type LifecycleWorkspace = {
   publishedBranch?: string | null;
   publishedRemote?: string | null;
   publishedAt?: Date | null;
+  handoffBranch?: string | null;
+  handoffRemote?: string | null;
+  handoffAt?: Date | null;
   prUrl?: string | null;
   prNumber?: number | null;
   prState?: string | null;
@@ -345,6 +348,11 @@ export type WorkbenchLifecycleDeps = {
     workspaceId: string;
     attemptId: string;
     state: LifecycleOperationState;
+    handoff?: {
+      branch: string;
+      remote: string;
+      at: Date;
+    };
   }) => Promise<void>;
   listRemotes: (args: { projectRepoPath: string }) => Promise<string[]>;
   headCommit: (args: { worktreePath: string }) => Promise<string>;
@@ -1711,6 +1719,16 @@ export async function createWorkbenchHandoffBranch(
     );
   }
 
+  log.debug(
+    {
+      runId,
+      workspaceId: workspace.id,
+      remote,
+      handoffBranch,
+    },
+    "[workbench-lifecycle.handoff] claiming lifecycle slot",
+  );
+
   const claim = await deps.claimLifecycleOperation({
     runId,
     workspaceId: workspace.id,
@@ -1736,6 +1754,18 @@ export async function createWorkbenchHandoffBranch(
       });
     }
 
+    const handoffAt = new Date();
+
+    log.debug(
+      {
+        runId,
+        workspaceId: workspace.id,
+        remote,
+        handoffBranch,
+      },
+      "[workbench-lifecycle.handoff] finalizing with durable handoff metadata",
+    );
+
     await deps.renewLifecycleOperationLease({
       workspaceId: workspace.id,
       attemptId: claim.attemptId,
@@ -1744,18 +1774,25 @@ export async function createWorkbenchHandoffBranch(
       workspaceId: workspace.id,
       attemptId: claim.attemptId,
       state: "done",
+      handoff: {
+        branch: handoffBranch,
+        remote,
+        at: handoffAt,
+      },
     });
 
     log.info(
       {
         runId,
         projectId: ctx.run.projectId,
+        workspaceId: workspace.id,
         branch: workspace.branch,
+        handoffRemote: remote,
         handoffBranch,
         remote,
         headCommit: head,
       },
-      "workbench handoff branch ready",
+      "[workbench-lifecycle.handoff] durable metadata persisted; workbench handoff branch ready",
     );
 
     return {
@@ -2855,6 +2892,9 @@ async function loadLifecycleContext(runId: string): Promise<LifecycleContext> {
         publishedBranch: workspaces.publishedBranch,
         publishedRemote: workspaces.publishedRemote,
         publishedAt: workspaces.publishedAt,
+        handoffBranch: workspaces.handoffBranch,
+        handoffRemote: workspaces.handoffRemote,
+        handoffAt: workspaces.handoffAt,
         prUrl: workspaces.prUrl,
         prNumber: workspaces.prNumber,
         prState: workspaces.prState,
@@ -3392,12 +3432,24 @@ export async function finalizeLifecycleOperation(args: {
   workspaceId: string;
   attemptId: string;
   state: LifecycleOperationState;
+  handoff?: {
+    branch: string;
+    remote: string;
+    at: Date;
+  };
 }): Promise<void> {
   const client = args.database ?? db();
   const update =
     args.state === "done"
       ? {
           ...RELEASED_LIFECYCLE_CLAIM,
+          ...(args.handoff
+            ? {
+                handoffBranch: args.handoff.branch,
+                handoffRemote: args.handoff.remote,
+                handoffAt: args.handoff.at,
+              }
+            : {}),
         }
       : {
           lifecycleOperationState: "failed",

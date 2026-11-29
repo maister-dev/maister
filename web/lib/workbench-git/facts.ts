@@ -58,6 +58,8 @@ export type WorkbenchGitFactsWorkspace = {
   prState?: string | null;
   publishedBranch?: string | null;
   publishedRemote?: string | null;
+  handoffBranch?: string | null;
+  handoffRemote?: string | null;
 };
 
 export type ReattachSources = {
@@ -82,6 +84,8 @@ export type WorkbenchGitFacts = {
   reattachSources: ReattachSources;
   // Probes that failed and read as "not probed" (the read model's warnings).
   degraded: Array<"remotes" | "reattachSources">;
+  handoffBranch: string | null;
+  handoffRemote: string | null;
 };
 
 const NO_SOURCES: ReattachSources = {
@@ -255,6 +259,8 @@ export async function loadWorkbenchGitFacts(args: {
     remotes,
     reattachSources,
     degraded,
+    handoffBranch: workspace?.handoffBranch ?? null,
+    handoffRemote: workspace?.handoffRemote ?? null,
   };
 
   log.debug(

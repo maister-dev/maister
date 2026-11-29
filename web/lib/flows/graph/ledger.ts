@@ -17,6 +17,7 @@ import { and, asc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pino from "pino";
 
+import { buildHumanReworkActionCompletion } from "./action-completion";
 import { markArtifactsStale } from "./artifact-store";
 
 import { markRunResultStale } from "@/lib/run-results/ledger";
@@ -573,7 +574,9 @@ export async function claimTakeover(args: {
 }): Promise<{ id: string; attempt: number }> {
   const db = args.db ?? getDb();
   const id = randomUUID();
-  const attempt = await nextAttemptFor(args.runId, args.nodeId, db);
+  const latest = await latestAttemptForNode(args.runId, args.nodeId, db);
+  const attempt = (latest?.attempt ?? 0) + 1;
+  const reworkBaseline = latest?.reworkBaseline ?? null;
 
   await db.insert(nodeAttempts).values({
     id,
@@ -584,6 +587,7 @@ export async function claimTakeover(args: {
     status: "NeedsInput" as NodeAttemptStatus,
     ownerUserId: args.userId,
     claimHeadSha: args.claimHeadSha ?? null,
+    reworkBaseline,
     ...(args.decision !== undefined ? { decision: args.decision } : {}),
   });
 
@@ -596,8 +600,9 @@ export async function claimTakeover(args: {
       ownerUserId: args.userId,
       decision: args.decision ?? null,
       claimHeadSha: args.claimHeadSha ?? null,
+      inheritedReworkBaseline: reworkBaseline,
     },
-    "takeover claimed — node-attempt appended",
+    "[ledger.claimTakeover] takeover claimed — node-attempt appended",
   );
 
   return { id, attempt };
@@ -612,6 +617,8 @@ export async function recordTakeoverReturn(args: {
   baseRef: string;
   returnedCommits: string;
   returnedDiff: string;
+  stdout?: string | null;
+  status?: NodeAttemptStatus;
   db?: Db;
 }): Promise<void> {
   const db = args.db ?? getDb();
@@ -631,6 +638,8 @@ export async function recordTakeoverReturn(args: {
       returnedCommits: truncate(args.returnedCommits),
       returnedDiff: truncate(args.returnedDiff),
       endedAt: new Date(),
+      ...(args.stdout !== undefined ? { stdout: truncate(args.stdout) } : {}),
+      ...(args.status !== undefined ? { status: args.status } : {}),
     })
     .where(eq(nodeAttempts.id, active.id));
 
@@ -642,9 +651,58 @@ export async function recordTakeoverReturn(args: {
       attempt: active.attempt,
       ownerUserId: active.ownerUserId,
       baseRef: args.baseRef,
+      hasStdout:
+        args.stdout !== undefined &&
+        args.stdout !== null &&
+        args.stdout.length > 0,
+      status: args.status ?? active.status,
     },
-    "takeover returned — git log/diff recorded on node-attempt",
+    "[ledger.recordTakeoverReturn] takeover returned — git log/diff recorded on node-attempt",
   );
+}
+
+export async function appendHumanReworkGatesAttempt(args: {
+  runId: string;
+  nodeId: string;
+  nodeType?: NodeAttemptType;
+  executionAssignmentId: string;
+  summary?: string | null;
+  db?: Db;
+}): Promise<{ id: string; attempt: number }> {
+  const db = args.db ?? getDb();
+  const id = randomUUID();
+  const latest = await latestAttemptForNode(args.runId, args.nodeId, db);
+  const attempt = (latest?.attempt ?? 0) + 1;
+  const reworkBaseline = latest?.reworkBaseline ?? null;
+
+  await db.insert(nodeAttempts).values({
+    id,
+    runId: args.runId,
+    nodeId: args.nodeId,
+    nodeType: (args.nodeType ?? "ai_coding") as NodeAttemptType,
+    attempt,
+    status: "Running" as NodeAttemptStatus,
+    ownerUserId: null,
+    reworkBaseline,
+    executionAssignmentId: args.executionAssignmentId,
+    actionPromptOrdinal: 0,
+    actionCompletion: buildHumanReworkActionCompletion(args.summary ?? null),
+    ...(args.summary !== undefined ? { stdout: truncate(args.summary) } : {}),
+  });
+
+  log.debug(
+    {
+      nodeAttemptId: id,
+      runId: args.runId,
+      nodeId: args.nodeId,
+      attempt,
+      assignmentId: args.executionAssignmentId,
+      inheritedReworkBaseline: reworkBaseline,
+    },
+    "[ledger.appendHumanReworkGatesAttempt] human-rework gates attempt appended",
+  );
+
+  return { id, attempt };
 }
 
 // Close the active (un-returned) takeover row for a run WITHOUT recording a
@@ -693,11 +751,21 @@ export async function endActiveTakeover(runId: string, db?: Db): Promise<void> {
 // because the HOST reported the turn lost — written at crash time by whichever
 // writer got there first, not by an operator.
 export {
+  CRASHED_REWORK_CLAIM_DECISION,
   CRASH_RECOVER_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+  HUMAN_REWORK_ACTION_SOURCE,
   NON_CORRECTION_DECISIONS,
   OPERATOR_INTERRUPT_DECISION,
   REVIEW_REWORK_CLAIM_DECISION,
+  REWORK_CLAIM_DECISIONS,
   TURN_LOST_DECISION,
+  isNonCorrectionAttempt,
+  isReworkClaimDecision,
+  reworkClaimDecisionForStatus,
+  reworkClaimOriginStatus,
+  type ReworkClaimDecision,
+  type ReworkClaimOriginStatus,
 } from "@/lib/flows/graph/attempt-decisions";
 
 export async function getActiveTakeover(

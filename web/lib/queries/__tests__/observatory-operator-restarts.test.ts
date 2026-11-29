@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CRASHED_REWORK_CLAIM_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+  HUMAN_REWORK_ACTION_SOURCE,
+  REVIEW_REWORK_CLAIM_DECISION,
+} from "@/lib/flows/graph/attempt-decisions";
+import {
   rollupCorrectionMetrics,
   type ObservatoryNodeAttemptInput,
 } from "@/lib/queries/observatory-core";
@@ -142,5 +148,111 @@ describe("T-CR8 ADR-175 — crash recovers are excluded from both counters", () 
     // max(attempt) - 1 = 3, minus one crash recover and one operator restart.
     expect(m.retryCount).toBe(1);
     expect(m.correctionRate).toBe(2);
+  });
+});
+
+describe("T-FC2 ADR-228 — failed/crashed rework claims and human_rework excluded from both Observatory counters", () => {
+  it("T-FC2: excludes failed_rework_claim and crashed_rework_claim from both reworkCount and retryCount", () => {
+    const m = rollup([
+      attempt({
+        attempt: 1,
+        status: "Reworked",
+        decision: FAILED_REWORK_CLAIM_DECISION,
+      }),
+      attempt({
+        attempt: 2,
+        status: "Reworked",
+        decision: CRASHED_REWORK_CLAIM_DECISION,
+      }),
+      attempt({ attempt: 3, status: "Succeeded" }),
+    ]);
+
+    expect(m.reworkCount).toBe(0);
+    expect(m.retryCount).toBe(0);
+    expect(m.correctionRate).toBe(0);
+  });
+
+  it("T-FC2: excludes isHumanReworkCompletion / human_rework attempts even when decision is overwritten or null", () => {
+    const m = rollup([
+      attempt({ attempt: 1, status: "Failed", decision: null }),
+      attempt({
+        attempt: 2,
+        status: "Reworked",
+        decision: FAILED_REWORK_CLAIM_DECISION,
+      }),
+      attempt({
+        attempt: 3,
+        status: "Failed",
+        decision: null,
+        isHumanReworkCompletion: true,
+      }),
+      attempt({
+        attempt: 4,
+        status: "Reworked",
+        decision: FAILED_REWORK_CLAIM_DECISION,
+      }),
+      attempt({
+        attempt: 5,
+        status: "Succeeded",
+        decision: "pass",
+        actionCompletion: { source: HUMAN_REWORK_ACTION_SOURCE },
+      }),
+    ]);
+
+    expect(m.reworkCount).toBe(0);
+    expect(m.retryCount).toBe(0);
+    expect(m.correctionRate).toBe(0);
+  });
+
+  it("T-FC2: double-overlap guard counts an attempt with both failed_rework_claim and human_rework at most once", () => {
+    const m = rollup([
+      attempt({ attempt: 1, status: "Reworked", decision: "rework" }),
+      attempt({
+        attempt: 2,
+        status: "Reworked",
+        decision: FAILED_REWORK_CLAIM_DECISION,
+        isHumanReworkCompletion: true,
+      }),
+      attempt({ attempt: 3, status: "Succeeded" }),
+    ]);
+
+    expect(m.reworkCount).toBe(1);
+    expect(m.retryCount).toBe(1);
+    expect(m.correctionRate).toBe(2);
+  });
+
+  it("T-FC2: mixed run subtracts only non-correction human rework attempts and keeps review_rework_claim counted", () => {
+    const m = rollup([
+      attempt({ attempt: 1, status: "Reworked", decision: "rework" }),
+      attempt({
+        attempt: 2,
+        status: "Reworked",
+        decision: FAILED_REWORK_CLAIM_DECISION,
+      }),
+      attempt({
+        attempt: 3,
+        status: "Reworked",
+        decision: "rework",
+        isHumanReworkCompletion: true,
+      }),
+      attempt({ attempt: 4, status: "Succeeded" }),
+    ]);
+
+    expect(m.reworkCount).toBe(1);
+    expect(m.retryCount).toBe(1);
+    expect(m.correctionRate).toBe(2);
+
+    const reviewOnly = rollup([
+      attempt({
+        attempt: 1,
+        status: "Reworked",
+        decision: REVIEW_REWORK_CLAIM_DECISION,
+      }),
+      attempt({ attempt: 2, status: "Succeeded" }),
+    ]);
+
+    expect(reviewOnly.reworkCount).toBe(1);
+    expect(reviewOnly.retryCount).toBe(1);
+    expect(reviewOnly.correctionRate).toBe(2);
   });
 });

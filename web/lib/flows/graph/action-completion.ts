@@ -5,6 +5,7 @@ import type { CompiledNode } from "./compile";
 
 import { and, eq, isNull } from "drizzle-orm";
 
+import { HUMAN_REWORK_ACTION_SOURCE } from "./attempt-decisions";
 import { cliOutputFilePath, readCliOutputFile } from "./node-output";
 
 import { nodeAttempts } from "@/lib/db/schema";
@@ -19,6 +20,7 @@ export type FlowActionCompletion = Readonly<{
   version: 1;
   commandId: string | null;
   promptOrdinal: number;
+  source?: typeof HUMAN_REWORK_ACTION_SOURCE;
   result: Readonly<
     Pick<
       StepResult,
@@ -34,6 +36,23 @@ export type FlowActionCompletion = Readonly<{
   >;
   originalOutput: RawNodeOutputPayload;
 }>;
+
+export function buildHumanReworkActionCompletion(
+  summary: string | null,
+): FlowActionCompletion {
+  return {
+    version: 1,
+    commandId: null,
+    promptOrdinal: 0,
+    source: HUMAN_REWORK_ACTION_SOURCE,
+    result: {
+      ok: true,
+      stdout: summary ?? "",
+      vars: {},
+    },
+    originalOutput: { kind: "absent" },
+  };
+}
 
 /** Capture the action before gates. Use sealed host output when it exists,
  * or read the legacy file once before the attempt can resume.

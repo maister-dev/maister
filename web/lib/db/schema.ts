@@ -6268,6 +6268,14 @@ export const workspaces = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    // ADR-228 (migration 0419): operator handoff branch recorded after push
+    // succeeds; all three are set or all null (CHECK below).
+    handoffBranch: text("handoff_branch"),
+    handoffRemote: text("handoff_remote"),
+    handoffAt: timestamp("handoff_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
     // Pin the destination before pushing so a reclaimed attempt can find it
     // even when the remote update landed without a local upstream.
     branchDelivery: jsonb("branch_delivery").$type<{
@@ -6379,6 +6387,10 @@ export const workspaces = pgTable(
     publishedShapeCheck: check(
       "workspaces_published_shape_check",
       sql`(${t.publishedBranch} IS NULL) = (${t.publishedRemote} IS NULL) AND (${t.publishedBranch} IS NULL) = (${t.publishedAt} IS NULL)`,
+    ),
+    handoffShapeCheck: check(
+      "workspaces_handoff_shape_check",
+      sql`((${t.handoffBranch} IS NULL AND ${t.handoffRemote} IS NULL AND ${t.handoffAt} IS NULL) OR (${t.handoffBranch} IS NOT NULL AND ${t.handoffRemote} IS NOT NULL AND ${t.handoffAt} IS NOT NULL))`,
     ),
     // Partial index backing the pr_state_scan candidate query (decision 2).
     prStateScanIdx: index("workspaces_pr_state_scan_idx")

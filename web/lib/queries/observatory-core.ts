@@ -1,4 +1,4 @@
-import { NON_CORRECTION_DECISIONS } from "@/lib/flows/graph/attempt-decisions";
+import { isNonCorrectionAttempt } from "@/lib/flows/graph/attempt-decisions";
 
 export type ObservatoryNodeStatus =
   | "Pending"
@@ -32,6 +32,8 @@ export interface ObservatoryNodeAttemptInput {
   // live node, not by a correction the agent needed. Excluded from BOTH
   // correction counters below.
   decision?: string | null;
+  isHumanReworkCompletion?: boolean;
+  actionCompletion?: { source?: string | null } | null;
 }
 
 export interface ObservatoryHitlInput {
@@ -240,9 +242,8 @@ export function rollupCorrectionMetrics(input: {
     // `attempt` exactly like a genuine retry, so subtract them here as well.
     // Excluding them from `reworkCount` ALONE would still report a fabricated
     // correction rate — both counters have to move or the metric stays inflated.
-    const nonCorrections = attempts.filter(
-      (row) =>
-        row.decision != null && NON_CORRECTION_DECISIONS.includes(row.decision),
+    const nonCorrections = attempts.filter((row) =>
+      isNonCorrectionAttempt(row),
     ).length;
 
     retryCount += Math.max(
@@ -255,8 +256,7 @@ export function rollupCorrectionMetrics(input: {
     (attempt) =>
       eligibleRunSet.has(attempt.runId) &&
       attempt.status === "Reworked" &&
-      (attempt.decision == null ||
-        !NON_CORRECTION_DECISIONS.includes(attempt.decision)),
+      !isNonCorrectionAttempt(attempt),
   ).length;
   const runCount = eligibleRunIds.length;
 
