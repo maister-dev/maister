@@ -266,13 +266,18 @@ linear run renders an empty-but-valid timeline (no crash).
 - **Process dies AFTER the return flip but BEFORE the runner attaches** — the
   return route flips `HumanWorking → Running` (the AFTER-side marker) and then
   `queueMicrotask(runFlow)`; a crash in that window strands the run in `Running`
-  holding a cap slot, with no live runner. A startup **takeover-return recovery
-  candidate** is a run in `Running` whose most-recent ledger activity is a
-  RECORDED TAKEOVER RETURN (the takeover `node_attempts` row has `returned_diff`
-  set / `ended_at` set, and the re-entry node's `gate_results` are still `stale`)
-  AND that has NO subsequent re-entry (`checks`) `node_attempts` row — i.e. the
-  post-return resume never progressed. **Action: RE-DISPATCH the graph runner**
-  (resume at `runs.current_step_id` = the `transitions.takeover` re-entry). This
+  holding a cap slot, with no live runner. `runTakeoverReturnRecoverySweep`
+  covers three recovery windows (S1 Implemented; S2/S3 Designed — ADR-228):
+  **S1** (`Review` rework claims and ADR-030 takeovers whose re-entry node's
+  `gate_results` are still `stale` with no post-takeover non-takeover attempt),
+  **S2** (`Failed`/`Crashed` `restart_node` and no-gates `complete_node` returns
+  with zero stale gates, scoped to the **latest** returned claim row per run and
+  `NOT EXISTS` any post-return non-takeover attempt on the run so multi-hop
+  progress never false-positives), and **S3** (`complete_node` with
+  `pre_finish.gates` open `human_rework` attempt with `finish_continuation IS
+  NULL` and no unexpired `flow_driver_token` lease, executing gates with zero
+  ACP spawns). **Action: RE-DISPATCH the graph runner**
+  (resume at `runs.current_step_id`). This
   is SAFE because the graph runner's resume is CAS-guarded and idempotent: if a
   runner is already live the re-dispatch loses the claim and no-ops; if the resume
   pointer is genuinely stale the existing fail-closed path
@@ -325,10 +330,19 @@ it is applied unconditionally, so it governs ADR-030 takeovers too. Whether it
 changed observable ADR-030 behaviour was settled by test rather than by argument;
 see ADR-160's consequences.
 
+**ADR-228 extension (Designed):** [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim)
+extends rework claims to top-level `Failed` and `Crashed` (including `discard-only`)
+Flow runs anchored on `ai_coding | cli | check` (`decision ∈ {'review_rework_claim',
+'failed_rework_claim', 'crashed_rework_claim'}`), returning on Release exclusively to
+their provenance `originStatus`. Cross-route guard: `POST /api/runs/{runId}/takeover/return`
+explicitly refuses any `isReworkClaimDecision(active.decision)` claim with `409 PRECONDITION`
+(operators must use `/rework-claim/return`).
+
 ## Linked artifacts
 
 - ADRs: [ADR-030 Manual takeover](../decisions.md#adr-030-manual-takeover-as-a-local-worktree-handoff-humanworking-status),
   [ADR-160 Review-run rework claim](../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
+  [ADR-228 Failed and Crashed rework claim](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim),
   [ADR-011 Workspace lifecycle](../decisions.md#adr-011-workspace-lifecycle-via-git-worktree),
   [ADR-009 Global concurrency cap](../decisions.md#adr-009-global-concurrency-cap--3),
   [ADR-008 Typed error taxonomy](../decisions.md#adr-008-typed-error-taxonomy-maistererror),
@@ -340,7 +354,7 @@ see ADR-160's consequences.
   `/api/runs/{runId}/abandon`).
 - ERD: [`../db/runs-domain.md`](../db/runs-domain.md) (`node_attempts` takeover
   columns), [`../database-schema.md`](../database-schema.md).
-- Related: [`runs.md`](runs.md), [`hitl.md`](hitl.md),
+- Related: [`runs.md`](runs.md), [`hitl.md`](hitl.md), [`run-continuation.md`](run-continuation.md),
   [`flow-graph.md`](flow-graph.md) (ledger/staleness/rework),
   [`workspaces.md`](workspaces.md) (worktree + read-only git ops),
   [`../flow-dsl.md`](../flow-dsl.md) (`transitions.takeover` wiring).
