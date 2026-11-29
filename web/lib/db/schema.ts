@@ -1,3 +1,8 @@
+import type {
+  SpaceProposalPayload,
+  SpaceProposalDiff,
+  SpaceProposalConfirmReceipt,
+} from "@/lib/spaces/proposal-contract";
 import type { ProjectAgentProfileSnapshot } from "@/lib/agents/project-instance-profile";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
 import type {
@@ -10481,6 +10486,12 @@ export const taskRelations = pgTable(
     projectId: text("project_id")
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
+    spaceId: text("space_id").references(() => spaces.id, {
+      onDelete: "set null",
+    }),
+    initiativeId: text("initiative_id").references(() => spaceInitiatives.id, {
+      onDelete: "set null",
+    }),
     fromTaskId: text("from_task_id")
       .notNull()
       .references(() => tasks.id, { onDelete: "cascade" }),
@@ -10499,6 +10510,9 @@ export const taskRelations = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    spaceIdx: index("task_relations_space_idx")
+      .on(t.spaceId)
+      .where(sql`${t.spaceId} IS NOT NULL`),
     uniqRelation: unique("task_relations_from_kind_to_uq").on(
       t.fromTaskId,
       t.kind,
@@ -15420,6 +15434,298 @@ export const spaceDiscussionEvents = pgTable(
     shapeCheck: check(
       "space_discussion_events_shape_check",
       sql`(${t.seq} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.contextEpoch} >= 1 AND (${t.entityId} IS NULL OR length(${t.entityId}) BETWEEN 1 AND 128)) IS TRUE`,
+    ),
+  }),
+);
+
+// Shared Space drafts, immutable agreements and the native work they materialize.
+export const spaceProposals = pgTable(
+  "space_proposals",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    discussionId: text("discussion_id")
+      .notNull()
+      .references(() => spaceDiscussions.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["draft", "confirmed", "superseded"] })
+      .notNull()
+      .default("draft"),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    currentRevision: integer("current_revision").notNull().default(1),
+    proposedOwnerUserId: text("proposed_owner_user_id").references(
+      () => users.id,
+      { onDelete: "set null" },
+    ),
+    linkedInitiativeId: text("linked_initiative_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    discussionIdx: index("space_proposals_discussion_idx").on(
+      t.discussionId,
+      t.updatedAt.desc(),
+      t.id.desc(),
+    ),
+    oneDraft: uniqueIndex("space_proposals_discussion_draft_uq")
+      .on(t.discussionId)
+      .where(sql`${t.status} = 'draft'`),
+    shape: check(
+      "space_proposals_shape_check",
+      sql`${t.status} IN ('draft','confirmed','superseded') AND ${t.coverageKind} IN ('deliverable_only','release_coupled') AND ${t.currentRevision} >= 1`,
+    ),
+  }),
+);
+
+export const spaceProposalRevisions = pgTable(
+  "space_proposal_revisions",
+  {
+    id: text("id").primaryKey(),
+    proposalId: text("proposal_id")
+      .notNull()
+      .references(() => spaceProposals.id, { onDelete: "cascade" }),
+    sourceMessageId: text("source_message_id")
+      .notNull()
+      .references(() => spaceDiscussionMessages.id, { onDelete: "restrict" }),
+    turnId: text("turn_id").references(() => spaceDiscussionTurns.id, {
+      onDelete: "set null",
+    }),
+    revision: integer("revision").notNull(),
+    scopeGeneration: integer("scope_generation").notNull(),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    title: text("title").notNull(),
+    outcomeSummary: text("outcome_summary").notNull(),
+    criteria: jsonb("criteria_json")
+      .$type<SpaceProposalPayload["criteria"]>()
+      .notNull(),
+    items: jsonb("items_json").$type<SpaceProposalPayload["items"]>().notNull(),
+    edges: jsonb("edges_json").$type<SpaceProposalPayload["edges"]>().notNull(),
+    visibilityRefs: jsonb("visibility_refs")
+      .$type<SpaceDiscussionVisibilityRef[]>()
+      .notNull(),
+    diff: jsonb("diff_json").$type<SpaceProposalDiff>(),
+    payloadDigest: text("payload_digest").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    revisionUq: unique("space_proposal_revisions_revision_uq").on(
+      t.proposalId,
+      t.revision,
+    ),
+    turnUq: unique("space_proposal_revisions_turn_uq").on(t.turnId),
+    shape: check(
+      "space_proposal_revisions_shape_check",
+      sql`${t.revision} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.coverageKind} IN ('deliverable_only','release_coupled') AND length(trim(${t.title})) BETWEEN 1 AND 200 AND length(${t.outcomeSummary}) <= 8000 AND ${t.payloadDigest} ~ '^[a-f0-9]{64}$' AND jsonb_array_length(${t.criteria}) BETWEEN 1 AND 32 AND jsonb_array_length(${t.items}) BETWEEN 1 AND 100 AND jsonb_array_length(${t.edges}) <= 100`,
+    ),
+  }),
+);
+
+export const spaceInitiatives = pgTable(
+  "space_initiatives",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    keySeq: integer("key_seq").notNull(),
+    title: text("title").notNull(),
+    outcomeSummary: text("outcome_summary").notNull(),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    status: text("status", {
+      enum: [
+        "active",
+        "held",
+        "ready_for_review",
+        "returned",
+        "accepted",
+        "retired",
+      ],
+    })
+      .notNull()
+      .default("active"),
+    currentAgreementRevision: integer("current_agreement_revision")
+      .notNull()
+      .default(1),
+    currentReviewGeneration: integer("current_review_generation")
+      .notNull()
+      .default(1),
+    ownerUserId: text("owner_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    originDiscussionId: text("origin_discussion_id").references(
+      () => spaceDiscussions.id,
+      { onDelete: "set null" },
+    ),
+    originMessageId: text("origin_message_id").references(
+      () => spaceDiscussionMessages.id,
+      { onDelete: "set null" },
+    ),
+    revision: integer("revision").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    keyUq: unique("space_initiatives_space_key_uq").on(t.spaceId, t.keySeq),
+    shape: check(
+      "space_initiatives_shape_check",
+      sql`${t.keySeq} >= 1 AND ${t.currentAgreementRevision} >= 1 AND ${t.currentReviewGeneration} >= 1 AND ${t.revision} >= 1 AND ${t.coverageKind} IN ('deliverable_only','release_coupled') AND ${t.status} IN ('active','held','ready_for_review','returned','accepted','retired')`,
+    ),
+  }),
+);
+
+export const spaceAgreementRevisions = pgTable(
+  "space_agreement_revisions",
+  {
+    id: text("id").primaryKey(),
+    initiativeId: text("initiative_id")
+      .notNull()
+      .references(() => spaceInitiatives.id, { onDelete: "cascade" }),
+    agreementRevision: integer("agreement_revision").notNull(),
+    proposalId: text("proposal_id")
+      .notNull()
+      .references(() => spaceProposals.id, { onDelete: "restrict" }),
+    proposalRevision: integer("proposal_revision").notNull(),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    participatingProjectIds: jsonb("participating_project_ids")
+      .$type<string[]>()
+      .notNull(),
+    criteria: jsonb("criteria_json")
+      .$type<SpaceProposalPayload["criteria"]>()
+      .notNull(),
+    amendmentDiff: jsonb("amendment_diff_json").$type<SpaceProposalDiff>(),
+    confirmedByUserId: text("confirmed_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    agreementUq: unique("space_agreement_revisions_revision_uq").on(
+      t.initiativeId,
+      t.agreementRevision,
+    ),
+    proposalRevisionFk: foreignKey({
+      columns: [t.proposalId, t.proposalRevision],
+      foreignColumns: [
+        spaceProposalRevisions.proposalId,
+        spaceProposalRevisions.revision,
+      ],
+      name: "space_agreement_proposal_revision_fk",
+    }),
+    shape: check(
+      "space_agreement_revisions_shape_check",
+      sql`${t.agreementRevision} >= 1 AND ${t.coverageKind} IN ('deliverable_only','release_coupled')`,
+    ),
+  }),
+);
+
+export const spaceInitiativeConfirmations = pgTable(
+  "space_initiative_confirmations",
+  {
+    id: text("id").primaryKey(),
+    initiativeId: text("initiative_id").notNull(),
+    agreementRevision: integer("agreement_revision").notNull(),
+    proposalId: text("proposal_id").notNull(),
+    proposalRevision: integer("proposal_revision").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    confirmedByUserId: text("confirmed_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    receipt: jsonb("receipt_json")
+      .$type<SpaceProposalConfirmReceipt>()
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    proposalUq: unique("space_initiative_confirmations_proposal_uq").on(
+      t.proposalId,
+      t.proposalRevision,
+    ),
+    agreementFk: foreignKey({
+      columns: [t.initiativeId, t.agreementRevision],
+      foreignColumns: [
+        spaceAgreementRevisions.initiativeId,
+        spaceAgreementRevisions.agreementRevision,
+      ],
+      name: "space_confirmation_agreement_revision_fk",
+    }).onDelete("cascade"),
+    proposalFk: foreignKey({
+      columns: [t.proposalId, t.proposalRevision],
+      foreignColumns: [
+        spaceProposalRevisions.proposalId,
+        spaceProposalRevisions.revision,
+      ],
+      name: "space_confirmation_proposal_revision_fk",
+    }),
+    shape: check(
+      "space_initiative_confirmations_digest_check",
+      sql`${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+  }),
+);
+
+export const spaceInitiativeTasks = pgTable(
+  "space_initiative_tasks",
+  {
+    id: text("id").primaryKey(),
+    initiativeId: text("initiative_id").notNull(),
+    agreementRevision: integer("agreement_revision").notNull(),
+    proposalItemId: text("proposal_item_id").notNull(),
+    taskId: text("task_id").references(() => tasks.id, {
+      onDelete: "set null",
+    }),
+    projectId: text("project_id").references(() => projects.id, {
+      onDelete: "set null",
+    }),
+    state: text("state", { enum: ["active", "retained", "superseded"] })
+      .notNull()
+      .default("active"),
+    supersededByRevision: integer("superseded_by_revision"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    itemUq: unique("space_initiative_tasks_item_uq").on(
+      t.initiativeId,
+      t.proposalItemId,
+      t.agreementRevision,
+    ),
+    taskIdx: index("space_initiative_tasks_task_idx").on(t.taskId),
+    agreementFk: foreignKey({
+      columns: [t.initiativeId, t.agreementRevision],
+      foreignColumns: [
+        spaceAgreementRevisions.initiativeId,
+        spaceAgreementRevisions.agreementRevision,
+      ],
+      name: "space_initiative_task_agreement_revision_fk",
+    }).onDelete("cascade"),
+    shape: check(
+      "space_initiative_tasks_shape_check",
+      sql`${t.state} IN ('active','retained','superseded') AND (${t.supersededByRevision} IS NULL OR ${t.supersededByRevision} > ${t.agreementRevision})`,
     ),
   }),
 );

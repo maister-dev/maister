@@ -1,6 +1,9 @@
 import type { ReactElement } from "react";
 import type { SpaceOverviewGroupBy } from "@/lib/spaces/types";
 
+import { getTranslations } from "next-intl/server";
+import { SpaceAttentionList } from "@/components/spaces/space-attention-list";
+import { listSpaceProposalDecisions } from "@/lib/spaces/attention";
 import { notFound } from "next/navigation";
 
 import { SpaceOverview } from "@/components/spaces/space-overview";
@@ -12,6 +15,7 @@ import {
   listEnrollableProjects,
   listSpaceCandidateUsers,
 } from "@/lib/spaces/overview";
+import { listSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { listSpaceDiscussions } from "@/lib/spaces/conversations";
 import { spaceUuidSchema } from "@/lib/spaces/schemas";
 import { getSpace } from "@/lib/spaces/store";
@@ -42,18 +46,22 @@ export default async function ProductSpacePage({
   let workDetails;
   let detail;
   let discussionsPage;
+  let initiativesPage;
 
   try {
-    [workDetails, detail, discussionsPage] = await Promise.all([
-      getSpaceWorkDetails(db, user, spaceId),
-      getSpace(db, user, spaceId),
-      listSpaceDiscussions(db, user, {
-        scopeKind: "space",
-        scopeId: spaceId,
-        archived: false,
-        limit: 50,
-      }),
-    ]);
+    [workDetails, detail, discussionsPage, initiativesPage] = await Promise.all(
+      [
+        getSpaceWorkDetails(db, user, spaceId),
+        getSpace(db, user, spaceId),
+        listSpaceDiscussions(db, user, {
+          scopeKind: "space",
+          scopeId: spaceId,
+          archived: false,
+          limit: 50,
+        }),
+        listSpaceInitiatives(db, user, spaceId),
+      ],
+    );
   } catch (err) {
     if (isMaisterError(err) && err.code === "PRECONDITION") {
       notFound();
@@ -71,15 +79,25 @@ export default async function ProductSpacePage({
     needsCandidates ? listSpaceCandidateUsers(db) : Promise.resolve([]),
   ]);
 
+  const t = await getTranslations("spaces");
+  const decisions = await listSpaceProposalDecisions(db, user, spaceId);
+
   return (
-    <SpaceOverview
-      candidateUsers={candidateUsers}
-      discussions={discussionsPage.items}
-      enrollableProjects={enrollableProjects}
-      groupBy={parseGroupBy(search.groupBy)}
-      initialSpace={detail}
-      isGlobalAdmin={isGlobalAdmin}
-      workDetails={workDetails}
-    />
+    <>
+      <SpaceAttentionList
+        heading={t("initiative.decisions")}
+        items={decisions}
+      />
+      <SpaceOverview
+        candidateUsers={candidateUsers}
+        discussions={discussionsPage.items}
+        enrollableProjects={enrollableProjects}
+        groupBy={parseGroupBy(search.groupBy)}
+        initialSpace={detail}
+        initiatives={initiativesPage.items}
+        isGlobalAdmin={isGlobalAdmin}
+        workDetails={workDetails}
+      />
+    </>
   );
 }

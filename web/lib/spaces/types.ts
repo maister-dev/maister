@@ -57,6 +57,7 @@ export const SPACE_REFUSAL_REASONS = [
   "proposal_revision_stale",
   "gating_cycle_detected",
   "dependency_graph_too_large",
+  "relation_already_owned",
   "evidence_missing_or_stale",
   "review_basis_stale",
   "no_safe_release_order",

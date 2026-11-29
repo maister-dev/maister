@@ -404,6 +404,28 @@ function SpaceSection({
               })}
             </ul>
           ) : null}
+          {space.initiatives?.length ? (
+            <ul className="grid gap-0.5">
+              {space.initiatives.map((initiative) => {
+                const href = `/product/spaces/${space.id}/initiatives/${initiative.initiativeId}`;
+                return (
+                  <li key={initiative.initiativeId}>
+                    <Link
+                      aria-current={pathname === href ? "page" : undefined}
+                      className="flex items-center gap-1.5 rounded px-2 py-1 text-ink-2 hover:bg-ivory/60"
+                      href={href}
+                      prefetch={false}
+                    >
+                      <span className="font-mono text-mute">
+                        I-{initiative.keySeq}
+                      </span>
+                      <span className="truncate">{initiative.title}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
           {space.projects.length === 0 ? (
             <p className="px-2 py-1 text-[11px] text-mute">
               {tSpaces("emptyProjectsInSpace")}

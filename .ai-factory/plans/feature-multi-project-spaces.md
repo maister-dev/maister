@@ -153,6 +153,10 @@ Paths beginning with `web/lib/spaces/`, `web/components/spaces/` and `web/e2e/sp
 
 **Docs and schema gates.** Run `pnpm validate:docs:all` and `pnpm validate:contracts`, verify new ADR anchors, regenerate the consolidated ERD from schema and run the migration journal integrity suite. Re-running `pnpm --filter maister-web db:generate` after the associated migrations must report no schema changes. Phase 0 exits with consistent Designed contracts, keys, diagrams, denial cases and ownership. Subsequent phases close their own traceable acceptance rows.
 
+## Phase qualification receipts
+
+- Phase 3 began at `1a00622f1`. The PostgreSQL witness failed before `0422` because the six initiative relations were absent. The same focused integration suite passed after the migration and refactor (2 tests). It verifies exact draft revision and stale correction, three native tasks, two prerequisite edges, one receipt under concurrent confirmation, key reuse refusal, and rollback of a cyclic amendment. `validate:docs:all` passed on the regenerated 264-table ERD. Full regression, source isolation/recovery edge cases and browser receipts remain required before closing this phase.
+
 ## Commit Plan
 
 | Checkpoint | Proposed commit |

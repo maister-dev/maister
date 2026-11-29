@@ -946,3 +946,87 @@ test("SPC-I18N-01 renders Space routes cleanly in RU/EN, light/dark themes, and 
   await expect(page.getByTestId("mobile-rail-drawer")).toHaveCount(0);
   expect(missingHits).toEqual([]);
 });
+
+test("SPC-08 confirms a pinned Space draft and navigates to the linked project task @product-browser", async ({
+  page,
+}) => {
+  const { projAlpha } = loadFixtures().byKey.spaces;
+  const { adminEmail } = loadFixtures();
+  const spaceId = randomUUID();
+  const discussionId = randomUUID();
+  const proposalId = randomUUID();
+  const messageId = randomUUID();
+  const title = "Make package compatibility visible";
+  await withE2EDb(async (pool) => {
+    const {
+      rows: [actor],
+    } = await pool.query<{ id: string }>(
+      "SELECT id FROM users WHERE email=$1",
+      [adminEmail],
+    );
+    await pool.query(
+      "INSERT INTO spaces (id, slug, name, created_by_user_id) VALUES ($1, $2, 'Initiative trial', $3)",
+      [spaceId, `run-${spaceId}`, actor.id],
+    );
+    await pool.query(
+      "INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, 'owner')",
+      [spaceId, actor.id],
+    );
+    await pool.query(
+      "INSERT INTO space_projects (id, space_id, project_id, added_in_generation) VALUES ($1, $2, $3, 1)",
+      [randomUUID(), spaceId, projAlpha.id],
+    );
+    await pool.query(
+      "INSERT INTO space_discussions (id, scope_kind, space_id, title, created_by_user_id) VALUES ($1, 'space', $2, $3, $4)",
+      [discussionId, spaceId, title, actor.id],
+    );
+    await pool.query(
+      "INSERT INTO space_discussion_messages (id, discussion_id, seq, role, author_user_id, scope_generation, context_epoch, body) VALUES ($1, $2, 1, 'user', $3, 1, 1, $4)",
+      [messageId, discussionId, actor.id, "Show atlas 4.2 before launching"],
+    );
+    await pool.query(
+      "INSERT INTO space_proposals (id, space_id, discussion_id, coverage_kind, proposed_owner_user_id) VALUES ($1, $2, $3, 'deliverable_only', $4)",
+      [proposalId, spaceId, discussionId, actor.id],
+    );
+    await pool.query(
+      `INSERT INTO space_proposal_revisions
+       (id, proposal_id, revision, source_message_id, scope_generation, coverage_kind, title, outcome_summary, criteria_json, items_json, edges_json, visibility_refs, payload_digest)
+       VALUES ($1, $2, 1, $3, 1, 'deliverable_only', $4, $5, $6, $7, '[]', '[]', $8)`,
+      [
+        randomUUID(),
+        proposalId,
+        messageId,
+        title,
+        "Explain the version requirement",
+        JSON.stringify([{ criterionId: "version", summary: "Show atlas 4.2" }]),
+        JSON.stringify([
+          {
+            itemId: "preview",
+            projectId: projAlpha.id,
+            title: "Explain atlas requirement",
+            summary: "Show atlas 4.2 before launching",
+          },
+        ]),
+        "a".repeat(64),
+      ],
+    );
+  });
+  await page.goto(`/product/discussions/${discussionId}`);
+  await expect(
+    page
+      .getByTestId("space-proposal")
+      .getByText("Show atlas 4.2", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Confirm and create tasks" }).click();
+  await expect(
+    page.getByRole("heading", { name: title, level: 1 }),
+  ).toBeVisible();
+  await page.reload();
+  await page.getByRole("link", { name: /Explain atlas requirement/ }).click();
+  await expect(
+    page.getByRole("link", { name: new RegExp(title) }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: new RegExp(title) }).click();
+  await page.getByRole("link", { name: "Original conversation" }).click();
+  await expect(page).toHaveURL(new RegExp(`anchor=${messageId}`));
+});

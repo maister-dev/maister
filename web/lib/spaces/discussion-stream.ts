@@ -15,6 +15,7 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { isProjectVisibleToActorInTx, spaceNotFound } from "./access";
+import { readableProposalIds } from "./proposals";
 import { SPACE_SEQ_REGEX, spaceUuidSchema } from "./schemas";
 import { SPACE_LIBRARIAN_EVENT_RETENTION_DAYS } from "./types";
 
@@ -483,6 +484,19 @@ export async function* spaceDiscussionStreamFrames(input: {
         // Re-verify live access immediately before emitting replayed/live frames
         // if multiple events or time elapsed.
         const evSeq = BigInt(ev.seq);
+
+        if (
+          ev.changeKind === "initiative_confirmed" ||
+          ev.changeKind === "proposal_updated"
+        ) {
+          const allowed = ev.entityId
+            ? await readableProposalIds(input.db, input.viewer, [ev.entityId])
+            : new Set<string>();
+          if (!ev.entityId || !allowed.has(ev.entityId)) {
+            cursor = evSeq;
+            continue;
+          }
+        }
 
         if (ev.eventType === "discussion.reset" || !ev.changeKind) {
           const resetFrame: SpaceDiscussionResetFrame = {

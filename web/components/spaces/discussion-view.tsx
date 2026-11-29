@@ -26,6 +26,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 
+import { SpaceProposalCard } from "./space-proposal-card";
 import { DiscussionBindModal } from "./discussion-bind-modal";
 import { useSpaceDiscussion } from "./use-space-discussion";
 
@@ -410,6 +411,16 @@ export function DiscussionView({
           })
         )}
       </section>
+
+      {detail.currentProposalId && !thread.accessLost ? (
+        <SpaceProposalCard
+          key={detail.currentProposalId}
+          discussionId={detail.discussion.id}
+          eventSeq={detail.discussion.lastEventSeq}
+          proposalId={detail.currentProposalId}
+          scopeGeneration={detail.discussion.scopeGeneration}
+        />
+      ) : null}
 
       {activeTurn ? (
         <section

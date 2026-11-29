@@ -2,6 +2,9 @@ import type { ActivityFeedLabels } from "@/components/activity/activity-feed";
 import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
+import { SpaceAttentionList } from "@/components/spaces/space-attention-list";
+import { listSpaceConfirmationActivity } from "@/lib/spaces/attention";
+import { getDb } from "@/lib/db/client";
 import { getLocale, getTranslations } from "next-intl/server";
 
 import { ActivityFeed } from "@/components/activity/activity-feed";
@@ -41,6 +44,14 @@ export default async function ActivityPage({
     getLocale(),
   ]);
   const filters = normalizeActivityFilters(params);
+  const tSpaces = await getTranslations("spaces");
+  const initiativeActivity =
+    filters.projectSlug === null &&
+    !filters.actorType &&
+    !filters.kind &&
+    !filters.mine
+      ? await listSpaceConfirmationActivity(getDb(), user)
+      : [];
   const projects = await getVisibleProjects(user.id, user.role);
   // The dropdown names only projects the reader can already reach, and an
   // unknown slug resolves to no id at all — so the filter drops the feed to
@@ -106,6 +117,10 @@ export default async function ActivityPage({
         title={t("title")}
       />
 
+      <SpaceAttentionList
+        heading={tSpaces("initiative.activity")}
+        items={initiativeActivity}
+      />
       <ActivityFeed
         actorOptions={ACTIVITY_ACTOR_TYPES.map((actorType) => ({
           value: actorType,

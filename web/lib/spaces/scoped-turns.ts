@@ -33,6 +33,11 @@ import {
   requireSpaceRole,
   spaceNotFound,
 } from "./access";
+import { findVisibleProposalHead, storeSpaceProposalInTx } from "./proposals";
+import {
+  parseSpaceProposalReply,
+  spaceProposalPrompt,
+} from "./proposal-contract";
 import { spaceUuidSchema } from "./schemas";
 import {
   evaluateVisibilityRefForViewer,
@@ -522,6 +527,7 @@ export async function settleSpaceDiscussionTurnInTx(
   await revokeSpaceLibrarianTurnToken(tx, turn.id);
 
   let effectiveOutcome: SpaceTurnSettlementOutcome = input.outcome;
+  let verifiedActor: Pick<SessionUser, "id" | "role"> | null = null;
 
   if (effectiveOutcome.status === "completed") {
     // 1. Scope generation fence (SDS-04 / EDGE-SDS-03).
@@ -549,6 +555,8 @@ export async function settleSpaceDiscussionTurnInTx(
           selectedProjectIds: turn.selectedProjectIds,
           expectedScopeGeneration: turn.scopeGeneration,
         });
+
+        verifiedActor = verified.actor;
 
         // Also verify every disclosed source recorded during this turn is
         // still readable by the initiating actor.
@@ -642,10 +650,10 @@ export async function settleSpaceDiscussionTurnInTx(
     `);
     const nextSeq = BigInt(maxSeqResult.rows[0]?.max_seq ?? "0") + 1n;
     const msgId = randomUUID();
+    const parsedReply = parseSpaceProposalReply(effectiveOutcome.reply);
     const boundedBody =
-      effectiveOutcome.reply
-        .slice(0, SPACE_DISCUSSION_ASSISTANT_BODY_MAX)
-        .trim() || "…";
+      parsedReply.text.slice(0, SPACE_DISCUSSION_ASSISTANT_BODY_MAX).trim() ||
+      "…";
 
     await tx.insert(spaceDiscussionMessages).values({
       id: msgId,
@@ -663,6 +671,23 @@ export async function settleSpaceDiscussionTurnInTx(
       createdAt: now,
     });
     responseMessageId = msgId;
+    if (parsedReply.envelope && verifiedActor) {
+      const proposalRefs = sources.map((source) => ({
+        sourceKind: source.sourceKind,
+        projectId: source.projectId,
+        sourceId: source.sourceId,
+        sourceRevision: source.sourceRevision,
+        restrictionClass: source.restrictionClass,
+      }));
+      await storeSpaceProposalInTx(tx, discussion, {
+        actor: verifiedActor,
+        turnId: turn.id,
+        sourceMessageId: turn.triggerMessageId,
+        projectIds: turn.selectedProjectIds,
+        envelope: parsedReply.envelope,
+        visibilityRefs: proposalRefs,
+      });
+    }
 
     await tx
       .update(spaceDiscussionTurns)
@@ -857,6 +882,7 @@ export async function dispatchSpaceDiscussionTurn(
         actor: Pick<SessionUser, "id" | "role">;
         scopeGeneration: number;
         selectedProjectIds: string[];
+        isSpaceDiscussion: boolean;
         triggerMessageBody: string;
         triggerMessageSeq: bigint;
         runner: RunnerCatalogEntry;
@@ -1077,6 +1103,7 @@ export async function dispatchSpaceDiscussionTurn(
       actor: verified.actor,
       scopeGeneration: turn.scopeGeneration,
       selectedProjectIds: verified.selectedProjectIds,
+      isSpaceDiscussion: discussion.scopeKind === "space",
       triggerMessageBody: triggerMessage.body,
       triggerMessageSeq: BigInt(triggerMessage.seq),
       runner: runnerEntry,
@@ -1108,6 +1135,58 @@ export async function dispatchSpaceDiscussionTurn(
       expectedScopeGeneration: prepared.scopeGeneration,
     });
 
+    const visibleProposal = await findVisibleProposalHead(
+      db,
+      prepared.discussionId,
+      prepared.actor,
+    );
+    const selected = new Set(prepared.selectedProjectIds);
+    const canIncludeProposal =
+      visibleProposal &&
+      visibleProposal.revision.items.every((item) =>
+        selected.has(item.projectId),
+      ) &&
+      visibleProposal.revision.visibilityRefs.every(
+        (ref) => !ref.projectId || selected.has(ref.projectId),
+      );
+    const currentDraft = canIncludeProposal
+      ? JSON.stringify({
+          revision:
+            visibleProposal.head.status === "draft"
+              ? visibleProposal.revision.revision
+              : null,
+          amendsInitiativeId: visibleProposal.head.linkedInitiativeId,
+          title: visibleProposal.revision.title,
+          outcomeSummary: visibleProposal.revision.outcomeSummary,
+          coverageKind: visibleProposal.revision.coverageKind,
+          criteria: visibleProposal.revision.criteria,
+          items: visibleProposal.revision.items,
+          edges: visibleProposal.revision.edges,
+        })
+      : "No visible draft for the selected scope.";
+    if (
+      canIncludeProposal &&
+      visibleProposal.revision.visibilityRefs.length > 0
+    ) {
+      await db
+        .insert(spaceDiscussionTurnSources)
+        .values(
+          visibleProposal.revision.visibilityRefs.map((ref) => ({
+            ...ref,
+            restrictionClass: ref.restrictionClass ?? ref.sourceKind,
+            turnId: prepared.turnId,
+            disclosed: true,
+          })),
+        )
+        .onConflictDoNothing();
+    }
+    const draftInstructions =
+      prepared.isSpaceDiscussion && prepared.selectedProjectIds.length
+        ? [spaceProposalPrompt, "Current draft data:", currentDraft].join("\n")
+        : "";
+    const prompt = [draftInstructions, context.prompt]
+      .filter(Boolean)
+      .join("\n\n");
     const cwd = await ensureSpaceLibrarianWorkspace(
       prepared.discussionId,
       prepared.turnId,
@@ -1147,7 +1226,7 @@ export async function dispatchSpaceDiscussionTurn(
 
     const handle = await boundClient.prompt(
       hostSessionId,
-      { stepId: SPACE_DISCUSSION_STEP_ID, prompt: context.prompt },
+      { stepId: SPACE_DISCUSSION_STEP_ID, prompt },
       {
         admitOwner: (tx) =>
           admitSpaceDiscussionPrompt(tx, boundClient!, hostSessionId!, {

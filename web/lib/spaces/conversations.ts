@@ -1,5 +1,7 @@
 import "server-only";
 
+import { findVisibleProposalHead } from "./proposals";
+
 import type { ProjectAction, SessionUser } from "@/lib/authz";
 import type {
   SpaceDiscussionBindConfirmBody,
@@ -1443,7 +1445,9 @@ export async function getSpaceDiscussion(
     return {
       discussion: toDiscussionSummary(discussion, viewerState),
       activeTurn: activeTurn ? toTurnDTO(activeTurn) : null,
-      currentProposalId: null,
+      currentProposalId:
+        (await findVisibleProposalHead(tx, discussion.id, viewer))?.head.id ??
+        null,
       canSend,
       canBind,
     };

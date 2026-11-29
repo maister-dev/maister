@@ -7,6 +7,7 @@ import type {
   SpaceDiscussionCreateResult,
   SpaceDiscussionSummary,
   SpaceOverviewGroupBy,
+  SpaceInitiativeSummary,
 } from "@/lib/spaces/types";
 import type {
   SpaceClientProjectOption,
@@ -40,6 +41,7 @@ export interface SpaceOverviewProps {
   initialSpace: SpaceDetail;
   discussions?: readonly SpaceDiscussionSummary[];
   groupBy: SpaceOverviewGroupBy;
+  initiatives?: readonly SpaceInitiativeSummary[];
   isGlobalAdmin: boolean;
   enrollableProjects: readonly SpaceClientProjectOption[];
   candidateUsers: readonly SpaceClientUserOption[];
@@ -49,6 +51,7 @@ export function SpaceOverview({
   workDetails,
   initialSpace,
   discussions = [],
+  initiatives = [],
   groupBy,
   isGlobalAdmin,
   enrollableProjects,
@@ -498,7 +501,26 @@ export function SpaceOverview({
         </div>
       </div>
 
-      {groupBy === "initiative" ? (
+      {groupBy === "initiative" && initiatives.length > 0 ? (
+        <ul className="divide-y divide-line rounded-xl border border-line bg-paper px-4">
+          {initiatives.map((initiative) => (
+            <li
+              key={initiative.initiativeId}
+              className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+            >
+              <Link
+                className="font-medium text-amber"
+                href={`/product/spaces/${space.id}/initiatives/${initiative.initiativeId}`}
+              >
+                {initiative.title}
+              </Link>
+              <span className="text-xs text-mute">
+                {t(`initiative.status.${initiative.status}`)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : groupBy === "initiative" ? (
         <section
           className="rounded-xl border border-line bg-paper p-5 text-sm text-mute"
           data-testid="space-initiatives-empty"

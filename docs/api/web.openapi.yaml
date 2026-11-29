@@ -50809,6 +50809,7 @@ components:
         - proposal_revision_stale
         - gating_cycle_detected
         - dependency_graph_too_large
+        - relation_already_owned
         - evidence_missing_or_stale
         - review_basis_stale
         - no_safe_release_order
@@ -51313,6 +51314,16 @@ components:
       additionalProperties: false
       required: [proposalId, spaceId, discussionId, revision, sourceMessageId, coverageKind, status, title, outcomeSummary, criteria, items, edges, diff, changeLog, payloadDigest]
       properties:
+        canConfirm: { type: boolean }
+        linkedInitiative:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [id, agreementRevision]
+              properties:
+                id: { type: string, format: uuid }
+                agreementRevision: { type: integer, minimum: 1 }
+            - { type: object, nullable: true, enum: [null] }
         proposalId: { type: string, format: uuid }
         spaceId: { type: string, format: uuid }
         discussionId: { type: string, format: uuid }

@@ -1179,9 +1179,24 @@
       "sourceRevision": "Source revision",
       "sourceWitness": "Open source evidence",
       "vaultChanges": "{count, plural, one {# proposed change} other {# proposed changes}}",
-      "brainOrigin": { "ordinary": "Project Brain draft", "vault_promotion": "Agent vault promotion" },
-      "brainKind": { "rule": "Rule", "skill": "Skill", "flow": "Flow", "adr": "Architecture decision", "roadmap": "Roadmap", "state": "Project state" },
-      "dispositions": { "accepted": "Accepted", "applied": "Applied", "rejected": "Rejected", "redacted": "Redacted" },
+      "brainOrigin": {
+        "ordinary": "Project Brain draft",
+        "vault_promotion": "Agent vault promotion"
+      },
+      "brainKind": {
+        "rule": "Rule",
+        "skill": "Skill",
+        "flow": "Flow",
+        "adr": "Architecture decision",
+        "roadmap": "Roadmap",
+        "state": "Project state"
+      },
+      "dispositions": {
+        "accepted": "Accepted",
+        "applied": "Applied",
+        "rejected": "Rejected",
+        "redacted": "Redacted"
+      },
       "acceptanceEffect": {
         "published_revision": "Publish the proposed knowledge revision.",
         "catalog_draft": "Create an unpublished catalog draft.",
@@ -8529,6 +8544,51 @@
     "groupByInitiative": "By initiative",
     "groupByProject": "By project",
     "initiativesEmptyPhase1": "No confirmed initiatives yet. Switch to By project to inspect active work across enrolled repositories.",
+    "proposal": {
+      "changes": {
+        "addedItems": "Added work",
+        "updatedItems": "Updated work",
+        "removedItems": "Withdrawn work",
+        "addedCriteria": "Added criteria",
+        "removedCriteria": "Withdrawn criteria",
+        "addedEdges": "Added prerequisites",
+        "removedEdges": "Withdrawn prerequisites"
+      },
+      "label": "Librarian proposal · revision {revision}",
+      "contributions": "Project contributions and dependencies",
+      "history": "Revision history",
+      "revision": "Revision {revision}",
+      "publication": "Confirmation publishes the listed titles and summaries to the destination project boards.",
+      "confirm": "Confirm and create tasks",
+      "confirmAmendment": "Confirm changes",
+      "openInitiative": "Open initiative"
+    },
+    "initiative": {
+      "decisions": "Space decisions",
+      "activity": "Initiative activity",
+      "backToSpace": "Back to space",
+      "source": "Original conversation",
+      "status": {
+        "active": "In progress",
+        "held": "On hold",
+        "ready_for_review": "Ready for review",
+        "returned": "Returned for rework",
+        "accepted": "Accepted",
+        "retired": "Retired"
+      },
+      "stage": {
+        "Triage": "Incoming",
+        "Held": "Held",
+        "Ready": "Ready",
+        "Queued": "Queued",
+        "Executing": "Executing",
+        "WaitingOnHuman": "Waiting on a person",
+        "Review": "In review",
+        "Crashed": "Crashed",
+        "Promoted": "Delivered",
+        "Abandoned": "Abandoned"
+      }
+    },
     "authorizedProjectsTitle": "Authorized projects",
     "openProjectWork": "Open product overview",
     "openProjectBoard": "Open board",

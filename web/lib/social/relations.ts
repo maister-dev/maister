@@ -253,6 +253,7 @@ export async function addTaskRelation(
         throw new MaisterError(
           "CONFLICT",
           `gating graph too large to verify (> ${GATING_BFS_MAX_NODES} nodes)`,
+          { details: { reason: "dependency_graph_too_large" } },
         );
       }
 

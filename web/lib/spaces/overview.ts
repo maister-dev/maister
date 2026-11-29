@@ -1,5 +1,8 @@
 import "server-only";
 
+import { listSpaceInitiatives } from "./initiatives";
+import { listSpaceProposalDecisions } from "./attention";
+
 import type { SessionUser } from "@/lib/authz";
 import type { SpaceDb } from "./access";
 import type { SpaceNavOrigin } from "@/lib/product-workspace/navigation";
@@ -14,6 +17,7 @@ import type {
   SpaceDiscussionSummary,
   SpaceOverviewGroupBy,
   SpaceOverviewResponse,
+  SpaceInitiativeSummary,
   SpaceProjectSummary,
   SpaceRole,
   SpaceStatus,
@@ -171,8 +175,12 @@ export async function getSpaceOverview(
     spaceId: space.id,
     groupBy,
     scopeGeneration: space.scopeGeneration,
-    pendingDecisionCount: 0,
-    initiatives: [],
+    pendingDecisionCount: (await listSpaceProposalDecisions(db, actor, spaceId))
+      .length,
+    initiatives:
+      groupBy === "initiative"
+        ? (await listSpaceInitiatives(db, actor, spaceId, { limit })).items
+        : [],
     standaloneProjects,
     nextCursor,
   };
@@ -382,6 +390,7 @@ export interface SpaceRailGroup {
   status: SpaceStatus;
   projects: SpaceRailProject[];
   discussions: readonly SpaceDiscussionSummary[];
+  initiatives?: readonly SpaceInitiativeSummary[];
 }
 
 export interface RailSpacesNavigation {
@@ -609,14 +618,21 @@ export async function getRailSpacesNavigation(
     discussionsBySpace.set(row.spaceId, list);
   }
 
-  const spaceGroups: SpaceRailGroup[] = spaceRows.map((space) => ({
-    id: space.id,
-    slug: space.slug,
-    name: space.name,
-    status: space.status,
-    projects: projectsBySpace.get(space.id) ?? [],
-    discussions: discussionsBySpace.get(space.id) ?? [],
-  }));
+  const spaceGroups: SpaceRailGroup[] = await Promise.all(
+    spaceRows.map(async (space) => ({
+      id: space.id,
+      slug: space.slug,
+      name: space.name,
+      status: space.status,
+      projects: projectsBySpace.get(space.id) ?? [],
+      discussions: discussionsBySpace.get(space.id) ?? [],
+      initiatives: (
+        await listSpaceInitiatives(db, actor, space.id, { limit: 10 })
+      ).items.filter(
+        (item) => item.status !== "retired" && item.status !== "accepted",
+      ),
+    })),
+  );
 
   const standaloneProjects = visibleProjects
     .filter((p) => !enrolledInAnyVisibleSpace.has(p.id))

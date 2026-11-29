@@ -106,6 +106,7 @@ sequenceDiagram
 | `idempotency_payload_mismatch` | `409 CONFLICT` | `Idempotency-Key` reused with a different canonical SHA-256 digest |
 | `gating_cycle_detected` | `409 CONFLICT` | Cross-project gating edge creates a cycle under `takeGatingRelationLock(tx)` |
 | `dependency_graph_too_large` | `409 CONFLICT` | Gating cycle traversal exceeds `GATING_BFS_MAX_NODES = 5000` |
+| `relation_already_owned` | `409 CONFLICT` | A native relation with the same endpoints and kind already belongs to another context |
 | `evidence_missing_or_stale` | `409 CONFLICT` | Required criterion evidence is missing, stale, or revoked |
 | `review_basis_stale` | `409 CONFLICT` | `reviewBasisId` superseded by rework, amendment, or candidate change |
 | `invalid_cursor` | `422 CONFIG` | Malformed pagination cursor, `If-Match`, or SSE `Last-Event-ID` |

@@ -1179,9 +1179,24 @@
       "sourceRevision": "Исходная версия",
       "sourceWitness": "Открыть доказательство",
       "vaultChanges": "{count, plural, one {# предложенное изменение} few {# предложенных изменения} other {# предложенных изменений}}",
-      "brainOrigin": { "ordinary": "Черновик Project Brain", "vault_promotion": "Из памяти агента" },
-      "brainKind": { "rule": "Правило", "skill": "Навык", "flow": "Flow", "adr": "Архитектурное решение", "roadmap": "Дорожная карта", "state": "Состояние проекта" },
-      "dispositions": { "accepted": "Принято", "applied": "Применено", "rejected": "Отклонено", "redacted": "Скрыто" },
+      "brainOrigin": {
+        "ordinary": "Черновик Project Brain",
+        "vault_promotion": "Из памяти агента"
+      },
+      "brainKind": {
+        "rule": "Правило",
+        "skill": "Навык",
+        "flow": "Flow",
+        "adr": "Архитектурное решение",
+        "roadmap": "Дорожная карта",
+        "state": "Состояние проекта"
+      },
+      "dispositions": {
+        "accepted": "Принято",
+        "applied": "Применено",
+        "rejected": "Отклонено",
+        "redacted": "Скрыто"
+      },
       "acceptanceEffect": {
         "published_revision": "Опубликовать предложенную версию записи.",
         "catalog_draft": "Создать неопубликованный черновик каталога.",
@@ -8529,6 +8544,51 @@
     "groupByInitiative": "По инициативам",
     "groupByProject": "По проектам",
     "initiativesEmptyPhase1": "Подтверждённых инициатив пока нет. Переключитесь на «По проектам», чтобы увидеть текущую работу по подключённым репозиториям.",
+    "proposal": {
+      "changes": {
+        "addedItems": "Добавленные задачи",
+        "updatedItems": "Изменённые задачи",
+        "removedItems": "Исключённые задачи",
+        "addedCriteria": "Добавленные критерии",
+        "removedCriteria": "Исключённые критерии",
+        "addedEdges": "Добавленные зависимости",
+        "removedEdges": "Исключённые зависимости"
+      },
+      "label": "Предложение Библиотекаря · редакция {revision}",
+      "contributions": "Вклад проектов и зависимости",
+      "history": "История редакций",
+      "revision": "Редакция {revision}",
+      "publication": "Подтверждение опубликует указанные названия и описания на досках проектов.",
+      "confirm": "Подтвердить и создать задачи",
+      "confirmAmendment": "Подтвердить изменения",
+      "openInitiative": "Открыть инициативу"
+    },
+    "initiative": {
+      "decisions": "Решения по пространствам",
+      "activity": "Активность инициатив",
+      "backToSpace": "Вернуться в пространство",
+      "source": "Исходная беседа",
+      "status": {
+        "active": "В работе",
+        "held": "Приостановлено",
+        "ready_for_review": "Ждёт приёмки",
+        "returned": "Возвращено на доработку",
+        "accepted": "Принято",
+        "retired": "Закрыто"
+      },
+      "stage": {
+        "Triage": "Входящая",
+        "Held": "Приостановлена",
+        "Ready": "Готова к запуску",
+        "Queued": "В очереди",
+        "Executing": "Выполняется",
+        "WaitingOnHuman": "Ждёт ответа",
+        "Review": "На проверке",
+        "Crashed": "Аварийно завершена",
+        "Promoted": "Доставлена",
+        "Abandoned": "Отменена"
+      }
+    },
     "authorizedProjectsTitle": "Доступные проекты",
     "openProjectWork": "Открыть продуктовый обзор",
     "openProjectBoard": "Открыть доску",
