@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { MaisterError } from "@/lib/errors";
 import {
   seedLocalHost,
   seedProject,
@@ -18,7 +19,11 @@ const session = vi.hoisted(() => ({ id: "" }));
 vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: session.id } }) }));
 vi.mock("@/lib/authz", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/authz")>()),
-  requireActiveSession: async () => ({ id: session.id, role: "member" }),
+  requireActiveSession: async () => {
+    if (!session.id) throw new MaisterError("UNAUTHENTICATED", "Sign in");
+
+    return { id: session.id, role: "member" };
+  },
 }));
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
@@ -26,6 +31,7 @@ let getProjectConversations: typeof import("../conversations").getProjectConvers
 let setPersonalRunArchive: typeof import("../preferences").setPersonalRunArchive;
 
 beforeAll(async () => {
+  vi.stubEnv("AUTH_SECRET", "product-workspace-pagination-test");
   database = await startMainPostgresTestDb({
     databaseName: "product_work_queries",
   });
@@ -35,12 +41,80 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await database?.stop();
+  vi.unstubAllEnvs();
+});
+
+it("continues past a fully protected rail page without exposing its cursor position", async () => {
+  const projectId = await seedProject(database.db);
+  const viewer = randomUUID();
+
+  session.id = viewer;
+  await database.pool.query(
+    "INSERT INTO users (id,email,account_status) VALUES ($1,$2,'active')",
+    [viewer, `${viewer}@example.test`],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
+    [randomUUID(), projectId, viewer],
+  );
+  const last = await seedRun(database.db, { projectId, status: "Done" });
+  const { rows } = await database.pool.query<{ id: string }>(
+    `INSERT INTO runs (id,project_id,run_kind,status,flow_version,flow_revision,started_at,knowledge_access)
+     SELECT gen_random_uuid(),$1,'scratch','Done','scratch','manual',now() + make_interval(secs => i),
+            '{"schemaVersion":1,"state":"unknown","generation":1,"restrictions":[]}'::jsonb
+     FROM generate_series(1,100) AS s(i) RETURNING id`,
+    [projectId],
+  );
+  const page = await getProjectConversations(projectId, false, undefined, 1);
+
+  expect(page.items).toEqual([]);
+  if (!page.next) throw new Error("Protected scan must provide a continuation");
+  const token = Buffer.from(page.next, "base64url").toString("utf8");
+
+  expect(rows.every(({ id }) => !token.includes(id))).toBe(true);
+  const continued = await getProjectConversations(
+    projectId,
+    false,
+    page.next,
+    1,
+  );
+
+  expect(continued.items.map(({ id }) => id)).toEqual([last]);
+  expect(continued.next).toBeNull();
+  await expect(
+    getProjectConversations(projectId, true, page.next),
+  ).rejects.toMatchObject({ code: "CONFIG" });
+  await expect(
+    getProjectConversations(projectId, false, undefined, 101),
+  ).rejects.toMatchObject({ code: "CONFIG" });
+});
+
+it("refuses unauthenticated malformed feedback and task material before validation", async () => {
+  const { POST } =
+    await import("@/app/api/projects/[slug]/task-material/route");
+  const { submitProductFeedback } = await import("../feedback-actions");
+
+  session.id = "";
+  const request = new Request("http://localhost/task-material", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{invalid",
+  });
+
+  expect(
+    (await POST(request, { params: Promise.resolve({ slug: "test" }) })).status,
+  ).toBe(401);
+  expect(request.bodyUsed).toBe(false);
+  await expect(submitProductFeedback("", null)).rejects.toMatchObject({
+    code: "UNAUTHENTICATED",
+  });
 });
 
 it("PW-02 pages retained Runs at tied sort positions and scopes archive and cursors to the reader", async () => {
   const projectId = await seedProject(database.db);
   const otherProject = await seedProject(database.db);
   const [first, second] = [randomUUID(), randomUUID()] as const;
+
   await database.pool.query(
     "INSERT INTO users (id, email, account_status) VALUES ($1,$2,'active'),($3,$4,'active')",
     [first, `${first}@example.test`, second, `${second}@example.test`],
@@ -50,6 +124,7 @@ it("PW-02 pages retained Runs at tied sort positions and scopes archive and curs
     [projectId, first, second, randomUUID(), randomUUID()],
   );
   const ids = [];
+
   for (let index = 0; index < 26; index++) {
     ids.push(await seedRun(database.db, { projectId, status: "Done" }));
   }
@@ -60,10 +135,12 @@ it("PW-02 pages retained Runs at tied sort positions and scopes archive and curs
 
   session.id = first;
   const { setWorkspaceMode, getWorkspaceMode } = await import("../preferences");
+
   await setWorkspaceMode("product");
   expect(await getWorkspaceMode(first)).toBe("product");
   expect(await getWorkspaceMode(second)).toBe("engineering");
   const page = await getProjectConversations(projectId, false);
+
   expect(page.items).toHaveLength(25);
   expect(page.next).toBeTruthy();
   const remaining = await getProjectConversations(
@@ -71,6 +148,7 @@ it("PW-02 pages retained Runs at tied sort positions and scopes archive and curs
     false,
     page.next ?? undefined,
   );
+
   expect([...page.items, ...remaining.items].map((row) => row.id)).toEqual(
     ids.sort().reverse(),
   );
@@ -117,6 +195,7 @@ it("PW-04 reports the current Flow attempt's measured context alongside the whol
     { length: 5 },
     () => randomUUID(),
   );
+
   session.id = member;
   await database.pool.query(
     "INSERT INTO users (id, email, account_status) VALUES ($1,$2,'active')",
@@ -159,6 +238,7 @@ it("PW-04 reports the current Flow attempt's measured context alongside the whol
   );
 
   const page = await readTranscriptPage(member, runId, { scope: "run" });
+
   expect(page.attemptId).toBeNull();
   expect(page.context).toMatchObject({
     nodeAttemptId: attempt,
@@ -170,6 +250,7 @@ it("PW-04 reports the current Flow attempt's measured context alongside the whol
     [runId],
   );
   const later = await readTranscriptPage(member, runId, { scope: "run" });
+
   expect(later.context).toMatchObject({
     nodeAttemptId: null,
     usage: null,
@@ -181,6 +262,7 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
   const { getProductWorkOverview } = await import("../work-overview");
   const projectId = await seedProject(database.db);
   const [member, viewer] = [randomUUID(), randomUUID()] as const;
+
   await database.pool.query(
     "INSERT INTO users (id, email, account_status) VALUES ($1,$2,'active'),($3,$4,'active')",
     [member, `${member}@example.test`, viewer, `${viewer}@example.test`],
@@ -191,6 +273,7 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
   );
   const working = await seedRun(database.db, { projectId, status: "Running" });
   const pending = await seedRun(database.db, { projectId, status: "Pending" });
+
   await database.pool.query(
     "INSERT INTO scratch_runs (run_id,project_id,created_by_user_id,name,initial_prompt,base_branch,base_commit,dialog_status) VALUES ($1,$2,$3,'Review payment schedule','Review','main',$4,'Running')",
     [working, projectId, member, "0".repeat(40)],
@@ -199,8 +282,8 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
     projectId: await seedProject(database.db),
     status: "Running",
   });
-  const [takeover, waiting, children] = await Promise.all(
-    ["HumanWorking", "Waiting", "WaitingOnChildren"].map(
+  const [takeover, waiting, children, crashed] = await Promise.all(
+    ["HumanWorking", "Waiting", "WaitingOnChildren", "Crashed"].map(
       async (status, index) => {
         const id = await seedRun(database.db, {
           projectId,
@@ -208,6 +291,7 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
           status,
         });
         const task = randomUUID();
+
         await database.pool.query(
           "INSERT INTO tasks (id,project_id,number,title,prompt) VALUES ($1,$2,$3,$4,'Review')",
           [task, projectId, index + 1, `Review item ${index + 1}`],
@@ -216,10 +300,12 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
           id,
           task,
         ]);
+
         return id;
       },
     ),
   );
+
   await database.pool.query(
     "UPDATE users SET name='Review owner' WHERE id=$1",
     [member],
@@ -230,11 +316,13 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
   );
   session.id = member;
   const detail = await getProductWorkOverview(projectId);
+
   expect(detail.working.map((row) => row.id)).toEqual([working]);
   expect(detail.working[0].conversationName).toBe("Review payment schedule");
   expect(detail.pending.map((row) => row.id)).toEqual([pending]);
   expect(detail.pending[0].host).toBeNull();
   const byRun = new Map(detail.inProgress.map((item) => [item.id, item]));
+
   expect(byRun.get(takeover)).toMatchObject({
     status: "HumanWorking",
     owner: "Review owner",
@@ -242,6 +330,20 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
   });
   expect(byRun.get(waiting)?.status).toBe("Waiting");
   expect(byRun.get(children)?.status).toBe("WaitingOnChildren");
+  expect(byRun.get(crashed)?.status).toBe("Crashed");
+  await database.pool.query(
+    `INSERT INTO runs (id,project_id,run_kind,status,flow_version,flow_revision,started_at)
+     SELECT gen_random_uuid(),$1,'scratch','Running','scratch','manual',now() + make_interval(secs => i)
+     FROM generate_series(1,101) AS s(i)`,
+    [projectId],
+  );
+  const crowded = await getProductWorkOverview(projectId);
+
+  expect(crowded.pending.map(({ id }) => id)).toEqual([pending]);
+  expect(new Set(crowded.inProgress.map(({ id }) => id))).toEqual(
+    new Set([takeover, waiting, children, crashed]),
+  );
+  expect(crowded.working).toHaveLength(25);
   session.id = viewer;
   expect(await getProductWorkOverview(projectId)).toEqual({
     inProgress: [],
@@ -265,6 +367,7 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
   ).rows;
   const actor = randomUUID();
   const taskOnly = randomUUID();
+
   await database.pool.query(
     "INSERT INTO users (id,email,account_status) VALUES ($1,$2,'active'),($3,$4,'active')",
     [actor, `${actor}@example.test`, taskOnly, `${taskOnly}@example.test`],
@@ -275,12 +378,14 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
   );
   const runId = await seedRun(database.db, { projectId, status: "Done" });
   const messageId = randomUUID();
+
   await database.pool.query(
     "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES ($1,$2,1,'assistant','Frozen discussion')",
     [messageId, runId],
   );
   session.id = actor;
   const selected = await productDiscussionSelection(runId);
+
   expect(selected?.messageIds).toEqual([messageId]);
   const body = {
     runId,
@@ -288,6 +393,7 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     destination: { kind: "create", title: "Review this result" },
     discussion: { messageIds: selected?.messageIds, digest: selected?.digest },
   };
+
   function write(value: unknown) {
     return POST(
       new Request("http://localhost/task-material", {
@@ -299,12 +405,14 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     );
   }
   const responses = await Promise.all([write(body), write(body)]);
+
   expect(responses.map((response) => response.status).sort()).toEqual([
     200, 201,
   ]);
   const [first, second] = await Promise.all(
     responses.map((response) => response.json()),
   );
+
   expect(first).toEqual(second);
   expect(
     (
@@ -339,6 +447,7 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     ).status,
   ).toBe(409);
   const revisionId = randomUUID();
+
   await database.pool.query(
     "INSERT INTO artifact_instances(id,run_id,kind,producer,locator) VALUES ($1,$2,'preview','runner',$3)",
     [
@@ -370,6 +479,7 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     intentKey: randomUUID(),
     destination: { kind: "attach", taskId: first.taskId },
   });
+
   expect(artifactResponse.status).toBe(200);
   expect(
     await readProductTaskMaterials(first.taskId, projectId, actor),
@@ -377,6 +487,8 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     expect.objectContaining({
       state: "available",
       revisionId,
+      revisionTitle: "Reviewed design",
+      revisionNumber: 1,
       href: `/product/shared/${runId}?artifact=${revisionId}`,
     }),
   );
@@ -388,12 +500,51 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     ).rows,
   ).toEqual([{ status: "Done" }]);
 
+  const longMessageId = randomUUID();
+  const longContent = '🧪"\\'.repeat(10_000);
+
+  await database.pool.query(
+    "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES ($1,$2,2,'assistant',$3)",
+    [longMessageId, runId, longContent],
+  );
+  const excerpt = await productDiscussionSelection(runId);
+
+  expect(excerpt).toMatchObject({
+    messageIds: [longMessageId],
+    count: 1,
+    excerpt: true,
+  });
+  const excerptWrite = await write({
+    runId,
+    intentKey: randomUUID(),
+    discussion: { messageIds: excerpt?.messageIds, digest: excerpt?.digest },
+    destination: { kind: "attach", taskId: first.taskId },
+  });
+
+  expect(excerptWrite.status).toBe(200);
+  const excerptResult = await excerptWrite.json();
+  const storedExcerpt = (
+    await readProductTaskMaterials(first.taskId, projectId, actor)
+  ).find(({ id }) => id === excerptResult.materialIds[0]);
+
+  expect(storedExcerpt?.state).toBe("available");
+  if (storedExcerpt?.state !== "available" || !storedExcerpt.discussion)
+    throw new Error("Expected a readable bounded discussion");
+  expect(
+    Buffer.byteLength(JSON.stringify(storedExcerpt.discussion)),
+  ).toBeLessThanOrEqual(30_000);
+  const text = storedExcerpt.discussion[0].content;
+
+  expect(text.endsWith("…")).toBe(true);
+  expect(longContent.startsWith(text.slice(0, -1))).toBe(true);
+
   const rollback = {
     runId,
     revisionId,
     intentKey: randomUUID(),
     destination: { kind: "create", title: "Retry after write failure" },
   };
+
   await database.pool.query(
     "ALTER TABLE product_task_materials ADD CONSTRAINT test_refuse_material CHECK (false) NOT VALID",
   );

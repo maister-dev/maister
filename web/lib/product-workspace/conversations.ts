@@ -1,15 +1,17 @@
 import "server-only";
 
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+
 import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import {
-  assertRunKnowledgeDisclosure,
-  isRunKnowledgeUnavailable,
+  readableKnowledgeRunIds,
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
+import { cursorSignature } from "@/lib/cursor-signature";
 import { getDb } from "@/lib/db/client";
 import {
   productRunArchives,
@@ -31,6 +33,52 @@ const cursorSchema = z.object({
   position: z.string().datetime(),
   id: z.string().max(128),
 });
+const scanSize = 100;
+
+type ConversationCursor = z.infer<typeof cursorSchema>;
+
+function encodeCursor(position: ConversationCursor): string {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv(
+    "aes-256-gcm",
+    cursorSignature("maister.product-conversations.v1", "key"),
+    nonce,
+  );
+  const data = Buffer.concat([
+    cipher.update(JSON.stringify(position), "utf8"),
+    cipher.final(),
+  ]);
+
+  return Buffer.concat([nonce, cipher.getAuthTag(), data]).toString(
+    "base64url",
+  );
+}
+
+function decodeCursor(cursor: string): ConversationCursor {
+  if (!/^[a-zA-Z0-9_-]{39,1024}$/.test(cursor))
+    throw new MaisterError("CONFIG", "Invalid conversation cursor");
+
+  const key = cursorSignature("maister.product-conversations.v1", "key");
+
+  try {
+    const bytes = Buffer.from(cursor, "base64url");
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      key,
+      bytes.subarray(0, 12),
+    );
+
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    const data = Buffer.concat([
+      decipher.update(bytes.subarray(28)),
+      decipher.final(),
+    ]);
+
+    return cursorSchema.parse(JSON.parse(data.toString("utf8")));
+  } catch {
+    throw new MaisterError("CONFIG", "Invalid conversation cursor");
+  }
+}
 
 export interface ProjectConversation {
   id: string;
@@ -48,29 +96,24 @@ export async function getProjectConversations(
   projectId: string,
   archived: boolean,
   cursor?: string,
+  limit = 25,
 ): Promise<ConversationPage> {
   const viewer = await requireActiveSession();
+
   await requireProjectAction(projectId, "readRepoFiles");
+  if (!Number.isInteger(limit) || limit < 1 || limit > scanSize)
+    throw new MaisterError("CONFIG", "Invalid conversation page size");
   const started = performance.now();
   const db = getDb();
-  let position: z.infer<typeof cursorSchema> | null = null;
-  if (cursor) {
-    try {
-      if (cursor.length > 1024) throw new Error("cursor size");
-      position = cursorSchema.parse(
-        JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")),
-      );
-      if (
-        position.viewer !== viewer.id ||
-        position.project !== projectId ||
-        position.archived !== archived
-      ) {
-        throw new Error("cursor scope");
-      }
-    } catch {
-      throw new MaisterError("CONFIG", "Invalid conversation cursor");
-    }
-  }
+  const position = cursor === undefined ? null : decodeCursor(cursor);
+
+  if (
+    position &&
+    (position.viewer !== viewer.id ||
+      position.project !== projectId ||
+      position.archived !== archived)
+  )
+    throw new MaisterError("CONFIG", "Invalid conversation cursor");
 
   const sortAt = archived ? productRunArchives.archivedAt : runs.startedAt;
   const rows = await db
@@ -122,23 +165,20 @@ export async function getProjectConversations(
       ),
     )
     .orderBy(desc(sortAt), desc(runs.id))
-    .limit(100);
+    .limit(scanSize);
+
+  const readable = await readableKnowledgeRunIds(
+    db,
+    { kind: "user", userId: viewer.id },
+    rows.filter((row) => row.governed).map((row) => row.id),
+  );
 
   const items: ProjectConversation[] = [];
-  let next: string | null = null;
-  for (const [index, row] of rows.entries()) {
-    try {
-      if (row.governed) {
-        await assertRunKnowledgeDisclosure(
-          db,
-          { kind: "user", userId: viewer.id },
-          row.id,
-        );
-      }
-    } catch (error) {
-      if (isRunKnowledgeUnavailable(error)) continue;
-      throw error;
-    }
+  let scanned = 0;
+
+  for (const row of rows) {
+    scanned++;
+    if (row.governed && !readable.has(row.id)) continue;
     const task =
       row.taskNumber === null
         ? null
@@ -146,37 +186,39 @@ export async function getProjectConversations(
             key: `${row.taskKey}-${row.taskNumber}`,
             href: `/projects/${row.slug}/tasks/${row.taskNumber}`,
           };
+
     items.push({
       id: row.id,
       title: row.title,
       href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
       task,
     });
-    if (items.length === 25) {
-      if (index < rows.length - 1 || rows.length === 100) {
-        next = Buffer.from(
-          JSON.stringify({
-            viewer: viewer.id,
-            project: projectId,
-            archived,
-            position: row.sortAt,
-            id: row.id,
-          }),
-        ).toString("base64url");
-      }
-      break;
-    }
+    if (items.length === limit) break;
   }
+  const last = rows[scanned - 1];
+  const next =
+    last && (scanned < rows.length || rows.length === scanSize)
+      ? encodeCursor({
+          viewer: viewer.id,
+          project: projectId,
+          archived,
+          position: last.sortAt,
+          id: last.id,
+        })
+      : null;
+
   log.debug(
     {
       projectId,
       viewerId: viewer.id,
       archived,
       count: items.length,
+      scanned,
       cursor: Boolean(cursor),
       durationMs: performance.now() - started,
     },
-    "project conversations read",
+    "[FIX] project conversations read",
   );
+
   return { items, next };
 }

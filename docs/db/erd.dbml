@@ -2788,6 +2788,7 @@ table product_artifact_feedback {
 
   indexes {
     revision_id [name: 'product_artifact_feedback_revision_idx']
+    run_id [name: 'product_artifact_feedback_run_idx']
     actor_id [name: 'product_artifact_feedback_actor_idx']
     message_id [name: 'product_artifact_feedback_message_idx', unique]
 
@@ -2809,12 +2810,15 @@ table product_artifact_revisions {
   title text [not null]
   object_id text [not null]
   artifact_id text
+  abandoned_at "timestamp with time zone"
+  reconcile_after "timestamp with time zone"
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
     (run_id, intent_key) [name: 'product_artifact_revisions_intent_idx', unique]
     (run_id, result_id, revision) [name: 'product_artifact_revisions_series_idx', unique]
     artifact_id [name: 'product_artifact_revisions_artifact_idx', unique]
+
 
   }
 }

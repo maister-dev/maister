@@ -30,6 +30,7 @@ it("PW-12 upgrades existing accounts and Run history with independent personal a
   const users = [randomUUID(), randomUUID()] as const;
   const projectId = await seedProject(database.db);
   const runId = await seedRun(database.db, { projectId });
+
   await database.pool.query(
     "INSERT INTO users (id, email) VALUES ($1, $2), ($3, $4)",
     [
@@ -49,6 +50,7 @@ it("PW-12 upgrades existing accounts and Run history with independent personal a
         [users],
       )
     ).rows;
+
   expect(await readModes()).toEqual(
     expect.arrayContaining(
       users.map((id) => ({ id, workspace_mode: "engineering" })),

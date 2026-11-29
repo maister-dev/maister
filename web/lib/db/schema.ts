@@ -8219,12 +8219,18 @@ export const productArtifactRevisions = pgTable(
     title: text("title").notNull(),
     objectId: text("object_id").notNull(),
     artifactId: text("artifact_id").references(() => artifactInstances.id, { onDelete: "set null" }),
+    abandonedAt: timestamp("abandoned_at", { withTimezone: true, mode: "date" }),
+    reconcileAfter: timestamp("reconcile_after", { withTimezone: true, mode: "date" }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (t) => ({
     intent: uniqueIndex("product_artifact_revisions_intent_idx").on(t.runId, t.intentKey),
     series: uniqueIndex("product_artifact_revisions_series_idx").on(t.runId, t.resultId, t.revision),
     artifact: uniqueIndex("product_artifact_revisions_artifact_idx").on(t.artifactId),
+    settlement: check(
+      "product_artifact_revisions_settlement_check",
+      sql`${t.artifactId} IS NULL OR ${t.abandonedAt} IS NULL`,
+    ),
     identity: check(
       "product_artifact_revisions_identity_check",
       sql`${t.assignmentEpoch} > 0 AND ${t.revision} > 0 AND
@@ -8250,11 +8256,12 @@ export const productArtifactFeedback = pgTable(
   },
   (t) => ({
     revision: index("product_artifact_feedback_revision_idx").on(t.revisionId),
+    run: index("product_artifact_feedback_run_idx").on(t.runId),
     actor: index("product_artifact_feedback_actor_idx").on(t.actorId),
     message: uniqueIndex("product_artifact_feedback_message_idx").on(t.messageId),
     shape: check(
       "product_artifact_feedback_shape_check",
-      sql`${t.targetId} ~ '^[0-9]{1,3}$' AND length(${t.targetLabel}) BETWEEN 1 AND 96 AND ${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
+      sql`${t.targetId} ~ '^[1-9][0-9]{0,2}$' AND length(${t.targetLabel}) BETWEEN 1 AND 96 AND ${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
     ),
   }),
 );

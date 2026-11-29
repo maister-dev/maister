@@ -3,6 +3,15 @@
 import type { ReactElement } from "react";
 import type { ProductArtifactLink } from "@/lib/product-workspace/artifact-read";
 
+import {
+  Button,
+  Checkbox,
+  Input,
+  Label,
+  ListBox,
+  Select,
+  TextArea,
+} from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useRef, useState, useTransition } from "react";
@@ -10,7 +19,12 @@ import { useRef, useState, useTransition } from "react";
 export interface HandoffContext {
   projectSlug: string;
   runId: string;
-  discussion: { messageIds: string[]; digest: string; count: number } | null;
+  discussion: {
+    messageIds: string[];
+    digest: string;
+    count: number;
+    excerpt: boolean;
+  } | null;
   tasks: readonly { id: string; number: number; title: string }[];
 }
 
@@ -25,6 +39,7 @@ export function TaskHandoff({
   const router = useRouter();
   const [existing, setExisting] = useState("");
   const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
   const [discussion, setDiscussion] = useState(
     Boolean(context.discussion) && !selected,
   );
@@ -53,12 +68,18 @@ export function TaskHandoff({
       ...(artifact && selected ? { revisionId: selected.revisionId } : {}),
       destination: existing
         ? { kind: "attach", taskId: existing }
-        : { kind: "create", title: title.trim() },
+        : {
+            kind: "create",
+            title: title.trim(),
+            ...(description.trim() ? { description: description.trim() } : {}),
+          },
     };
     const payload = JSON.stringify(data);
+
     if (intent.current?.payload !== payload)
       intent.current = { key: crypto.randomUUID(), payload };
     const intentKey = intent.current.key;
+
     startTransition(async () => {
       try {
         const response = await fetch(
@@ -69,13 +90,17 @@ export function TaskHandoff({
             body: JSON.stringify({ ...data, intentKey }),
           },
         );
+
         if (!response.ok) {
           setError(true);
+
           return;
         }
         const result: { number?: number } = await response.json();
+
         if (!Number.isSafeInteger(result.number)) {
           setError(true);
+
           return;
         }
         router.push(`/projects/${context.projectSlug}/tasks/${result.number}`);
@@ -91,61 +116,92 @@ export function TaskHandoff({
         {t("sendToTask")}
       </summary>
       <form className="mt-2 grid gap-2" onSubmit={submit}>
-        <label className="grid gap-1">
-          {t("destination")}
-          <select
-            className="min-w-0 rounded border border-line bg-paper px-2 py-1"
-            value={existing}
-            onChange={(event) => setExisting(event.target.value)}
-          >
-            <option value="">{t("newTask")}</option>
-            {context.tasks.map((task) => (
-              <option key={task.id} value={task.id}>
-                #{task.number} · {task.title}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Select
+          className="min-w-0"
+          selectedKey={existing || "new"}
+          variant="secondary"
+          onSelectionChange={(key) =>
+            setExisting(typeof key === "string" && key !== "new" ? key : "")
+          }
+        >
+          <Label>{t("destination")}</Label>
+          <Select.Trigger className="min-w-0">
+            <Select.Value />
+            <Select.Indicator />
+          </Select.Trigger>
+          <Select.Popover>
+            <ListBox>
+              <ListBox.Item id="new" textValue={t("newTask")}>
+                {t("newTask")}
+              </ListBox.Item>
+              {context.tasks.map(({ id, number, title }) => (
+                <ListBox.Item
+                  key={id}
+                  id={id}
+                  textValue={`#${number} · ${title}`}
+                >
+                  #{number} · {title}
+                </ListBox.Item>
+              ))}
+            </ListBox>
+          </Select.Popover>
+        </Select>
         {!existing ? (
-          <label className="grid gap-1">
-            {t("taskTitle")}
-            <input
-              required
-              maxLength={200}
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              className="rounded border border-line bg-paper px-2 py-1"
-            />
-          </label>
+          <>
+            <label className="grid gap-1">
+              {t("taskTitle")}
+              <Input
+                required
+                maxLength={200}
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+              />
+            </label>
+            <label className="grid gap-1">
+              {t("taskDescription")}
+              <TextArea
+                maxLength={10_000}
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+              />
+            </label>
+          </>
         ) : null}
         {context.discussion ? (
-          <label className="flex gap-1">
-            <input
-              type="checkbox"
-              checked={discussion}
-              onChange={(event) => setDiscussion(event.target.checked)}
-            />
-            {t("discussionSelection", { count: context.discussion.count })}
-          </label>
+          <Checkbox isSelected={discussion} onChange={setDiscussion}>
+            <Checkbox.Control>
+              <Checkbox.Indicator />
+            </Checkbox.Control>
+            <Checkbox.Content>
+              {t(
+                context.discussion.excerpt
+                  ? "discussionExcerpt"
+                  : "discussionSelection",
+                { count: context.discussion.count },
+              )}
+            </Checkbox.Content>
+          </Checkbox>
         ) : null}
         {selected ? (
-          <label className="flex gap-1">
-            <input
-              type="checkbox"
-              checked={artifact}
-              onChange={(event) => setArtifact(event.target.checked)}
-            />
-            {selected.title} · v{selected.number}
-          </label>
+          <Checkbox isSelected={artifact} onChange={setArtifact}>
+            <Checkbox.Control>
+              <Checkbox.Indicator />
+            </Checkbox.Control>
+            <Checkbox.Content>
+              {selected.title} · v{selected.number}
+            </Checkbox.Content>
+          </Checkbox>
         ) : null}
         {error ? <p role="alert">{t("handoffFailed")}</p> : null}
-        <button
-          type="submit"
-          disabled={!canSend || busy}
+        <Button
           className="w-fit rounded bg-ivory px-2 py-1 font-semibold disabled:opacity-50"
+          isDisabled={!canSend || busy}
+          size="sm"
+          type="submit"
+          variant="ghost"
         >
           {t(busy ? "sendingMaterial" : "sendToTask")}
-        </button>
+        </Button>
       </form>
     </details>
   );

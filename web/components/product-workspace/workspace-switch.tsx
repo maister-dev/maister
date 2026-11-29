@@ -1,14 +1,18 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { ProductWorkspaceMode } from "@/lib/product-workspace/preferences";
 
+import { Button } from "@heroui/react";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import clsx from "clsx";
 
 import { changeWorkspaceMode } from "@/lib/product-workspace/actions";
-import { workspaceModeDestination } from "@/lib/product-workspace/navigation";
-import type { ProductWorkspaceMode } from "@/lib/product-workspace/preferences";
+import {
+  workspaceModeDestination,
+  workspacePresentation,
+} from "@/lib/product-workspace/navigation";
 
 export interface WorkspaceSwitchProps {
   mode: ProductWorkspaceMode;
@@ -31,23 +35,24 @@ export function WorkspaceSwitch({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState(false);
-  const effectiveMode =
-    workspaceModeDestination(pathname, "product") === pathname
-      ? "product"
-      : /^\/projects\/[^/]+$/.test(pathname)
-        ? "engineering"
-        : mode;
+  const effectiveMode = workspacePresentation(pathname, mode);
 
   function choose(next: ProductWorkspaceMode): void {
     setError(false);
     startTransition(async () => {
-      if (!(await changeWorkspaceMode(next))) {
+      try {
+        if (!(await changeWorkspaceMode(next))) {
+          setError(true);
+
+          return;
+        }
+        const destination = workspaceModeDestination(pathname, next);
+
+        if (destination !== null && destination !== pathname)
+          router.push(destination);
+      } catch {
         setError(true);
-        return;
       }
-      const destination = workspaceModeDestination(pathname, next);
-      if (destination !== null && destination !== pathname)
-        router.push(destination);
     });
   }
 
@@ -55,17 +60,15 @@ export function WorkspaceSwitch({
     <div className={mobile ? "mb-3" : "hidden md:block"}>
       <div
         aria-label={label}
-        role="group"
+        className="inline-flex shrink-0 rounded-full border border-line bg-ivory p-0.5 text-xs"
         data-testid={
           mobile ? "workspace-mode-mobile" : "workspace-mode-desktop"
         }
-        className="inline-flex shrink-0 rounded-full border border-line bg-ivory p-0.5 text-xs"
+        role="group"
       >
         {(["engineering", "product"] as const).map((value) => (
-          <button
+          <Button
             key={value}
-            type="button"
-            disabled={pending}
             aria-pressed={effectiveMode === value}
             className={clsx(
               "rounded-full px-2.5 py-1 font-semibold",
@@ -73,14 +76,18 @@ export function WorkspaceSwitch({
                 ? "bg-paper text-ink shadow-[var(--shadow-sm)]"
                 : "text-mute hover:text-ink",
             )}
+            isDisabled={pending}
+            size="sm"
+            type="button"
+            variant="ghost"
             onClick={() => choose(value)}
           >
             {value === "product" ? product : engineering}
-          </button>
+          </Button>
         ))}
       </div>
       {error ? (
-        <p role="alert" className="text-xs text-danger">
+        <p className="text-xs text-danger" role="alert">
           {failed}
         </p>
       ) : null}

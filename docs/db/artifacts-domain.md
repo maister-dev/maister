@@ -16,6 +16,44 @@ erDiagram
     RUNS ||--o{ ARTIFACT_INSTANCES : "evidence index"
     NODE_ATTEMPTS ||--o{ ARTIFACT_INSTANCES : "attempt evidence (nullable)"
     ARTIFACT_INSTANCES ||--o{ ARTIFACT_INSTANCES : "superseded_by (self-ref, SET NULL)"
+    RUNS ||--o{ PRODUCT_ARTIFACT_REVISIONS : "versioned Product results"
+    ARTIFACT_INSTANCES o|--o| PRODUCT_ARTIFACT_REVISIONS : "sealed artifact"
+    RUNS ||--o{ PRODUCT_ARTIFACT_FEEDBACK : "feedback conversation"
+    PRODUCT_ARTIFACT_REVISIONS ||--o{ PRODUCT_ARTIFACT_FEEDBACK : "exact review target"
+    RUN_MESSAGES ||--o| PRODUCT_ARTIFACT_FEEDBACK : "accepted message"
+    USERS ||--o{ PRODUCT_ARTIFACT_FEEDBACK : "actor"
+
+    PRODUCT_ARTIFACT_REVISIONS {
+        text id PK
+        text run_id FK
+        text result_id
+        integer revision
+        text predecessor_id
+        text intent_key
+        text request_digest
+        text content_digest
+        text assignment_id
+        integer assignment_epoch
+        text turn_id
+        text title
+        text object_id
+        text artifact_id FK
+        timestamptz abandoned_at
+        timestamptz reconcile_after
+        timestamptz created_at
+    }
+
+    PRODUCT_ARTIFACT_FEEDBACK {
+        text id PK
+        text run_id FK
+        text revision_id FK
+        text actor_id FK
+        text message_id FK,UK
+        text target_id
+        text target_label
+        text request_digest
+        timestamptz created_at
+    }
 
     ARTIFACT_INSTANCES {
         text id PK "deterministic — see contract below"

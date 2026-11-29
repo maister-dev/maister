@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
-import { readProductPublication } from "@/lib/product-workspace/artifact-publication";
+import {
+  productPublicationIntentKeySchema,
+  readProductPublication,
+} from "@/lib/product-workspace/artifact-publication";
 import {
   authorizeProductPublisher,
   PRODUCT_ARTIFACT_SCOPE,
@@ -19,6 +22,7 @@ export async function GET(
   },
 ): Promise<Response> {
   const { runId, intentKey } = await params;
+
   return handleOwnedExt(
     request,
     {
@@ -30,9 +34,14 @@ export async function GET(
     async ({ actor }) => {
       const db = getDb();
       const publisher = await authorizeProductPublisher(db, actor, runId);
+
+      if (!productPublicationIntentKeySchema.safeParse(intentKey).success)
+        throw new MaisterError("CONFIG", "Invalid publication intent key");
       const receipt = await readProductPublication(db, publisher, intentKey);
+
       if (!receipt)
         throw new MaisterError("PRECONDITION", "Publication unavailable");
+
       return NextResponse.json(receipt, {
         headers: { "Cache-Control": "private, no-store" },
       });

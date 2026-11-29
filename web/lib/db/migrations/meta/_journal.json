@@ -2899,6 +2899,13 @@
       "when": 1795871935880,
       "tag": "0417_product_scratch_source",
       "breakpoints": true
+    },
+    {
+      "idx": 418,
+      "version": "7",
+      "when": 1795944366446,
+      "tag": "0418_product_publication_recovery",
+      "breakpoints": true
     }
   ]
 }

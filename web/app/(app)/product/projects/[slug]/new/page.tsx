@@ -27,15 +27,18 @@ export default async function ProjectConversationDraft({
     getTranslations("productWorkspace"),
   ]);
   const project = projects.find((candidate) => candidate.slug === slug);
+
   if (!project) notFound();
   await requireProjectAction(project.id, "operateScratchRun");
 
   let linkedTask:
     { id: string; number: number; projectKey: string } | undefined;
+
   if (search.task !== undefined) {
     if (typeof search.task !== "string" || !/^[1-9]\d{0,9}$/.test(search.task))
       notFound();
     const number = Number(search.task);
+
     if (number > 2_147_483_647) notFound();
     [linkedTask] = await getDb()
       .select({
@@ -58,6 +61,7 @@ export default async function ProjectConversationDraft({
       ? { revisionId: search.basedOn, targetId: search.target }
       : undefined;
   let label: string | undefined;
+
   if (selection) {
     try {
       const { target } = await readProductArtifactTarget({
@@ -65,6 +69,7 @@ export default async function ProjectConversationDraft({
         actorId: user.id,
         projectId: project.id,
       });
+
       label = target.label;
     } catch (error) {
       if (isMaisterError(error)) notFound();
@@ -79,22 +84,22 @@ export default async function ProjectConversationDraft({
         <p className="text-sm text-mute">{project.name}</p>
         {linkedTask ? (
           <Link
-            prefetch={false}
             className="inline-flex rounded-full border border-line px-2 py-1 text-xs text-ink"
             href={`/projects/${slug}/tasks/${linkedTask.number}`}
+            prefetch={false}
           >
             {linkedTask.projectKey}-{linkedTask.number}
           </Link>
         ) : null}
       </header>
       <ScratchLauncher
-        initialProjectId={project.id}
-        linkedTaskId={linkedTask?.id}
         projectConversation
-        productSource={selection}
+        initialProjectId={project.id}
         initialPrompt={
           label ? t("followupPrompt", { target: label }) : undefined
         }
+        linkedTaskId={linkedTask?.id}
+        productSource={selection}
       />
     </div>
   );

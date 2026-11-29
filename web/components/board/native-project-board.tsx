@@ -10,6 +10,7 @@ export async function NativeProjectBoard(
   props: BoardProps,
 ): Promise<ReactElement> {
   const t = await getTranslations("board");
+
   return (
     <BoardTools
       labels={{

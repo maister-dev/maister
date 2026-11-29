@@ -23,6 +23,7 @@ export function productPublicationError(error: unknown): NextResponse {
             : error.code === "EXECUTOR_UNAVAILABLE"
               ? 503
               : 404;
+
   return NextResponse.json(
     { code: error.code, message: "Publication unavailable" },
     {

@@ -76,6 +76,7 @@ export async function authorizeProductPublisher(
           isNull(projectTokens.revoked_at),
           gt(projectTokens.expires_at, new Date()),
           isNull(runs.companyId),
+          isNull(runs.localPackageId),
           eq(runs.status, "Running"),
           or(
             and(
@@ -96,17 +97,20 @@ export async function authorizeProductPublisher(
         ),
       )
       .limit(1);
+
     if (!row?.turn || !row.projectId)
       throw new MaisterError(
         "UNAUTHORIZED",
         "Run publication authority changed",
       );
+
     return row;
   }
   const initial = await binding(db);
   const principal = initial.ownerId
     ? { kind: "user" as const, userId: initial.ownerId }
     : { kind: "token" as const, tokenId: actor.tokenId };
+
   if (initial.ownerId && initial.projectId)
     await requireProjectActionForUser(
       initial.ownerId,
@@ -114,6 +118,7 @@ export async function authorizeProductPublisher(
       "readRepoFiles",
     );
   await assertRunKnowledgeDisclosure(db, principal, runId);
+
   return {
     runId,
     assignmentId: initial.assignmentId,
@@ -121,6 +126,7 @@ export async function authorizeProductPublisher(
     turnId: initial.turn,
     async recheck(tx) {
       const current = await binding(tx);
+
       if (
         current.turn !== initial.turn ||
         current.assignmentId !== initial.assignmentId ||

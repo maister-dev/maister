@@ -7,6 +7,7 @@ import type {
 import type { ReactElement, ReactNode } from "react";
 
 import { Bars3Icon, XMarkIcon } from "@heroicons/react/24/outline";
+import { useTranslations } from "next-intl";
 import { useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 
@@ -34,6 +35,7 @@ export function MobileRailDrawer({
   openLabel: string;
   sections: readonly LeftRailNavSection[];
 }): ReactElement {
+  const t = useTranslations("productWorkspace");
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -94,11 +96,28 @@ export function MobileRailDrawer({
               ariaLabel={ariaLabel}
               badges={badges}
               comingSoon={comingSoon}
-              sections={sections}
+              sections={
+                projectNavigation
+                  ? sections.filter(
+                      ({ id }) => id === "inbox" || id === "activity",
+                    )
+                  : sections
+              }
               variant="expanded"
             />
             <div className="mt-4 min-h-0 flex-1 overflow-y-auto border-t border-line pt-4">
               {projectNavigation}
+              {projectNavigation ? (
+                <LeftRailNav
+                  ariaLabel={t("otherSections")}
+                  badges={badges}
+                  comingSoon={comingSoon}
+                  sections={sections.filter(
+                    ({ id }) => id !== "inbox" && id !== "activity",
+                  )}
+                  variant="expanded"
+                />
+              ) : null}
               {activity}
             </div>
           </div>

@@ -12,17 +12,20 @@ export default async function ProductHome(): Promise<ReactElement> {
     getTranslations("productWorkspace"),
     getVisibleProjects(user.id, user.role),
   ]);
+
   return (
     <div className="grid gap-3 text-ink">
       <h1 className="text-2xl font-semibold">{t("product")}</h1>
-      <p className="text-sm text-mute">{t("selectProject")}</p>
+      <p className="text-sm text-mute">
+        {t(projects.length ? "selectProject" : "noProjects")}
+      </p>
       <ul className="grid gap-2">
         {projects.map((project) => (
           <li key={project.id}>
             <Link
-              prefetch={false}
-              href={`/product/projects/${project.slug}`}
               className="font-semibold underline decoration-line underline-offset-4"
+              href={`/product/projects/${project.slug}`}
+              prefetch={false}
             >
               {project.name}
             </Link>

@@ -1,12 +1,20 @@
 import "server-only";
 
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import pino from "pino";
 
 import { requireActiveSession, requireProjectRoleForUser } from "@/lib/authz";
 import {
-  assertRunKnowledgeDisclosure,
-  isRunKnowledgeUnavailable,
+  readableKnowledgeRunIds,
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
@@ -42,7 +50,7 @@ export async function getProductWorkOverview(projectId: string) {
     return { inProgress: [], pending: [], intents: [], working: [] };
   const db = getDb();
   const started = performance.now();
-  const [runRows, intentRows] = await Promise.all([
+  const queryRuns = (scope: SQL, before?: { id: string; orderAt: string }) =>
     db
       .select({
         id: runs.id,
@@ -53,6 +61,7 @@ export async function getProductWorkOverview(projectId: string) {
         taskNumber: tasks.number,
         conversationName: scratchRuns.name,
         startedAt: runs.startedAt,
+        orderAt: sql<string>`to_char(${runs.startedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         manifest: sql<unknown>`coalesce(${flowRevisions.manifest}, ${flows.manifest})`,
         parent: runs.parentRunId,
         agent: sql<
@@ -105,20 +114,56 @@ export async function getProductWorkOverview(projectId: string) {
           eq(runs.projectId, projectId),
           isNull(runs.companyId),
           isNull(runs.localPackageId),
-          inArray(runs.status, [
-            "Pending",
-            "Running",
-            "NeedsInput",
-            "NeedsInputIdle",
-            "HumanWorking",
-            "Waiting",
-            "WaitingOnChildren",
-            "Review",
-          ]),
+          scope,
+          before
+            ? sql`(${runs.startedAt}, ${runs.id}) < (${before.orderAt}::timestamptz, ${before.id})`
+            : undefined,
         ),
       )
       .orderBy(desc(runs.startedAt), desc(runs.id))
-      .limit(100),
+      .limit(100);
+
+  async function readCategory(scope: SQL) {
+    const visible: Awaited<ReturnType<typeof queryRuns>> = [];
+    let last: { id: string; orderAt: string } | undefined;
+
+    do {
+      const rows = await queryRuns(scope, last);
+      const readable = await readableKnowledgeRunIds(
+        db,
+        { kind: "user", userId: viewer.id },
+        rows.filter((row) => row.governed).map((row) => row.id),
+      );
+
+      visible.push(
+        ...rows.filter((row) => !row.governed || readable.has(row.id)),
+      );
+      last = rows.length === 100 ? rows.at(-1) : undefined;
+    } while (visible.length < 25 && last);
+
+    return visible.slice(0, 25);
+  }
+
+  const [activeRows, pendingRows, workingRows, intentRows] = await Promise.all([
+    readCategory(sql`${and(
+      isNotNull(tasks.id),
+      isNull(runs.parentRunId),
+      inArray(runs.status, [
+        "Running",
+        "NeedsInput",
+        "NeedsInputIdle",
+        "HumanWorking",
+        "Waiting",
+        "WaitingOnChildren",
+        "Review",
+        "Crashed",
+      ]),
+    )} AND (${runs.status} <> 'Crashed' OR NOT EXISTS (
+      SELECT 1 FROM runs newer WHERE newer.task_id = ${runs.taskId}
+        AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id})
+    ))`),
+    readCategory(eq(runs.status, "Pending")),
+    readCategory(eq(runs.status, "Running")),
     assertTaskLaunchReadAuthority(db, projectId, viewer.id).then(() =>
       db
         .select({
@@ -149,22 +194,11 @@ export async function getProductWorkOverview(projectId: string) {
     ),
   ]);
 
-  const visible = [];
-
-  for (const row of runRows) {
-    try {
-      if (row.governed)
-        await assertRunKnowledgeDisclosure(
-          db,
-          { kind: "user", userId: viewer.id },
-          row.id,
-        );
-      visible.push(row);
-    } catch (error) {
-      if (!isRunKnowledgeUnavailable(error)) throw error;
-    }
-  }
-  const visibleIds = visible.map((row) => row.id);
+  const visibleIds = [
+    ...new Set(
+      [...activeRows, ...pendingRows, ...workingRows].map((row) => row.id),
+    ),
+  ];
   const attempts = visibleIds.length
     ? await db
         .select({
@@ -190,34 +224,29 @@ export async function getProductWorkOverview(projectId: string) {
     else attemptsByRun.set(attempt.runId, [attempt]);
   }
 
-  const entries = visible.map(
-    ({ manifest, node, governed: _governed, ...row }) => {
-      const currentAttempts = attemptsByRun.get(row.id) ?? [];
+  const entries = (rows: typeof activeRows) =>
+    rows.map(
+      ({ manifest, node, orderAt: _orderAt, governed: _governed, ...row }) => {
+        const currentAttempts = attemptsByRun.get(row.id) ?? [];
 
-      return {
-        ...row,
-        href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
-        owner:
-          currentAttempts.find((attempt) => !attempt.endedAt && attempt.owner)
-            ?.owner ?? null,
-        progress: buildFlightProgress({
-          currentStepId: node,
-          manifest,
-          runStatus: row.status,
-          nodeAttempts: currentAttempts,
-        }),
-      };
-    },
-  );
-  const inProgress = entries
-    .filter((row) => row.task && row.status !== "Pending" && !row.parent)
-    .slice(0, 25);
-  const pending = entries
-    .filter((row) => row.status === "Pending")
-    .slice(0, 25);
-  const working = entries
-    .filter((row) => row.status === "Running")
-    .slice(0, 25);
+        return {
+          ...row,
+          href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
+          owner:
+            currentAttempts.find((attempt) => !attempt.endedAt && attempt.owner)
+              ?.owner ?? null,
+          progress: buildFlightProgress({
+            currentStepId: node,
+            manifest,
+            runStatus: row.status,
+            nodeAttempts: currentAttempts,
+          }),
+        };
+      },
+    );
+  const inProgress = entries(activeRows);
+  const pending = entries(pendingRows);
+  const working = entries(workingRows);
 
   log.debug(
     {
@@ -231,7 +260,7 @@ export async function getProductWorkOverview(projectId: string) {
       },
       durationMs: performance.now() - started,
     },
-    "project work loaded",
+    "[FIX] project work loaded",
   );
 
   return { inProgress, pending, intents: intentRows, working };

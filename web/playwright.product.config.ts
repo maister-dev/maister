@@ -5,6 +5,7 @@ import base from "./playwright.config";
 const authenticated = base.projects?.find(
   (project) => project.name === "authed",
 );
+
 if (!authenticated)
   throw new Error("Product qualification requires the authenticated fixture");
 

@@ -785,4 +785,4 @@ sequenceDiagram
     Web-->>PO: Stable destination
 ```
 
-An existing task retains its status. Require `createTask` for a new task and `editTask` for an existing task. Use an immutable discussion witness or a bounded protected excerpt whose selection digest still matches. Opening task material checks its original source's current access. A task reader with restricted source access receives a neutral unavailable state. See [Product workspace](product-workspace.md).
+An existing task retains its status. Require `createTask` for a new task and `editTask` for an existing task. Recent discussion captures the newest contiguous set of up to 20 user or assistant messages within a 30,000-byte canonical UTF-8 JSON budget. When the newest message exceeds the budget, capture a marked prefix at a Unicode character boundary. Recompute that exact selection and its digest in the write transaction. Opening task material checks its original source's current access. A task reader with restricted source access receives a neutral unavailable state. See [Product workspace](product-workspace.md).

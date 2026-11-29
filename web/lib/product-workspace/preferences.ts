@@ -34,6 +34,7 @@ export async function setWorkspaceMode(
   mode: ProductWorkspaceMode,
 ): Promise<void> {
   const user = await requireActiveSession();
+
   if (mode !== "engineering" && mode !== "product") {
     throw new MaisterError("CONFIG", "Invalid workspace mode");
   }
@@ -49,6 +50,7 @@ export async function setWorkspaceMode(
       ),
     )
     .returning({ id: users.id });
+
   if (!rows.length)
     throw new MaisterError("UNAUTHORIZED", "Account unavailable");
   log.info({ userId: user.id, mode }, "workspace mode saved");
@@ -59,6 +61,7 @@ export async function setPersonalRunArchive(
   archived: boolean,
 ): Promise<void> {
   const user = await requireActiveSession();
+
   if (
     typeof archived !== "boolean" ||
     typeof runId !== "string" ||
@@ -67,6 +70,7 @@ export async function setPersonalRunArchive(
     throw new MaisterError("CONFIG", "Invalid conversation archive request");
   }
   const access = await authorizePeekRun(user.id, runId);
+
   if (!access.run.projectId || !access.canReadTranscript) {
     throw new MaisterError("UNAUTHORIZED", "Conversation unavailable");
   }
@@ -93,6 +97,7 @@ export async function setPersonalRunArchive(
     runId,
     archived,
   };
+
   if (changed.length > 0)
     log.info(fields, "personal conversation archive changed");
   else log.debug(fields, "personal conversation archive unchanged");

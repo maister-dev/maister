@@ -4,14 +4,16 @@ import type { Db } from "@/lib/execution-host/db";
 import type { BoundClient } from "@/lib/execution-host/client";
 
 import { randomUUID } from "node:crypto";
+
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import pino from "pino";
+
+import { PRODUCT_ARTIFACT_SCOPE } from "./artifact-publisher";
 
 import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { generateToken } from "@/lib/tokens/secret";
-import { PRODUCT_ARTIFACT_SCOPE } from "./artifact-publisher";
 
 const log = pino({
   name: "product-scratch-publication",
@@ -31,6 +33,7 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       ),
     )
     .limit(1);
+
   if (!eligible) return null;
   const { secret, prefix, hash } = generateToken();
   const facade = await agentFacadeMcpServerForRun(
@@ -39,8 +42,10 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
     secret,
     "product-artifact",
   );
+
   if (!facade) {
     log.debug({ runId }, "Product artifact facade is unavailable");
+
     return null;
   }
   const tokenId = randomUUID();
@@ -49,6 +54,7 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       runId,
       assignmentId,
     });
+
     if (!assignment || assignment.epoch !== epoch) return false;
     const [owner] = await tx
       .select({
@@ -65,6 +71,7 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
         ),
       )
       .for("update", { of: scratchRuns });
+
     if (!owner?.projectId) return false;
 
     await tx
@@ -90,12 +97,15 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       scopes: [PRODUCT_ARTIFACT_SCOPE],
       expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
     });
+
     return true;
   });
+
   if (!issued) return null;
   log.debug(
     { runId, assignmentId, epoch, tokenId },
     "Product artifact capability issued",
   );
+
   return facade;
 }

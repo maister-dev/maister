@@ -117,6 +117,14 @@ erDiagram
     TASKS ||--o{ INBOX_ITEMS : "inbox fanout (ADR-078)"
     TASKS ||--o| TASK_EXTERNAL_SOURCES : "external source binding (ADR-206 Implemented, 0340)"
     PROJECTS ||--o{ TASK_EXTERNAL_SOURCES : "identity namespace (ADR-206)"
+    USERS ||--o{ PRODUCT_RUN_ARCHIVES : "personal archive preference"
+    RUNS ||--o{ PRODUCT_RUN_ARCHIVES : "hidden from personal rail"
+
+    PRODUCT_RUN_ARCHIVES {
+        text user_id PK,FK
+        text run_id PK,FK
+        timestamptz archived_at
+    }
 
     PROJECTS {
         text sync_strategy_default "rebase|merge, default rebase (ADR-141, 0106)"
@@ -456,6 +464,9 @@ erDiagram
         text error_message
         jsonb error_metadata
         jsonb active_prompt_intent "0192: private, NULL or bounded version-1 object; dispatch runtime Implemented ADR-192"
+        text launch_key "0412: scoped Product draft replay"
+        text launch_digest "0412: canonical admitted intent"
+        jsonb product_source "0417: pinned same-project feedback source"
         text created_by_user_id FK
         timestamp last_user_message_at
         timestamp last_agent_message_at

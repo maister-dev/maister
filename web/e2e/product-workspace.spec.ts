@@ -41,14 +41,46 @@ test("PW-01 switches the project presentation and retains the account choice aft
 
   await page.goto(`/projects/${projectSlug}`);
   const mode = page.getByTestId("workspace-mode-desktop");
+  let refuse = true;
 
+  await page.route(`**/projects/${projectSlug}`, async (route) => {
+    if (refuse && route.request().headers()["next-action"]) {
+      refuse = false;
+      await route.abort();
+
+      return;
+    }
+    await route.fallback();
+  });
+
+  await mode.getByRole("button", { name: "Product", exact: true }).click();
+  await expect(
+    page.getByText("Could not save the view. Try again."),
+  ).toBeVisible();
+  await expect(page).toHaveURL(`/projects/${projectSlug}`);
+  await expect(
+    mode.getByRole("button", { name: "Engineering", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await mode.getByRole("button", { name: "Product", exact: true }).click();
   await expect(page).toHaveURL(`/product/projects/${projectSlug}`);
   await expect(
     mode.getByRole("button", { name: "Product", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page
+      .locator("#product-project-rail")
+      .getByRole("button", { expanded: true }),
+  ).toHaveCount(1);
+  const separator = page.getByRole("separator", { name: "Project rail width" });
+
+  await separator.focus();
+  await separator.press("End");
+  await expect(separator).toHaveAttribute("aria-valuenow", "340");
+  await separator.press("ArrowLeft");
+  await expect(separator).toHaveAttribute("aria-valuenow", "330");
 
   await page.reload();
+  await expect(separator).toHaveAttribute("aria-valuenow", "330");
   await expect(
     mode.getByRole("button", { name: "Product", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
@@ -88,6 +120,33 @@ test("PW-01 switches the project presentation and retains the account choice aft
   await expect(
     page.getByRole("button", { name: "Доска задач", exact: true }),
   ).toHaveAttribute("aria-expanded", "false");
+});
+
+test("PW-02 explains when Product has no accessible projects @product-browser", async ({
+  baseURL,
+  browser,
+}) => {
+  const context = await browser.newContext({
+    baseURL,
+    storageState: { cookies: [], origins: [] },
+  });
+
+  try {
+    const reader = await context.newPage();
+    const { nobody } = loadFixtures().byKey.desk;
+
+    await reader.goto("/login");
+    await reader.locator('input[name="email"]').fill(nobody.email);
+    await reader.locator('input[name="password"]').fill(nobody.password);
+    await reader.locator('form button[type="submit"]').click();
+    await reader.waitForURL((url) => !url.pathname.startsWith("/login"));
+    await reader.goto("/product");
+    await expect(
+      reader.getByText("No projects are available to you yet."),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
 });
 
 test("PW-03 a keyed first send opens one native scratch Run after repeated delivery", async ({

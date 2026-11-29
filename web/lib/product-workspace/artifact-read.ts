@@ -20,6 +20,7 @@ export async function listProductArtifactLinks(
 ): Promise<ProductArtifactLink[]> {
   const viewer = await requireActiveSession();
   const access = await authorizePeekRun(viewer.id, runId);
+
   if (!access.run.projectId || !access.canReadTranscript) return [];
   const rows = await getDb()
     .select({
@@ -41,6 +42,7 @@ export async function listProductArtifactLinks(
       desc(productArtifactRevisions.id),
     )
     .limit(25);
+
   return rows.flatMap((row) =>
     row.artifactId ? [{ ...row, artifactId: row.artifactId }] : [],
   );
@@ -52,6 +54,7 @@ export async function readPinnedProductArtifact(
 ): Promise<ProductArtifactLink | null> {
   const viewer = await requireActiveSession();
   const access = await authorizePeekRun(viewer.id, runId);
+
   if (!access.run.projectId || !access.canReadTranscript) return null;
   const [row] = await getDb()
     .select({
@@ -70,5 +73,6 @@ export async function readPinnedProductArtifact(
       ),
     )
     .limit(1);
+
   return row?.artifactId ? { ...row, artifactId: row.artifactId } : null;
 }

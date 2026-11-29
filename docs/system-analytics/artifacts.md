@@ -560,11 +560,19 @@ sequenceDiagram
     Note over Web,Catalog: Retry or system sweep reconciles accepted host evidence
 ```
 
+On reassignment, the current authorized producer reconciles any matching
+canonical receipt for the pending head under the Run lock. Without usable
+evidence, it retires the reservation permanently. A new intent extends the
+last sealed revision, with a fresh ordinal after the retired reservation.
+The retired intent cannot be reactivated or sealed by a late receipt.
+
 The registered system sweep can finish a pending catalog row after the
 producer's session closes. It works in bounded batches, checks the retained
 Run, original assignment, generation, size and digest, and takes the native
 object-retention lock before inserting the exact same artifact identity. It
-uses only canonical host evidence. It sends no commands to the execution host.
+uses only canonical host evidence. A failed candidate is logged and deferred
+for 60 seconds, allowing the remaining candidates and newly discovered
+receipts to advance. The sweep sends no commands to the execution host.
 
 A sealed revision is readable while its source and retained object remain available. The recipient may lose access while reading. Use the native disclosure guard before returning and during streamed delivery. Return a neutral refusal and discard data already staged by the preview client on authorization loss. Missing (404), gone (410), integrity failure (422) and temporarily offline (503) have separate recovery.
 

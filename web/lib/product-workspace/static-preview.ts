@@ -9,6 +9,7 @@ const tags = new Set([
   "b",
   "button",
   "blockquote",
+  "br",
   "caption",
   "code",
   "dd",
@@ -59,6 +60,10 @@ const excluded = new Set([
   "video",
   "svg",
   "math",
+  "title",
+  "meta",
+  "link",
+  "base",
 ]);
 const safeAttributes = new Set([
   "class",
@@ -92,7 +97,7 @@ export interface PreviewTarget {
 }
 
 const htmlNamespace = "http://www.w3.org/1999/xhtml";
-const voidTags = new Set(["hr"]);
+const voidTags = new Set(["br", "hr"]);
 
 type ChildNode = DefaultTreeAdapterTypes.ChildNode;
 
@@ -109,6 +114,7 @@ export function parseStaticPreview(html: string): {
   targets: PreviewTarget[];
 } {
   const targets: PreviewTarget[] = [];
+
   function render(
     node: ChildNode,
     depth: number,
@@ -127,27 +133,33 @@ export function parseStaticPreview(html: string): {
     const children = node.childNodes.map((child) => render(child, depth + 1));
     const text = children.map((child) => child.text).join("");
     const markup = children.map((child) => child.markup).join("");
+
     if (!tags.has(tag)) return { markup, text };
 
     const attributes = node.attrs
       .filter(({ name }) => safeAttributes.has(name))
       .map(({ name, value }) => ` ${name}="${escapeHtml(value)}"`);
+
     if (tag === "style") {
       return { markup: `<style>${text.replaceAll("<", "")}</style>`, text: "" };
     }
     const label = text.trim().replace(/\s+/g, " ").slice(0, 96);
+
     if (label && labelTags.has(tag) && targets.length < maxTargets) {
       const id = String(targets.length + 1);
+
       targets.push({ id, label });
       attributes.push(` data-product-preview-target="${id}"`);
     }
     const opening = `<${tag}${attributes.join("")}>`;
+
     return {
       markup: voidTags.has(tag) ? opening : `${opening}${markup}</${tag}>`,
-      text,
+      text: tag === "br" ? "\n" : text,
     };
   }
   const fragment = parseFragment(html, { scriptingEnabled: false });
+
   return {
     markup: fragment.childNodes
       .map((child) => render(child, 0).markup)
@@ -165,12 +177,14 @@ export function buildStaticPreview(
 } {
   const { markup, targets } = parseStaticPreview(html);
   const nonce = channel.replace(/[^A-Za-z0-9]/g, "");
+
   if (!nonce) throw new Error("Preview channel is required");
   const bridge = `document.addEventListener("click", (event) => {
     const target = event.target.closest("[data-product-preview-target]");
     if (!target) return;
     parent.postMessage({channel:${JSON.stringify(nonce)}, id:target.dataset.productPreviewTarget}, "*");
   });`;
+
   return {
     targets,
     document: `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">${markup}<script nonce="${nonce}">${bridge}</script>`,

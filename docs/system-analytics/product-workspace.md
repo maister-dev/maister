@@ -85,7 +85,9 @@ flowchart TD
 
 Source authorization precedes labels, counts, pages and content. Ordinary project scratch needs the native read action and separate operate authority for input. Task and operational Run readers use their native guards. Only the authorized native input or HITL decision owner can act. Company, Librarian, Studio and other projectless scopes keep their existing routes and behavior.
 
-The route and archive actions derive the actor from an active session. The list accepts a scoped cursor and limit (default 25, maximum 100), returning rows and the next cursor if available. Use deterministic descending activity order with Run ID as the final comparison. Cursors bind viewer, project and archive filter. A board action derives the project from the route, verifies the viewer, and returns the native panel. Its cache is local to the current scope and invalidation state.
+The route and archive actions derive the actor from an active session. The conversation list service accepts a scoped cursor and limit (default 25, maximum 100). Each read checks a bounded chunk in descending timestamp and Run ID order and batch-authorizes governed Runs. A page can contain no visible rows and still return a continuation. The authenticated, opaque cursor binds the last scanned position to the viewer, project and archive filter.
+
+Opening the board sets `?board=open` on the project route. The server renders the native board and reads its data only while that query is set. Closing clears the parameter. Reopening or retrying navigates to the expanded route and can re-read the board.
 
 ### Requirement traceability
 

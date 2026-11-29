@@ -24,6 +24,7 @@ export default async function ProductLaunchRequest({
     getTranslations("productWorkspace"),
   ]);
   const project = projects.find((candidate) => candidate.slug === slug);
+
   if (!project) notFound();
   const db = getDb();
   const intent = await taskLaunchForUser(db, intentId, user.id).catch(
@@ -32,15 +33,18 @@ export default async function ProductLaunchRequest({
       throw error;
     },
   );
+
   if (intent.projectId !== project.id) notFound();
   const receipt = await readTaskLaunchReceipt(db, intent);
+
   if (receipt.runId) redirect(`/runs/${receipt.runId}`);
+
   return (
     <section className="grid gap-3 text-ink">
       <Link
-        prefetch={false}
         className="text-sm text-mute"
         href={`/product/projects/${slug}`}
+        prefetch={false}
       >
         {project.name}
       </Link>

@@ -23,6 +23,7 @@ export async function POST(
   },
 ): Promise<Response> {
   const { runId } = await params;
+
   return handleOwnedExt(
     request,
     {
@@ -36,9 +37,11 @@ export async function POST(
       const parsed = productPublicationSchema.safeParse(
         await readBoundedJson(request, 400_000),
       );
+
       if (!parsed.success)
         throw new MaisterError("CONFIG", "Invalid Product publication");
       const result = await publishProductArtifact(db, publisher, parsed.data);
+
       return NextResponse.json(result.receipt, {
         status:
           result.receipt.state === "pending"

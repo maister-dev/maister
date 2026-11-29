@@ -12,13 +12,13 @@ import type {
   PromotionTrigger,
 } from "@/lib/runs/execution-policy";
 
-import { readProductTaskMaterials } from "@/lib/product-workspace/task-material";
 import { QuestionMarkCircleIcon } from "@heroicons/react/24/outline";
 import { and, eq, inArray } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 
+import { readProductTaskMaterials } from "@/lib/product-workspace/task-material";
 import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission";
 import { TaskQualificationControl } from "@/components/agents/task-qualification-control";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
@@ -1047,8 +1047,8 @@ export default async function TaskDetailPage({
 
       {reviewed.length ? (
         <section
-          className="grid gap-2 rounded-lg border border-line bg-paper p-3"
           aria-label={tProduct("taskMaterial")}
+          className="grid gap-2 rounded-lg border border-line bg-paper p-3"
         >
           <h2 className="text-sm font-semibold">{tProduct("taskMaterial")}</h2>
           <ul className="grid gap-2 text-sm">
@@ -1059,15 +1059,13 @@ export default async function TaskDetailPage({
                 ) : (
                   <>
                     <Link
-                      prefetch={false}
-                      href={item.href}
                       className="text-amber hover:underline"
+                      href={item.href}
+                      prefetch={false}
                     >
-                      {tProduct(
-                        item.kind === "artifact"
-                          ? "openArtifact"
-                          : "openDiscussion",
-                      )}
+                      {item.kind === "artifact"
+                        ? `${item.revisionTitle} · v${item.revisionNumber}`
+                        : tProduct("openDiscussion")}
                     </Link>
                     {item.discussion?.length ? (
                       <details className="mt-1">

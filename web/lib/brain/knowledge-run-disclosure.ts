@@ -122,6 +122,7 @@ export async function authorizeRunsKnowledgeDisclosure(
   ).rows;
 
   const classified = new Set(classifications.map((row) => row.id));
+
   if (
     classifications.some((row) => row.refused) ||
     classifications.length > 256 ||
@@ -233,6 +234,7 @@ export async function readableKnowledgeRunIds(
       const page = ids.slice(offset, offset + 256);
       const rows = (
         await tx.execute(sql`SELECT id,knowledge_access,workspace_mode,
+        ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
         EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND follow.product_source IS NOT NULL) AS product_followup FROM runs
         WHERE id IN (${sql.join(
           page.map((id) => sql`${id}`),
@@ -241,7 +243,10 @@ export async function readableKnowledgeRunIds(
       ).rows;
 
       for (const row of rows) {
-        if (row.product_followup && typeof row.id === "string") {
+        if (
+          (row.product_followup || row.has_vault) &&
+          typeof row.id === "string"
+        ) {
           try {
             await authorizeRunsKnowledgeDisclosure(tx, recipient, [row.id]);
             readable.add(row.id);

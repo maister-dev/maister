@@ -6141,7 +6141,7 @@ See [runs](db/runs-domain.md), [domain events](db/domain-events.md),
 
 ## Product workspace persistence (Implemented)
 
-Migrations 0411–0417 extend the main lineage after `0410_hot_path_indexes`. Apply the additive migrations before deploying the corresponding application. Application rollback retains the expanded schema. The populated upgrade and fresh install use the same main lineage. The Brain lineage is independent.
+Migrations 0411–0418 extend the main lineage after `0410_hot_path_indexes`. Apply the migrations before deploying the corresponding application. Application rollback retains the expanded schema. The populated upgrade and fresh install use the same main lineage. The Brain lineage is independent.
 
 - `0411_product_workspace_preferences` (Implemented): `users.workspace_mode` is a non-null constrained text value defaulting to `engineering`. The personal archive relation has a composite primary key on user/Run, UTC archival time, and cascade FKs. Index Run cleanup and user archive ordering.
 - `0412_scratch_launch_replay`: Project scratch launch requests can be keyed by actor, project and launch UUID. The admitted scratch row retains the canonical request digest and Run identity.
@@ -6159,3 +6159,9 @@ Migrations 0411–0417 extend the main lineage after `0410_hot_path_indexes`. Ap
   digest and target. The read guard expands the source chain up to 64 links and
   requires each pinned receipt to remain applicable. The migration also
   enforces immutable revision metadata on UPDATE.
+- `0418_product_publication_recovery` adds nullable `abandoned_at` and
+  `reconcile_after` to the revision ledger. A reservation can be sealed or
+  retired once. The trigger rejects later mutation of its source or terminal
+  state. Defer retries independently per pending revision. The migration also
+  aligns feedback target ID validation with the API and indexes `run_id` for
+  cascade cleanup.

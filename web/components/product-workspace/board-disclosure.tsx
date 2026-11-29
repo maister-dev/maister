@@ -2,6 +2,7 @@
 
 import type { ReactElement, ReactNode } from "react";
 
+import { Button } from "@heroui/react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useOptimistic, useTransition } from "react";
@@ -23,6 +24,7 @@ export function BoardDisclosure({
   function toggle(): void {
     const show = !visible;
     const next = new URLSearchParams(search.toString());
+
     if (show) next.set("board", "open");
     else next.delete("board");
     startTransition(() => {
@@ -35,21 +37,23 @@ export function BoardDisclosure({
 
   return (
     <section className="min-w-0 rounded-lg border border-line bg-paper p-3">
-      <button
-        type="button"
-        aria-expanded={visible}
+      <Button
         aria-controls="product-board-panel"
+        aria-expanded={visible}
         className="flex w-full items-center justify-between text-left text-sm font-semibold"
+        size="sm"
+        type="button"
+        variant="ghost"
         onClick={toggle}
       >
         {t("board")} <span aria-hidden="true">{visible ? "▾" : "▸"}</span>
-      </button>
+      </Button>
       <div
-        id="product-board-panel"
         className={visible ? "mt-3 min-w-0" : undefined}
+        id="product-board-panel"
       >
         {pending && visible && !open ? (
-          <p role="status" className="pt-2 text-xs text-mute">
+          <p className="pt-2 text-xs text-mute" role="status">
             {t("boardLoading")}
           </p>
         ) : null}
@@ -63,17 +67,20 @@ export function BoardRetry(): ReactElement {
   const t = useTranslations("productWorkspace");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+
   return (
-    <div role="alert" className="text-sm text-mute">
+    <div className="text-sm text-mute" role="alert">
       {t("boardFailed")}{" "}
-      <button
-        disabled={pending}
-        type="button"
+      <Button
         className="font-semibold text-ink"
+        isDisabled={pending}
+        size="sm"
+        type="button"
+        variant="ghost"
         onClick={() => startTransition(() => router.refresh())}
       >
         {t(pending ? "boardLoading" : "retry")}
-      </button>
+      </Button>
     </div>
   );
 }

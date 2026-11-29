@@ -3,9 +3,12 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
+
+import { readProductArtifactTarget } from "./artifact-target";
 
 import { requireActiveSession, requireProjectActionForUser } from "@/lib/authz";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -19,8 +22,6 @@ import { MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { sendScratchUserMessage } from "@/lib/scratch-runs/service";
-
-import { readProductArtifactTarget } from "./artifact-target";
 
 const log = pino({
   name: "product-artifact-feedback",
@@ -44,6 +45,7 @@ export async function sendProductFeedback(
 ) {
   const actor = await requireActiveSession();
   const { run, canReadTranscript } = await authorizePeekRun(actor.id, runId);
+
   if (
     !run.projectId ||
     run.runKind !== "scratch" ||
@@ -56,12 +58,14 @@ export async function sendProductFeedback(
       "This conversation cannot accept feedback",
     );
   const projectId = run.projectId;
+
   await requireProjectActionForUser(actor.id, projectId, "operateScratchRun");
   const db = getDb() as Db;
   const id = sha(JSON.stringify([runId, actor.id, input.intentKey]));
   const requestDigest = sha(
     JSON.stringify([input.revisionId, input.targetId, input.comment]),
   );
+
   async function readReceipt() {
     const [row] = await db
       .select({
@@ -75,15 +79,18 @@ export async function sendProductFeedback(
         eq(runMessages.id, productArtifactFeedback.messageId),
       )
       .where(eq(productArtifactFeedback.id, id));
+
     if (!row) return null;
     if (row.requestDigest !== requestDigest)
       throw new MaisterError(
         "CONFLICT",
         "Feedback intent already has different input",
       );
+
     return { messageId: row.messageId, delivery: row.delivery };
   }
   const previous = await readReceipt();
+
   if (previous) return previous;
 
   const { revision, target } = await readProductArtifactTarget({
@@ -129,10 +136,12 @@ export async function sendProductFeedback(
             and(
               eq(productArtifactRevisions.runId, runId),
               eq(productArtifactRevisions.resultId, revision.resultId),
+              isNotNull(productArtifactRevisions.artifactId),
             ),
           )
           .orderBy(desc(productArtifactRevisions.revision))
           .limit(1);
+
         if (head?.id !== revision.id)
           throw new MaisterError(
             "CONFLICT",
@@ -155,6 +164,7 @@ export async function sendProductFeedback(
           })
           .onConflictDoNothing({ target: productArtifactFeedback.id })
           .returning({ id: productArtifactFeedback.id });
+
         if (!accepted)
           throw new MaisterError(
             "CONFLICT",
@@ -162,6 +172,7 @@ export async function sendProductFeedback(
           );
       },
     });
+
     log.info(
       {
         runId,
@@ -171,11 +182,13 @@ export async function sendProductFeedback(
       },
       "Artifact feedback accepted by native conversation",
     );
+
     return { messageId: response.messageId, delivery: response.delivery };
   } catch (error) {
     await authorizePeekRun(actor.id, runId);
     await requireProjectActionForUser(actor.id, projectId, "operateScratchRun");
     const replay = await readReceipt();
+
     if (replay) return replay;
     throw error;
   }

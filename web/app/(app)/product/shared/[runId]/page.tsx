@@ -22,8 +22,10 @@ export default async function SharedProductRun({
     params,
     getTranslations("productWorkspace"),
   ]);
+
   if (runId.length > 128) notFound();
   let access;
+
   try {
     access = await authorizePeekRun(viewer.id, runId);
   } catch (error) {
@@ -36,6 +38,7 @@ export default async function SharedProductRun({
     throw error;
   }
   const { run, canReadTranscript } = access;
+
   if (
     !canReadTranscript ||
     !run.projectId ||
@@ -45,19 +48,20 @@ export default async function SharedProductRun({
     notFound();
   const links = await listProductArtifactLinks(runId);
   const nativeHref = `/${run.runKind === "scratch" ? "scratch-runs" : "runs"}/${encodeURIComponent(runId)}`;
+
   return (
     <section className="grid min-w-0 gap-3">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">{t("sharedConversation")}</h1>
-        <Link href={nativeHref} prefetch={false} className="text-sm underline">
+        <Link className="text-sm underline" href={nativeHref} prefetch={false}>
           {t("openDiscussion")}
         </Link>
       </header>
-      <ResultWorkspace runId={runId} links={links}>
+      <ResultWorkspace links={links} runId={runId}>
         <RunTranscriptHistory
           compactTools
-          runId={runId}
           nodeId={null}
+          runId={runId}
           scope="run"
         />
       </ResultWorkspace>

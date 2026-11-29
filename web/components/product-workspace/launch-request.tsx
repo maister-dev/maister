@@ -25,12 +25,15 @@ export function ProductLaunchRequestStatus({
         `/api/task-launch-intents/${encodeURIComponent(initial.intentId)}`,
         { cache: "no-store" },
       );
+
       if (!response.ok) {
         setReceipt(null);
         setError("launch_status_unavailable");
+
         return;
       }
       const next: TaskLaunchReceipt = await response.json();
+
       setReceipt(next);
       setError(null);
     } catch {
@@ -43,10 +46,10 @@ export function ProductLaunchRequestStatus({
 
   return (
     <TaskLaunchIntentStatus
-      receipt={receipt}
       busy={busy}
-      uncertain={receipt === null}
       errorReason={error}
+      receipt={receipt}
+      uncertain={receipt === null}
       onRefresh={read}
       onRetryRequest={read}
     />

@@ -3,9 +3,11 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash } from "node:crypto";
+
 import { eq } from "drizzle-orm";
 
-import { parseStaticPreview } from "@/components/product-workspace/static-preview";
+import { parseStaticPreview } from "./static-preview";
+
 import { getDb } from "@/lib/db/client";
 import { productArtifactRevisions } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -25,9 +27,11 @@ export async function readProductArtifactTarget(args: {
     .select()
     .from(productArtifactRevisions)
     .where(eq(productArtifactRevisions.id, args.revisionId));
+
   if (!revision?.artifactId || (args.runId && revision.runId !== args.runId))
     throw new MaisterError("PRECONDITION", "Artifact revision unavailable");
   const access = await authorizePeekRun(args.actorId, revision.runId);
+
   if (
     !access.canReadTranscript ||
     access.run.projectId !== args.projectId ||
@@ -42,6 +46,7 @@ export async function readProductArtifactTarget(args: {
     range: { start: 0, end: ARTIFACT_PREVIEW_MAX_BYTES - 1 },
     signal: AbortSignal.timeout(8_000),
   });
+
   if (
     object.sizeBytes !== BigInt(content.bytes.byteLength) ||
     createHash("sha256").update(content.bytes).digest("hex") !==
@@ -52,7 +57,9 @@ export async function readProductArtifactTarget(args: {
     new TextDecoder("utf-8", { fatal: true }).decode(content.bytes),
   );
   const target = targets.find((item) => item.id === args.targetId);
+
   if (!target)
     throw new MaisterError("CONFIG", "Preview target is unavailable");
+
   return { revision, target };
 }

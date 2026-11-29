@@ -14,6 +14,7 @@ import { getProductWorkOverview } from "@/lib/product-workspace/work-overview";
 import { getHitlInbox } from "@/lib/queries/hitl";
 import { getVisibleProjects } from "@/lib/queries/visible-projects";
 import { taskLaunchReasonKey } from "@/lib/tasks/launch-reason";
+import { LocalTime } from "@/components/ui/local-time";
 
 function WorkSection({
   label,
@@ -59,7 +60,11 @@ export default async function ProductProject({
   const canAct = access.role !== "viewer";
   const [overview, hitl] = await Promise.all([
     getProductWorkOverview(project.id),
-    getHitlInbox(project.id, { recipient: { kind: "user", userId: user.id } }),
+    canAct
+      ? getHitlInbox(project.id, {
+          recipient: { kind: "user", userId: user.id },
+        })
+      : null,
   ]);
   const boardOpen = search.board === "open";
 
@@ -77,7 +82,7 @@ export default async function ProductProject({
           </Link>
         ) : null}
       </header>
-      {canAct && hitl.count > 0 ? (
+      {hitl && hitl.count > 0 ? (
         <section aria-label={t("needsInput")}>
           <h2 className="mb-2 text-sm font-semibold">{t("needsInput")}</h2>
           <HitlInboxGrid
@@ -136,15 +141,9 @@ export default async function ProductProject({
                 >
                   {item.task}
                 </Link>
-                <time
-                  className="text-mute"
-                  dateTime={item.acceptedAt?.toISOString()}
-                >
-                  {item.acceptedAt
-                    ?.toISOString()
-                    .slice(0, 16)
-                    .replace("T", " ")}
-                </time>
+                {item.acceptedAt ? (
+                  <LocalTime className="text-mute" iso={item.acceptedAt} />
+                ) : null}
                 <p className="text-mute">
                   {item.reason
                     ? tLaunch(taskLaunchReasonKey(item.reason))

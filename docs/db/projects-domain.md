@@ -18,6 +18,38 @@ erDiagram
     PROJECT_DEPENDENCY_DECLARATIONS ||--o{ PROJECT_DEPENDENCY_ATTEMPTS : "generation and attempt"
     USERS ||--o{ PROJECT_DEPENDENCY_ATTEMPTS : authorizes
     PROJECT_PACKAGE_ATTACHMENTS o|--o| PROJECT_DEPENDENCY_DECLARATIONS : "effective attachment"
+    PROJECTS ||--o{ PRODUCT_TASK_MATERIAL_RECEIPTS : "handoff intent namespace"
+    USERS ||--o{ PRODUCT_TASK_MATERIAL_RECEIPTS : "request actor"
+    TASKS ||--o{ PRODUCT_TASK_MATERIAL_RECEIPTS : "destination receipt"
+    TASKS ||--o{ PRODUCT_TASK_MATERIALS : "retained attachments"
+    RUNS o|--o{ PRODUCT_TASK_MATERIALS : "original conversation"
+    PRODUCT_ARTIFACT_REVISIONS o|--o{ PRODUCT_TASK_MATERIALS : "exact revision"
+
+    USERS {
+        text id PK
+        text workspace_mode "engineering or product"
+    }
+
+    PRODUCT_TASK_MATERIALS {
+        text id PK
+        text task_id FK
+        text run_id FK
+        text revision_id FK
+        text kind
+        text fingerprint
+        jsonb discussion
+        timestamptz created_at
+    }
+
+    PRODUCT_TASK_MATERIAL_RECEIPTS {
+        text id PK
+        text actor_id FK
+        text project_id FK
+        text intent_key
+        text request_digest
+        text task_id FK
+        jsonb material_ids
+    }
 
     PROJECT_DEPENDENCY_DECLARATIONS {
         text id PK

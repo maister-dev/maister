@@ -1,7 +1,5 @@
 import "server-only";
 
-import type { Db } from "@/lib/execution-host/db";
-
 import { createHash, randomUUID } from "node:crypto";
 
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -9,10 +7,16 @@ import pino from "pino";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
-import { requireActiveSession } from "@/lib/authz";
+
+import {
+  projectRolesForActions,
+  requireActiveSession,
+  requireProjectRoleForUser,
+} from "@/lib/authz";
 import {
   authorizeRunsKnowledgeDisclosure,
-  isRunKnowledgeUnavailable,
+  readableKnowledgeRunIds,
+  runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import {
@@ -38,6 +42,61 @@ const digest = (value: unknown): string =>
     .update(canonicalCommandJson(JSON.parse(JSON.stringify(value))))
     .digest("hex");
 const transcriptRoles = ["assistant", "user"] as const;
+const discussionMaxBytes = 30_000;
+
+type DiscussionMessage = {
+  id: string;
+  role: (typeof transcriptRoles)[number];
+  content: string;
+};
+const discussionSelection = {
+  id: runMessages.id,
+  role: runMessages.role,
+  content: sql<string>`left(${runMessages.content}, ${discussionMaxBytes + 1})`,
+};
+
+function boundedDiscussion(
+  rows: readonly {
+    id: string;
+    role: string;
+    content: string;
+  }[],
+) {
+  const messages = rows.flatMap<DiscussionMessage>((row) =>
+    row.role === "user" || row.role === "assistant"
+      ? [{ id: row.id, role: row.role, content: row.content }]
+      : [],
+  );
+  const fits = (value: typeof messages) =>
+    Buffer.byteLength(canonicalCommandJson(value), "utf8") <=
+    discussionMaxBytes;
+  const latest = messages.at(-1);
+
+  if (!latest) return { messages: [], excerpt: false };
+  if (!fits([latest])) {
+    const characters = Array.from(latest.content);
+    let low = 0;
+    let high = characters.length;
+    const prefix = (length: number) => ({
+      ...latest,
+      content: characters.slice(0, length).join("") + "…",
+    });
+
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+
+      if (fits([prefix(middle)])) low = middle;
+      else high = middle - 1;
+    }
+
+    return { messages: [prefix(low)], excerpt: true };
+  }
+  let first = messages.length - 1;
+
+  while (first > 0 && fits(messages.slice(first - 1))) first--;
+
+  return { messages: messages.slice(first), excerpt: first > 0 };
+}
 
 export const productTaskMaterialSchema = z
   .object({
@@ -89,28 +148,29 @@ function transcriptScope(runId: string) {
 export async function productDiscussionSelection(runId: string) {
   const viewer = await requireActiveSession();
   const access = await authorizePeekRun(viewer.id, runId);
+
   if (!access.canReadTranscript || !access.run.projectId)
     throw new MaisterError("UNAUTHORIZED", "Discussion unavailable");
   const rows = await getDb()
-    .select({
-      id: runMessages.id,
-      role: runMessages.role,
-      content: runMessages.content,
-    })
+    .select(discussionSelection)
     .from(runMessages)
     .where(transcriptScope(runId))
     .orderBy(desc(runMessages.sequence), desc(runMessages.id))
     .limit(20);
-  const messages = rows.reverse();
-  if (
-    !messages.length ||
-    Buffer.byteLength(canonicalCommandJson(messages), "utf8") > 30_000
-  )
-    return null;
+  const { messages, excerpt } = boundedDiscussion(rows.reverse());
+
+  if (!messages.length) return null;
+  if (excerpt)
+    audienceLog.debug(
+      { runId, count: messages.length },
+      "[FIX] bounded discussion selected",
+    );
+
   return {
     messageIds: messages.map((row) => row.id),
     digest: digest(messages),
     count: messages.length,
+    excerpt,
   };
 }
 
@@ -124,6 +184,7 @@ export async function attachProductTaskMaterial(
     .select({ id: projects.id, key: projects.taskKey })
     .from(projects)
     .where(and(eq(projects.slug, slug), isNull(projects.archivedAt)));
+
   if (!project) throw new MaisterError("PRECONDITION", "Project unavailable");
 
   const result = await db.transaction(async (tx) => {
@@ -139,6 +200,7 @@ export async function attachProductTaskMaterial(
     }
     const action =
       input.destination.kind === "create" ? "createTask" : "editTask";
+
     if (
       !(await lockProjectWriteGrant(tx, project.id, viewer.id, [
         "readRepoFiles",
@@ -159,6 +221,7 @@ export async function attachProductTaskMaterial(
         ),
       )
       .for("share");
+
     if (!run) throw new MaisterError("PRECONDITION", "Run unavailable");
     await authorizeRunsKnowledgeDisclosure(
       tx,
@@ -167,6 +230,7 @@ export async function attachProductTaskMaterial(
     );
 
     const key = JSON.stringify([viewer.id, project.id, input.intentKey]);
+
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297312))`,
     );
@@ -188,12 +252,14 @@ export async function attachProductTaskMaterial(
           eq(productTaskMaterialReceipts.intentKey, input.intentKey),
         ),
       );
+
     if (old) {
       if (old.hash !== requestDigest)
         throw new MaisterError(
           "CONFLICT",
           "This intent already has different input",
         );
+
       return {
         receiptId: old.id,
         taskId: old.taskId,
@@ -209,6 +275,7 @@ export async function attachProductTaskMaterial(
       typeof productTaskMaterials.$inferInsert,
       "taskId"
     >[] = [];
+
     if (input.revisionId) {
       const [revision] = await tx
         .select({
@@ -223,6 +290,7 @@ export async function attachProductTaskMaterial(
           ),
         )
         .for("share");
+
       if (!revision?.artifactId)
         throw new MaisterError("PRECONDITION", "Revision unavailable");
       materials.push({
@@ -235,11 +303,7 @@ export async function attachProductTaskMaterial(
     }
     if (input.discussion) {
       const rows = await tx
-        .select({
-          id: runMessages.id,
-          content: runMessages.content,
-          role: runMessages.role,
-        })
+        .select(discussionSelection)
         .from(runMessages)
         .where(
           and(
@@ -249,16 +313,12 @@ export async function attachProductTaskMaterial(
         )
         .orderBy(asc(runMessages.sequence), asc(runMessages.id))
         .for("share");
-      const messages = rows.flatMap((row) =>
-        row.role === "user" || row.role === "assistant"
-          ? [{ id: row.id, role: row.role, content: row.content }]
-          : [],
-      );
+      const { messages } = boundedDiscussion(rows);
       const contentDigest = digest(messages);
+
       if (
         messages.length !== input.discussion.messageIds.length ||
-        contentDigest !== input.discussion.digest ||
-        Buffer.byteLength(canonicalCommandJson(messages), "utf8") > 30_000
+        contentDigest !== input.discussion.digest
       ) {
         throw new MaisterError(
           "CONFLICT",
@@ -296,9 +356,11 @@ export async function attachProductTaskMaterial(
               )
               .for("update")
           )[0];
+
     if (!destination)
       throw new MaisterError("PRECONDITION", "Task unavailable");
     const materialIds: string[] = [];
+
     for (const material of materials) {
       const [inserted] = await tx
         .insert(productTaskMaterials)
@@ -323,10 +385,12 @@ export async function attachProductTaskMaterial(
               ),
             )
         )[0]?.id;
+
       if (!id) throw new MaisterError("CRASH", "Task material receipt missing");
       materialIds.push(id);
     }
     const receiptId = randomUUID();
+
     await tx.insert(productTaskMaterialReceipts).values({
       id: receiptId,
       actorId: viewer.id,
@@ -336,6 +400,7 @@ export async function attachProductTaskMaterial(
       taskId: destination.taskId,
       materialIds,
     });
+
     return {
       receiptId,
       taskId: destination.taskId,
@@ -352,8 +417,10 @@ export async function attachProductTaskMaterial(
     receiptId: result.receiptId,
     count: result.materialIds.length,
   };
+
   if (result.replayed) audienceLog.debug(fields, "reviewed material replay");
   else audienceLog.info(fields, "reviewed material committed");
+
   return result;
 }
 
@@ -362,7 +429,12 @@ export async function readProductTaskMaterials(
   projectId: string,
   userId: string,
 ) {
-  const rows = await getDb()
+  const access = await requireProjectRoleForUser(userId, projectId, "viewer");
+  const canRead = projectRolesForActions(["readRepoFiles"]).includes(
+    access.role,
+  );
+  const db = getDb();
+  const rows = await db
     .select({
       id: productTaskMaterials.id,
       runId: productTaskMaterials.runId,
@@ -370,6 +442,14 @@ export async function readProductTaskMaterials(
       kind: productTaskMaterials.kind,
       discussion: productTaskMaterials.discussion,
       runKind: runs.runKind,
+      visibleRunId: runs.id,
+      revisionTitle: productArtifactRevisions.title,
+      revisionNumber: productArtifactRevisions.revision,
+      governed: runDisclosureGovernedSql({
+        id: runs.id,
+        knowledgeAccess: runs.knowledgeAccess,
+        resultContract: runs.resultContract,
+      }),
     })
     .from(productTaskMaterials)
     .innerJoin(
@@ -384,59 +464,68 @@ export async function readProductTaskMaterials(
       and(
         eq(runs.id, productTaskMaterials.runId),
         eq(runs.projectId, projectId),
+        isNull(runs.companyId),
+        isNull(runs.localPackageId),
+      ),
+    )
+    .leftJoin(
+      productArtifactRevisions,
+      and(
+        eq(productArtifactRevisions.id, productTaskMaterials.revisionId),
+        eq(productArtifactRevisions.runId, runs.id),
+        sql`${productArtifactRevisions.artifactId} IS NOT NULL`,
       ),
     )
     .where(eq(productTaskMaterials.taskId, taskId))
     .orderBy(desc(productTaskMaterials.createdAt))
     .limit(25);
 
-  const output = [];
-  for (const row of rows) {
+  const readable = await readableKnowledgeRunIds(
+    db,
+    { kind: "user", userId },
+    canRead
+      ? rows.flatMap((row) =>
+          row.governed && row.visibleRunId ? [row.visibleRunId] : [],
+        )
+      : [],
+  );
+
+  return rows.map(({ governed, visibleRunId, ...row }) => {
     const neutral = { id: row.id, state: "unavailable" as const };
+
     if (
+      !canRead ||
       !row.runId ||
+      !visibleRunId ||
       !row.runKind ||
-      (row.kind === "artifact" && !row.revisionId)
+      (governed && !readable.has(visibleRunId)) ||
+      (row.kind === "artifact" && !row.revisionTitle)
     ) {
-      output.push(neutral);
-      continue;
+      return neutral;
     }
-    try {
-      const access = await authorizePeekRun(userId, row.runId);
-      if (!access.canReadTranscript || access.run.projectId !== projectId) {
-        output.push(neutral);
-        continue;
-      }
-      const href = `/${row.runKind === "scratch" ? "scratch-runs" : "runs"}/${row.runId}`;
-      output.push({
-        ...row,
-        state: "available" as const,
-        href: row.revisionId
-          ? `/product/shared/${row.runId}?artifact=${row.revisionId}`
-          : href,
-      });
-    } catch (error) {
-      if (
-        isRunKnowledgeUnavailable(error) ||
-        (error instanceof MaisterError &&
-          ["UNAUTHORIZED", "PRECONDITION"].includes(error.code))
-      )
-        output.push(neutral);
-      else throw error;
-    }
-  }
-  return output;
+    const href = `/${row.runKind === "scratch" ? "scratch-runs" : "runs"}/${row.runId}`;
+
+    return {
+      ...row,
+      state: "available" as const,
+      href: row.revisionId
+        ? `/product/shared/${row.runId}?artifact=${row.revisionId}`
+        : href,
+    };
+  });
 }
 
 export async function listProductHandoffTasks(projectId: string) {
   const viewer = await requireActiveSession();
   const db = getDb();
+
   return db.transaction(async (tx) => {
     if (
       !(await lockProjectWriteGrant(tx, projectId, viewer.id, ["editTask"]))
     ) {
       throw new MaisterError("UNAUTHORIZED", "Tasks unavailable");
     }
+
     return tx
       .select({ id: tasks.id, number: tasks.number, title: tasks.title })
       .from(tasks)

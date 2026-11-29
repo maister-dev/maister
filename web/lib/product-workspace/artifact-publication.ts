@@ -4,11 +4,23 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, asc, desc, eq, gt, isNull, lte } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
+
 import {
   artifactInstances,
   executionRuntimeObjects,
@@ -16,21 +28,23 @@ import {
   productArtifactRevisions,
   runs,
 } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
 import { ARTIFACT_PREVIEW_MAX_BYTES } from "@/lib/http/artifact-preview";
 
+export const productPublicationIntentKeySchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9._-]+$/);
+
 export const productPublicationSchema = z
   .object({
     version: z.literal(1),
-    intentKey: z
-      .string()
-      .min(1)
-      .max(128)
-      .regex(/^[A-Za-z0-9._-]+$/),
+    intentKey: productPublicationIntentKeySchema,
     turnId: z.string().min(1).max(128),
     title: z.string().trim().min(1).max(120),
     html: z
@@ -80,6 +94,7 @@ const log = pino({
 });
 const sha = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
+const reconciliationDelayMs = 60_000;
 
 function receipt(row: Revision): ProductPublicationReceipt {
   return row.artifactId
@@ -107,12 +122,13 @@ async function reserve(
   const requestDigest = sha(
     canonicalCommandJson(JSON.parse(JSON.stringify(input))),
   );
-  return db.transaction(async (tx) => {
+  const reservation = await db.transaction(async (tx) => {
     const [owner] = await tx
       .select({ id: runs.id })
       .from(runs)
       .where(eq(runs.id, publisher.runId))
       .for("update");
+
     if (!owner) throw new MaisterError("PRECONDITION", "Run unavailable");
     await publisher.recheck(tx);
     const [prior] = await tx
@@ -124,6 +140,7 @@ async function reserve(
           eq(productArtifactRevisions.intentKey, input.intentKey),
         ),
       );
+
     if (prior) {
       if (
         prior.requestDigest !== requestDigest ||
@@ -134,17 +151,19 @@ async function reserve(
           "Publication intent already has different input",
         );
       if (
-        !prior.artifactId &&
-        (prior.assignmentId !== publisher.assignmentId ||
-          prior.assignmentEpoch !== publisher.assignmentEpoch)
+        prior.abandonedAt ||
+        (!prior.artifactId &&
+          (prior.assignmentId !== publisher.assignmentId ||
+            prior.assignmentEpoch !== publisher.assignmentEpoch))
       )
         throw new MaisterError(
           "CONFLICT",
           "Publication intent belongs to a previous assignment",
         );
+
       return { revision: prior, replayed: true };
     }
-    const [head] = input.resultId
+    const [latest] = input.resultId
       ? await tx
           .select()
           .from(productArtifactRevisions)
@@ -157,14 +176,66 @@ async function reserve(
           .orderBy(desc(productArtifactRevisions.revision))
           .limit(1)
       : [];
+    let head = latest?.artifactId ? latest : undefined;
+
+    if (latest && !latest.artifactId && !latest.abandonedAt) {
+      if (
+        latest.assignmentId === publisher.assignmentId &&
+        latest.assignmentEpoch === publisher.assignmentEpoch
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "The result has a pending publication",
+        );
+      }
+      // The Run lock fences the old writer and the sweep. Give an already
+      // projected host receipt a chance to seal before retiring the reservation.
+      let sealed: ProductPublicationReceipt | undefined;
+
+      try {
+        sealed = await sealFromWitness(tx, latest);
+      } catch (error) {
+        if (
+          !isMaisterError(error) ||
+          ![
+            "runtime_object_integrity_mismatch",
+            "runtime_object_missing",
+          ].includes(String(error.details?.reason))
+        )
+          throw error;
+      }
+      if (sealed?.state === "sealed") {
+        head = { ...latest, artifactId: sealed.artifactId };
+      } else {
+        await tx
+          .update(productArtifactRevisions)
+          .set({ abandonedAt: new Date() })
+          .where(eq(productArtifactRevisions.id, latest.id));
+        log.info(
+          { runId: latest.runId, revisionId: latest.id },
+          "[FIX] fenced pending publication retired",
+        );
+      }
+    }
+    if (input.resultId && !head) {
+      [head] = await tx
+        .select()
+        .from(productArtifactRevisions)
+        .where(
+          and(
+            eq(productArtifactRevisions.runId, publisher.runId),
+            eq(productArtifactRevisions.resultId, input.resultId),
+            isNotNull(productArtifactRevisions.artifactId),
+          ),
+        )
+        .orderBy(desc(productArtifactRevisions.revision))
+        .limit(1);
+    }
     if (
       input.resultId &&
       (!head?.artifactId || head.id !== input.expectedRevisionId)
     ) {
-      throw new MaisterError(
-        "CONFLICT",
-        "The result head changed or is pending",
-      );
+      return null;
     }
     const [feedback] = await tx
       .select({ revisionId: productArtifactFeedback.revisionId })
@@ -175,6 +246,7 @@ async function reserve(
           eq(productArtifactFeedback.messageId, publisher.turnId),
         ),
       );
+
     if (feedback && head?.id !== feedback.revisionId)
       throw new MaisterError(
         "CONFLICT",
@@ -187,7 +259,7 @@ async function reserve(
         id,
         runId: publisher.runId,
         resultId: head?.resultId ?? id,
-        revision: (head?.revision ?? 0) + 1,
+        revision: (latest?.revision ?? 0) + 1,
         predecessorId: head?.id,
         turnId: publisher.turnId,
         assignmentId: publisher.assignmentId,
@@ -199,12 +271,19 @@ async function reserve(
         requestDigest,
       })
       .returning();
+
     log.debug(
       { runId: row.runId, revisionId: row.id, number: row.revision },
       "publication reserved",
     );
+
     return { revision: row, replayed: false };
   });
+
+  if (!reservation)
+    throw new MaisterError("CONFLICT", "The result head changed or is pending");
+
+  return reservation;
 }
 
 async function sealFromWitness(
@@ -216,6 +295,7 @@ async function sealFromWitness(
     .from(executionRuntimeObjects)
     .where(eq(executionRuntimeObjects.id, row.objectId))
     .for("update");
+
   if (!object || object.state === "pending") return receipt(row);
   if (
     object.state !== "available" ||
@@ -251,10 +331,12 @@ async function sealFromWitness(
     .set({ artifactId: row.id })
     .where(eq(productArtifactRevisions.id, row.id))
     .returning();
+
   log.info(
     { runId: row.runId, revisionId: row.id, size: Number(object.sizeBytes) },
     "publication sealed",
   );
+
   return receipt(sealed);
 }
 
@@ -269,6 +351,7 @@ async function settle(
       .from(runs)
       .where(eq(runs.id, publisher.runId))
       .for("update");
+
     if (!owner) throw new MaisterError("PRECONDITION", "Run unavailable");
     await publisher.recheck(tx);
     const [row] = await tx
@@ -276,10 +359,12 @@ async function settle(
       .from(productArtifactRevisions)
       .where(eq(productArtifactRevisions.id, revision.id))
       .for("update");
+
     if (!row)
       throw new MaisterError("PRECONDITION", "Publication no longer exists");
     if (row.artifactId) return receipt(row);
     if (
+      row.abandonedAt ||
       row.assignmentId !== publisher.assignmentId ||
       row.assignmentEpoch !== publisher.assignmentEpoch
     )
@@ -287,6 +372,7 @@ async function settle(
         "CONFLICT",
         "Publication belongs to a previous assignment",
       );
+
     return sealFromWitness(tx, row);
   });
 }
@@ -304,6 +390,11 @@ export async function reconcileProductArtifactPublications(
     .where(
       and(
         isNull(pending.artifactId),
+        isNull(pending.abandonedAt),
+        or(
+          isNull(pending.reconcileAfter),
+          lte(pending.reconcileAfter, new Date()),
+        ),
         eq(object.state, "available"),
         eq(object.kind, "generated_artifact"),
         eq(object.retentionClass, "run"),
@@ -316,28 +407,65 @@ export async function reconcileProductArtifactPublications(
         lte(object.sizeBytes, BigInt(ARTIFACT_PREVIEW_MAX_BYTES)),
       ),
     )
-    .orderBy(asc(pending.createdAt), asc(pending.id))
+    .orderBy(
+      sql`${pending.reconcileAfter} ASC NULLS FIRST`,
+      asc(pending.createdAt),
+      asc(pending.id),
+    )
     .limit(32);
   let reconciled = 0;
+
   for (const candidate of candidates) {
-    const recovered = await db.transaction(async (tx) => {
-      const [owner] = await tx
-        .select({ id: runs.id })
-        .from(runs)
-        .where(eq(runs.id, candidate.runId))
-        .for("update", { skipLocked: true });
-      if (!owner) return false;
-      const [revision] = await tx
-        .select()
-        .from(pending)
-        .where(and(eq(pending.id, candidate.id), isNull(pending.artifactId)))
-        .for("update");
-      return revision
-        ? (await sealFromWitness(tx, revision)).state === "sealed"
-        : false;
-    });
-    if (recovered) reconciled++;
+    try {
+      const recovered = await db.transaction(async (tx) => {
+        const [owner] = await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, candidate.runId))
+          .for("update", { skipLocked: true });
+
+        if (!owner) return false;
+        const [revision] = await tx
+          .select()
+          .from(pending)
+          .where(
+            and(
+              eq(pending.id, candidate.id),
+              isNull(pending.artifactId),
+              isNull(pending.abandonedAt),
+            ),
+          )
+          .for("update");
+
+        return revision
+          ? (await sealFromWitness(tx, revision)).state === "sealed"
+          : false;
+      });
+
+      if (recovered) reconciled++;
+    } catch (error) {
+      log.warn(
+        {
+          runId: candidate.runId,
+          revisionId: candidate.id,
+          code: isMaisterError(error) ? error.code : "CRASH",
+          reason: isMaisterError(error) ? error.details?.reason : undefined,
+        },
+        "[FIX] publication reconciliation deferred",
+      );
+      await db
+        .update(pending)
+        .set({ reconcileAfter: new Date(Date.now() + reconciliationDelayMs) })
+        .where(
+          and(
+            eq(pending.id, candidate.id),
+            isNull(pending.artifactId),
+            isNull(pending.abandonedAt),
+          ),
+        );
+    }
   }
+
   return reconciled;
 }
 
@@ -350,10 +478,12 @@ export async function publishProductArtifact(
     throw new MaisterError("CONFLICT", "Producing turn changed");
   const { revision: pending, replayed } = await reserve(db, publisher, input);
   const prior = await settle(db, publisher, pending);
+
   if (prior.state === "sealed") return { receipt: prior, replayed: true };
   const client = await createExecutionHosts({ db }).forAssignment({
     id: pending.assignmentId,
   });
+
   await publishRuntimeObject({
     client,
     objectId: pending.objectId,
@@ -364,6 +494,7 @@ export async function publishProductArtifact(
     bytes: new TextEncoder().encode(input.html),
   });
   await projectCanonicalRuntimeObjects({ db, runId: publisher.runId });
+
   return { receipt: await settle(db, publisher, pending), replayed };
 }
 
@@ -381,5 +512,6 @@ export async function readProductPublication(
         eq(productArtifactRevisions.intentKey, intentKey),
       ),
     );
+
   return row?.turnId === publisher.turnId ? settle(db, publisher, row) : null;
 }

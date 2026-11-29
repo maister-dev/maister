@@ -28,6 +28,7 @@ export async function POST(
     const input = productTaskMaterialSchema.safeParse(
       await readBoundedJson(request, 65_536),
     );
+
     if (!input.success)
       throw new MaisterError("CONFIG", "Invalid task material selection");
     const {
@@ -35,6 +36,7 @@ export async function POST(
       replayed: _replayed,
       ...receipt
     } = await attachProductTaskMaterial(slug, input.data);
+
     return NextResponse.json(receipt, {
       status: created ? 201 : 200,
       headers: { "Cache-Control": "private, no-store" },
@@ -42,6 +44,7 @@ export async function POST(
   } catch (error) {
     const code = isMaisterError(error) ? error.code : "CRASH";
     const cause = error instanceof Error ? error.cause : undefined;
+
     log.warn(
       {
         code,
@@ -73,6 +76,7 @@ export async function POST(
               : code === "CONFIG"
                 ? 422
                 : 500;
+
     return NextResponse.json(
       { code, message: "Task material unavailable" },
       { status, headers: { "Cache-Control": "private, no-store" } },

@@ -26360,7 +26360,7 @@ paths:
   /api/projects/{slug}/task-material:
     post:
       operationId: attachProductTaskMaterial
-      summary: Create or attach reviewed Product material (Designed)
+      summary: Create or attach reviewed Product material
       description: Requires an active session, createTask or editTask, and current Run and source disclosure before every commit or replay.
       parameters:
         - name: slug

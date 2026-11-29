@@ -1,6 +1,8 @@
 import type { ReactElement, ReactNode } from "react";
 
 import { eq } from "drizzle-orm";
+import { getLocale, getTranslations } from "next-intl/server";
+import { notFound, redirect } from "next/navigation";
 
 import { getDb } from "@/lib/db/client";
 import { scratchRuns } from "@/lib/db/schema";
@@ -13,9 +15,6 @@ import {
 import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
-import { getLocale, getTranslations } from "next-intl/server";
-import { notFound, redirect } from "next/navigation";
-
 import { LiveRunInspector } from "@/components/runs/live-run-inspector";
 import {
   type RunInspectorAction,
@@ -313,7 +312,9 @@ export default async function ScratchRunDetailLayout({
           />
         }
         projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
-        projectLabel={productText ? productText("projectWork") : t("backToBoard")}
+        projectLabel={
+          productText ? productText("projectWork") : t("backToBoard")
+        }
         status={detail.status}
         subtitle={shellSubtitle}
         targetBranch={targetBranch}
@@ -321,11 +322,11 @@ export default async function ScratchRunDetailLayout({
       >
         <div className="grid min-w-0 max-w-full gap-5">
           <ResultWorkspace
-            runId={detail.runId}
-            links={artifactLinks}
-            handoff={handoff}
-            canShare={productPresentation}
             canAnnotate={productPresentation}
+            canShare={productPresentation}
+            handoff={handoff}
+            links={artifactLinks}
+            runId={detail.runId}
           >
             {productText && basedOn && followup?.source ? (
               <a
@@ -344,32 +345,31 @@ export default async function ScratchRunDetailLayout({
                   role === "owner" || role === "admin" || role === "member"
                 }
                 productPresentation={productPresentation}
-                runnerLabel={runnerLabel}
                 runId={detail.runId}
+                runnerLabel={runnerLabel}
               />
             </div>
           </ResultWorkspace>
 
-          <section
-            className={productPresentation ? "hidden" : "min-w-0 max-w-full"}
-            data-testid="run-workbench"
-          >
-            <WorkbenchPanel
-              diff={
-                <RunDiff labels={workbenchDiffLabels} runId={detail.runId} />
-              }
-              filesPane={children}
-              filesTree={
-                <FileTree
-                  filesApiBase={`/api/runs/${detail.runId}/files`}
-                  labels={workbenchFilesLabels}
-                />
-              }
-              runId={detail.runId}
-              tabLabels={workbenchTabLabels}
-              tabs={["files", "diff"]}
-            />
-          </section>
+          {productPresentation ? null : (
+            <section className="min-w-0 max-w-full" data-testid="run-workbench">
+              <WorkbenchPanel
+                diff={
+                  <RunDiff labels={workbenchDiffLabels} runId={detail.runId} />
+                }
+                filesPane={children}
+                filesTree={
+                  <FileTree
+                    filesApiBase={`/api/runs/${detail.runId}/files`}
+                    labels={workbenchFilesLabels}
+                  />
+                }
+                runId={detail.runId}
+                tabLabels={workbenchTabLabels}
+                tabs={["files", "diff"]}
+              />
+            </section>
+          )}
         </div>
       </RunShell>
     </RunStreamProvider>
