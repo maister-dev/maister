@@ -1,6 +1,10 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
+
+import type { Root } from "react-dom/client";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -15,6 +19,44 @@ import {
   type SchedulerJobRow,
 } from "@/components/admin/scheduler-jobs-table";
 import { ALL_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+
+afterEach(() => {
+  if (root) act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+function render(element: React.ReactElement): void {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  root = createRoot(host);
+  act(() => root.render(element));
+}
+
+async function openOptions(label: string): Promise<void> {
+  const trigger = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    ),
+  ].find(
+    (node) =>
+      node.getAttribute("aria-label") === label ||
+      node
+        .getAttribute("aria-labelledby")
+        ?.split(" ")
+        .some((id) => document.getElementById(id)?.textContent === label),
+  );
+
+  expect(trigger, `Expected "${label}" select trigger`).toBeDefined();
+  await act(async () => trigger!.click());
+}
 
 function job(over: Partial<SchedulerJobRow> = {}): SchedulerJobRow {
   return {
@@ -37,7 +79,7 @@ function job(over: Partial<SchedulerJobRow> = {}): SchedulerJobRow {
 
 describe("SchedulerJobsTable", () => {
   it("renders a row per job with cadence and failure counts", () => {
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobsTable, {
         filters: { jobKind: "all", state: "all" },
         jobs: [
@@ -55,6 +97,8 @@ describe("SchedulerJobsTable", () => {
       }),
     );
 
+    const markup = document.body.innerHTML;
+
     expect(markup).toContain("system_sweep.default");
     expect(markup).toContain("ping-1");
     expect(markup).toContain("0/3");
@@ -62,18 +106,20 @@ describe("SchedulerJobsTable", () => {
   });
 
   it("renders the empty state when there are no jobs", () => {
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobsTable, {
         filters: { jobKind: "all", state: "all" },
         jobs: [],
       }),
     );
 
+    const markup = document.body.innerHTML;
+
     expect(markup).toContain("noResults");
   });
 
-  it("offers every scheduler job kind in the kind filter", () => {
-    const markup = renderToStaticMarkup(
+  it("offers every scheduler job kind in the kind filter", async () => {
+    render(
       createElement(SchedulerJobsTable, {
         filters: { jobKind: "all", state: "all" },
         jobs: [],
@@ -81,6 +127,9 @@ describe("SchedulerJobsTable", () => {
     );
 
     for (const kind of ALL_SCHEDULER_JOB_KINDS) {
+      await openOptions("filterKindAll");
+      const markup = document.body.innerHTML;
+
       expect(markup).toContain(`kind.${kind}`);
     }
   });
@@ -100,7 +149,7 @@ describe("SchedulerJobsTable", () => {
       projectSlug: "maister",
     } as SchedulerJobRow;
 
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobsTable, {
         filters: { jobKind: "all", state: "all" },
         jobs: [
@@ -118,6 +167,8 @@ describe("SchedulerJobsTable", () => {
       }),
     );
 
+    const markup = document.body.innerHTML;
+
     expect(markup).toContain("targetLabel");
     expect(markup).toContain("HTTP ping https://example.com/healthz · 5000ms");
     expect(markup).toContain("Flow run task task-1 · runner codex-default");
@@ -126,10 +177,8 @@ describe("SchedulerJobsTable", () => {
   });
 
   it("renders a fallback instead of throwing for legacy invalid targets", () => {
-    let markup = "";
-
     expect(() => {
-      markup = renderToStaticMarkup(
+      render(
         createElement(SchedulerJobsTable, {
           filters: { jobKind: "all", state: "all" },
           jobs: [
@@ -145,6 +194,8 @@ describe("SchedulerJobsTable", () => {
         }),
       );
     }).not.toThrow();
+
+    const markup = document.body.innerHTML;
 
     expect(markup).toContain("legacy-ping");
     expect(markup).toContain("invalidTarget");

@@ -5,26 +5,23 @@ import type {
   BrainIndexQueueViewData,
   BrainIndexQueueViewRow,
 } from "@/types/scheduler";
+import type { StatusChipTone } from "@/components/ui/status-chip";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
+
+import { StatusChip } from "@/components/ui/status-chip";
 
 export interface SchedulerBrainIndexQueueProps {
   queue: BrainIndexQueueViewData;
 }
 
-const badgeBase =
-  "rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold uppercase";
-
-const STATUS_TONE: Record<BrainIndexJobStatus, string> = {
-  completed:
-    "border-[color-mix(in_oklab,var(--good)_35%,var(--line))] bg-[color-mix(in_oklab,var(--good)_12%,transparent)] text-good",
-  failed:
-    "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] text-danger",
-  queued: "border-amber-line bg-amber-soft text-amber",
-  running: "animate-pulse border-amber-line bg-amber-soft text-amber",
+const STATUS_TONE: Record<BrainIndexJobStatus, StatusChipTone> = {
+  completed: "good",
+  failed: "danger",
+  queued: "attention",
+  running: "attention",
 };
 
 function formatTime(iso: string | null, fallback: string): string {
@@ -161,9 +158,9 @@ function QueueCount({
   value: number;
 }): ReactElement {
   return (
-    <span className={clsx(badgeBase, "border-line bg-ivory text-ink-2")}>
+    <StatusChip tone="muted">
       {label}: {value}
-    </span>
+    </StatusChip>
   );
 }
 
@@ -200,14 +197,17 @@ function BrainIndexJobRow({
         </div>
       </td>
       <td className="px-4 py-3.5">
-        <span className={clsx(badgeBase, "border-line bg-ivory text-ink-2")}>
+        <StatusChip tone="muted">
           {t(`brainQueue.reasonValue.${job.reason}`)}
-        </span>
+        </StatusChip>
       </td>
       <td className="px-4 py-3.5">
-        <span className={clsx(badgeBase, STATUS_TONE[job.status])}>
+        <StatusChip
+          className={job.status === "running" ? "animate-pulse" : undefined}
+          tone={STATUS_TONE[job.status]}
+        >
           {t(`brainQueue.status.${job.status}`)}
-        </span>
+        </StatusChip>
       </td>
       <td className="px-4 py-3.5 font-mono text-[11.5px] tabular-nums text-ink">
         {job.progress}

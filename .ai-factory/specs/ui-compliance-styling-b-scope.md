@@ -106,6 +106,15 @@ stateDiagram-v2
 | `ModalSurface` | `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, `XMarkIcon` close trigger (`aria-label`) | Focus trap, scroll lock, render-ordered topmost Escape, busy lock, focus restore from inner element; `disableTransform` for caret popovers | `bg-paper`, `border-line`, `max-h-[85vh]` flex-scrollable `Modal.Body` |
 | Native `<input type="radio">` | Semantic radio group (`<fieldset>`/`<legend>` or labelled group) kept in `run-recover-actions`, `mcp-bind-dialogs`, `study-lab` | Arrow-key native radio navigation preserved | Styled with `accent-amber` + forest focus ring |
 
+## Required form selections
+
+Validate the selection against the owning form's current choices before
+submitting a mutation. Task clarification requires an explicit yes or no.
+Wait operations that consume an outcome require an available outcome. Stand
+inspection schedules require the selected inspector and component.
+Grant, proposal, promotion, and assignment forms keep their existing client
+validation. Blank GET filters continue to serialize as before.
+
 ## Completion source checks
 
 The compliance test scans every migrated file and reports the file, line, rule, and source snippet for each violation. Native and specialized controls documented by the plan use call-site exemptions.

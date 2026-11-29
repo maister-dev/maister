@@ -4,6 +4,7 @@ import { test, expect } from "@playwright/test";
 
 import { singleValue } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption } from "./_seed/select-field";
 
 test("admin can filter and edit a user account", async ({ page }) => {
   const { users } = loadFixtures();
@@ -26,8 +27,8 @@ test("admin can filter and edit a user account", async ({ page }) => {
   const dialog = page.getByRole("dialog");
 
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel("Role").selectOption("admin");
-  await dialog.getByLabel("Status").selectOption("disabled");
+  await chooseSelectOption(dialog, /\bRole$/, "admin");
+  await chooseSelectOption(dialog, /\bStatus$/, "disabled");
   await dialog.getByLabel("Reset password").fill("E2eResetTarget!pass1");
   await dialog.getByRole("button", { name: "Save changes" }).click();
   await expect(dialog).toBeHidden();
@@ -67,8 +68,8 @@ test("admin creates a user with a one-time temp password", async ({ page }) => {
 
   await dialog.getByLabel("Name").fill("E2E Created User");
   await dialog.getByLabel("Email").fill(uniqueEmail);
-  await dialog.getByLabel("Role").selectOption("member");
-  await dialog.getByLabel("Status").selectOption("active");
+  await chooseSelectOption(dialog, /\bRole$/, "member");
+  await chooseSelectOption(dialog, /\bStatus$/, "active");
 
   // Submit via the dialog's own "New user" button.
   await dialog.getByRole("button", { name: "New user" }).click();

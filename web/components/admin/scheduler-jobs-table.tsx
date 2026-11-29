@@ -10,9 +10,11 @@ import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { SchedulerJobEditModal } from "@/components/admin/scheduler-job-edit-modal";
-import { fieldRecipe } from "@/components/ui/primitives";
 import { FILTERABLE_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
 import { summarizeSchedulerTargetForDisplay } from "@/lib/scheduler/job-targets";
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { StatusChip } from "@/components/ui/status-chip";
 
 export interface SchedulerJobRow {
   id: string;
@@ -41,11 +43,6 @@ export interface SchedulerJobsTableProps {
   filters: SchedulerJobsFilters;
   jobs: SchedulerJobRow[];
 }
-
-const inputClass = fieldRecipe({ className: "w-auto", size: "sm" });
-
-const badgeBase =
-  "rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em]";
 
 function formatTime(iso: string | null, fallback: string): string {
   if (!iso) return fallback;
@@ -106,49 +103,51 @@ export function SchedulerJobsTable({
               {t("tableSub")}
             </p>
           </div>
-          <button
-            className="shrink-0 touch-manipulation rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-white hover:bg-amber-2"
+          <Button
+            className="shrink-0"
             type="button"
+            variant="primary"
             onClick={() => setCreating(true)}
           >
             {t("newJob")}
-          </button>
+          </Button>
         </div>
 
         <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
-          <select
+          <SelectField
             aria-label={t("filterKindAll")}
-            className={inputClass}
+            options={[
+              { label: t("filterKindAll"), value: "all" },
+              ...FILTERABLE_SCHEDULER_JOB_KINDS.map((kind) => ({
+                label: t(`kind.${kind}`),
+                value: kind,
+              })),
+            ]}
+            size="sm"
             value={jobKind}
-            onChange={(e) => {
-              const next = e.target.value as SchedulerJobKind | "all";
+            onChange={(nextValue) => {
+              const next = nextValue as SchedulerJobKind | "all";
 
               setJobKind(next);
               syncUrl({ jobKind: next, state });
             }}
-          >
-            <option value="all">{t("filterKindAll")}</option>
-            {FILTERABLE_SCHEDULER_JOB_KINDS.map((kind) => (
-              <option key={kind} value={kind}>
-                {t(`kind.${kind}`)}
-              </option>
-            ))}
-          </select>
-          <select
+          />
+          <SelectField
             aria-label={t("filterStateAll")}
-            className={inputClass}
+            options={[
+              { label: t("filterStateAll"), value: "all" },
+              { label: t("state.active"), value: "active" },
+              { label: t("state.disabled"), value: "disabled" },
+            ]}
+            size="sm"
             value={state}
-            onChange={(e) => {
-              const next = e.target.value as SchedulerJobsFilters["state"];
+            onChange={(nextValue) => {
+              const next = nextValue as SchedulerJobsFilters["state"];
 
               setState(next);
               syncUrl({ jobKind, state: next });
             }}
-          >
-            <option value="all">{t("filterStateAll")}</option>
-            <option value="active">{t("state.active")}</option>
-            <option value="disabled">{t("state.disabled")}</option>
-          </select>
+          />
         </div>
       </div>
 
@@ -278,9 +277,7 @@ function JobRow({
         )}
       </td>
       <td className="px-4 py-3.5">
-        <span className={clsx(badgeBase, "border-line bg-ivory text-ink-2")}>
-          {kindLabel}
-        </span>
+        <StatusChip tone="muted">{kindLabel}</StatusChip>
       </td>
       <td className="px-4 py-3.5">
         <div
@@ -308,29 +305,22 @@ function JobRow({
         {formatTime(job.nextRunAt, neverLabel)}
       </td>
       <td className="px-4 py-3.5">
-        <span
-          className={clsx(
-            badgeBase,
-            isDisabled
-              ? "border-line bg-ivory text-mute"
-              : "border-[color-mix(in_oklab,var(--good)_35%,var(--line))] bg-[color-mix(in_oklab,var(--good)_12%,transparent)] text-good",
-          )}
-        >
+        <StatusChip tone={isDisabled ? "muted" : "good"}>
           {isDisabled ? disabledLabel : activeLabel}
-        </span>
+        </StatusChip>
       </td>
       <td className="px-4 py-3.5 font-mono text-[11px] tabular-nums text-ink-2">
         {job.consecutiveFailures}/{job.maxFailures}
       </td>
       <td className="px-5 py-3.5 text-right">
-        <button
+        <Button
           aria-label={`${editLabel} · ${job.id}`}
-          className="touch-manipulation rounded-md border border-line bg-paper px-3 py-1.5 font-mono text-[10.5px] font-semibold tracking-[0.03em] text-ink-2 transition-colors hover:border-mute hover:text-ink"
+          size="sm"
           type="button"
           onClick={onEdit}
         >
           {editLabel}
-        </button>
+        </Button>
       </td>
     </tr>
   );

@@ -1,8 +1,11 @@
-import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
+// @vitest-environment jsdom
 
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
+import type { Root } from "react-dom/client";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -12,6 +15,44 @@ import {
   buildUpdateSchedulerJobMutationBody,
   SchedulerJobEditModal,
 } from "@/components/admin/scheduler-job-edit-modal";
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+
+afterEach(() => {
+  if (root) act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+function render(element: React.ReactElement): void {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  root = createRoot(host);
+  act(() => root.render(element));
+}
+
+async function openOptions(label: string): Promise<void> {
+  const trigger = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    ),
+  ].find(
+    (node) =>
+      node.getAttribute("aria-label") === label ||
+      node
+        .getAttribute("aria-labelledby")
+        ?.split(" ")
+        .some((id) => document.getElementById(id)?.textContent === label),
+  );
+
+  expect(trigger, `Expected "${label}" select trigger`).toBeDefined();
+  await act(async () => trigger!.click());
+}
 
 function job(over: Partial<SchedulerJobRow> = {}): SchedulerJobRow {
   return {
@@ -33,14 +74,17 @@ function job(over: Partial<SchedulerJobRow> = {}): SchedulerJobRow {
 }
 
 describe("SchedulerJobEditModal", () => {
-  it("offers only admin-creatable job kinds in the create kind select", () => {
-    const markup = renderToStaticMarkup(
+  it("offers only admin-creatable job kinds in the create kind select", async () => {
+    render(
       createElement(SchedulerJobEditModal, {
         job: null,
         onClose: () => {},
         onSaved: () => {},
       }),
     );
+
+    await openOptions("kindLabel");
+    const markup = document.body.innerHTML;
 
     expect(markup).toContain("kind.system_sweep");
     expect(markup).toContain("kind.command");
@@ -52,7 +96,7 @@ describe("SchedulerJobEditModal", () => {
   });
 
   it("does not render a raw target JSON textarea", () => {
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobEditModal, {
         job: null,
         onClose: () => {},
@@ -60,12 +104,14 @@ describe("SchedulerJobEditModal", () => {
       }),
     );
 
+    const markup = document.body.innerHTML;
+
     expect(markup).not.toContain("<textarea");
     expect(markup).not.toContain("targetHint.system_sweep");
   });
 
   it("renders typed command target fields", () => {
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobEditModal, {
         job: job({
           id: "ping-1",
@@ -81,6 +127,8 @@ describe("SchedulerJobEditModal", () => {
       }),
     );
 
+    const markup = document.body.innerHTML;
+
     expect(markup).toContain("target.commandKindLabel");
     expect(markup).toContain("target.urlLabel");
     expect(markup).toContain("target.timeoutMsLabel");
@@ -88,7 +136,7 @@ describe("SchedulerJobEditModal", () => {
   });
 
   it("renders typed flow-run target fields", () => {
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobEditModal, {
         job: job({
           id: "flow-run-1",
@@ -104,6 +152,8 @@ describe("SchedulerJobEditModal", () => {
         onSaved: () => {},
       }),
     );
+
+    const markup = document.body.innerHTML;
 
     expect(markup).toContain("target.taskIdLabel");
     expect(markup).toContain("target.runnerIdLabel");

@@ -193,6 +193,7 @@ export function ModalSurface({
                       node;
                   }
                 }}
+                aria-busy={busy || undefined}
                 aria-label={labelledBy ? undefined : ariaLabel}
                 aria-labelledby={labelledBy}
                 aria-modal="true"

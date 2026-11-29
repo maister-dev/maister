@@ -4,7 +4,18 @@ import { resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-const MIGRATED_B_SCOPE_FILES: readonly string[] = [];
+const MIGRATED_B_SCOPE_FILES: readonly string[] = [
+  "components/admin/scheduler-brain-index-queue.tsx",
+  "components/admin/scheduler-job-edit-modal.tsx",
+  "components/admin/scheduler-jobs-table.tsx",
+  "components/admin/scheduler-run-schedules-overview.tsx",
+  "components/admin/user-create-modal.tsx",
+  "components/admin/user-edit-modal.tsx",
+  "components/admin/users-table.tsx",
+  "components/schedules/schedule-edit-modal.tsx",
+  "components/schedules/schedules-panel.tsx",
+  "components/schedules/schedules-table.tsx",
+];
 
 type Rule =
   "bare-heroui" | "native-control" | "filled-contrast" | "legacy-overlay";

@@ -273,7 +273,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
 
 ### Phase 1: Reference Implementation & Global Shell (Land First)
 
-- [ ] **Task 1 (`B14` / `UIB-05`): Migrate Admin reference screens (`#48–#50`) — Users, Scheduler & Schedules** (depends on 0c, 0d, 0e)
+- [x] **Task 1 (`B14` / `UIB-05`): Migrate Admin reference screens (`#48–#50`) — Users, Scheduler & Schedules** (depends on 0c, 0d, 0e)
   - **Why first:** `web/CLAUDE.md` cites `admin/users-table.tsx` + `user-edit-modal.tsx` as the canonical reference copied across the app; migrating it first prevents new drift.
   - **RED → GREEN:**
     - **RED:** Add B14 files to `MIGRATED_B_SCOPE_FILES` in `b-scope-compliance.test.ts` (confirm fails) and create `web/components/admin/__tests__/{users-table,user-create-modal,user-edit-modal}.dom.test.ts` testing modal open/focus-inside-before-Escape/focus-restore, validation `role="alert"`, password generator/copy, and user role/status submit payloads.
@@ -287,6 +287,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** `web/components/admin/{users-table,user-create-modal,user-edit-modal,scheduler-jobs-table,scheduler-job-edit-modal,scheduler-brain-index-queue,scheduler-run-schedules-overview}.tsx`, `web/components/schedules/{schedule-edit-modal,schedules-panel,schedules-table}.tsx`, tests, E2E specs above, `b-scope-compliance.test.ts`, `docs/screens/admin-scheduler.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `role="alert"` on all create/edit/delete errors and `ModalSurface` `busy` lock during async mutations.
   - **Verification:** `vitest` (`components/admin`, `components/schedules`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/admin-users.spec.ts e2e/admin-scheduler.spec.ts e2e/run-schedules.spec.ts`.
+  - **Evidence:** The RED guard flagged 65 violations, and two new account tests reproduced the missing select triggers. The focused run passed 64 tests in 14 files. Web typecheck, touched-file lint and screen docs validation passed. All eight Playwright cases passed against a production build after matching the select triggers by their accessible label suffix. The fixture sweep reported zero leaks.
 <!-- Commit checkpoint: PR #1 (B14 Admin reference) -->
 
 - [ ] **Task 2 (`B1` / `UIB-06`): Unify Global Shell / Chrome (`TopNav` 36px alignment, `PopoverSurface` overlays, `Tabs`)** (depends on 0d)
@@ -422,6 +423,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
       - Adjacent `social/{comment-composer,relations-editor,follow-button,task-complete-action}.tsx`: migrate buttons/selects/inputs → `@/components/ui/*` (keep `comment-composer.tsx` mention `<textarea>` styled with `fieldRecipe({ multiline: true })`, plus `task-markdown-editor.tsx` & `task-markdown-toolbar.tsx` as documented rich-editor exceptions).
     - **Assertion migrations:** Update `board/__tests__/{task-card-editing,launch-popover*,task-user-clarifications}.test.ts`, `social/__tests__/*`, `e2e/task-launch-gating.spec.ts:398`, and `e2e/_seed/task-agent-launch.ts:49` (via `chooseSelectOption`).
     - **Docs:** Update `docs/screens/projects/task-detail.md`.
+  - **Required selection:** `task-user-clarifications.tsx` currently relies on browser validation: its submit handler maps every non-`yes` value to `false`. Before migrating the required select, add a RED test that submits an empty selection directly and observes no request. Validate `yes` or `no` before computing the boolean and publish a field-linked localized error. Assert both valid boolean payloads and preserve the required text-answer behavior.
   - **Files:** 10 components above, tests & E2E specs above, `b-scope-compliance.test.ts`, `docs/screens/projects/task-detail.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `ConfirmDialog` busy-lock and accessible launch precondition errors.
   - **Verification:** `vitest` (`components/board`, `components/social`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{task-detail-states,task-edit-fields-scroll,task-clarification,task-launch-gating,agent-mentions,platform-agents-launch}.spec.ts`.
@@ -477,6 +479,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
       - Adjacent `runs/{context-usage-meter,delivery-policy-cancel-button,operational-run-result,run-peek-navigation,run-timing-detail,run-wait-card,gate-chat-panel,report-autonomous-reversal,run-header-promotion-action}.tsx`: migrate bare HeroUI `<Button>`s and raw controls → `@/components/ui/*`.
     - **Assertion migrations:** Update `runs/__tests__/*`, `scratch/__tests__/*`, `e2e/scratch-launch.spec.ts:62,63`, `e2e/flow-waits.spec.ts:140,146`, and `e2e/child-run-peek.spec.ts:1443` (via `chooseSelectOption`).
     - **Docs:** Update `docs/screens/runs/{flow-run,scratch-run,workbench,child-run-peek}.md`.
+  - **Required selection:** `run-wait-card.tsx` must reject a missing or unavailable outcome in resolve and signal operations before building the request. Preserve the current first available outcome default and the `outcome` FormData name. Pin the empty-options case and a non-default valid outcome in the existing run-wait regression tests.
   - **Files:** 23 components above, tests & E2E specs above, `b-scope-compliance.test.ts`, 4 `docs/screens/runs/*.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `aria-live` SSE liveness and `role="alert"` recovery/interrupt errors.
   - **Verification:** `vitest` (`components/runs`, `components/scratch`, `components/board/__tests__/evidence-graph-modal.dom.test.ts`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{adr161-node-interrupt,adr160-rework-claim,child-run-peek,run-transcript-history,m12-evidence-graph,scratch-launch,scratch-composer,scratch-detail,flow-waits,gate-chat}.spec.ts`.
@@ -494,6 +497,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
       - `librarian/{librarian-work,librarian-question}.tsx`: migrate 7 raw `<button>`s and 1 bare `<Button>` → `Button`.
     - **Assertion migrations:** Update `brain/__tests__/*`, `librarian/__tests__/panel.dom.test.ts`, `e2e/company-brain.spec.ts:295,564,593`, and `e2e/inbox.spec.ts:288` (via `chooseSelectOption`).
     - **Docs (incl. System Analytics fix):** Update `docs/system-analytics/librarian-surface.md:142` (`LUI-05`: replace stale `useModalFocusTrap` with `useModalA11y` for the responsive panel drawer + `ModalSurface` for `LibrarianMemoryDialog`), `docs/screens/chrome/librarian-panel.md:88`, `docs/screens/company-brain.md`, and `docs/screens/projects/project-brain.md`.
+  - **Required selection:** Preserve the existing client guards for the grant principal, proposal owner, and memory promotion target. Test that an empty required choice yields localized feedback and issues no mutation, while a valid selection preserves the existing payload.
   - **Files:** 18 files above, tests & E2E specs above, `b-scope-compliance.test.ts`, 4 docs above.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `ConfirmDialog` busy-lock and accessible error/status regions in proposal review, grant revocation, and librarian turns.
   - **Verification:** `vitest` (`components/brain`, `components/librarian`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; `CI=true pnpm validate:docs:all`; targeted E2E `e2e/{company-brain,inbox,librarian-panel}.spec.ts`.
@@ -571,6 +575,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
       - `specialist-assignments/{assignment-form,binding-review-form,operation-controls,stand-inspection-schedule-form,assignment-acceptance-form,assignment-delivery,assignment-knowledge,assignment-lifecycle,assignment-live-refresh,assignment-work}.tsx`: replace all bare HeroUI `<Button>`s (incl. inside `ConfirmDialog`) and raw selects/inputs/textareas/checkboxes → `@/components/ui/*`; delete local `field` constants; align `assignment-status-pill.tsx` with `StatusChip` / `statusChipClass`.
     - **Assertion migrations:** Update `specialist-assignments/__tests__/*.dom.test.ts`, `e2e/specialist-assignments.spec.ts:160`, and `e2e/live-stand-specialists.spec.ts:880,883,1771,1774` (via `chooseSelectOption`).
     - **Docs:** Update `docs/screens/{specialist-assignments,settings-specialists}.md`.
+  - **Required selection:** Preserve the native first-choice defaults in the stand inspection schedule and validate both inspector and component membership before submission. An empty or removed choice produces a localized field error and no action call. Keep the existing assignment and component names and validate an empty list and a non-default choice in the interaction tests.
   - **Files:** 13 files above, tests & E2E specs above, `b-scope-compliance.test.ts`, 2 `docs/screens/*.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `ConfirmDialog` busy-lock and accessible `role="alert"` / `role="status"` feedback.
   - **Verification:** `vitest` (`components/specialist-assignments`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/specialist-assignments.spec.ts`.
@@ -648,6 +653,7 @@ Halt implementation and run `/aif-plan` or `/aif-improve` before proceeding if A
 1. **HeroUI v3 `Popover` CSS bleed or z-index collision (`B1`):** If `@heroui/styles` `popover.css` injects un-overridable focus rings, transform clipping inside the collapsed left rail, or portals below `LeftRail` (`z-[130]`), pause `Task 0d`/`Task 2` and adjust `PopoverSurface` strategy before migrating all 3 shell overlays.
 2. **`ModalSurface` scrollable-body or nested-modal regression (`B5b`, `B8`, `B11`, `B13`):** If adding `max-h-[85vh]` + `overflow-y-auto` clips an in-modal `SelectField` popover or breaks a nested `ConfirmDialog` Escape stack, pause and verify `Select.Popover` portal strategy before migrating remaining form modals.
 3. **Uncontrolled GET-form `SelectField` or `CheckboxField` fails native form submission or `required` validation (`B7`, `B10`, `B15`, `B17`):** Remember hidden `<input>` bypasses HTML5 `required` popups; if any migrated `<select required>` lacked JS validation, add explicit validation + `errorMessage` (and re-plan if a form relies purely on native browser validation).
+   **Refinement:** The current-source audit confirmed the trigger on Task 9 and identified required selections in Tasks 12, 13 and 17. The affected tasks now specify validation at their existing submit boundaries and RED witnesses for an absent or stale choice. Preserve blank `All` values in GET filters, first options where they are the native default, and the wire contracts.
 4. **More than 3 untouched Playwright E2E specs fail from a single feature PR:** Pause and audit selector coupling (`getByRole`, `getByLabel`, `selectOption`) before continuing to the next PR.
 5. **Scope creep into C-scope (`FilterBar` auto-apply or server pagination):** If migrating a GET-form control surfaces a broken filter/pagination backend contract, record it for C-scope rather than expanding B-scope PRs.
 

@@ -1,8 +1,11 @@
-import type { ScheduleDTO } from "@/lib/run-schedules/queries";
+// @vitest-environment jsdom
 
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import type { ScheduleDTO } from "@/lib/run-schedules/queries";
+import type { Root } from "react-dom/client";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -13,6 +16,48 @@ import {
   ScheduleEditModal,
   type ScheduleDraft,
 } from "@/components/schedules/schedule-edit-modal";
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+
+afterEach(() => {
+  if (root) act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+function render(element: React.ReactElement): void {
+  const host = document.createElement("div");
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(Response.json({ runners: [] }))),
+  );
+  document.body.append(host);
+  root = createRoot(host);
+  act(() => root.render(element));
+}
+
+async function openOptions(label: string): Promise<void> {
+  const trigger = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    ),
+  ].find(
+    (node) =>
+      node.getAttribute("aria-label") === label ||
+      node
+        .getAttribute("aria-labelledby")
+        ?.split(" ")
+        .some((id) => document.getElementById(id)?.textContent === label),
+  );
+
+  expect(trigger, `Expected "${label}" select trigger`).toBeDefined();
+  await act(async () => trigger!.click());
+}
 
 function schedule(over: Partial<ScheduleDTO> = {}): ScheduleDTO {
   return {
@@ -52,8 +97,8 @@ function draft(over: Partial<ScheduleDraft> = {}): ScheduleDraft {
 }
 
 describe("ScheduleEditModal", () => {
-  it("renders create mode with task options and field labels", () => {
-    const markup = renderToStaticMarkup(
+  it("renders create mode with task options and field labels", async () => {
+    render(
       createElement(ScheduleEditModal, {
         schedule: null,
         slug: "proj",
@@ -65,6 +110,9 @@ describe("ScheduleEditModal", () => {
         onSaved: () => {},
       }),
     );
+
+    await openOptions("modal.taskLabel");
+    const markup = document.body.innerHTML;
 
     expect(markup).toContain("modal.createTitle");
     expect(markup).toContain("modal.nameLabel");
@@ -79,8 +127,8 @@ describe("ScheduleEditModal", () => {
     expect(markup).not.toContain("modal.delete");
   });
 
-  it("renders schedule cadence presets around the cron expression", () => {
-    const markup = renderToStaticMarkup(
+  it("renders schedule cadence presets around the cron expression", async () => {
+    render(
       createElement(ScheduleEditModal, {
         schedule: null,
         slug: "proj",
@@ -90,6 +138,9 @@ describe("ScheduleEditModal", () => {
       }),
     );
 
+    await openOptions("modal.presetLabel");
+    const markup = document.body.innerHTML;
+
     expect(markup).toContain("modal.presetLabel");
     expect(markup).toContain("modal.presets.weekdayMorning");
     expect(markup).toContain("modal.presets.dailyMorning");
@@ -98,8 +149,8 @@ describe("ScheduleEditModal", () => {
     expect(markup).toContain("modal.cronPreview");
   });
 
-  it("hides terminal (Done/Abandoned) tasks from the create picker", () => {
-    const markup = renderToStaticMarkup(
+  it("hides terminal (Done/Abandoned) tasks from the create picker", async () => {
+    render(
       createElement(ScheduleEditModal, {
         schedule: null,
         slug: "proj",
@@ -113,13 +164,16 @@ describe("ScheduleEditModal", () => {
       }),
     );
 
+    await openOptions("modal.taskLabel");
+    const markup = document.body.innerHTML;
+
     expect(markup).toContain("Fix flaky tests (Backlog)");
     expect(markup).not.toContain("Shipped feature");
     expect(markup).not.toContain("Dropped idea");
   });
 
-  it("renders edit mode with the fixed task and delete affordance", () => {
-    const markup = renderToStaticMarkup(
+  it("renders edit mode with the fixed task and delete affordance", async () => {
+    render(
       createElement(ScheduleEditModal, {
         schedule: schedule(),
         slug: "proj",
@@ -128,6 +182,9 @@ describe("ScheduleEditModal", () => {
         onSaved: () => {},
       }),
     );
+
+    await act(async () => {});
+    const markup = document.body.innerHTML;
 
     expect(markup).toContain("modal.editTitle");
     expect(markup).toContain("Fix flaky tests");

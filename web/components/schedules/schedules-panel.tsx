@@ -13,6 +13,7 @@ import {
 } from "@/components/schedules/schedule-edit-modal";
 import { SchedulesTable } from "@/components/schedules/schedules-table";
 import { readApiError } from "@/lib/api-error";
+import { Button } from "@/components/ui/button";
 
 export type { ScheduleTaskOption };
 
@@ -72,8 +73,8 @@ export function SchedulesPanel({
       }
 
       refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError(tApiErrors("requestFailed"));
     } finally {
       setMutating(false);
     }
@@ -98,8 +99,8 @@ export function SchedulesPanel({
 
       setTriggerOutcome((await res.json()) as TriggerOutcome);
       refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError(tApiErrors("requestFailed"));
     } finally {
       setMutating(false);
     }
@@ -117,13 +118,14 @@ export function SchedulesPanel({
           </p>
         </div>
         {canManage ? (
-          <button
-            className="shrink-0 touch-manipulation rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-white hover:bg-amber-2"
+          <Button
+            className="shrink-0"
             type="button"
+            variant="primary"
             onClick={() => setCreating(true)}
           >
             {t("create")}
-          </button>
+          </Button>
         ) : null}
       </div>
 

@@ -88,6 +88,18 @@ flowchart TD
 - **Brain index queue** — retains queue state only. Clock configuration and
   guidance do not live inside this card.
 
+### Admin and schedule controls
+
+The Engine jobs table uses shared select filters and status chips. Create and
+edit use the large [shared dialog](components.md) with a scrollable body,
+fixed actions, and labeled controls. The project schedule editor uses the
+same dialog for task, cadence, timezone, runner, and overlap choices.
+
+The Users reference table uses shared search and select filters. Its create
+and edit dialogs keep account details and mutation feedback in the modal.
+Escape restores focus to the opening control. Pending saves lock dismissal,
+and validation and request failures appear as localized alerts.
+
 ## States
 
 ```mermaid
