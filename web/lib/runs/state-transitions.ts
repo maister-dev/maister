@@ -797,12 +797,12 @@ export async function markReworkFromReview(
 // converges to ONE winner (loser → CONFLICT at the caller). Touches NO runs
 // session column (M42 dropped it); the caller wraps this in the FOR-UPDATE
 // promotion fence + cap gate. Clears keepalive/checkpoint so the run reads live.
-// ADR-160: the rework claim's status CAS. Exact-allow-list `WHERE
-// status='Review'` — a set CAS would silently permit within-set transitions.
-// This runs FIRST inside the claim transaction so a concurrent loser is refused
-// here and never reaches the UNIQUE(run_id, node_id, attempt) insert.
-export async function markReworkClaimFromReview(
+// ADR-160 + ADR-228: the rework claim's status CAS. Exact-allow-list
+// `WHERE status = expectedFromStatus` — a set CAS would silently permit
+// within-set transitions.
+export async function markReworkClaim(
   runId: string,
+  expectedFromStatus: "Review" | "Failed" | "Crashed",
   userId: string,
   opts: StateTransitionOptions = {},
 ): Promise<StateTransitionResult> {
@@ -810,24 +810,42 @@ export async function markReworkClaimFromReview(
   const rows = await db
     .update(runs)
     .set({ status: "HumanWorking" })
-    .where(and(eq(runs.id, runId), eq(runs.status, "Review")))
+    .where(and(eq(runs.id, runId), eq(runs.status, expectedFromStatus)))
     .returning({ id: runs.id });
+
+  log.debug(
+    {
+      runId,
+      fromStatus: expectedFromStatus,
+      toStatus: "HumanWorking",
+      ok: rows.length > 0,
+    },
+    "[state-transitions.markReworkClaim]",
+  );
 
   if (rows.length === 0) {
     log.warn(
-      { runId, userId, from: "Review", to: "HumanWorking" },
-      "markReworkClaimFromReview: status-guard mismatch — concurrent claim/promote/sync won",
+      { runId, userId, from: expectedFromStatus, to: "HumanWorking" },
+      "markReworkClaim: status-guard mismatch — concurrent claim/promote/sync/recover won",
     );
 
     return { ok: false, reason: "status-guard-mismatch" };
   }
 
   log.info(
-    { runId, userId, from: "Review", to: "HumanWorking" },
-    "run-state transition — rework claim taken from Review",
+    { runId, userId, from: expectedFromStatus, to: "HumanWorking" },
+    "run-state transition — rework claim taken",
   );
 
   return { ok: true };
+}
+
+export async function markReworkClaimFromReview(
+  runId: string,
+  userId: string,
+  opts: StateTransitionOptions = {},
+): Promise<StateTransitionResult> {
+  return markReworkClaim(runId, "Review", userId, opts);
 }
 
 // The Review re-entries below share one shape: an exact-status CAS onto
@@ -896,6 +914,44 @@ export async function markReviewFromReworkClaim(
   log.info(
     { runId, from: "HumanWorking", to: "Review" },
     "run-state transition — rework claim released back to Review",
+  );
+
+  return { ok: true };
+}
+
+// ADR-228: release a Failed or Crashed rework claim back to its exact origin
+// status (`Failed` or `Crashed`). `runs_settle_task_launch` (deferred trigger)
+// automatically settles `task_launch_intents` back to `settled` with
+// `terminal_outcome = targetStatus` at commit.
+export async function markStatusFromReworkClaim(
+  runId: string,
+  targetStatus: "Failed" | "Crashed",
+  opts: StateTransitionOptions = {},
+): Promise<StateTransitionResult> {
+  const db = opts.db ?? getDb();
+  const rows = await db
+    .update(runs)
+    .set({ status: targetStatus })
+    .where(and(eq(runs.id, runId), eq(runs.status, "HumanWorking")))
+    .returning({ id: runs.id });
+
+  log.debug(
+    { runId, toStatus: targetStatus, ok: rows.length > 0 },
+    "[state-transitions.markStatusFromReworkClaim]",
+  );
+
+  if (rows.length === 0) {
+    log.warn(
+      { runId, from: "HumanWorking", to: targetStatus },
+      "markStatusFromReworkClaim: status-guard mismatch — concurrent return/abandon won",
+    );
+
+    return { ok: false, reason: "status-guard-mismatch" };
+  }
+
+  log.info(
+    { runId, from: "HumanWorking", to: targetStatus },
+    "run-state transition — rework claim released back to origin status",
   );
 
   return { ok: true };

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import {
+  CRASHED_REWORK_CLAIM_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+} from "@/lib/flows/graph/attempt-decisions";
+import { openReworkClaimOwnerUserId } from "@/lib/runs/rework-claim";
 import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
 import {
   WORKBENCH_GIT_ACTION_ORDER,
@@ -375,4 +380,92 @@ describe("ADR-181 D1 — workbench git policy", () => {
 
     expect(actions.every((a) => !a.enabled)).toBe(true);
   });
+
+  it.each([FAILED_REWORK_CLAIM_DECISION, CRASHED_REWORK_CLAIM_DECISION])(
+    "T-FC6: grants full Git panel carve-out (including openPr/reattach) to owner of %s and refuses non-owners",
+    async (decision) => {
+      const fakeDb = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              orderBy: async () => [
+                {
+                  id: "att-1",
+                  runId: "run-1",
+                  nodeId: "impl",
+                  nodeType: "ai_coding",
+                  attempt: 2,
+                  status: "NeedsInput",
+                  ownerUserId: OWNER,
+                  decision,
+                  endedAt: null,
+                },
+              ],
+            }),
+          }),
+        }),
+      };
+      const claimOwnerUserId = await openReworkClaimOwnerUserId(
+        "run-1",
+        fakeDb as never,
+      );
+
+      expect(claimOwnerUserId).toBe(OWNER);
+
+      const ownerActions = byId(
+        deriveWorkbenchGitActions(
+          usableParked({
+            runStatus: "HumanWorking",
+            claimOwnerUserId,
+            viewerUserId: OWNER,
+            publishedBranch: "feature/ABC-1-fix",
+            prUrl: "https://example.test/pr/7",
+            prState: "open",
+          }),
+        ),
+      );
+
+      for (const id of [
+        "snapshotCommit",
+        "discardChanges",
+        "exportBranch",
+        "update",
+        "openPr",
+      ] as const) {
+        expect(ownerActions[id].enabled, id).toBe(true);
+      }
+      for (const id of ["stop", "archive", "drop", "finalizePr"] as const) {
+        expect(ownerActions[id].enabled, id).toBe(false);
+        expect(ownerActions[id].disabledReason, id).toBe("human-owned");
+      }
+
+      const removedOwner = byId(
+        deriveWorkbenchGitActions(
+          usableParked({
+            runStatus: "HumanWorking",
+            claimOwnerUserId,
+            viewerUserId: OWNER,
+            workspaceRemoved: true,
+            worktreePresent: false,
+            reattachSource: true,
+          }),
+        ),
+      );
+
+      expect(removedOwner.reattach.enabled).toBe(true);
+
+      const nonOwner = deriveWorkbenchGitActions(
+        usableParked({
+          runStatus: "HumanWorking",
+          claimOwnerUserId,
+          viewerUserId: OTHER,
+        }),
+      );
+
+      expect(nonOwner.every((a) => !a.enabled)).toBe(true);
+      expect(nonOwner.every((a) => a.disabledReason === "human-owned")).toBe(
+        true,
+      );
+    },
+  );
 });

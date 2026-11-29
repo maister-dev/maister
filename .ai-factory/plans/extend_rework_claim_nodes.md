@@ -360,7 +360,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
 
 > **Phase 2 Exit Criteria**: `T-FC4`, `T-FC5`, `T-FC6`, `T-FC7`, `T-FC8`, `T-FC9`, `T-FC10` pass RED → GREEN → REFACTOR; existing `rework-claim-eligibility.test.ts`, `rework-claim.integration.test.ts`, `carve-out-production.integration.test.ts`, `lifecycle-race.integration.test.ts`, and `pool-cap-fence.test.ts` remain green.
 
-- [ ] **Task 7: Pure eligibility allow-list, anchor selection, mode/preflight rules & owner predicate (TDD: `T-FC4`, `T-FC5`, `T-FC6`)** (depends on 5)
+- [x] **Task 7: Pure eligibility allow-list, anchor selection, mode/preflight rules & owner predicate (TDD: `T-FC4`, `T-FC5`, `T-FC6`)** (depends on 5)
   - **Traces to**: `REQ-FC1`, `REQ-FC2`, `REQ-FC6`, `REQ-FC11`, `REQ-FC12` · `AC-FC4`, `AC-FC5`, `AC-FC6`
   - **RED (`T-FC4`, `T-FC5`, `T-FC6`, `--project unit`)**:
     - Migrate `web/lib/runs/__tests__/rework-claim-eligibility.test.ts` (L50–65: move `"Failed"` and `"Crashed"` into positive allow-list tests) and add `T-FC4` (every allow-list refusal term + `resolveFailedOrCrashedClaimAnchor` across all node types & `discard-only` open attempts) and `T-FC5` (`resolveFailedReturnMode` & `evaluateCompleteNodePreflight`).
@@ -380,7 +380,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
     - `DEBUG` in `state-transitions.ts`: `[state-transitions.markReworkClaim]` `{ runId, fromStatus, toStatus: "HumanWorking", ok }` and `[state-transitions.markStatusFromReworkClaim]` `{ runId, toStatus, ok }`.
     - `INFO` in `state-transitions.ts`: committed status transitions. (Pure predicates in `rework-claim.ts` remain side-effect-free.)
 
-- [ ] **Task 8: Transactional Claim service, `POST /rework-claim/claim`, and `/takeover/return` guard (TDD: `T-FC7`, `T-FC8`, `T-FC9`)** (depends on 6, 7)
+- [x] **Task 8: Transactional Claim service, `POST /rework-claim/claim`, and `/takeover/return` guard (TDD: `T-FC7`, `T-FC8`, `T-FC9`)** (depends on 6, 7)
   - **Traces to**: `REQ-FC1`..`REQ-FC6` · `AC-FC7`, `AC-FC8`, `AC-FC9`
   - **RED (`T-FC7`, `T-FC8`, `T-FC9`, `--project integration`)**: Create `web/app/api/runs/[runId]/rework-claim/__tests__/rework-claim-failed-crashed.integration.test.ts` (hoisting route imports in `beforeAll` per `web/CLAUDE.md`; mocking supervisor health/inventory seam cleanly) with:
     - `T-FC7`: `Failed` dirty-worktree claim (`claim_head_sha` captured, `scheduled_removal_at` cleared, `failed_rework_claim` recorded, `run.rework_claimed` emitted with `originStatus`/`anchorNodeType`); `Crashed` `discard-only` claim leaving open `Running` attempt untouched; `Crashed` with live supervisor session refused (`409 execution_host_not_quiescent`); unreachable host refused (`503`); missing/mismatched `Origin` refused on `Failed`/`Crashed`.
@@ -402,7 +402,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
     - `INFO`: `[rework-claim.claim]` committed `{ runId, ownerUserId, originStatus, anchorNodeId, anchorNodeType, assignmentId }`.
     - `WARN` / `ERROR`: typed refusals with `{ runId, code, reason, status }`; unhandled errors without secret values.
 
-- [ ] **Task 9: Origin-status Release (`HumanWorking → Review | Failed | Crashed`) (TDD: `T-FC10`)** (depends on 8)
+- [x] **Task 9: Origin-status Release (`HumanWorking → Review | Failed | Crashed`) (TDD: `T-FC10`)** (depends on 8)
   - **Traces to**: `REQ-FC7` · `AC-FC10`
   - **RED (`T-FC10`, `--project integration`)**: Add `T-FC10` cases to `rework-claim-failed-crashed.integration.test.ts` asserting:
     - Release of `failed_rework_claim` → `runs.status = 'Failed'`, claim row closed, `workspaces.scheduled_removal_at` restored (`> now`), `task_launch_intents` settled back to `settled`/`Failed` (allowing a subsequent new launch OR re-claim), `promoteNextPending` promotes a queued `Pending` run.

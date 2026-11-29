@@ -18,6 +18,7 @@ import { compileManifest } from "@/lib/flows/graph/compile";
 import { transitionNodeId } from "@/lib/flows/graph/transition-target";
 import {
   getActiveTakeover,
+  isReworkClaimDecision,
   markDownstreamStale,
   recordTakeoverReturn,
 } from "@/lib/flows/graph/ledger";
@@ -259,6 +260,12 @@ export async function POST(
         throw new MaisterError(
           "UNAUTHORIZED",
           `run ${runId} takeover is owned by another user; return is owner-only`,
+        );
+      }
+      if (isReworkClaimDecision(active.decision)) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `run ${runId} holds a rework claim (${active.decision}), not a manual takeover — return it through /rework-claim/return`,
         );
       }
 
