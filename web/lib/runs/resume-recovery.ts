@@ -1,6 +1,16 @@
 import "server-only";
 
-import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pino from "pino";
 
@@ -8,6 +18,11 @@ import { scheduleResumedSessionDrive } from "./resume-driver";
 import { rollbackResumedRun } from "./state-transitions";
 
 import { loadCurrentFlowNodeQuestionSession } from "@/lib/execution-host/flow-question-source";
+import {
+  CRASHED_REWORK_CLAIM_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+  HUMAN_REWORK_ACTION_SOURCE,
+} from "@/lib/flows/graph/attempt-decisions";
 import { hasFlowPermissionResume } from "@/lib/flows/graph/permission-resume";
 import { getDb } from "@/lib/db/client";
 import { loadActiveRunSessionsByRunId } from "@/lib/runs/active-run-session";
@@ -19,8 +34,14 @@ import {
 } from "@/lib/execution-host";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { executionCommands, gateResults, hitlRequests, nodeAttempts, runs } =
-  schemaModule as unknown as Record<string, any>;
+const {
+  executionAssignments,
+  executionCommands,
+  gateResults,
+  hitlRequests,
+  nodeAttempts,
+  runs,
+} = schemaModule as unknown as Record<string, any>;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 type Db = any;
@@ -427,49 +448,90 @@ export type TakeoverReturnRecoverySweepOptions = {
   runFlow?: RunFlowEntry;
 };
 
-async function fetchStrandedTakeoverRuns(db: Db): Promise<string[]> {
-  // Running rows that carry a recorded takeover return on the node ledger.
-  // We read the takeover row's `started_at` (DB clock) as the temporal
-  // boundary for "is there a post-return re-entry attempt" — both that and
-  // the re-entry attempts' `started_at` come from Postgres `now()`, so the
-  // comparison is free of host-vs-DB clock skew (unlike `ended_at`, which a
-  // helper writes from the app's `new Date()`). The takeover claim+return
-  // always start after the pre-takeover re-entry attempt and before any
-  // genuine post-return re-entry attempt.
+async function fetchStrandedTakeoverRuns(db: Db): Promise<{
+  runIds: string[];
+  s1Count: number;
+  s2Count: number;
+  s3Count: number;
+}> {
+  // S1 & S2: latest returned takeover row per Running run (no unexpired driver
+  // lease). Ordering by (runs.id, started_at DESC, attempt DESC, id DESC) with
+  // DISTINCT ON (runs.id) guarantees we judge only the most recent claim row.
   const rows: Array<{
     runId: string;
     currentStepId: string | null;
     takeoverAttemptId: string;
     takeoverStartedAt: Date | null;
+    decision: string | null;
   }> = await db
-    .select({
+    .selectDistinctOn([runs.id], {
       runId: runs.id,
       currentStepId: runs.currentStepId,
       takeoverAttemptId: nodeAttempts.id,
       takeoverStartedAt: nodeAttempts.startedAt,
+      decision: nodeAttempts.decision,
     })
     .from(runs)
     .innerJoin(nodeAttempts, eq(nodeAttempts.runId, runs.id))
     .where(
       and(
         eq(runs.status, "Running"),
+        isNotNull(runs.currentStepId),
         isNotNull(nodeAttempts.ownerUserId),
         isNotNull(nodeAttempts.returnedDiff),
         isNotNull(nodeAttempts.endedAt),
+        or(
+          isNull(runs.flowDriverLeaseExpiresAt),
+          lte(runs.flowDriverLeaseExpiresAt, sql`now()`),
+        ),
       ),
+    )
+    .orderBy(
+      runs.id,
+      desc(nodeAttempts.startedAt),
+      desc(nodeAttempts.attempt),
+      desc(nodeAttempts.id),
     );
 
   const takeoverRow = alias(nodeAttempts, "takeover_row");
-
-  const stranded: string[] = [];
+  const stranded = new Set<string>();
+  let s1Count = 0;
+  let s2Count = 0;
 
   for (const row of rows) {
     const reentryNodeId = row.currentStepId;
 
     if (!reentryNodeId || !row.takeoverStartedAt) continue;
 
-    // The re-entry node's gate_results must still be `stale` — the return
-    // staled them and the resume never re-ran them.
+    // Multi-hop safe temporal guard: NO non-takeover attempt on the run started
+    // after the latest returned takeover row (full Postgres microsecond precision).
+    const freshReentry: Array<{ id: string }> = await db
+      .select({ id: nodeAttempts.id })
+      .from(nodeAttempts)
+      .innerJoin(takeoverRow, eq(takeoverRow.id, row.takeoverAttemptId))
+      .where(
+        and(
+          eq(nodeAttempts.runId, row.runId),
+          isNull(nodeAttempts.ownerUserId),
+          gt(nodeAttempts.startedAt, takeoverRow.startedAt),
+        ),
+      )
+      .limit(1);
+
+    if (freshReentry.length > 0) continue;
+
+    // S2 (ADR-228): Failed/Crashed restart_node or no-gates complete_node may
+    // have 0 stale gates — admit directly once no post-return attempt exists.
+    if (
+      row.decision === FAILED_REWORK_CLAIM_DECISION ||
+      row.decision === CRASHED_REWORK_CLAIM_DECISION
+    ) {
+      stranded.add(row.runId);
+      s2Count += 1;
+      continue;
+    }
+
+    // S1 (ADR-030 / ADR-160 Review): require at least one stale gate on reentryNodeId.
     const staleGates: Array<{ id: string }> = await db
       .select({ id: gateResults.id })
       .from(gateResults)
@@ -485,38 +547,62 @@ async function fetchStrandedTakeoverRuns(db: Db): Promise<string[]> {
 
     if (staleGates.length === 0) continue;
 
-    // NO fresh re-entry attempt created AFTER the takeover → the resume never
-    // progressed past the return flip. A non-takeover (`owner_user_id IS
-    // NULL`) re-entry-node attempt started after the takeover row means the
-    // runner already re-attached; that run is NOT stranded. The temporal
-    // guard is REQUIRED: the prior (pre-takeover) re-entry attempt whose gate
-    // got staled also has a null owner, so a bare "no null-owner attempt"
-    // check would wrongly reject the candidate. The comparison joins the
-    // takeover row so started_at is compared column-to-column at full Postgres
-    // microsecond precision — reading row.takeoverStartedAt (schema mode:"date")
-    // truncates to milliseconds, and a same-millisecond pre-takeover attempt
-    // would then spuriously match as "fresh", leaving a stranded run
-    // unrecovered.
-    const freshReentry: Array<{ id: string }> = await db
-      .select({ id: nodeAttempts.id })
-      .from(nodeAttempts)
-      .innerJoin(takeoverRow, eq(takeoverRow.id, row.takeoverAttemptId))
-      .where(
-        and(
-          eq(nodeAttempts.runId, row.runId),
-          eq(nodeAttempts.nodeId, reentryNodeId),
-          isNull(nodeAttempts.ownerUserId),
-          gt(nodeAttempts.startedAt, takeoverRow.startedAt),
-        ),
-      )
-      .limit(1);
-
-    if (freshReentry.length > 0) continue;
-
-    stranded.push(row.runId);
+    stranded.add(row.runId);
+    s1Count += 1;
   }
 
-  return stranded;
+  // S3 (ADR-228): complete_node WITH pre_finish.gates stranded between Return
+  // commit and runFlow dispatch — open human_rework attempt on current_step_id
+  // bound to the active rework_return assignment, finish_continuation IS NULL,
+  // and no unexpired flow_driver_token lease.
+  const s3Rows: Array<{ runId: string }> = await db
+    .select({ runId: runs.id })
+    .from(runs)
+    .innerJoin(
+      executionAssignments,
+      eq(executionAssignments.id, runs.executionAssignmentId),
+    )
+    .innerJoin(
+      nodeAttempts,
+      and(
+        eq(nodeAttempts.runId, runs.id),
+        eq(nodeAttempts.nodeId, runs.currentStepId),
+        eq(nodeAttempts.executionAssignmentId, executionAssignments.id),
+      ),
+    )
+    .where(
+      and(
+        eq(runs.status, "Running"),
+        isNotNull(runs.currentStepId),
+        eq(executionAssignments.state, "active"),
+        eq(executionAssignments.placementReason, "rework_return"),
+        isNull(nodeAttempts.ownerUserId),
+        eq(nodeAttempts.status, "Running"),
+        isNull(nodeAttempts.endedAt),
+        isNull(nodeAttempts.finishContinuation),
+        sql`${nodeAttempts.actionCompletion}->>'source' = ${HUMAN_REWORK_ACTION_SOURCE}`,
+        or(
+          isNull(runs.flowDriverLeaseExpiresAt),
+          lte(runs.flowDriverLeaseExpiresAt, sql`now()`),
+        ),
+      ),
+    );
+
+  let s3Count = 0;
+
+  for (const row of s3Rows) {
+    if (!stranded.has(row.runId)) {
+      stranded.add(row.runId);
+      s3Count += 1;
+    }
+  }
+
+  log.debug(
+    { s1Count, s2Count, s3Count, total: stranded.size },
+    "[resume-recovery.takeoverSweep] candidate scan complete",
+  );
+
+  return { runIds: [...stranded], s1Count, s2Count, s3Count };
 }
 
 export async function runTakeoverReturnRecoverySweep(
@@ -524,17 +610,25 @@ export async function runTakeoverReturnRecoverySweep(
 ): Promise<TakeoverReturnRecoverySweepResult> {
   const db = opts.db ?? getDb();
 
-  const stranded = await fetchStrandedTakeoverRuns(db);
+  const {
+    runIds: stranded,
+    s1Count,
+    s2Count,
+    s3Count,
+  } = await fetchStrandedTakeoverRuns(db);
 
   if (stranded.length === 0) {
-    log.info({}, "takeover-return recovery sweep: no stranded-Running rows");
+    log.info(
+      { s1Count, s2Count, s3Count, reDispatched: 0 },
+      "[resume-recovery.takeoverSweep] no stranded-Running rows",
+    );
 
     return { candidatesFound: 0, reDispatched: 0 };
   }
 
   log.info(
-    { candidates: stranded.length },
-    "takeover-return recovery sweep: stranded-Running rows found — re-dispatching",
+    { candidates: stranded.length, s1Count, s2Count, s3Count },
+    "[resume-recovery.takeoverSweep] stranded-Running rows found — re-dispatching",
   );
 
   const runFlow: RunFlowEntry =

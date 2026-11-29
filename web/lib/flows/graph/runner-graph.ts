@@ -2229,6 +2229,36 @@ function productArtifactsEnabled(node: CompiledNode, loaded: LoadedRun): boolean
   );
 }
 
+/**
+ * ADR-228: pure in-memory resolution of restriction path sets for `must_not_touch`
+ * gates on `human_rework` gates-only completions — avoids worktree file writes
+ * (`.claude/settings.local.json`) and `admin.diagnostics()` calls when no agent
+ * session will be spawned.
+ */
+function resolveNodeRestrictionPaths(
+  node: CompiledNode,
+  projectId: string | null,
+  agent: LoadedRun["executor"]["agent"],
+  catalog: CapabilityCatalogRecord[],
+): RestrictionPathSet[] {
+  const settings = capabilityBearingSettings(node.nodeType, node.settings);
+
+  if (!settings?.restrictions?.length || !projectId) return [];
+  const profile = resolveCapabilityProfile({
+    projectId,
+    executorAgent: agent,
+    selectedMcpIds: [],
+    selectedSkillIds: [],
+    selectedRuleIds: [],
+    selectedAgentDefinitionIds: [],
+    selectedRestrictionIds: settings.restrictions,
+    planMode: "off",
+    catalog,
+  });
+
+  return restrictionPathSets([...profile.enforced, ...profile.instructed]);
+}
+
 async function materializeNodeCapabilities(
   node: CompiledNode,
   loaded: LoadedRun,
@@ -2865,11 +2895,15 @@ export async function runGraph(
         runId,
         nodeId: resumeNodeId as string,
         nodeType: reentryNode.nodeType,
-        // Stamped here only when this generation is already bound; the create
-        // ack stamps it otherwise (a failed binding still leaves the attempt).
-        executionAssignmentId: isAgentNodeType(reentryNode.nodeType)
-          ? (execution?.client.assignment.id ?? null)
-          : null,
+        // ADR-228 (REQ-FC14): stamp the active execution assignment across all
+        // node types (ai_coding, cli, check) so durable continuations and
+        // restart_node claims remain pinned to the active generation.
+        executionAssignmentId:
+          opts.driver?.claim.scope === "assignment"
+            ? opts.driver.claim.assignmentId
+            : (execution?.client.assignment.id ??
+              loaded.run.executionAssignmentId ??
+              null),
         db: tx,
       });
 
@@ -3980,9 +4014,10 @@ export async function runGraph(
       // deferred can leak (3.6). The snapshot is written on BOTH paths (2.2).
       // M37 (ADR-098): orchestrator inherits the ai_coding enforcement contract.
       if (
-        node.nodeType === "ai_coding" ||
-        node.nodeType === "judge" ||
-        node.nodeType === "orchestrator"
+        completedAction?.source !== "human_rework" &&
+        (node.nodeType === "ai_coding" ||
+          node.nodeType === "judge" ||
+          node.nodeType === "orchestrator")
       ) {
         const settings = capabilityBearingSettings(
           node.nodeType,
@@ -4162,8 +4197,29 @@ export async function runGraph(
       let prepareSessionCapabilities:
         (() => Promise<AgentSessionCapabilities>) | undefined;
       let materialized: MaterializedNodeCapabilities | undefined;
+      let humanReworkRestrictionPaths: RestrictionPathSet[] | undefined;
 
-      if (
+      if (completedAction?.source === "human_rework") {
+        // ADR-228 (REQ-FC15): gates-only human rework completion spawns no ACP
+        // session and must not dirty the worktree with .claude/settings.local.json
+        // or call admin.diagnostics(). Resolve restriction path sets purely in memory.
+        humanReworkRestrictionPaths = resolveNodeRestrictionPaths(
+          node,
+          loaded.run.projectId ?? null,
+          nodeExecutor.agent,
+          catalog,
+        );
+        log2.debug(
+          {
+            runId,
+            nodeId: node.id,
+            nodeAttemptId,
+            gateCount: node.gates.length,
+            hasRestrictionPaths: humanReworkRestrictionPaths.length > 0,
+          },
+          "[runner-graph.humanReworkGates] bypassing agent action and worktree capability materialization",
+        );
+      } else if (
         node.nodeType === "ai_coding" ||
         node.nodeType === "judge" ||
         node.nodeType === "orchestrator"
@@ -5047,7 +5103,8 @@ export async function runGraph(
             rootDb,
             // M29 (ADR-074): the node's resolved restriction path sets for
             // must_not_touch — undefined for capability-less nodes.
-            restrictionPaths: materialized?.restrictionPaths,
+            restrictionPaths:
+              materialized?.restrictionPaths ?? humanReworkRestrictionPaths,
             workspaceCheckpointRef: attemptCheckpointRef,
             db,
           },

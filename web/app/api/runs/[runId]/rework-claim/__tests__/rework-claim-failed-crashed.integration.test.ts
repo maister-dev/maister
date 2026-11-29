@@ -5,7 +5,7 @@ import type {
 
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -135,11 +135,18 @@ function gatedDb(base: any, gate: () => Promise<void> | null): any {
 }
 
 let claimPOST: typeof import("../claim/route").POST;
+let returnPOST: typeof import("../return/route").POST;
 let releasePOST: typeof import("../release/route").POST;
 let takeoverReturnPOST: typeof import("../../takeover/return/route").POST;
 let snapshotWorkbenchCommit: typeof import("@/lib/workbench-lifecycle/service").snapshotWorkbenchCommit;
+let exportWorkbenchBranch: typeof import("@/lib/workbench-lifecycle/service").exportWorkbenchBranch;
 let createWorkbenchHandoffBranch: typeof import("@/lib/workbench-lifecycle/service").createWorkbenchHandoffBranch;
 let resumeCrashedRun: typeof import("@/lib/runs/recover").resumeCrashedRun;
+let realRunFlow: typeof import("@/lib/flows/runner").runFlow;
+let runTakeoverReturnRecoverySweep: typeof import("@/lib/runs/resume-recovery").runTakeoverReturnRecoverySweep;
+let getProjectObservatory: typeof import("@/lib/queries/observatory").getProjectObservatory;
+let reduceLedger: typeof import("@/lib/flows/context").reduceLedger;
+let resolveArtifactContent: typeof import("@/lib/flows/graph/artifact-content").resolveArtifactContent;
 
 const tempDirs: string[] = [];
 
@@ -524,7 +531,7 @@ async function seedFlowRun(args: {
 
     await prepareTaskLaunchFlowAssets(
       db as never,
-      preparingIntent,
+      preparingIntent as never,
       preparationIdentity,
     );
 
@@ -710,6 +717,7 @@ beforeAll(async () => {
 
   tempDirs.push(runtimeDir);
   process.env.MAISTER_RUNTIME_ROOT = runtimeDir;
+  process.env.MAISTER_MAX_CONCURRENT_RUNS = "100";
 
   testDatabase = await startMainPostgresTestDb({
     databaseName: "rework_claim_fc_integ",
@@ -726,13 +734,27 @@ beforeAll(async () => {
   fakeHost = runtimeHost.fake;
 
   claimPOST = (await import("../claim/route")).POST;
+  returnPOST = (await import("../return/route")).POST;
   releasePOST = (await import("../release/route")).POST;
   takeoverReturnPOST = (await import("../../takeover/return/route")).POST;
   const lifecycle = await import("@/lib/workbench-lifecycle/service");
 
   snapshotWorkbenchCommit = lifecycle.snapshotWorkbenchCommit;
+  exportWorkbenchBranch = lifecycle.exportWorkbenchBranch;
   createWorkbenchHandoffBranch = lifecycle.createWorkbenchHandoffBranch;
   resumeCrashedRun = (await import("@/lib/runs/recover")).resumeCrashedRun;
+  realRunFlow = (
+    await vi.importActual<typeof import("@/lib/flows/runner")>(
+      "@/lib/flows/runner",
+    )
+  ).runFlow;
+  runTakeoverReturnRecoverySweep = (await import("@/lib/runs/resume-recovery"))
+    .runTakeoverReturnRecoverySweep;
+  getProjectObservatory = (await import("@/lib/queries/observatory"))
+    .getProjectObservatory;
+  reduceLedger = (await import("@/lib/flows/context")).reduceLedger;
+  resolveArtifactContent = (await import("@/lib/flows/graph/artifact-content"))
+    .resolveArtifactContent;
 }, 180_000);
 
 afterEach(async () => {
@@ -741,12 +763,13 @@ afterEach(async () => {
   promoteNextPendingSpy.mockClear();
   runFlowSpy.mockClear();
   schedulerCalls.length = 0;
-  delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
+  process.env.MAISTER_MAX_CONCURRENT_RUNS = "100";
   runtimeHost = await fakeExecutionHosts(db);
   fakeHost = runtimeHost.fake;
 });
 
 afterAll(async () => {
+  delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
   for (const dir of tempDirs) {
     await rm(dir, { recursive: true, force: true });
   }
@@ -1328,5 +1351,1452 @@ describe("T-FC7..T-FC10 ADR-228 — Claim safety gates, owner carve-out, racers 
     });
 
     expect(["resumed", "redispatched", "queued"]).toContain(recovered.state);
+  });
+});
+
+describe("T-FC13..T-FC16 ADR-228 — Return orchestration, round-trips, mode matrix & produces", () => {
+  it("T-FC13: real-Git published round-trip with summary -> steps.<node>.output, and terminal done no-gates direct Review settlement + evidence check", async () => {
+    const owner = await seedUser();
+
+    setSessionUser(owner);
+
+    const seeded = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "ret-published",
+      withBareRemote: true,
+    });
+
+    // Make worktree dirty before Claim (allowed).
+    await writeFile(
+      path.join(seeded.wt.worktreePath, "local-fix.txt"),
+      "dirty before claim\n",
+      "utf8",
+    );
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${seeded.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: seeded.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    // Owner commits dirty change and publishes branch to bare origin.
+    await snapshotWorkbenchCommit(seeded.runId, {
+      commitMessage: "wip local fix",
+    });
+    const pub = await exportWorkbenchBranch(seeded.runId, {
+      remote: "origin",
+      snapshotDirty: false,
+      commitMessage: null,
+    });
+
+    expect(pub.publishedBranch).toBeTruthy();
+
+    // External developer clones origin, checks out published branch, commits & pushes.
+    const extDir = await mkdtemp(path.join(tmpdir(), "rwc-ext-pub-"));
+
+    tempDirs.push(extDir);
+    await execFileAsync("git", ["clone", seeded.wt.bareRemote!, extDir]);
+    await git(extDir, "config", "user.email", "dev@maister.local");
+    await git(extDir, "config", "user.name", "External Dev");
+    await git(extDir, "checkout", pub.publishedBranch);
+    await writeFile(
+      path.join(extDir, "ext-fix.txt"),
+      "external push\n",
+      "utf8",
+    );
+    await git(extDir, "add", "ext-fix.txt");
+    await git(extDir, "commit", "-m", "external fix");
+    await git(extDir, "push", "origin", pub.publishedBranch);
+    const extSha = await git(extDir, "rev-parse", "HEAD");
+
+    const retRes = await returnPOST(
+      postReq(`/api/runs/${seeded.runId}/rework-claim/return`, {
+        body: {
+          mode: "complete_node",
+          summary: "Fixed auth regression externally",
+        },
+      }),
+      { params: Promise.resolve({ runId: seeded.runId }) },
+    );
+
+    expect(retRes.status).toBe(200);
+    const retJson = await retRes.json();
+
+    expect(retJson).toEqual({
+      ok: true,
+      runStatus: "Running",
+      returnedCommitCount: 2,
+      fastForwarded: true,
+      originStatus: "Failed",
+      returnMode: "complete_node",
+      source: "published",
+      reentryNodeId: "verify",
+    });
+
+    // Worktree fast-forwarded to external commit.
+    expect(await git(seeded.wt.worktreePath, "rev-parse", "HEAD")).toBe(extSha);
+
+    // Run moved to Running parked at downstream node `verify`, endedAt cleared.
+    const [runAfter] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, seeded.runId));
+
+    expect(runAfter.status).toBe("Running");
+    expect(runAfter.currentStepId).toBe("verify");
+    expect(runAfter.endedAt).toBeNull();
+
+    // Summary exposed as steps.implement.output via reduceLedger.
+    const attempts = await db
+      .select()
+      .from(nodeAttempts)
+      .where(eq(nodeAttempts.runId, seeded.runId));
+    const reduced = reduceLedger(attempts as never, 65536);
+
+    expect(reduced.implement?.output).toBe("Fixed auth regression externally");
+
+    // Microtask dispatches runFlow.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runFlowSpy).toHaveBeenCalledWith(seeded.runId, undefined);
+
+    // Terminal `done` (no pre_finish.gates): assertEvidenceReady("review") refusal, then direct Review settlement.
+    const terminalManifest = {
+      schemaVersion: 1,
+      name: "Terminal No-Gates Fixture",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+    const termSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "ret-terminal-done",
+      manifest: terminalManifest,
+    });
+
+    // Seed a STALE requiredFor:["review"] artifact so assertEvidenceReady("review") blocks.
+    await db.insert(schema.artifactInstances).values({
+      id: `run:${termSeed.attemptId}:stale-req`,
+      runId: termSeed.runId,
+      nodeAttemptId: termSeed.attemptId,
+      nodeId: "implement",
+      attempt: 1,
+      artifactDefId: "stale-req-doc",
+      kind: "markdown_doc",
+      producer: "runner",
+      locator: { kind: "inline", text: "old" },
+      validity: "stale",
+      requiredFor: ["review"],
+      visibility: "internal",
+      retention: "run",
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${termSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: termSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await writeFile(
+      path.join(termSeed.wt.worktreePath, "done.txt"),
+      "fixed\n",
+      "utf8",
+    );
+    await git(termSeed.wt.worktreePath, "add", "done.txt");
+    await git(termSeed.wt.worktreePath, "commit", "-m", "done fix");
+
+    const blockedReview = await returnPOST(
+      postReq(`/api/runs/${termSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", summary: "done" },
+      }),
+      { params: Promise.resolve({ runId: termSeed.runId }) },
+    );
+
+    expect(blockedReview.status).toBe(409);
+    const [stillHumanWorking] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, termSeed.runId));
+
+    expect(stillHumanWorking.status).toBe("HumanWorking");
+
+    // Mark the stale required artifact current -> direct Review settlement succeeds and calls promoteNextPending.
+    await db
+      .update(schema.artifactInstances)
+      .set({ validity: "current" })
+      .where(
+        eq(schema.artifactInstances.id, `run:${termSeed.attemptId}:stale-req`),
+      );
+
+    runFlowSpy.mockClear();
+    promoteNextPendingSpy.mockClear();
+
+    const directReview = await returnPOST(
+      postReq(`/api/runs/${termSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", summary: "ready for review" },
+      }),
+      { params: Promise.resolve({ runId: termSeed.runId }) },
+    );
+
+    expect(directReview.status).toBe(200);
+    expect(await directReview.json()).toEqual({
+      ok: true,
+      runStatus: "Review",
+      returnedCommitCount: 1,
+      fastForwarded: false,
+      originStatus: "Failed",
+      returnMode: "complete_node",
+      source: "local",
+      reentryNodeId: null,
+    });
+
+    const [reviewRun] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, termSeed.runId));
+
+    expect(reviewRun.status).toBe("Review");
+    expect(reviewRun.currentStepId).toBeNull();
+    expect(promoteNextPendingSpy).toHaveBeenCalledTimes(1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runFlowSpy).not.toHaveBeenCalled();
+  });
+
+  it("T-FC14: real-Git handoff branch round-trip on Crashed discard-only run + diverged handoff PRECONDITION leaves state untouched", async () => {
+    const owner = await seedUser();
+
+    setSessionUser(owner);
+
+    const crashed = await seedFlowRun({
+      user: owner,
+      status: "Crashed",
+      slug: "ret-handoff-ok",
+      anchorStatus: "Running",
+      anchorEndedAt: null,
+      withBareRemote: true,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${crashed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: crashed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const handoffBranch = `maister/handoff/${crashed.runId.slice(0, 8)}`;
+
+    await createWorkbenchHandoffBranch(crashed.runId, {
+      remote: "origin",
+      handoffBranch,
+    });
+
+    // External push to handoff branch
+    const extDir = await mkdtemp(path.join(tmpdir(), "rwc-ext-ho-"));
+
+    tempDirs.push(extDir);
+    await execFileAsync("git", ["clone", crashed.wt.bareRemote!, extDir]);
+    await git(extDir, "config", "user.email", "dev@maister.local");
+    await git(extDir, "config", "user.name", "External Dev");
+    await git(extDir, "checkout", handoffBranch);
+    await writeFile(path.join(extDir, "handoff-fix.txt"), "handoff\n", "utf8");
+    await git(extDir, "add", "handoff-fix.txt");
+    await git(extDir, "commit", "-m", "handoff fix");
+    await git(extDir, "push", "origin", handoffBranch);
+    const handoffSha = await git(extDir, "rev-parse", "HEAD");
+
+    const retRes = await returnPOST(
+      postReq(`/api/runs/${crashed.runId}/rework-claim/return`, {
+        body: {
+          source: { kind: "handoff" },
+          summary: "Fixed via handoff branch",
+        },
+      }),
+      { params: Promise.resolve({ runId: crashed.runId }) },
+    );
+
+    expect(retRes.status).toBe(200);
+    expect(await retRes.json()).toEqual({
+      ok: true,
+      runStatus: "Running",
+      returnedCommitCount: 1,
+      fastForwarded: true,
+      originStatus: "Crashed",
+      returnMode: "complete_node",
+      source: "handoff",
+      reentryNodeId: "verify",
+    });
+
+    expect(await git(crashed.wt.worktreePath, "rev-parse", "HEAD")).toBe(
+      handoffSha,
+    );
+
+    // The previously open crashed Running attempt was closed as Failed.
+    const [closedCrashed] = await db
+      .select()
+      .from(nodeAttempts)
+      .where(eq(nodeAttempts.id, crashed.attemptId));
+
+    expect(closedCrashed.status).toBe("Failed");
+    expect(closedCrashed.endedAt).toBeInstanceOf(Date);
+
+    // Diverged handoff branch refuses PRECONDITION with SHAs/counts/instructions & zero mutation.
+    const divSeed = await seedFlowRun({
+      user: owner,
+      status: "Crashed",
+      slug: "ret-handoff-div",
+      anchorStatus: "Running",
+      anchorEndedAt: null,
+      withBareRemote: true,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${divSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: divSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const divBranch = `maister/handoff/${divSeed.runId.slice(0, 8)}`;
+
+    await createWorkbenchHandoffBranch(divSeed.runId, {
+      remote: "origin",
+      handoffBranch: divBranch,
+    });
+
+    // Local commit on worktree
+    await writeFile(
+      path.join(divSeed.wt.worktreePath, "local-div.txt"),
+      "local\n",
+      "utf8",
+    );
+    await git(divSeed.wt.worktreePath, "add", "local-div.txt");
+    await git(divSeed.wt.worktreePath, "commit", "-m", "local diverge");
+    const localHead = await git(divSeed.wt.worktreePath, "rev-parse", "HEAD");
+
+    // Divergent commit pushed externally to handoff branch
+    const extDivDir = await mkdtemp(path.join(tmpdir(), "rwc-ext-div-"));
+
+    tempDirs.push(extDivDir);
+    await execFileAsync("git", ["clone", divSeed.wt.bareRemote!, extDivDir]);
+    await git(extDivDir, "config", "user.email", "dev@maister.local");
+    await git(extDivDir, "config", "user.name", "External Dev");
+    await git(extDivDir, "checkout", divBranch);
+    await writeFile(path.join(extDivDir, "remote-div.txt"), "remote\n", "utf8");
+    await git(extDivDir, "add", "remote-div.txt");
+    await git(extDivDir, "commit", "-m", "remote diverge");
+    await git(extDivDir, "push", "origin", divBranch);
+    const remoteHead = await git(extDivDir, "rev-parse", "HEAD");
+
+    const divRes = await returnPOST(
+      postReq(`/api/runs/${divSeed.runId}/rework-claim/return`, {
+        body: { source: { kind: "handoff" } },
+      }),
+      { params: Promise.resolve({ runId: divSeed.runId }) },
+    );
+
+    expect(divRes.status).toBe(409);
+    const divJson = await divRes.json();
+
+    expect(divJson.code).toBe("PRECONDITION");
+    expect(divJson.details).toMatchObject({
+      localSha: localHead,
+      remoteSha: remoteHead,
+      aheadBy: 1,
+      behindBy: 1,
+      instructions: expect.arrayContaining([
+        expect.stringContaining(`origin/${divBranch}`),
+      ]),
+    });
+
+    // Worktree HEAD, run status, and open crashed attempt remain untouched.
+    expect(await git(divSeed.wt.worktreePath, "rev-parse", "HEAD")).toBe(
+      localHead,
+    );
+    const [divRun] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, divSeed.runId));
+
+    expect(divRun.status).toBe("HumanWorking");
+  });
+
+  it("T-FC15: dirty worktree refusal, zero-commit confirmation + allowEmptyCommits retry, Review 0-commit refusal, and Phase 2b rollback -> 503", async () => {
+    const owner = await seedUser();
+
+    setSessionUser(owner);
+
+    const failedSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "ret-dirty-zero",
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${failedSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: failedSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    // 1. Dirty worktree -> 409 CONFLICT dirty_worktree
+    await writeFile(
+      path.join(failedSeed.wt.worktreePath, "uncommitted.txt"),
+      "dirty\n",
+      "utf8",
+    );
+
+    const dirtyRes = await returnPOST(
+      postReq(`/api/runs/${failedSeed.runId}/rework-claim/return`, {
+        body: {},
+      }),
+      { params: Promise.resolve({ runId: failedSeed.runId }) },
+    );
+
+    expect(dirtyRes.status).toBe(409);
+    const dirtyJson = await dirtyRes.json();
+
+    expect(dirtyJson.code).toBe("CONFLICT");
+    expect(dirtyJson.details?.reason).toBe("dirty_worktree");
+
+    // Clean the untracked file so worktree is clean with 0 new commits.
+    await rm(path.join(failedSeed.wt.worktreePath, "uncommitted.txt"));
+
+    // 2. Zero commits past claim_head_sha without allowEmptyCommits -> 409 CONFLICT empty_commits_confirmation_required
+    const zeroRes = await returnPOST(
+      postReq(`/api/runs/${failedSeed.runId}/rework-claim/return`, {
+        body: {},
+      }),
+      { params: Promise.resolve({ runId: failedSeed.runId }) },
+    );
+
+    expect(zeroRes.status).toBe(409);
+    const zeroJson = await zeroRes.json();
+
+    expect(zeroJson.code).toBe("CONFLICT");
+    expect(zeroJson.details).toMatchObject({
+      reason: "empty_commits_confirmation_required",
+      claimHeadSha: failedSeed.wt.headSha,
+      operatorCommitCount: 0,
+    });
+
+    // 3. Phase 2b tx failure -> 503 EXECUTOR_UNAVAILABLE leaving run HumanWorking
+    let txCalls = 0;
+
+    dbRef.value = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return async (...args: any[]) => {
+            txCalls += 1;
+            if (txCalls === 2) {
+              throw new Error("simulated postgres serialization outage");
+            }
+
+            return (target as any).transaction(...args);
+          };
+        }
+
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const failTxRes = await returnPOST(
+      postReq(`/api/runs/${failedSeed.runId}/rework-claim/return`, {
+        body: { allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: failedSeed.runId }) },
+    );
+
+    dbRef.value = db;
+    expect(failTxRes.status).toBe(503);
+    expect((await failTxRes.json()).code).toBe("EXECUTOR_UNAVAILABLE");
+
+    const [stillHW] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, failedSeed.runId));
+
+    expect(stillHW.status).toBe("HumanWorking");
+
+    // 4. Retry with allowEmptyCommits: true succeeds!
+    const okEmptyRes = await returnPOST(
+      postReq(`/api/runs/${failedSeed.runId}/rework-claim/return`, {
+        body: { allowEmptyCommits: true, mode: "restart_node" },
+      }),
+      { params: Promise.resolve({ runId: failedSeed.runId }) },
+    );
+
+    expect(okEmptyRes.status).toBe(200);
+    expect(await okEmptyRes.json()).toMatchObject({
+      ok: true,
+      runStatus: "Running",
+      returnedCommitCount: 0,
+      returnMode: "restart_node",
+      reentryNodeId: "implement",
+    });
+
+    // 5. Review claim still strictly refuses 0 commits and rejects mode/allowEmptyCommits with 400 CONFIG.
+    const reviewManifest = {
+      schemaVersion: 1,
+      name: "Review Zero-Commit Fixture",
+      compat: { engine_min: "3.0.0" },
+      reentry: "verify",
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          transitions: { success: "verify" },
+        },
+        {
+          id: "verify",
+          type: "check",
+          action: { command: "echo ok" },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+    const revSeed = await seedFlowRun({
+      user: owner,
+      status: "Review",
+      slug: "ret-review-zero",
+      anchorNodeId: "verify",
+      anchorNodeType: "check",
+      anchorStatus: "Succeeded",
+      manifest: reviewManifest,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${revSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: revSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const revBadBody = await returnPOST(
+      postReq(`/api/runs/${revSeed.runId}/rework-claim/return`, {
+        body: { allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: revSeed.runId }) },
+    );
+
+    expect(revBadBody.status).toBe(400);
+    expect((await revBadBody.json()).code).toBe("CONFIG");
+
+    const revZero = await returnPOST(
+      postReq(`/api/runs/${revSeed.runId}/rework-claim/return`, { body: {} }),
+      { params: Promise.resolve({ runId: revSeed.runId }) },
+    );
+
+    expect(revZero.status).toBe(409);
+    expect((await revZero.json()).code).toBe("CONFLICT");
+  });
+
+  it("T-FC16: mode matrix (cli/check, output.result.required, decide.from output.*), worktree file output.produces capture + resolveArtifactContent, and enriched run.rework_returned", async () => {
+    const owner = await seedUser();
+
+    setSessionUser(owner);
+
+    // 1. check node refuses complete_node and succeeds restart_node without checkpoint rewind.
+    const checkSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "ret-check-mode",
+      anchorNodeId: "verify",
+      anchorNodeType: "check",
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${checkSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: checkSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await writeFile(
+      path.join(checkSeed.wt.worktreePath, "check-fix.txt"),
+      "fix\n",
+      "utf8",
+    );
+    await git(checkSeed.wt.worktreePath, "add", "check-fix.txt");
+    await git(checkSeed.wt.worktreePath, "commit", "-m", "check fix");
+    const checkFixSha = await git(
+      checkSeed.wt.worktreePath,
+      "rev-parse",
+      "HEAD",
+    );
+
+    const badCheckMode = await returnPOST(
+      postReq(`/api/runs/${checkSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node" },
+      }),
+      { params: Promise.resolve({ runId: checkSeed.runId }) },
+    );
+
+    expect(badCheckMode.status).toBe(409);
+    expect((await badCheckMode.json()).details?.reason).toBe(
+      "complete_node_unsupported_for_node_type",
+    );
+
+    const okCheckMode = await returnPOST(
+      postReq(`/api/runs/${checkSeed.runId}/rework-claim/return`, {
+        body: {},
+      }),
+      { params: Promise.resolve({ runId: checkSeed.runId }) },
+    );
+
+    expect(okCheckMode.status).toBe(200);
+    expect(await okCheckMode.json()).toMatchObject({
+      ok: true,
+      runStatus: "Running",
+      returnMode: "restart_node",
+      reentryNodeId: "verify",
+    });
+    // No checkpoint rewind: HEAD is still the operator's fix commit.
+    expect(await git(checkSeed.wt.worktreePath, "rev-parse", "HEAD")).toBe(
+      checkFixSha,
+    );
+
+    // 2. ai_coding with output.result.required refuses complete_node and succeeds restart_node.
+    const structuredManifest = {
+      schemaVersion: 1,
+      name: "Structured Output Fixture",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          output: {
+            result: {
+              required: true,
+              schema: "schemas/result.json",
+            },
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+    const structSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "ret-struct-out",
+      manifest: structuredManifest,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${structSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: structSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const badStruct = await returnPOST(
+      postReq(`/api/runs/${structSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: structSeed.runId }) },
+    );
+
+    expect(badStruct.status).toBe(409);
+    expect((await badStruct.json()).details?.reason).toBe(
+      "complete_node_requires_structured_output",
+    );
+
+    const okStructRestart = await returnPOST(
+      postReq(`/api/runs/${structSeed.runId}/rework-claim/return`, {
+        body: { mode: "restart_node", allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: structSeed.runId }) },
+    );
+
+    expect(okStructRestart.status).toBe(200);
+
+    // 3. ai_coding with decide.from: "output.*" refuses complete_node and succeeds restart_node.
+    const decideManifest = {
+      schemaVersion: 1,
+      name: "Decide Output Fixture",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          output: {
+            result: {
+              schema: "schemas/verdict.json",
+              required: false,
+            },
+          },
+          decide: {
+            from: "output.verdict",
+          },
+          transitions: { pass: "done", fail: "done" },
+        },
+      ],
+    };
+    const decideSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "ret-decide-out",
+      manifest: decideManifest,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${decideSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: decideSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const badDecide = await returnPOST(
+      postReq(`/api/runs/${decideSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: decideSeed.runId }) },
+    );
+
+    expect(badDecide.status).toBe(409);
+    expect((await badDecide.json()).details?.reason).toBe(
+      "complete_node_requires_decide_output",
+    );
+
+    const okDecideRestart = await returnPOST(
+      postReq(`/api/runs/${decideSeed.runId}/rework-claim/return`, {
+        body: { mode: "restart_node", allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: decideSeed.runId }) },
+    );
+
+    expect(okDecideRestart.status).toBe(200);
+
+    // 4. Worktree file output.produces: missing refuses, present stages & resolves via resolveArtifactContent,
+    // and run.rework_returned carries { originStatus, returnMode, source }.
+    const producesManifest = {
+      schemaVersion: 1,
+      name: "File Produces Fixture",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          output: {
+            produces: [
+              {
+                id: "fix_report",
+                kind: "generic_file",
+                path: "reports/fix.md",
+                requiredFor: ["review"],
+              },
+            ],
+          },
+          transitions: { success: "verify" },
+        },
+        {
+          id: "verify",
+          type: "check",
+          action: { command: "echo ok" },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+    const prodSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "ret-produces",
+      manifest: producesManifest,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${prodSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: prodSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const missingProdRes = await returnPOST(
+      postReq(`/api/runs/${prodSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: prodSeed.runId }) },
+    );
+
+    expect(missingProdRes.status).toBe(409);
+    const missingProdJson = await missingProdRes.json();
+
+    expect(missingProdJson.code).toBe("PRECONDITION");
+    expect(missingProdJson.details).toEqual({
+      reason: "missing_produced_file",
+      artifactId: "fix_report",
+      path: "reports/fix.md",
+    });
+
+    // Write and commit the produced file in worktree, then Return.
+    const reportBody = "# Human fix report\nAll checks verified.\n";
+
+    await mkdir(path.join(prodSeed.wt.worktreePath, "reports"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(prodSeed.wt.worktreePath, "reports/fix.md"),
+      reportBody,
+      "utf8",
+    );
+    await git(prodSeed.wt.worktreePath, "add", "reports/fix.md");
+    await git(prodSeed.wt.worktreePath, "commit", "-m", "add fix report");
+
+    const okProdRes = await returnPOST(
+      postReq(`/api/runs/${prodSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", summary: "Added fix report" },
+      }),
+      { params: Promise.resolve({ runId: prodSeed.runId }) },
+    );
+
+    expect(okProdRes.status).toBe(200);
+
+    // Current artifact recorded & readable via resolveArtifactContent.
+    const [artRow] = await db
+      .select()
+      .from(schema.artifactInstances)
+      .where(
+        and(
+          eq(schema.artifactInstances.runId, prodSeed.runId),
+          eq(schema.artifactInstances.artifactDefId, "fix_report"),
+          eq(schema.artifactInstances.validity, "current"),
+        ),
+      );
+
+    expect(artRow).toBeTruthy();
+
+    const [projRow] = await db
+      .select({ slug: projects.slug })
+      .from(projects)
+      .where(eq(projects.id, prodSeed.projectId));
+
+    const resolvedContent = await resolveArtifactContent(artRow as any, {
+      runtimeRoot: process.env.MAISTER_RUNTIME_ROOT!,
+      projectSlug: projRow.slug,
+      runId: prodSeed.runId,
+      worktreePath: prodSeed.wt.worktreePath,
+      db,
+    });
+
+    expect(resolvedContent.kind).toBe("text");
+    expect(resolvedContent.kind === "text" ? resolvedContent.text : null).toBe(
+      reportBody,
+    );
+
+    // Enriched run.rework_returned domain event & webhook payload.
+    const [domEv] = await db
+      .select()
+      .from(domainEvents)
+      .where(
+        and(
+          eq(domainEvents.runId, prodSeed.runId),
+          eq(domainEvents.kind, "run.rework_returned"),
+        ),
+      );
+    const [whEv] = await db
+      .select()
+      .from(webhookEvents)
+      .where(
+        and(
+          eq(webhookEvents.runId, prodSeed.runId),
+          eq(webhookEvents.type, "run.rework_returned"),
+        ),
+      );
+
+    expect(domEv.payload).toMatchObject({
+      originStatus: "Failed",
+      returnMode: "complete_node",
+      source: "local",
+      reentryNodeId: "verify",
+    });
+    expect(whEv.data).toMatchObject({
+      originStatus: "Failed",
+      returnMode: "complete_node",
+      source: "local",
+      reentryNodeId: "verify",
+    });
+  });
+});
+
+describe("T-FC17..T-FC19 ADR-228 — Gates-only complete_node, maxLoops rescue & crash recovery sweep", () => {
+  it("T-FC17: complete_node with pre_finish.gates runs gates with ZERO ACP spawns and ZERO .claude/settings.local.json writes; failing gate enables iterative Claim->Fix->Return", async () => {
+    const owner = await seedUser();
+
+    setSessionUser(owner);
+
+    const gatesManifest = {
+      schemaVersion: 1,
+      name: "Gates-Only Complete Node Fixture",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          pre_finish: {
+            gates: [
+              {
+                id: "clean-and-fixed",
+                kind: "command_check",
+                command:
+                  'test -z "$(git status --porcelain)" && test -f fixed.txt',
+                mode: "blocking",
+              },
+              {
+                id: "no-forbidden",
+                kind: "artifact_required",
+                must_not_touch: "restrictions",
+                mode: "blocking",
+              },
+            ],
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+
+    const seeded = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "gates-only-complete",
+      manifest: gatesManifest,
+    });
+
+    // Pass 1: Claim -> commit WITHOUT fixed.txt -> Return complete_node -> realRunFlow fails blocking gate back to Failed.
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${seeded.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: seeded.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await writeFile(
+      path.join(seeded.wt.worktreePath, "partial.txt"),
+      "not yet fixed\n",
+      "utf8",
+    );
+    await git(seeded.wt.worktreePath, "add", "partial.txt");
+    await git(seeded.wt.worktreePath, "commit", "-m", "partial attempt");
+
+    const ret1 = await returnPOST(
+      postReq(`/api/runs/${seeded.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", summary: "first try" },
+      }),
+      { params: Promise.resolve({ runId: seeded.runId }) },
+    );
+
+    expect(ret1.status).toBe(200);
+    expect(await ret1.json()).toMatchObject({
+      ok: true,
+      runStatus: "Running",
+      returnMode: "complete_node",
+      reentryNodeId: "implement",
+    });
+
+    await realRunFlow(seeded.runId, {
+      db,
+      runtimeRoot: process.env.MAISTER_RUNTIME_ROOT!,
+      executionHosts: runtimeHost.hosts,
+    });
+
+    // ZERO ACP session.create / session.prompt commands and ZERO .claude/settings.local.json writes!
+    const cmdsAfterPass1 = await db
+      .select()
+      .from(schema.executionCommands)
+      .where(eq(schema.executionCommands.runId, seeded.runId));
+
+    expect(
+      cmdsAfterPass1.filter(
+        (c: any) => c.kind === "session.create" || c.kind === "session.prompt",
+      ),
+    ).toHaveLength(0);
+    await expect(
+      access(
+        path.join(seeded.wt.worktreePath, ".claude", "settings.local.json"),
+      ),
+    ).rejects.toThrow();
+
+    // Blocking gate failed -> run back to Failed.
+    const [runAfterPass1] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, seeded.runId));
+
+    expect(runAfterPass1.status).toBe("Failed");
+
+    // Pass 2: Iterative Claim -> add fixed.txt -> Return complete_node -> realRunFlow passes gates -> Review!
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${seeded.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: seeded.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await writeFile(
+      path.join(seeded.wt.worktreePath, "fixed.txt"),
+      "all fixed\n",
+      "utf8",
+    );
+    await git(seeded.wt.worktreePath, "add", "fixed.txt");
+    await git(seeded.wt.worktreePath, "commit", "-m", "real fix");
+
+    const ret2 = await returnPOST(
+      postReq(`/api/runs/${seeded.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", summary: "second try fixed" },
+      }),
+      { params: Promise.resolve({ runId: seeded.runId }) },
+    );
+
+    expect(ret2.status).toBe(200);
+
+    await realRunFlow(seeded.runId, {
+      db,
+      runtimeRoot: process.env.MAISTER_RUNTIME_ROOT!,
+      executionHosts: runtimeHost.hosts,
+    });
+
+    const cmdsAfterPass2 = await db
+      .select()
+      .from(schema.executionCommands)
+      .where(eq(schema.executionCommands.runId, seeded.runId));
+
+    expect(
+      cmdsAfterPass2.filter(
+        (c: any) => c.kind === "session.create" || c.kind === "session.prompt",
+      ),
+    ).toHaveLength(0);
+    await expect(
+      access(
+        path.join(seeded.wt.worktreePath, ".claude", "settings.local.json"),
+      ),
+    ).rejects.toThrow();
+
+    const [runAfterPass2] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, seeded.runId));
+
+    expect(runAfterPass2.status).toBe("Review");
+  });
+
+  it("T-FC18: rescues rework.maxLoops exhaustion via both complete_node and restart_node, preserves reworkBaseline, and Observatory excludes human rework", async () => {
+    const owner = await seedUser();
+
+    setSessionUser(owner);
+
+    const maxLoopsManifest = {
+      schemaVersion: 1,
+      name: "MaxLoops Exhaustion Fixture",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          rework: {
+            maxLoops: 1,
+            allowedTargets: ["implement"],
+            workspacePolicies: ["keep"],
+          },
+          pre_finish: {
+            gates: [
+              {
+                id: "clean-check",
+                kind: "command_check",
+                command: "test -f rescued.txt",
+                mode: "blocking",
+              },
+            ],
+          },
+          transitions: { success: "verify" },
+        },
+        {
+          id: "verify",
+          type: "check",
+          action: { command: "test -f verified.txt" },
+          rework: {
+            maxLoops: 1,
+            allowedTargets: ["verify"],
+            workspacePolicies: ["keep"],
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+
+    // 1. Exhausted `implement` (attempt 1 & 2 failed, maxLoops = 1, reworkBaseline = 1 on attempt 2 -> rescue via complete_node).
+    const completeSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "maxloops-complete",
+      manifest: maxLoopsManifest,
+    });
+
+    // Add a second failed attempt with reworkBaseline = 1 to simulate exhausted loop with non-zero baseline.
+    await db.insert(nodeAttempts).values({
+      id: randomUUID(),
+      runId: completeSeed.runId,
+      nodeId: "implement",
+      nodeType: "ai_coding",
+      attempt: 2,
+      status: "Failed",
+      reworkBaseline: 1,
+      endedAt: new Date(),
+    });
+    await db.insert(nodeAttempts).values({
+      id: randomUUID(),
+      runId: completeSeed.runId,
+      nodeId: "implement",
+      nodeType: "ai_coding",
+      attempt: 3,
+      status: "Failed",
+      reworkBaseline: 1,
+      endedAt: new Date(),
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${completeSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: completeSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    // Claim row preserved reworkBaseline = 1!
+    const [claimRow] = await db
+      .select()
+      .from(nodeAttempts)
+      .where(
+        and(
+          eq(nodeAttempts.runId, completeSeed.runId),
+          eq(nodeAttempts.decision, FAILED_REWORK_CLAIM_DECISION),
+        ),
+      );
+
+    expect(claimRow.reworkBaseline).toBe(1);
+
+    await writeFile(
+      path.join(completeSeed.wt.worktreePath, "rescued.txt"),
+      "ok\n",
+      "utf8",
+    );
+    await writeFile(
+      path.join(completeSeed.wt.worktreePath, "verified.txt"),
+      "ok\n",
+      "utf8",
+    );
+    await git(
+      completeSeed.wt.worktreePath,
+      "add",
+      "rescued.txt",
+      "verified.txt",
+    );
+    await git(completeSeed.wt.worktreePath, "commit", "-m", "rescue complete");
+
+    expect(
+      (
+        await returnPOST(
+          postReq(`/api/runs/${completeSeed.runId}/rework-claim/return`, {
+            body: { mode: "complete_node", summary: "rescued" },
+          }),
+          { params: Promise.resolve({ runId: completeSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await realRunFlow(completeSeed.runId, {
+      db,
+      runtimeRoot: process.env.MAISTER_RUNTIME_ROOT!,
+      executionHosts: runtimeHost.hosts,
+    });
+
+    const [completeAfter] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, completeSeed.runId));
+
+    expect(completeAfter.status).toBe("Review");
+
+    // Observatory auto-correction metrics on `implement`: only the 2 automated failed retries (attempts 2 & 3 -> 1 rework/retry on baseline, NOT counting the human claim row or human_rework gates attempt).
+    const obs = await getProjectObservatory(
+      completeSeed.projectId,
+      {},
+      db as any,
+    );
+    const implObs = obs.nodes.find((n) => n.nodeId === "implement");
+
+    expect(implObs).toBeDefined();
+    // 3 automated attempts (attempts 1,2,3) -> retryCount = 5 - 1 - 2(nonCorrections) = 2;
+    // claim row (attempt 4) + human_rework gates attempt (attempt 5) MUST NOT inflate retryCount or reworkCount!
+    expect(implObs!.retryCount).toBe(2);
+    expect(implObs!.reworkCount).toBe(0);
+
+    // 2. Exhausted `verify` (check node, maxLoops = 1, 2 failed attempts -> rescue via restart_node).
+    const restartSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "maxloops-restart",
+      anchorNodeId: "verify",
+      anchorNodeType: "check",
+      manifest: maxLoopsManifest,
+    });
+
+    await db.insert(nodeAttempts).values({
+      id: randomUUID(),
+      runId: restartSeed.runId,
+      nodeId: "verify",
+      nodeType: "check",
+      attempt: 2,
+      status: "Failed",
+      endedAt: new Date(),
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${restartSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: restartSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await writeFile(
+      path.join(restartSeed.wt.worktreePath, "verified.txt"),
+      "ok\n",
+      "utf8",
+    );
+    await git(restartSeed.wt.worktreePath, "add", "verified.txt");
+    await git(restartSeed.wt.worktreePath, "commit", "-m", "fix verify");
+
+    expect(
+      (
+        await returnPOST(
+          postReq(`/api/runs/${restartSeed.runId}/rework-claim/return`, {
+            body: { mode: "restart_node" },
+          }),
+          { params: Promise.resolve({ runId: restartSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await realRunFlow(restartSeed.runId, {
+      db,
+      runtimeRoot: process.env.MAISTER_RUNTIME_ROOT!,
+      executionHosts: runtimeHost.hosts,
+    });
+
+    const [restartAfter] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, restartSeed.runId));
+
+    expect(restartAfter.status).toBe("Review");
+  });
+
+  it("T-FC19: runTakeoverReturnRecoverySweep recovers S2 (restart_node / no-gates), S3 (gates-only complete_node), and ignores multi-hop progressed runs", async () => {
+    const owner = await seedUser();
+
+    setSessionUser(owner);
+
+    // S2: Failed restart_node stranded with ZERO stale gates.
+    const s2Seed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "sweep-s2",
+      anchorNodeId: "verify",
+      anchorNodeType: "check",
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${s2Seed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: s2Seed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await returnPOST(
+          postReq(`/api/runs/${s2Seed.runId}/rework-claim/return`, {
+            body: { mode: "restart_node", allowEmptyCommits: true },
+          }),
+          { params: Promise.resolve({ runId: s2Seed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    // S3: Failed complete_node WITH pre_finish.gates stranded before runFlow.
+    const s3Manifest = {
+      schemaVersion: 1,
+      name: "Sweep S3 Fixture",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          pre_finish: {
+            gates: [
+              {
+                id: "marker-check",
+                kind: "command_check",
+                command: "test -f s3-ok.txt",
+                mode: "blocking",
+              },
+            ],
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+    const s3Seed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "sweep-s3",
+      manifest: s3Manifest,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${s3Seed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: s3Seed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+    await writeFile(
+      path.join(s3Seed.wt.worktreePath, "s3-ok.txt"),
+      "ok\n",
+      "utf8",
+    );
+    await git(s3Seed.wt.worktreePath, "add", "s3-ok.txt");
+    await git(s3Seed.wt.worktreePath, "commit", "-m", "s3 fix");
+    expect(
+      (
+        await returnPOST(
+          postReq(`/api/runs/${s3Seed.runId}/rework-claim/return`, {
+            body: { mode: "complete_node", summary: "s3 ready" },
+          }),
+          { params: Promise.resolve({ runId: s3Seed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    // Negative multi-hop case: returned run that ALREADY ran a post-return non-takeover attempt on `implement` and advanced to `verify`.
+    const multiHopSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "sweep-multihop-neg",
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${multiHopSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: multiHopSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await returnPOST(
+          postReq(`/api/runs/${multiHopSeed.runId}/rework-claim/return`, {
+            body: { mode: "restart_node", allowEmptyCommits: true },
+          }),
+          { params: Promise.resolve({ runId: multiHopSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+    // Simulate post-return execution on `implement` completed and graph advanced to `verify` (with no attempt on `verify` yet).
+    await db.insert(nodeAttempts).values({
+      id: randomUUID(),
+      runId: multiHopSeed.runId,
+      nodeId: "implement",
+      nodeType: "ai_coding",
+      attempt: 3,
+      status: "Succeeded",
+      ownerUserId: null,
+      endedAt: new Date(),
+    });
+    await db
+      .update(runs)
+      .set({ currentStepId: "verify" })
+      .where(eq(runs.id, multiHopSeed.runId));
+
+    const dispatched: string[] = [];
+
+    await runTakeoverReturnRecoverySweep({
+      db,
+      runFlow: async (runId) => {
+        dispatched.push(runId);
+        if (runId === s3Seed.runId) {
+          await realRunFlow(runId, {
+            db,
+            runtimeRoot: process.env.MAISTER_RUNTIME_ROOT!,
+            executionHosts: runtimeHost.hosts,
+          });
+        }
+      },
+    });
+
+    expect(dispatched).toContain(s2Seed.runId);
+    expect(dispatched).toContain(s3Seed.runId);
+    expect(dispatched).not.toContain(multiHopSeed.runId);
+
+    // S3 executed gates without spawning any ACP session and reached Review!
+    const [s3After] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, s3Seed.runId));
+
+    expect(s3After.status).toBe("Review");
+    const s3Cmds = await db
+      .select()
+      .from(schema.executionCommands)
+      .where(eq(schema.executionCommands.runId, s3Seed.runId));
+
+    expect(
+      s3Cmds.filter(
+        (c: any) => c.kind === "session.create" || c.kind === "session.prompt",
+      ),
+    ).toHaveLength(0);
   });
 });

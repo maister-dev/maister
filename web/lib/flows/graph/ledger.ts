@@ -13,7 +13,7 @@ import type { WorkspacePolicy } from "@/lib/config.schema";
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pino from "pino";
 
@@ -797,35 +797,36 @@ export async function getActiveTakeover(
 // the live return-route resume and the recovery re-dispatch agree.
 export async function hasPendingTakeoverResume(
   runId: string,
-  reentryNodeId: string,
+  _reentryNodeId: string,
   db?: Db,
 ): Promise<boolean> {
   const d = db ?? getDb();
 
-  const takeoverRows: NodeAttempt[] = await d
+  // ADR-228 (REQ-FC16): pick the latest returned takeover row across all nodes
+  // by (started_at DESC, attempt DESC, id DESC) and verify NO non-takeover
+  // attempt on the run has started after it (multi-hop safe).
+  const [takeover]: NodeAttempt[] = await d
     .select()
     .from(nodeAttempts)
     .where(
-      and(eq(nodeAttempts.runId, runId), isNotNull(nodeAttempts.ownerUserId)),
+      and(
+        eq(nodeAttempts.runId, runId),
+        isNotNull(nodeAttempts.ownerUserId),
+        isNotNull(nodeAttempts.returnedDiff),
+        isNotNull(nodeAttempts.endedAt),
+      ),
     )
-    .orderBy(asc(nodeAttempts.attempt));
+    .orderBy(
+      desc(nodeAttempts.startedAt),
+      desc(nodeAttempts.attempt),
+      desc(nodeAttempts.id),
+    )
+    .limit(1);
 
-  const returned = takeoverRows.filter(
-    (r) => r.returnedDiff !== null && r.endedAt !== null,
-  );
-
-  if (returned.length === 0) return false;
-
-  const takeover = returned[returned.length - 1];
-
-  if (!takeover.startedAt) return false;
+  if (!takeover || !takeover.startedAt) return false;
 
   // Compare started_at column-to-column in SQL so the takeover boundary keeps
-  // its full Postgres microsecond precision. Reading takeover.startedAt into a
-  // JS Date (schema mode:"date") truncates to milliseconds; when a pre-takeover
-  // re-entry attempt shares the takeover row's millisecond, that truncated
-  // bound spuriously matches it as "fresh", falsely reporting the resume
-  // already progressed — which strands the returned run (no dispatch claims it).
+  // its full Postgres microsecond precision.
   const takeoverRow = alias(nodeAttempts, "takeover_row");
   const freshReentry: Array<{ id: string }> = await d
     .select({ id: nodeAttempts.id })
@@ -834,7 +835,6 @@ export async function hasPendingTakeoverResume(
     .where(
       and(
         eq(nodeAttempts.runId, runId),
-        eq(nodeAttempts.nodeId, reentryNodeId),
         isNull(nodeAttempts.ownerUserId),
         gt(nodeAttempts.startedAt, takeoverRow.startedAt),
       ),

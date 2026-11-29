@@ -428,7 +428,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
 
 > **Phase 3 Exit Criteria**: `T-FC11`..`T-FC19` pass RED → GREEN → REFACTOR; real-git round-trips (`published` & `handoff`), gates-only `complete_node` (zero ACP spawn, clean worktree), `rework.maxLoops` exhaustion rescue, and `runTakeoverReturnRecoverySweep` S1/S2/S3 are 100% green.
 
-- [ ] **Task 10: Handoff-aware Git ingest & confined worktree `output.produces` capture (TDD: `T-FC11`, `T-FC12`)** (depends on 6, 7)
+- [x] **Task 10: Handoff-aware Git ingest & confined worktree `output.produces` capture (TDD: `T-FC11`, `T-FC12`)** (depends on 6, 7)
   - **Traces to**: `REQ-FC9`, `REQ-FC12` · `AC-FC11`, `AC-FC12`
   - **RED (`T-FC11`, `T-FC12`, `--project unit`)**:
     - Create `web/lib/runs/__tests__/rework-claim-ingest.test.ts` (`T-FC11`): `published` default, `handoff` branch ingest using server-recorded `{ remote, branch }`, `handoff_branch_not_recorded`, `handoff_remote_mismatch`, unknown remote allow-list refusal, non-FF `PRECONDITION` payload `{ command, localSha, remoteSha, aheadBy, behindBy, instructions[] }`, missing remote / absent upstream local-only no-op.
@@ -445,7 +445,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
     - `INFO`: `[rework-ingest]` done `{ runId, source, remote, ingestedBranch, fastForwarded }`.
     - `WARN`: refusal reasons (`handoff_branch_not_recorded`, `missing_produced_file`, path-confinement rejection).
 
-- [ ] **Task 11: Return orchestration (`POST /rework-claim/return`) for `restart_node` & `complete_node` (TDD: `T-FC13`, `T-FC14`, `T-FC15`, `T-FC16`)** (depends on 8, 9, 10)
+- [x] **Task 11: Return orchestration (`POST /rework-claim/return`) for `restart_node` & `complete_node` (TDD: `T-FC13`, `T-FC14`, `T-FC15`, `T-FC16`)** (depends on 8, 9, 10)
   - **Traces to**: `REQ-FC9`..`REQ-FC15` · `AC-FC13`, `AC-FC14`, `AC-FC15`, `AC-FC16`
   - **RED (`T-FC13..T-FC16`, `--project integration`)**: Add to `rework-claim-failed-crashed.integration.test.ts`:
     - `T-FC13`: Real-Git `published` round-trip (`Failed` dirty → Claim → Commit + Publish → external push → Return `complete_node` with `summary` → FF ingest → `steps.<node>.output` = `summary` → downstream runs to `Review`; plus terminal `done` no-gates direct `Review` settlement & evidence-readiness refusal).
@@ -465,7 +465,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
     - `INFO`: `[rework-claim.return]` committed `{ runId, originStatus, returnMode, source, runStatus, reentryNodeId, returnedCommitCount, fastForwarded }`.
     - `WARN` / `ERROR`: typed refusals, Phase 2b tx rollback (503), and background `runFlow` error.
 
-- [ ] **Task 12: Gates-only `complete_node` in `runner-graph.ts`, `rework.maxLoops` rescue & multi-hop-safe crash recovery sweep (TDD: `T-FC17`, `T-FC18`, `T-FC19`)** (depends on 5, 11)
+- [x] **Task 12: Gates-only `complete_node` in `runner-graph.ts`, `rework.maxLoops` rescue & multi-hop-safe crash recovery sweep (TDD: `T-FC17`, `T-FC18`, `T-FC19`)** (depends on 5, 11)
   - **Traces to**: `REQ-FC14`, `REQ-FC15`, `REQ-FC16`, `REQ-FC17` · `AC-FC17`, `AC-FC18`, `AC-FC19`
   - **RED (`T-FC17`, `T-FC18`, `T-FC19`, `--project integration`)**: Add to `rework-claim-failed-crashed.integration.test.ts`:
     - `T-FC17`: `ai_coding` node with `pre_finish.gates` (`command_check` checking clean worktree + `artifact_required` `must_not_touch`): spy confirms **ZERO** ACP `session.create`/`session.prompt` calls and **ZERO** `.claude/settings.local.json` writes into worktree; passing gates route via `decide` / `transitions.success` (and separate terminal `done` → `Review` case); failing blocking gate marks attempt & Run `Failed`, then second Claim→Fix→Return passes!

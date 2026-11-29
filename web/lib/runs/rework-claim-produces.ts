@@ -1,0 +1,441 @@
+import "server-only";
+
+import { createHash } from "node:crypto";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import path from "node:path";
+
+import pino from "pino";
+
+import { atomicWriteBuffer } from "@/lib/atomic";
+import { MaisterError } from "@/lib/errors";
+
+const log = pino({
+  name: "rework-claim-produces",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+export type ReworkProducesDeclaration = {
+  id: string;
+  kind: string;
+  path?: string;
+  requiredFor?: readonly ("review" | "merge")[] | null;
+  visibility?: "shared" | "internal";
+  retention?: "run" | "ephemeral";
+};
+
+export type CapturedReworkFileArtifact = {
+  artifactDefId: string;
+  kind: string;
+  path: string;
+  origin: "worktree" | "runDir";
+  sha256: string;
+  sizeBytes: number;
+  requiredFor?: ("review" | "merge")[];
+  visibility: "shared" | "internal";
+  retention: "run" | "ephemeral";
+};
+
+export type CapturedReworkInlineArtifact = {
+  artifactDefId: string;
+  kind: string;
+  text: string;
+  requiredFor?: ("review" | "merge")[];
+  visibility: "shared" | "internal";
+  retention: "run" | "ephemeral";
+};
+
+export type CaptureReworkProducesArgs = {
+  runId: string;
+  nodeId: string;
+  worktreePath: string;
+  runDir: string;
+  summary: string | null;
+  produces: readonly ReworkProducesDeclaration[];
+};
+
+export type CaptureReworkProducesResult = {
+  files: CapturedReworkFileArtifact[];
+  inlineSummaryArtifacts: CapturedReworkInlineArtifact[];
+};
+
+function isInsideRoot(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+
+  return (
+    rel.length > 0 &&
+    rel !== ".." &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  );
+}
+
+function assertLexicallyConfined(
+  root: string,
+  relPath: string,
+  artifactId: string,
+): string {
+  if (!relPath || relPath.includes("\0") || path.isAbsolute(relPath)) {
+    log.warn(
+      { artifactId, relPath },
+      "[rework-produces] rejected non-relative or invalid produces.path",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Produced artifact "${artifactId}" path "${relPath}" must stay inside the run workspace.`,
+      {
+        details: {
+          reason: "invalid_produced_path",
+          artifactId,
+          path: relPath,
+        },
+      },
+    );
+  }
+
+  const resolvedRoot = path.resolve(root);
+  const candidate = path.resolve(resolvedRoot, relPath);
+
+  if (!isInsideRoot(resolvedRoot, candidate)) {
+    log.warn(
+      { artifactId, relPath, resolvedRoot },
+      "[rework-produces] rejected lexical path traversal in produces.path",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Produced artifact "${artifactId}" path "${relPath}" escapes the allowed directory.`,
+      {
+        details: {
+          reason: "invalid_produced_path",
+          artifactId,
+          path: relPath,
+        },
+      },
+    );
+  }
+
+  return candidate;
+}
+
+async function resolveConfinedExistingFile(
+  rootDir: string,
+  relPath: string,
+  artifactId: string,
+): Promise<string | null> {
+  const candidate = assertLexicallyConfined(rootDir, relPath, artifactId);
+
+  let entryStats;
+
+  try {
+    entryStats = await lstat(candidate);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw err;
+  }
+
+  const realRoot = await realpath(rootDir);
+  let realCandidate: string;
+
+  try {
+    realCandidate = await realpath(candidate);
+  } catch (err) {
+    if (entryStats.isSymbolicLink()) {
+      log.warn(
+        { artifactId, relPath, rootDir },
+        "[rework-produces] rejected dangling symlink in produces.path",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        `Produced artifact "${artifactId}" path "${relPath}" is a symlink outside the allowed directory.`,
+        {
+          details: {
+            reason: "invalid_produced_path",
+            artifactId,
+            path: relPath,
+          },
+        },
+      );
+    }
+    throw err;
+  }
+
+  if (!isInsideRoot(realRoot, realCandidate)) {
+    log.warn(
+      { artifactId, relPath, realRoot, realCandidate },
+      "[rework-produces] rejected symlink escape in produces.path",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Produced artifact "${artifactId}" path "${relPath}" escapes the allowed directory via symlink.`,
+      {
+        details: {
+          reason: "invalid_produced_path",
+          artifactId,
+          path: relPath,
+        },
+      },
+    );
+  }
+
+  const targetStats = await stat(realCandidate);
+
+  if (!targetStats.isFile()) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `Produced artifact "${artifactId}" path "${relPath}" is not a regular file.`,
+      {
+        details: {
+          reason: "missing_produced_file",
+          artifactId,
+          path: relPath,
+        },
+      },
+    );
+  }
+
+  return realCandidate;
+}
+
+async function assertConfinedWriteDestination(
+  runDir: string,
+  relPath: string,
+  artifactId: string,
+): Promise<string> {
+  const dest = assertLexicallyConfined(runDir, relPath, artifactId);
+  const realRunDir = await realpath(runDir);
+
+  // Walk up to the nearest existing ancestor under runDir and ensure it has
+  // not been redirected outside runDir via a symlink.
+  let probe = path.dirname(dest);
+
+  while (probe !== path.resolve(runDir) && probe.length > 0) {
+    try {
+      const realProbe = await realpath(probe);
+
+      if (realProbe !== realRunDir && !isInsideRoot(realRunDir, realProbe)) {
+        log.warn(
+          { artifactId, relPath, realRunDir, realProbe },
+          "[rework-produces] destination ancestor escapes runDir via symlink",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          `Produced artifact "${artifactId}" destination "${relPath}" escapes the run directory.`,
+          {
+            details: {
+              reason: "invalid_produced_path",
+              artifactId,
+              path: relPath,
+            },
+          },
+        );
+      }
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        const parent = path.dirname(probe);
+
+        if (parent === probe) break;
+        probe = parent;
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  // If the destination file itself already exists, confirm it is not a symlink outside runDir.
+  try {
+    const existingStat = await lstat(dest);
+
+    if (existingStat.isSymbolicLink()) {
+      const realDest = await realpath(dest);
+
+      if (!isInsideRoot(realRunDir, realDest)) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `Produced artifact "${artifactId}" destination "${relPath}" is a symlink outside the run directory.`,
+          {
+            details: {
+              reason: "invalid_produced_path",
+              artifactId,
+              path: relPath,
+            },
+          },
+        );
+      }
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw err;
+    }
+  }
+
+  return dest;
+}
+
+/**
+ * ADR-228 (REQ-FC12): Validate and stage `output.produces` entries for a
+ * `complete_node` rework return before any DB mutation occurs.
+ *
+ * - File-based produces (`produces.path` defined): lexically + realpath confined
+ *   inside `worktreePath` / `runDir`. Worktree file is atomically staged into
+ *   `path.join(runDir, produces.path)` so `resolveArtifactContent` reads it verbatim;
+ *   if absent from worktree, falls back to an existing regular file in `runDir`.
+ *   Missing in both refuses `PRECONDITION { reason: "missing_produced_file", artifactId, path }`.
+ * - Git-derived produces (`diff`, `commit_set` without `path`): handled in Phase 2b tx.
+ * - Other non-path produces: requires non-empty trimmed `summary`, otherwise refuses
+ *   `PRECONDITION { reason: "missing_produced_artifact", artifactId }`.
+ */
+export async function captureReworkProducedFiles(
+  args: CaptureReworkProducesArgs,
+): Promise<CaptureReworkProducesResult> {
+  const files: CapturedReworkFileArtifact[] = [];
+  const inlineSummaryArtifacts: CapturedReworkInlineArtifact[] = [];
+  const trimmedSummary = (args.summary ?? "").trim();
+
+  for (const spec of args.produces) {
+    if (spec.path !== undefined) {
+      const wtFile = await resolveConfinedExistingFile(
+        args.worktreePath,
+        spec.path,
+        spec.id,
+      );
+
+      if (wtFile !== null) {
+        const content = await readFile(wtFile);
+        const dest = await assertConfinedWriteDestination(
+          args.runDir,
+          spec.path,
+          spec.id,
+        );
+
+        await atomicWriteBuffer(dest, content);
+
+        const sha256 = createHash("sha256").update(content).digest("hex");
+        const sizeBytes = content.byteLength;
+
+        log.debug(
+          {
+            runId: args.runId,
+            nodeId: args.nodeId,
+            artifactId: spec.id,
+            path: spec.path,
+            origin: "worktree",
+            sha256,
+            sizeBytes,
+          },
+          "[rework-produces] staged worktree file into runDir",
+        );
+
+        files.push({
+          artifactDefId: spec.id,
+          kind: spec.kind,
+          path: spec.path,
+          origin: "worktree",
+          sha256,
+          sizeBytes,
+          requiredFor: spec.requiredFor ? [...spec.requiredFor] : undefined,
+          visibility: spec.visibility ?? "internal",
+          retention: spec.retention ?? "run",
+        });
+        continue;
+      }
+
+      const runDirFile = await resolveConfinedExistingFile(
+        args.runDir,
+        spec.path,
+        spec.id,
+      );
+
+      if (runDirFile !== null) {
+        const content = await readFile(runDirFile);
+        const sha256 = createHash("sha256").update(content).digest("hex");
+        const sizeBytes = content.byteLength;
+
+        log.debug(
+          {
+            runId: args.runId,
+            nodeId: args.nodeId,
+            artifactId: spec.id,
+            path: spec.path,
+            origin: "runDir",
+            sha256,
+            sizeBytes,
+          },
+          "[rework-produces] captured existing runDir file",
+        );
+
+        files.push({
+          artifactDefId: spec.id,
+          kind: spec.kind,
+          path: spec.path,
+          origin: "runDir",
+          sha256,
+          sizeBytes,
+          requiredFor: spec.requiredFor ? [...spec.requiredFor] : undefined,
+          visibility: spec.visibility ?? "internal",
+          retention: spec.retention ?? "run",
+        });
+        continue;
+      }
+
+      log.warn(
+        {
+          runId: args.runId,
+          nodeId: args.nodeId,
+          artifactId: spec.id,
+          path: spec.path,
+        },
+        "[rework-produces] required produced file missing from worktree and runDir",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        `Required produced file "${spec.path}" for artifact "${spec.id}" was not found in the worktree or run directory.`,
+        {
+          details: {
+            reason: "missing_produced_file",
+            artifactId: spec.id,
+            path: spec.path,
+          },
+        },
+      );
+    }
+
+    if (spec.kind === "diff" || spec.kind === "commit_set") {
+      continue;
+    }
+
+    if (trimmedSummary.length === 0) {
+      log.warn(
+        {
+          runId: args.runId,
+          nodeId: args.nodeId,
+          artifactId: spec.id,
+          kind: spec.kind,
+        },
+        "[rework-produces] non-path produces entry missing human summary",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        `Artifact "${spec.id}" (${spec.kind}) requires a non-empty summary when completing the node manually.`,
+        {
+          details: {
+            reason: "missing_produced_artifact",
+            artifactId: spec.id,
+          },
+        },
+      );
+    }
+
+    inlineSummaryArtifacts.push({
+      artifactDefId: spec.id,
+      kind: spec.kind,
+      text: trimmedSummary.slice(0, 1024 * 1024),
+      requiredFor: spec.requiredFor ? [...spec.requiredFor] : undefined,
+      visibility: spec.visibility ?? "internal",
+      retention: spec.retention ?? "run",
+    });
+  }
+
+  return { files, inlineSummaryArtifacts };
+}

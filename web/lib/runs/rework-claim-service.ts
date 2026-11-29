@@ -2,9 +2,17 @@ import "server-only";
 
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { ReworkClaimOriginStatus } from "@/lib/flows/graph/attempt-decisions";
+import type { CompiledNode, FlowGraph } from "@/lib/flows/graph/compile";
+import type { CaptureReworkProducesResult } from "@/lib/runs/rework-claim-produces";
+import type {
+  ReworkIngestSourceKind,
+  ReworkIngestSourceRequest,
+} from "@/lib/runs/rework-claim-ingest";
 import type { TaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
 
-import { eq } from "drizzle-orm";
+import { mkdir } from "node:fs/promises";
+
+import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -17,36 +25,62 @@ import {
 import * as schemaModule from "@/lib/db/schema";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isLaunchedLineageRun } from "@/lib/evaluations/membership";
 import { createExecutionHosts, localHost } from "@/lib/execution-host";
+import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
+import {
+  getCurrentRequiredForGitArtifacts,
+  recordArtifact,
+  recordCurrentArtifact,
+  supersedePrior,
+} from "@/lib/flows/graph/artifact-store";
 import {
   isReworkClaimDecision,
   REVIEW_REWORK_CLAIM_DECISION,
   reworkClaimDecisionForStatus,
   reworkClaimOriginStatus,
 } from "@/lib/flows/graph/attempt-decisions";
-import { compileManifest } from "@/lib/flows/graph/compile";
+import { compileManifest, resolveTransition } from "@/lib/flows/graph/compile";
+import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
 import {
+  appendHumanReworkGatesAttempt,
   claimTakeover,
   endActiveTakeover,
   getActiveTakeover,
   getNodeAttemptsForRun,
+  markDownstreamStale,
+  recordTakeoverReturn,
 } from "@/lib/flows/graph/ledger";
-import { type LoadedRun } from "@/lib/flows/graph/runner-core";
-import { gcAgeDays } from "@/lib/instance-config";
-import { captureClaimHead } from "@/lib/runs/claim-head";
+import { runDirPath } from "@/lib/flows/graph/mutation-check";
+import { type loadProjectRun } from "@/lib/flows/graph/runner-core";
+import { downstreamOf } from "@/lib/flows/graph/runner-graph";
+import { runFlow } from "@/lib/flows/runner";
+import {
+  gcAgeDays,
+  runtimeRoot as configuredRuntimeRoot,
+} from "@/lib/instance-config";
+import { captureClaimHead, countOperatorCommits } from "@/lib/runs/claim-head";
+import { CRASH_RECOVER_BUDGET_RESET } from "@/lib/runs/crash-recover";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 import { resolveReentryNode } from "@/lib/runs/reentry";
 import {
   assertReworkClaimEligible,
+  evaluateCompleteNodePreflight,
+  isFailedClaimAnchorNodeType,
   resolveFailedOrCrashedClaimAnchor,
+  resolveFailedReturnMode,
+  type FailedReworkReturnMode,
 } from "@/lib/runs/rework-claim";
+import { ingestForReworkReturn } from "@/lib/runs/rework-claim-ingest";
+import { captureReworkProducedFiles } from "@/lib/runs/rework-claim-produces";
 import {
+  markReturnedToRunning,
   markReviewFromReworkClaim,
   markReworkClaim,
   markStatusFromReworkClaim,
 } from "@/lib/runs/state-transitions";
+import { loadProjectMainBranch } from "@/lib/runs/takeover-context";
 import {
   countLiveRuns,
   promoteNextPending,
@@ -54,13 +88,23 @@ import {
 } from "@/lib/scheduler";
 import { prepareTaskLaunchRecovery } from "@/lib/tasks/launch-continuation";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import {
+  DIFF_TRUNCATED_MARKER,
+  diffRange,
+  logRange,
+  resolveBaseRef,
+  resolveRefSha,
+  statusPorcelain,
+} from "@/lib/worktree";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { projects, runs, specialistRunLinks, workspaces } =
+const { nodeAttempts, projects, runs, specialistRunLinks, workspaces } =
   schemaModule as unknown as Record<string, any>;
 
 // FIXME(any): dual drizzle-orm peer-dep variants — Db handle.
 type Db = any;
+type LoadedProjectFlowRun = Awaited<ReturnType<typeof loadProjectRun>>;
+type PlacementHost = Awaited<ReturnType<typeof localHost>>;
 
 const log = pino({
   name: "rework-claim-service",
@@ -89,6 +133,27 @@ export type ReleaseRunReworkClaimResult = Readonly<{
   runStatus: ReworkClaimOriginStatus;
 }>;
 
+export type ReworkReturnMode = "reentry" | FailedReworkReturnMode;
+
+export type ReturnRunFromReworkClaimInput = Readonly<{
+  remote?: string | null;
+  mode?: FailedReworkReturnMode;
+  source?: ReworkIngestSourceRequest | null;
+  summary?: string | null;
+  allowEmptyCommits?: boolean;
+}>;
+
+export type ReturnRunFromReworkClaimResult = Readonly<{
+  ok: true;
+  runStatus: "Running" | "Review";
+  returnedCommitCount: number;
+  fastForwarded: boolean;
+  originStatus: ReworkClaimOriginStatus;
+  returnMode: ReworkReturnMode;
+  source: ReworkIngestSourceKind;
+  reentryNodeId: string | null;
+}>;
+
 async function isSpecialistLinkedRun(db: Db, runId: string): Promise<boolean> {
   const rows = await db
     .select({ runId: specialistRunLinks.runId })
@@ -115,7 +180,7 @@ async function loadProjectArchivedAt(
 export async function claimRunForRework(args: {
   db: Db;
   runId: string;
-  loaded: LoadedRun;
+  loaded: LoadedProjectFlowRun;
   user: ReworkClaimUser;
   cap: number;
   recoveryAuthority?: TaskLaunchRecoveryAuthority;
@@ -264,8 +329,16 @@ export async function claimRunForRework(args: {
   }
 
   // Dirty worktrees are explicitly allowed at Claim time; capture current HEAD.
+  const worktreePath = loaded.workspace.worktreePath;
+
+  if (!worktreePath) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `run ${runId} has no local worktree path to claim`,
+    );
+  }
   const claimHeadSha = await captureClaimHead({
-    worktreePath: loaded.workspace.worktreePath,
+    worktreePath,
     branch: loaded.workspace.branch,
     runId,
   });
@@ -709,4 +782,886 @@ export async function releaseRunReworkClaim(args: {
   );
 
   return { ok: true, runStatus: releasedResult.originStatus };
+}
+
+async function applyReviewReworkReturn(
+  tx: Db,
+  args: {
+    runId: string;
+    graph: FlowGraph;
+    reentryNodeId: string;
+    placementHost: PlacementHost;
+  },
+): Promise<{ runStatus: "Running"; reentryNodeId: string }> {
+  await markDownstreamStale(
+    args.runId,
+    [args.reentryNodeId, ...downstreamOf(args.graph, args.reentryNodeId)],
+    tx,
+  );
+
+  const flipped = await markReturnedToRunning(args.runId, {
+    db: tx,
+    placement: { host: args.placementHost },
+  });
+
+  if (!flipped.ok) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `run ${args.runId} was already returned by a concurrent request`,
+    );
+  }
+
+  await tx
+    .update(runs)
+    .set({
+      currentStepId: args.reentryNodeId,
+      endedAt: null,
+      resumeTargetStepId: null,
+      ...CRASH_RECOVER_BUDGET_RESET,
+    })
+    .where(eq(runs.id, args.runId));
+
+  return { runStatus: "Running", reentryNodeId: args.reentryNodeId };
+}
+
+async function applyRestartNodeReturn(
+  tx: Db,
+  args: {
+    runId: string;
+    graph: FlowGraph;
+    anchorNodeId: string;
+    placementHost: PlacementHost;
+  },
+): Promise<{ runStatus: "Running"; reentryNodeId: string }> {
+  await markDownstreamStale(
+    args.runId,
+    [args.anchorNodeId, ...downstreamOf(args.graph, args.anchorNodeId)],
+    tx,
+  );
+
+  const flipped = await markReturnedToRunning(args.runId, {
+    db: tx,
+    placement: { host: args.placementHost },
+  });
+
+  if (!flipped.ok) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `run ${args.runId} was already returned by a concurrent request`,
+    );
+  }
+
+  await tx
+    .update(runs)
+    .set({
+      currentStepId: args.anchorNodeId,
+      endedAt: null,
+      resumeTargetStepId: null,
+      ...CRASH_RECOVER_BUDGET_RESET,
+    })
+    .where(eq(runs.id, args.runId));
+
+  return { runStatus: "Running", reentryNodeId: args.anchorNodeId };
+}
+
+async function applyCompleteNodeWithGatesReturn(
+  tx: Db,
+  args: {
+    runId: string;
+    anchorNode: CompiledNode;
+    summary: string | null;
+    placementHost: PlacementHost;
+  },
+): Promise<{ runStatus: "Running"; reentryNodeId: string }> {
+  const flipped = await markReturnedToRunning(args.runId, {
+    db: tx,
+    placement: { host: args.placementHost },
+  });
+
+  if (!flipped.ok || !flipped.assignment) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `run ${args.runId} was already returned by a concurrent request`,
+    );
+  }
+
+  await appendHumanReworkGatesAttempt({
+    runId: args.runId,
+    nodeId: args.anchorNode.id,
+    nodeType: args.anchorNode.nodeType,
+    executionAssignmentId: flipped.assignment.id,
+    summary: args.summary,
+    db: tx,
+  });
+
+  await tx
+    .update(runs)
+    .set({
+      currentStepId: args.anchorNode.id,
+      endedAt: null,
+      resumeTargetStepId: null,
+      ...CRASH_RECOVER_BUDGET_RESET,
+    })
+    .where(eq(runs.id, args.runId));
+
+  return { runStatus: "Running", reentryNodeId: args.anchorNode.id };
+}
+
+async function applyCompleteNodeWithoutGatesReturn(
+  tx: Db,
+  args: {
+    runId: string;
+    graph: FlowGraph;
+    anchorNode: CompiledNode;
+    claimAttemptId: string;
+    claimAttemptNumber: number;
+    nextNodeId: string | null;
+    baseRef: string;
+    headRef: string;
+    capturedProduces: CaptureReworkProducesResult | null;
+    placementHost: PlacementHost | null;
+  },
+): Promise<{ runStatus: "Running" | "Review"; reentryNodeId: string | null }> {
+  if (args.capturedProduces) {
+    for (const fileArt of args.capturedProduces.files) {
+      await recordCurrentArtifact(
+        {
+          id: `run:${args.claimAttemptId}:${fileArt.artifactDefId}`,
+          runId: args.runId,
+          nodeAttemptId: args.claimAttemptId,
+          nodeId: args.anchorNode.id,
+          attempt: args.claimAttemptNumber,
+          artifactDefId: fileArt.artifactDefId,
+          kind: fileArt.kind as any,
+          producer: "takeover",
+          locator: { kind: "file", path: fileArt.path },
+          sizeBytes: fileArt.sizeBytes,
+          validity: "current",
+          requiredFor: fileArt.requiredFor,
+          visibility: fileArt.visibility,
+          retention: fileArt.retention,
+        },
+        tx,
+      );
+    }
+
+    for (const inlineArt of args.capturedProduces.inlineSummaryArtifacts) {
+      await recordCurrentArtifact(
+        {
+          id: `run:${args.claimAttemptId}:${inlineArt.artifactDefId}`,
+          runId: args.runId,
+          nodeAttemptId: args.claimAttemptId,
+          nodeId: args.anchorNode.id,
+          attempt: args.claimAttemptNumber,
+          artifactDefId: inlineArt.artifactDefId,
+          kind: inlineArt.kind as any,
+          producer: "takeover",
+          locator: { kind: "inline", text: inlineArt.text },
+          validity: "current",
+          requiredFor: inlineArt.requiredFor,
+          visibility: inlineArt.visibility,
+          retention: inlineArt.retention,
+        },
+        tx,
+      );
+    }
+  }
+
+  for (const spec of args.anchorNode.output?.produces ?? []) {
+    if (
+      spec.path === undefined &&
+      (spec.kind === "diff" || spec.kind === "commit_set")
+    ) {
+      const locator =
+        spec.kind === "diff"
+          ? {
+              kind: "git-range" as const,
+              baseCommit: args.baseRef,
+              headRef: args.headRef,
+            }
+          : {
+              kind: "git-log" as const,
+              baseRef: args.baseRef,
+              headRef: args.headRef,
+            };
+
+      await recordCurrentArtifact(
+        {
+          id: `run:${args.claimAttemptId}:${spec.id}`,
+          runId: args.runId,
+          nodeAttemptId: args.claimAttemptId,
+          nodeId: args.anchorNode.id,
+          attempt: args.claimAttemptNumber,
+          artifactDefId: spec.id,
+          kind: spec.kind as any,
+          producer: "takeover",
+          locator,
+          validity: "current",
+          requiredFor: spec.requiredFor,
+          visibility: spec.visibility ?? "internal",
+          retention: spec.retention ?? "run",
+        },
+        tx,
+      );
+    }
+  }
+
+  if (args.nextNodeId === null) {
+    const readiness = await assertEvidenceReady(args.runId, "review", tx);
+
+    if (!readiness.ready) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `Cannot settle run ${args.runId} directly to Review: ${readiness.reasons.join("; ")}`,
+        {
+          details: {
+            reason: "evidence_not_ready",
+            reasons: readiness.reasons,
+          },
+        },
+      );
+    }
+
+    const cas = await markReviewFromReworkClaim(args.runId, { db: tx });
+
+    if (!cas.ok) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `run ${args.runId} was already returned by a concurrent request`,
+      );
+    }
+
+    await tx
+      .update(runs)
+      .set({
+        currentStepId: null,
+        resumeTargetStepId: null,
+        ...CRASH_RECOVER_BUDGET_RESET,
+      })
+      .where(eq(runs.id, args.runId));
+
+    return { runStatus: "Review", reentryNodeId: null };
+  }
+
+  await markDownstreamStale(
+    args.runId,
+    [args.nextNodeId, ...downstreamOf(args.graph, args.nextNodeId)],
+    tx,
+  );
+
+  const flipped = await markReturnedToRunning(args.runId, {
+    db: tx,
+    placement: { host: args.placementHost! },
+  });
+
+  if (!flipped.ok) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `run ${args.runId} was already returned by a concurrent request`,
+    );
+  }
+
+  await tx
+    .update(runs)
+    .set({
+      currentStepId: args.nextNodeId,
+      endedAt: null,
+      resumeTargetStepId: null,
+      ...CRASH_RECOVER_BUDGET_RESET,
+    })
+    .where(eq(runs.id, args.runId));
+
+  return { runStatus: "Running", reentryNodeId: args.nextNodeId };
+}
+
+export async function returnRunFromReworkClaim(args: {
+  db: Db;
+  runId: string;
+  loaded: LoadedProjectFlowRun;
+  user: ReworkClaimUser;
+  input: ReturnRunFromReworkClaimInput;
+  runtimeRoot?: string;
+  executionHosts?: ExecutionHosts;
+}): Promise<ReturnRunFromReworkClaimResult> {
+  const { db, runId, loaded, user, input } = args;
+  const run = loaded.run;
+  const trimmedSummary =
+    typeof input.summary === "string" && input.summary.trim().length > 0
+      ? input.summary.trim()
+      : null;
+
+  // ---- Phase 1: intent read (no AFTER-side marker) -------------------------
+  const intent = await db.transaction(async (tx: Db) => {
+    const [fresh] = await tx
+      .select()
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for("update");
+
+    if (!fresh) {
+      throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
+    }
+    if (fresh.status !== "HumanWorking") {
+      throw new MaisterError(
+        "PRECONDITION",
+        `run ${runId} is not HumanWorking (got ${fresh.status}); nothing to return`,
+      );
+    }
+
+    const active = await getActiveTakeover(runId, tx);
+
+    if (!active) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `run ${runId} has no open rework claim to return`,
+      );
+    }
+    if (active.ownerUserId !== user.id) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        `run ${runId} rework claim is owned by another user; return is owner-only`,
+      );
+    }
+    if (!isReworkClaimDecision(active.decision)) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `run ${runId} holds a manual takeover, not a rework claim — return it through /takeover/return`,
+      );
+    }
+
+    const [freshWorkspace] = await tx
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.runId, runId))
+      .limit(1);
+
+    const originStatus = reworkClaimOriginStatus(active.decision);
+
+    return {
+      nodeId: active.nodeId,
+      nodeAttemptId: active.id,
+      attempt: active.attempt,
+      claimHeadSha: active.claimHeadSha ?? null,
+      originStatus,
+      published:
+        freshWorkspace?.publishedBranch && freshWorkspace?.publishedRemote
+          ? {
+              remote: freshWorkspace.publishedRemote as string,
+              branch: freshWorkspace.publishedBranch as string,
+            }
+          : null,
+      handoff:
+        freshWorkspace?.handoffBranch && freshWorkspace?.handoffRemote
+          ? {
+              remote: freshWorkspace.handoffRemote as string,
+              branch: freshWorkspace.handoffBranch as string,
+            }
+          : null,
+    };
+  });
+
+  const { nodeId, nodeAttemptId, attempt, originStatus } = intent;
+
+  if (
+    originStatus === "Review" &&
+    (input.mode !== undefined || input.allowEmptyCommits !== undefined)
+  ) {
+    throw new MaisterError(
+      "CONFIG",
+      "mode and allowEmptyCommits are not allowed when returning a Review rework claim",
+    );
+  }
+
+  const graph = compileManifest(loaded.manifest);
+  const ledger = await getNodeAttemptsForRun(runId, db);
+
+  let returnMode: ReworkReturnMode;
+  let anchorNode: CompiledNode | null = null;
+  let hasPreFinishGates = false;
+  let plannedNextNodeId: string | null = null;
+  let reviewReentryNodeId: string | null = null;
+  let reviewReentrySource: "manifest" | "takeover_transition" | null = null;
+
+  if (originStatus === "Review") {
+    const reentry = resolveReentryNode(graph, ledger);
+
+    if (!reentry.ok) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `run ${runId} has no re-entry node to return to — launch a new run from this branch instead`,
+      );
+    }
+
+    returnMode = "reentry";
+    reviewReentryNodeId = reentry.nodeId;
+    reviewReentrySource = reentry.source;
+    plannedNextNodeId = reentry.nodeId;
+  } else {
+    anchorNode = graph.nodes.get(nodeId) ?? null;
+    if (!anchorNode) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `anchor node "${nodeId}" is missing from the pinned flow graph`,
+        { details: { reason: "no_failed_anchor_attempt" } },
+      );
+    }
+
+    if (!isFailedClaimAnchorNodeType(anchorNode.nodeType)) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `anchor node "${nodeId}" type "${anchorNode.nodeType}" is not supported for Failed/Crashed rework return`,
+        {
+          details: {
+            reason: "unsupported_anchor_node_type",
+            nodeType: anchorNode.nodeType,
+          },
+        },
+      );
+    }
+
+    returnMode = resolveFailedReturnMode(anchorNode.nodeType, input.mode);
+
+    if (returnMode === "complete_node") {
+      const preflight = evaluateCompleteNodePreflight(anchorNode);
+
+      if (!preflight.ok) {
+        throw new MaisterError("PRECONDITION", preflight.message, {
+          details: { reason: preflight.reason },
+        });
+      }
+
+      hasPreFinishGates = anchorNode.gates.length > 0;
+      plannedNextNodeId = hasPreFinishGates
+        ? anchorNode.id
+        : resolveTransition(anchorNode, "success");
+    } else {
+      plannedNextNodeId = anchorNode.id;
+    }
+  }
+
+  log.debug(
+    {
+      runId,
+      originStatus,
+      returnMode,
+      hasPreFinishGates,
+      nextNodeId: plannedNextNodeId,
+      ownerUserId: user.id,
+    },
+    "[rework-claim.return] phase 1 intent verified",
+  );
+
+  // ---- Phase 2a: git + produces preflight (ZERO DB mutations) --------------
+  const { worktreePath, branch, parentRepoPath } = loaded.workspace;
+
+  if (!worktreePath || !parentRepoPath) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `run ${runId} workspace has no local worktree path for rework return`,
+    );
+  }
+
+  const ingest = await ingestForReworkReturn({
+    runId,
+    worktreePath,
+    parentRepoPath,
+    branch,
+    remote: input.remote ?? null,
+    source: input.source ?? null,
+    published: intent.published,
+    handoff: intent.handoff,
+  });
+
+  const porcelain = await statusPorcelain({ worktreePath });
+
+  if (porcelain.trim().length > 0) {
+    throw new MaisterError(
+      "CONFLICT",
+      `run ${runId} worktree has uncommitted changes — commit or discard before returning`,
+      { details: { reason: "dirty_worktree" } },
+    );
+  }
+
+  const mainBranch = await loadProjectMainBranch(run.projectId, db);
+  const baseRef = await resolveBaseRef({ worktreePath, branch, mainBranch });
+  const returnedCommits = await logRange({ worktreePath, baseRef, branch });
+  const returnedRange = await diffRange({ worktreePath, baseRef, branch });
+  const returnedDiff = returnedRange.truncated
+    ? returnedRange.text + DIFF_TRUNCATED_MARKER
+    : returnedRange.text;
+
+  let headRef = branch;
+
+  try {
+    headRef = await resolveRefSha(worktreePath, branch);
+  } catch (err) {
+    log.warn(
+      { runId, nodeId, branch, err: (err as Error).message },
+      "[rework-claim.return] resolveRefSha failed — storing mutable branch headRef",
+    );
+  }
+
+  const branchCommitCount = returnedCommits
+    .split("\n")
+    .filter((l) => l.length > 0).length;
+  const operatorCommitCount = await countOperatorCommits({
+    worktreePath,
+    branch,
+    claimHeadSha: intent.claimHeadSha,
+    runId,
+  });
+  const commitCount = operatorCommitCount ?? branchCommitCount;
+
+  if (originStatus === "Review") {
+    if (commitCount === 0) {
+      throw new MaisterError(
+        "CONFLICT",
+        `run ${runId} has no commits to return — release the claim instead`,
+      );
+    }
+  } else if (commitCount === 0 && input.allowEmptyCommits !== true) {
+    throw new MaisterError(
+      "CONFLICT",
+      `run ${runId} has no new commits past the claim baseline — confirm empty return or commit changes first`,
+      {
+        details: {
+          reason: "empty_commits_confirmation_required",
+          claimHeadSha: intent.claimHeadSha,
+          operatorCommitCount: 0,
+        },
+      },
+    );
+  }
+
+  let capturedProduces: CaptureReworkProducesResult | null = null;
+
+  if (
+    returnMode === "complete_node" &&
+    anchorNode &&
+    (anchorNode.output?.produces?.length ?? 0) > 0
+  ) {
+    const root = args.runtimeRoot ?? configuredRuntimeRoot();
+    const nodeRunDir = runDirPath(root, loaded.projectSlug, runId);
+
+    await mkdir(nodeRunDir, { recursive: true });
+    capturedProduces = await captureReworkProducedFiles({
+      runId,
+      nodeId: anchorNode.id,
+      worktreePath,
+      runDir: nodeRunDir,
+      summary: trimmedSummary,
+      produces: anchorNode.output!.produces!,
+    });
+  }
+
+  log.debug(
+    {
+      runId,
+      operatorCommitCount: commitCount,
+      allowEmptyCommits: input.allowEmptyCommits === true,
+      ingestSource: ingest.source,
+      fastForwarded: ingest.fastForwarded,
+      capturedProducesCount:
+        (capturedProduces?.files.length ?? 0) +
+        (capturedProduces?.inlineSummaryArtifacts.length ?? 0),
+    },
+    "[rework-claim.return] phase 2a git & produces verified",
+  );
+
+  // ---- Phase 2b: ledger + AFTER-side flip (ONE atomic transaction) ---------
+  const needsRunningPlacement = !(
+    returnMode === "complete_node" &&
+    !hasPreFinishGates &&
+    plannedNextNodeId === null
+  );
+
+  let phase2bResult: {
+    runStatus: "Running" | "Review";
+    reentryNodeId: string | null;
+    closedCrashedAttempts: number;
+  };
+
+  try {
+    let placementHost: PlacementHost | null = null;
+
+    if (needsRunningPlacement) {
+      placementHost =
+        originStatus === "Review"
+          ? await resolveRunPlacementHost(db, runId)
+          : await localHost({ db, transport: args.executionHosts?.transport });
+    }
+
+    phase2bResult = await db.transaction(async (tx: Db) => {
+      // Close any open crashed non-human attempt before committing return.
+      const closedCrashed = await tx
+        .update(nodeAttempts)
+        .set({ status: "Failed", endedAt: new Date() })
+        .where(
+          and(
+            eq(nodeAttempts.runId, runId),
+            isNull(nodeAttempts.ownerUserId),
+            eq(nodeAttempts.status, "Running"),
+            isNull(nodeAttempts.endedAt),
+          ),
+        )
+        .returning({ id: nodeAttempts.id });
+
+      await recordTakeoverReturn({
+        runId,
+        nodeId,
+        baseRef,
+        returnedCommits,
+        returnedDiff,
+        stdout: trimmedSummary,
+        status:
+          returnMode === "complete_node" && !hasPreFinishGates
+            ? "Succeeded"
+            : undefined,
+        db: tx,
+      });
+
+      await recordArtifact(
+        {
+          id: `run:${nodeAttemptId}:rework:commit_set`,
+          runId,
+          nodeAttemptId,
+          nodeId,
+          attempt,
+          artifactDefId: `rework:${nodeId}:commit_set`,
+          kind: "commit_set",
+          producer: "takeover",
+          locator: { kind: "git-log", baseRef, headRef },
+        },
+        tx,
+      );
+
+      await recordArtifact(
+        {
+          id: `run:${nodeAttemptId}:rework:diff`,
+          runId,
+          nodeAttemptId,
+          nodeId,
+          attempt,
+          artifactDefId: `rework:${nodeId}:diff`,
+          kind: "diff",
+          producer: "takeover",
+          locator: { kind: "git-range", baseCommit: baseRef, headRef },
+        },
+        tx,
+      );
+
+      const toRefresh = await getCurrentRequiredForGitArtifacts(runId, tx);
+
+      for (const art of toRefresh) {
+        const refreshedLocator =
+          art.kind === "commit_set"
+            ? { kind: "git-log" as const, baseRef, headRef }
+            : { kind: "git-range" as const, baseCommit: baseRef, headRef };
+
+        const { id: refreshedId } = await recordArtifact(
+          {
+            id: `${art.id}:rwc:${nodeAttemptId}`,
+            runId,
+            nodeAttemptId: art.nodeAttemptId,
+            nodeId: art.nodeId,
+            attempt: art.attempt,
+            artifactDefId: art.artifactDefId,
+            kind: art.kind,
+            producer: "takeover",
+            locator: refreshedLocator,
+            validity: "current",
+            requiredFor: art.requiredFor,
+            visibility: art.visibility,
+            retention: art.retention,
+          },
+          tx,
+        );
+
+        await supersedePrior(
+          runId,
+          art.nodeId as string,
+          art.artifactDefId as string,
+          refreshedId,
+          tx,
+        );
+      }
+
+      let outcome: {
+        runStatus: "Running" | "Review";
+        reentryNodeId: string | null;
+      };
+
+      if (originStatus === "Review") {
+        outcome = await applyReviewReworkReturn(tx, {
+          runId,
+          graph,
+          reentryNodeId: reviewReentryNodeId!,
+          placementHost: placementHost!,
+        });
+      } else if (returnMode === "restart_node") {
+        outcome = await applyRestartNodeReturn(tx, {
+          runId,
+          graph,
+          anchorNodeId: anchorNode!.id,
+          placementHost: placementHost!,
+        });
+      } else if (hasPreFinishGates) {
+        outcome = await applyCompleteNodeWithGatesReturn(tx, {
+          runId,
+          anchorNode: anchorNode!,
+          summary: trimmedSummary,
+          placementHost: placementHost!,
+        });
+      } else {
+        outcome = await applyCompleteNodeWithoutGatesReturn(tx, {
+          runId,
+          graph,
+          anchorNode: anchorNode!,
+          claimAttemptId: nodeAttemptId,
+          claimAttemptNumber: attempt,
+          nextNodeId: plannedNextNodeId,
+          baseRef,
+          headRef,
+          capturedProduces,
+          placementHost,
+        });
+      }
+
+      const actor = await ensureUserActor({
+        db: tx,
+        projectId: run.projectId,
+        userId: user.id,
+        label: user.name ?? user.email ?? user.id,
+      });
+      const claimAssignment = await findActiveAssignmentForRun({
+        db: tx,
+        runId,
+        actionKinds: ["manual_takeover"],
+      });
+
+      if (claimAssignment) {
+        await completeAssignment({
+          db: tx,
+          assignmentId: claimAssignment.id,
+          actorId: actor.id,
+          eventKind: "returned",
+          payload: {
+            nodeId,
+            nodeAttemptId,
+            originStatus,
+            returnMode,
+            source: ingest.source,
+            reentryNode: outcome.reentryNodeId,
+            reentrySource: reviewReentrySource,
+            baseRef,
+            headRef,
+            returnedCommitCount: commitCount,
+            fastForwarded: ingest.fastForwarded,
+          },
+        });
+      }
+
+      await emitDomainEvent({
+        db: tx,
+        kind: "run.rework_returned",
+        projectId: run.projectId,
+        runId,
+        taskId: run.taskId,
+        actor: { type: "user", id: user.id },
+        payload: {
+          runId,
+          ownerUserId: user.id,
+          originStatus,
+          returnMode,
+          source: ingest.source,
+          reentryNodeId: outcome.reentryNodeId,
+          returnedCommitCount: commitCount,
+          fastForwarded: ingest.fastForwarded,
+          remote: ingest.remote,
+        },
+      });
+      await emitWebhookEvent({
+        db: tx,
+        type: "run.rework_returned",
+        projectId: run.projectId,
+        runId,
+        data: {
+          ownerUserId: user.id,
+          originStatus,
+          returnMode,
+          source: ingest.source,
+          reentryNodeId: outcome.reentryNodeId,
+          returnedCommitCount: commitCount,
+          fastForwarded: ingest.fastForwarded,
+          remote: ingest.remote,
+        },
+      });
+
+      return {
+        ...outcome,
+        closedCrashedAttempts: closedCrashed.length,
+      };
+    });
+  } catch (err) {
+    if (isMaisterError(err)) throw err;
+    log.warn(
+      { runId, err: err instanceof Error ? err.message : String(err) },
+      "[rework-claim.return] phase 2b transaction rolled back — run remains HumanWorking",
+    );
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      `rework return ledger write failed for run ${runId}: ${(err as Error).message}`,
+      { cause: err as Error },
+    );
+  }
+
+  log.debug(
+    {
+      runId,
+      closedCrashedAttempts: phase2bResult.closedCrashedAttempts,
+      targetStepId: phase2bResult.reentryNodeId,
+      runStatus: phase2bResult.runStatus,
+    },
+    "[rework-claim.return] phase 2b committed",
+  );
+
+  // ---- Phase 3: resume or promote ------------------------------------------
+  if (phase2bResult.runStatus === "Running") {
+    queueMicrotask(
+      () =>
+        void runFlow(runId).catch((err: unknown) =>
+          log.error(
+            { runId, err: err instanceof Error ? err.message : String(err) },
+            "[rework-claim.return] background runFlow failed",
+          ),
+        ),
+    );
+  } else {
+    await promoteNextPending();
+  }
+
+  log.info(
+    {
+      runId,
+      originStatus,
+      returnMode,
+      source: ingest.source,
+      runStatus: phase2bResult.runStatus,
+      reentryNodeId: phase2bResult.reentryNodeId,
+      returnedCommitCount: commitCount,
+      fastForwarded: ingest.fastForwarded,
+    },
+    "[rework-claim.return] committed",
+  );
+
+  return {
+    ok: true,
+    runStatus: phase2bResult.runStatus,
+    returnedCommitCount: commitCount,
+    fastForwarded: ingest.fastForwarded,
+    originStatus,
+    returnMode,
+    source: ingest.source,
+    reentryNodeId: phase2bResult.reentryNodeId,
+  };
 }
