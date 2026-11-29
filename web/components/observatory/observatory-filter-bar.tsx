@@ -10,6 +10,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 
 import { buildObservatoryHref } from "@/lib/observatory/href";
 import { useObservatoryFilterState } from "@/components/observatory/observatory-filter-state";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { DELIVERY_RUN_KINDS } from "@/lib/observatory/run-kind";
 import { OBSERVATORY_PERIOD_PRESETS } from "@/lib/observatory/period";
 import { isObservatoryRunKind } from "@/lib/observatory/run-kind";
@@ -303,8 +304,11 @@ export function ObservatoryFilterBar({
   );
 }
 
-const INPUT_CLASS =
-  "h-9 min-w-0 rounded-medium border border-line bg-ivory px-2 font-mono text-[11.5px] text-ink outline-none transition-colors focus:border-amber";
+const INPUT_CLASS = fieldRecipe({
+  className: "min-w-0",
+  size: "md",
+  surface: "ivory",
+});
 
 function toRunKind(value: string): ObservatoryRunKind {
   return isObservatoryRunKind(value) ? value : "all";

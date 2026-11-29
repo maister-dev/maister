@@ -10,6 +10,7 @@ import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { SchedulerJobEditModal } from "@/components/admin/scheduler-job-edit-modal";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { FILTERABLE_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
 import { summarizeSchedulerTargetForDisplay } from "@/lib/scheduler/job-targets";
 
@@ -41,8 +42,7 @@ export interface SchedulerJobsTableProps {
   jobs: SchedulerJobRow[];
 }
 
-const inputClass =
-  "min-h-[34px] rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ className: "w-auto", size: "sm" });
 
 const badgeBase =
   "rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em]";

@@ -8,6 +8,7 @@ import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { useModalFocusTrap } from "@/components/board/panels/use-modal-focus-trap";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { secretShapedKey } from "@/lib/mcp/value-grammar";
 
 // ADR-129 (W-D, T6.2): the write dialogs over the bindings/overlay routes.
@@ -52,8 +53,7 @@ async function sendJson(
   };
 }
 
-const inputClass =
-  "min-h-[34px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 

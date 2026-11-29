@@ -19,6 +19,9 @@ import type { ReactElement } from "react";
 import { useId } from "react";
 import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+
 export type KeyValueRow = { id: string; key: string; value: string };
 
 export type KeyValueRowsLabels = {
@@ -44,9 +47,6 @@ export type KeyValueRowsProps = {
   disabled?: boolean;
   testId?: string;
 };
-
-const inputClass =
-  "h-9 w-full rounded-[8px] border border-line bg-paper px-2.5 font-mono text-[12px] text-ink outline-none focus:border-amber disabled:opacity-50";
 
 const fieldLabel =
   "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
@@ -120,17 +120,18 @@ export function KeyValueRows({
     <div className="flex flex-col gap-2" data-testid={testId}>
       <div className="flex items-center justify-between gap-2">
         <span className={fieldLabel}>{labels.title}</span>
-        <button
-          className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line px-2.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink hover:border-mute disabled:opacity-50"
-          disabled={disabled}
-          type="button"
+        <Button
+          className="h-8 font-mono text-[10.5px] uppercase tracking-[0.06em]"
+          isDisabled={disabled}
+          size="sm"
+          variant="secondary"
           onClick={() =>
             onChange([...rows, { id: nextRowId(), key: "", value: "" }])
           }
         >
           <PlusIcon aria-hidden="true" className="h-3.5 w-3.5" />
           {labels.add}
-        </button>
+        </Button>
       </div>
       {labels.hint ? (
         <span className="font-mono text-[10.5px] leading-4 text-mute">
@@ -153,41 +154,39 @@ export function KeyValueRows({
             return (
               <div key={row.id} className="flex flex-col gap-1">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_36px]">
-                  <input
-                    aria-invalid={rowError ? true : undefined}
+                  <TextField
                     aria-label={labels.key}
                     autoComplete="off"
-                    className={inputClass}
                     disabled={disabled}
+                    invalid={Boolean(rowError)}
                     list={suggest ? listId : undefined}
                     spellCheck={false}
-                    type="text"
                     value={row.key}
-                    onChange={(e) => patch(row.id, { key: e.target.value })}
+                    onChange={(next) => patch(row.id, { key: next })}
                   />
-                  <input
-                    aria-invalid={rowError ? true : undefined}
+                  <TextField
                     aria-label={labels.value}
                     autoComplete="off"
-                    className={inputClass}
                     disabled={disabled}
+                    invalid={Boolean(rowError)}
                     spellCheck={false}
-                    type="text"
                     value={row.value}
-                    onChange={(e) => patch(row.id, { value: e.target.value })}
+                    onChange={(next) => patch(row.id, { value: next })}
                   />
-                  <button
+                  <Button
+                    isIconOnly
                     aria-label={labels.remove}
-                    className="grid h-9 w-9 place-items-center rounded-[8px] border border-line text-mute hover:border-mute hover:text-ink disabled:opacity-50"
-                    disabled={disabled}
+                    className="text-mute hover:text-ink"
+                    isDisabled={disabled}
+                    size="md"
                     title={labels.remove}
-                    type="button"
+                    variant="secondary"
                     onClick={() =>
                       onChange(rows.filter((r) => r.id !== row.id))
                     }
                   >
                     <TrashIcon aria-hidden="true" className="h-4 w-4" />
-                  </button>
+                  </Button>
                 </div>
                 {rowError ? (
                   <span className="font-mono text-[10.5px] text-danger">

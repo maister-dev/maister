@@ -7,6 +7,7 @@ import type { ReactElement, ReactNode } from "react";
 import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 
 import { StringListField } from "@/components/flows/node-form/string-list-field";
+import { fieldRecipe } from "@/components/ui/primitives";
 
 export type FlowMetadataFormLabels = {
   heading: string;
@@ -39,8 +40,7 @@ type SourceRow = NonNullable<FlowMetadata["sources"]>[number];
 
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
-const FIELD_CLS =
-  "min-w-0 flex-1 rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber disabled:opacity-60";
+const FIELD_CLS = fieldRecipe({ className: "min-w-0 flex-1", size: "sm" });
 
 // Flow-level `metadata` editor for the Studio graph editor's right sidebar,
 // shown when NO node is selected (the flow "header": title/summary/labels/

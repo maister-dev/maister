@@ -6,6 +6,7 @@ import type { ReactElement } from "react";
 import { useState } from "react";
 
 import { CodeEditor } from "@/components/flows/code-editor";
+import { fieldRecipe } from "@/components/ui/primitives";
 import {
   AGENT_MODE_KINDS,
   AGENT_MEMORY_KINDS,
@@ -147,10 +148,8 @@ function asList(value: unknown): string[] {
 
 const labelClass =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
-const textareaClass =
-  "min-h-[80px] rounded-lg border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
+const textareaClass = fieldRecipe({ multiline: true, size: "md" });
 const fieldClass = "flex flex-col gap-1.5";
 
 interface FieldProps {

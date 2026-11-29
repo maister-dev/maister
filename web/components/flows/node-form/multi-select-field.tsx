@@ -4,6 +4,8 @@ import type { ReactElement } from "react";
 
 import { useState } from "react";
 
+import { fieldRecipe } from "@/components/ui/primitives";
+
 export type MultiSelectOption = { value: string; label: string };
 
 export type MultiSelectFieldLabels = {
@@ -15,8 +17,7 @@ export type MultiSelectFieldLabels = {
 
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
-const FIELD_CLS =
-  "rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const FIELD_CLS = fieldRecipe({ size: "sm" });
 const CHIP_CLS =
   "inline-flex items-center gap-1 rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[11px] text-ink";
 const SUGGEST_CLS =

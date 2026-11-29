@@ -21,6 +21,7 @@ import { Background, Handle, Position, ReactFlow } from "@xyflow/react";
 import { XMarkIcon } from "@heroicons/react/24/outline";
 import { Button, Chip } from "@heroui/react";
 
+import { fieldRecipe } from "@/components/ui/primitives";
 import {
   artifactKindLabel,
   kindLabel,
@@ -271,8 +272,7 @@ export default function EvidenceGraph({
     [openArtifact],
   );
 
-  const selectClass =
-    "min-h-[30px] rounded-md border border-line bg-paper px-2 font-mono text-[11px] text-ink outline-none focus:border-amber";
+  const selectClass = fieldRecipe({ className: "w-auto", size: "sm" });
 
   return (
     <div className="flex flex-col gap-3">

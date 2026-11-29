@@ -380,7 +380,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
 
 ### Phase 2: Primitives Foundation & Core Form Controls (A1–A5)
 
-- [ ] **Task 3: Create `web/components/ui/primitives.ts` and promote `tailwind-variants` to runtime `dependencies` (A1)**
+- [x] **Task 3: Create `web/components/ui/primitives.ts` and promote `tailwind-variants` to runtime `dependencies` (A1)**
   - **Requirements:** `UIA-03`
   - **Depends on:** Task 1
   - **Files:** `web/package.json`, `pnpm-lock.yaml` (if changed), `web/components/ui/primitives.ts`, `web/components/ui/__tests__/primitives.test.ts`.
@@ -391,7 +391,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `primitives.test.ts` green; `tailwind-variants` is in `dependencies` (not `devDependencies`); module imports cleanly in Node without DOM/client context.
   - **Logging & Observability:** Pure deterministic class recipes; zero runtime logs.
 
-- [ ] **Task 4: Create `Button` wrapper and migrate shared settings buttons (A2)**
+- [x] **Task 4: Create `Button` wrapper and migrate shared settings buttons (A2)**
   - **Requirements:** `UIA-04`
   - **Depends on:** Task 3
   - **Files:** `web/components/ui/button.tsx`, `web/components/ui/__tests__/button.dom.test.ts`, `web/components/settings/add-button.tsx`, `web/components/settings/key-value-rows.tsx`.
@@ -402,7 +402,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `button.dom.test.ts` and existing `key-value-rows.dom.test.ts` pass; zero raw `<button>` tags remain in `add-button.tsx` and `key-value-rows.tsx`.
   - **Logging & Observability:** Zero `console.*`; test spies on `console.error` to assert zero React/RAC warnings.
 
-- [ ] **Task 5: Create `SelectField` and replace `FilterSelect` duplicates (A3)**
+- [x] **Task 5: Create `SelectField` and replace `FilterSelect` duplicates (A3)**
   - **Requirements:** `UIA-05`
   - **Depends on:** Task 3
   - **Files:** `web/components/ui/select-field.tsx`, `web/components/ui/__tests__/select-field.dom.test.ts`, `web/components/work/work-table.tsx`, `web/components/activity/activity-feed.tsx`.
@@ -413,7 +413,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `select-field.dom.test.ts` green; `rg "function FilterSelect" web/components` returns 0 matches; `work-table` and `activity-feed` preserve exact GET form param serialization.
   - **Logging & Observability:** Zero `console.*`; test asserts zero RAC missing-label warnings.
 
-- [ ] **Task 6: Create `TextField` / `SearchField` / `TextareaField` and consolidate local `inputClass` copies via `fieldRecipe` (A4 — Hybrid)**
+- [x] **Task 6: Create `TextField` / `SearchField` / `TextareaField` and consolidate local `inputClass` copies via `fieldRecipe` (A4 — Hybrid)**
   - **Requirements:** `UIA-06`
   - **Depends on:** Tasks 3, 4
   - **Files:** `web/components/ui/text-field.tsx`, `web/components/ui/__tests__/text-field.dom.test.ts`, `web/components/settings/key-value-rows.tsx`, `web/components/workbench/git-panel-kit.tsx`, `web/components/brain/knowledge-view.tsx`, plus the 23 local-constant files enumerated in "Files to Touch".
@@ -424,7 +424,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `text-field.dom.test.ts` and `key-value-rows.dom.test.ts` green; `fieldRecipe` is the single source of truth for field geometry across all ~26 touched files.
   - **Logging & Observability:** Zero `console.*`; invalid inputs surface accessible `FieldError` + `aria-invalid`.
 
-- [ ] **Task 7: Create `CheckboxField` & `SwitchField`, fix `/login` `peer hidden` a11y bug, and fix stale HeroUI `Switch` (A5)**
+- [x] **Task 7: Create `CheckboxField` & `SwitchField`, fix `/login` `peer hidden` a11y bug, and fix stale HeroUI `Switch` (A5)**
   - **Requirements:** `UIA-07`
   - **Depends on:** Task 3
   - **Files:** `web/components/ui/checkbox-field.tsx`, `web/components/ui/__tests__/checkbox-field.dom.test.ts`, `web/components/auth/auth-card.tsx`, `web/components/board/panels/auto-promotion-settings-control.tsx`.

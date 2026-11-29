@@ -3,6 +3,7 @@
 import type { GateKind } from "@/lib/flows/editor/editor-state";
 import type { ReactElement } from "react";
 
+import { fieldRecipe } from "@/components/ui/primitives";
 import { gateVisual } from "@/lib/flows/node-visuals";
 
 export type GateDraft = {
@@ -30,8 +31,7 @@ export type GateFormLabels = {
   kind: Record<GateKind, string>;
 };
 
-const FIELD_CLS =
-  "rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const FIELD_CLS = fieldRecipe({ size: "sm" });
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 

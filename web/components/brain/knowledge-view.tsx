@@ -9,9 +9,14 @@ import type { Owner } from "@/lib/company/types";
 import Link from "next/link";
 import { getTranslations, getFormatter } from "next-intl/server";
 
+import { fieldRecipe } from "@/components/ui/primitives";
+
 export const knowledgePanelClass = "rounded-xl border border-line bg-paper p-5";
-export const knowledgeFieldClass =
-  "block w-full rounded-lg border border-line bg-paper px-3 py-2 text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-amber";
+export const knowledgeFieldClass = fieldRecipe({
+  className: "block",
+  font: "sans",
+  size: "md",
+});
 
 export async function KnowledgeHeader({
   title,

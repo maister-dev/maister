@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { fieldRecipe } from "@/components/ui/primitives";
 import { isMaisterErrorCode } from "@/lib/errors-core";
 
 // ADR-181 C30: the handoff-branch form, moved UNCHANGED out of the removed
@@ -38,8 +39,7 @@ type HandoffResult = {
 
 type ErrorBody = { code?: string; reason?: string };
 
-const inputClass =
-  "min-h-[34px] rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "sm" });
 
 function isValidHandoffBranch(value: string): boolean {
   return (

@@ -18,9 +18,13 @@ import {
 import { knowledgeMutationReceiptSchema } from "@/lib/brain/knowledge-write-types";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
+import { fieldRecipe } from "@/components/ui/primitives";
 
-const fieldClass =
-  "block w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink";
+const fieldClass = fieldRecipe({
+  className: "block",
+  font: "sans",
+  size: "md",
+});
 
 export function KnowledgeConfirmation({
   record,

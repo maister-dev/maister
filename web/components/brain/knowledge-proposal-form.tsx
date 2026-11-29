@@ -30,10 +30,14 @@ import {
 import { knowledgeWitnessSchema } from "@/lib/brain/knowledge-read-types";
 import { MaisterError } from "@/lib/errors-core";
 import { useFeedback } from "@/components/feedback/feedback-provider";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { useIsClient } from "@/lib/use-is-client";
 
-const fieldClass =
-  "block w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink";
+const fieldClass = fieldRecipe({
+  className: "block",
+  font: "sans",
+  size: "md",
+});
 
 type WitnessLink = Readonly<{
   relation: KnowledgeDraft["evidence"][number]["relation"];

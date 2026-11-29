@@ -24,6 +24,7 @@ import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { useRunPageStream } from "@/components/runs/run-stream-provider";
+import { fieldRecipe } from "@/components/ui/primitives";
 import {
   WorkbenchGitPanel,
   type WorkbenchGitSyncDefaults,
@@ -135,8 +136,7 @@ const ACTION_PATH: Record<OwnActionId, string> = {
 const buttonBase =
   "inline-flex items-center rounded-md border font-mono font-bold uppercase tracking-[0.06em] transition-colors disabled:opacity-60";
 
-const inputClass =
-  "min-h-[34px] rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "sm" });
 
 function endpointFor(input: {
   runId: string;

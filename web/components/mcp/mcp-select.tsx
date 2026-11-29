@@ -4,6 +4,8 @@ import type { ReactElement } from "react";
 
 import { useState } from "react";
 
+import { fieldRecipe } from "@/components/ui/primitives";
+
 // ADR-129 (W-G, T7.1): the ONE MCP-select component shared by the flow node
 // editor (`settings.mcps`, authoring refIds with free-add forward-refs) and the
 // scratch launcher (record-id selection over a resolved catalog). Both models
@@ -44,8 +46,7 @@ const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 const GROUP_CLS =
   "font-mono text-[9.5px] font-semibold uppercase tracking-[0.1em] text-mute";
-const FIELD_CLS =
-  "rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const FIELD_CLS = fieldRecipe({ size: "sm" });
 const SELECTED_CHIP_CLS =
   "inline-flex items-center gap-1.5 rounded-full border border-amber bg-amber-soft px-2.5 py-1 font-mono text-[11px] text-ink";
 const UNSELECTED_CHIP_CLS =

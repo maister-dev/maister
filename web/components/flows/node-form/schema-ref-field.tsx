@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 
 import { FormSchemaBuilder } from "@/components/flows/artifact-editors/form-schema-builder";
 import { ReferenceCombobox } from "@/components/flows/node-form/reference-combobox";
+import { fieldRecipe } from "@/components/ui/primitives";
 import {
   buildSchemaWriteFromRef,
   buildSchemaWriteFromTitle,
@@ -48,8 +49,7 @@ const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 const BTN_CLS =
   "rounded-md border border-line px-2 py-1 font-mono text-[11px] text-mute hover:bg-ivory hover:text-ink";
-const INPUT_CLS =
-  "rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const INPUT_CLS = fieldRecipe({ size: "sm" });
 
 export function SchemaRefField({
   value,

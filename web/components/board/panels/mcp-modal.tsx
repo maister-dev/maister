@@ -12,6 +12,7 @@ import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { useModalFocusTrap } from "@/components/board/panels/use-modal-focus-trap";
+import { fieldRecipe } from "@/components/ui/primitives";
 import {
   KeyValueRows,
   duplicateKeyIds,
@@ -73,8 +74,7 @@ type FormState = {
   enabled: boolean;
 };
 
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";

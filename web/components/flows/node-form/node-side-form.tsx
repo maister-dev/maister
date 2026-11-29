@@ -35,6 +35,7 @@ import { ReferenceCombobox } from "@/components/flows/node-form/reference-combob
 import { SchemaRefField } from "@/components/flows/node-form/schema-ref-field";
 import { StringListField } from "@/components/flows/node-form/string-list-field";
 import { WaitFields } from "@/components/flows/node-form/wait-fields";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { blankDecide } from "@/lib/flows/editor/node-form";
 import {
   resolveFreeTextSourceKind,
@@ -176,8 +177,7 @@ export type ConsensusFormLabels = {
   onNoConsensus: string;
 };
 
-const FIELD_CLS =
-  "rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const FIELD_CLS = fieldRecipe({ size: "sm" });
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 // ADR-165: the four budget keys, table-driven so the form and the loader's

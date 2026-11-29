@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { authenticate, register } from "@/app/(auth)/actions";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 
 type Mode = "login" | "register";
 
@@ -303,16 +304,14 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             ) : null}
           </div>
 
-          <label className="mt-1 flex cursor-pointer items-start gap-2.5 text-[12.5px] leading-[1.5] text-ink-2">
-            <input
-              defaultChecked
-              className="peer hidden"
-              name="remember"
-              type="checkbox"
-            />
-            <span className="mt-0.5 flex h-4 w-4 flex-[0_0_16px] items-center justify-center rounded border-[1.5px] border-line bg-paper transition-all peer-checked:border-amber peer-checked:bg-amber peer-checked:after:block peer-checked:after:h-[5px] peer-checked:after:w-2 peer-checked:after:-translate-y-px peer-checked:after:translate-x-px peer-checked:after:-rotate-45 peer-checked:after:border-[2px] peer-checked:after:border-r-0 peer-checked:after:border-t-0 peer-checked:after:border-paper peer-checked:after:content-['']" />
-            <span>{t("remember")}</span>
-          </label>
+          <CheckboxField
+            defaultSelected
+            className="mt-1"
+            name="remember"
+            value="on"
+          >
+            {t("remember")}
+          </CheckboxField>
 
           {loginState?.error ? (
             <p className="text-[11.5px] leading-[1.5] text-danger">
@@ -456,11 +455,9 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             </span>
           </div>
 
-          <label className="mt-1 flex cursor-pointer items-start gap-2.5 text-[12.5px] leading-[1.5] text-ink-2">
-            <input required className="peer hidden" type="checkbox" />
-            <span className="mt-0.5 flex h-4 w-4 flex-[0_0_16px] items-center justify-center rounded border-[1.5px] border-line bg-paper transition-all peer-checked:border-amber peer-checked:bg-amber peer-checked:after:block peer-checked:after:h-[5px] peer-checked:after:w-2 peer-checked:after:-translate-y-px peer-checked:after:translate-x-px peer-checked:after:-rotate-45 peer-checked:after:border-[2px] peer-checked:after:border-r-0 peer-checked:after:border-t-0 peer-checked:after:border-paper peer-checked:after:content-['']" />
-            <span>{t("terms")}</span>
-          </label>
+          <CheckboxField isRequired className="mt-1">
+            {t("terms")}
+          </CheckboxField>
 
           {regError ? (
             <p className="text-[11.5px] leading-[1.5] text-danger">

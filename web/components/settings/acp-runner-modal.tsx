@@ -30,6 +30,7 @@ import { adapterSetupHint } from "@/lib/acp-runners/setup-hints";
 import { ModelAutocomplete } from "@/components/settings/model-autocomplete";
 import { useModelSuggestions } from "@/components/settings/use-model-suggestions";
 import { useLatestRef } from "@/lib/use-latest-ref";
+import { fieldRecipe } from "@/components/ui/primitives";
 
 type Provider = {
   kind: string;
@@ -73,8 +74,7 @@ export interface AcpRunnerModalProps {
   onSaved: () => void;
 }
 
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";

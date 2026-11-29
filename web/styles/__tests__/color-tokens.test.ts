@@ -166,13 +166,16 @@ describe("UIA-01 repository color token guard", () => {
       readFile(join(webRoot, "styles/globals.css"), "utf8"),
     ]);
 
-    const violations: ColorTokenViolation[] = [];
-
-    for (const relPath of [...componentFiles, ...appFiles]) {
-      const source = await readFile(join(webRoot, relPath), "utf8");
-
-      violations.push(...scanColorTokenViolations(source, relPath));
-    }
+    const allFiles = [...componentFiles, ...appFiles];
+    const fileViolations = await Promise.all(
+      allFiles.map(async (relPath) =>
+        scanColorTokenViolations(
+          await readFile(join(webRoot, relPath), "utf8"),
+          relPath,
+        ),
+      ),
+    );
+    const violations: ColorTokenViolation[] = fileViolations.flat();
 
     const spineStart = globalsCss.indexOf(".spine-graph-svg");
     const spineEnd = globalsCss.indexOf("@keyframes node-ping", spineStart);
@@ -186,5 +189,5 @@ describe("UIA-01 repository color token guard", () => {
     );
 
     expect(violations).toEqual([]);
-  });
+  }, 20_000);
 });

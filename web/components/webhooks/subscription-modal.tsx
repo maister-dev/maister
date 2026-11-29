@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { fieldRecipe } from "@/components/ui/primitives";
 import { WEBHOOK_EVENT_TYPES } from "@/lib/webhooks/taxonomy";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
@@ -55,8 +56,7 @@ type FormState = {
   enabled: boolean;
 };
 
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";

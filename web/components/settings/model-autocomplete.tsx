@@ -5,6 +5,8 @@ import type { ReactElement } from "react";
 import { useTranslations } from "next-intl";
 import { Chip, Spinner } from "@heroui/react";
 
+import { fieldRecipe } from "@/components/ui/primitives";
+
 export type ModelGroup = {
   source: string;
   label: string;
@@ -34,8 +36,7 @@ const SOURCE_LABEL_KEYS: Record<string, string> = {
   preset: "preset",
 };
 
-const inputClass =
-  "min-h-[36px] w-full rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";

@@ -17,6 +17,7 @@ import {
   normalizeScheduledRequest,
   SCHEDULED_REQUEST_MAX_CODE_POINTS,
 } from "@/lib/agents/scheduled-request";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { MaisterError } from "@/lib/errors-core";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
@@ -364,8 +365,7 @@ export function AttachEditModal({
     }
   }
 
-  const inputClass =
-    "min-h-[34px] rounded-lg border border-line bg-paper px-2.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+  const inputClass = fieldRecipe({ size: "md" });
   const fieldLabel =
     "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 
