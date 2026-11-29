@@ -81,6 +81,17 @@ export default async function InitiativePage({
           ))}
         </ul>
       </section>
+      {detail.initiative.coverageKind === "release_coupled" ? (
+        <p className="m-0 text-sm text-mute">
+          {t("release.installationNeeded")}{" "}
+          <Link
+            className="text-amber"
+            href={`/spaces/${spaceId}/initiatives/${initiativeId}`}
+          >
+            {t("release.engineeringDetails")}
+          </Link>
+        </p>
+      ) : null}
       <SpaceReview
         agreementRevision={detail.initiative.currentAgreementRevision}
         basis={detail.reviewBasis}

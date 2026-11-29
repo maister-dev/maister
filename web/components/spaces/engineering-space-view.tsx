@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import type { SpaceInitiativeSummary } from "@/lib/spaces/types";
 import type { SpaceWorkDetails } from "@/lib/spaces/overview";
 
 import { ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
@@ -7,8 +8,10 @@ import Link from "next/link";
 
 export async function EngineeringSpaceView({
   details,
+  initiatives,
 }: {
   details: SpaceWorkDetails;
+  initiatives: SpaceInitiativeSummary[];
 }): Promise<ReactElement> {
   const t = await getTranslations("spaces");
 
@@ -108,13 +111,27 @@ export async function EngineeringSpaceView({
       </section>
 
       <section
-        className="rounded-xl border border-dashed border-line bg-paper px-4 py-3 text-xs text-mute"
-        data-testid="engineering-phase-placeholder"
+        className="grid gap-2 border-t border-line pt-4"
+        data-testid="engineering-release-work"
       >
-        <p className="m-0 font-semibold text-ink">
-          {t("engineeringPhaseTitle")}
-        </p>
-        <p className="mt-1 m-0">{t("engineeringPhaseHint")}</p>
+        <h2 className="m-0 text-sm font-semibold">{t("release.delivery")}</h2>
+        {initiatives.length ? (
+          <ul className="divide-y divide-line">
+            {initiatives.map((initiative) => (
+              <li className="py-2 text-sm" key={initiative.initiativeId}>
+                <Link
+                  className="text-amber"
+                  href={`/spaces/${details.spaceId}/initiatives/${initiative.initiativeId}`}
+                  prefetch={false}
+                >
+                  {initiative.title}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="m-0 text-sm text-mute">{t("release.noCandidate")}</p>
+        )}
       </section>
     </div>
   );

@@ -725,9 +725,7 @@ test.describe.serial("Working Spaces browser & board-deferral checks", () => {
       // /spaces/[spaceId] <-> /product/spaces/[spaceId] mode switch symmetry.
       await page.goto(`/spaces/${spaceA.id}`);
       await expect(page.getByTestId("engineering-space-view")).toBeVisible();
-      await expect(
-        page.getByTestId("engineering-phase-placeholder"),
-      ).toBeVisible();
+      await expect(page.getByTestId("engineering-release-work")).toBeVisible();
 
       const mode = page.getByTestId("workspace-mode-desktop");
 

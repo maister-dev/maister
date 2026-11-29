@@ -77,6 +77,10 @@ sequenceDiagram
     DB-->>Op: 200 / 202 verified, retryable, or held
 ```
 
+Matrix qualification records the current and candidate pairs separately from continuity. The four cells are always evaluated for a two-project set. For larger sets the request declares up to 16 complete component orders, bounded to 64 unique combinations. Missing, stale, or unobserved inputs hold qualification. A guarded refusal is retained as a behavior witness and makes that combination unsafe to install.
+
+The Engineering Space opens an initiative-specific matrix. The output identifies the checked platform SHA, actual engine version, peeled package SHA, and material fingerprint with the check time. Product displays the installation requirement and links to Engineering when more detail is needed.
+
 ## Delivery policy and coupled vs. uncoupled examples
 
 - **Minimum release target policy (`T01`, `T21`, `T22`):** The first automatic write adapter is **exclusively** native package adoption on a controlled MAIster project (`web/lib/packages/attach.ts`: `installPackageRevision`, `attachPackage`, `upgradeAttachment`, `changeLaunchPackage`, `captureLaunchPackageFence`). Platform rollout, remote tag publication, registry push, and external deployment accept only authenticated or signed observations from an enrolled read-only observer or CI producer validated against independent readback; unsupported targets default to **`held`** with named missing observation (`missing_target_observer`).

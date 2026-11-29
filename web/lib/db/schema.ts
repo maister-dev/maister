@@ -15862,3 +15862,215 @@ export const spaceReviewDecisions = pgTable(
     ),
   }),
 );
+
+export const spaceReleaseTargets = pgTable(
+  "space_release_targets",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    targetKey: text("target_key").notNull(),
+    displayName: text("display_name").notNull(),
+    targetKind: text("target_kind", {
+      enum: ["native_project_package", "external_environment"],
+    }).notNull(),
+    environmentTier: text("environment_tier", {
+      enum: ["dev", "staging", "canary", "production"],
+    })
+      .notNull()
+      .default("staging"),
+    packageName: text("package_name"),
+    canonicalTargetRef: text("canonical_target_ref"),
+    deploymentScopeKey: text("deployment_scope_key").notNull(),
+    observerPrincipalId: text("observer_principal_id"),
+    status: text("status", { enum: ["active", "disabled"] })
+      .notNull()
+      .default("active"),
+    revision: integer("revision").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    keyUq: unique("space_release_targets_space_key_uq").on(
+      t.spaceId,
+      t.targetKey,
+    ),
+    installationIdx: index("space_release_targets_scope_idx").on(
+      t.deploymentScopeKey,
+    ),
+    shape: check(
+      "space_release_targets_shape_check",
+      sql`
+    ${t.targetKey} ~ '^[a-z0-9][a-z0-9._-]{0,63}$' AND length(trim(${t.displayName})) BETWEEN 1 AND 120
+    AND length(trim(${t.deploymentScopeKey})) BETWEEN 1 AND 256
+    AND ${t.environmentTier} IN ('dev','staging','canary','production')
+    AND ${t.status} IN ('active','disabled') AND ${t.revision} >= 1
+    AND ((${t.targetKind} = 'native_project_package' AND ${t.packageName} IS NOT NULL AND ${t.canonicalTargetRef} IS NULL)
+      OR (${t.targetKind} = 'external_environment' AND ${t.packageName} IS NULL
+        AND ${t.canonicalTargetRef} IS NOT NULL AND length(trim(${t.canonicalTargetRef})) BETWEEN 1 AND 256))`,
+    ),
+  }),
+);
+
+export const spaceReleaseSets = pgTable(
+  "space_release_sets",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    initiativeId: text("initiative_id").notNull(),
+    agreementRevision: integer("agreement_revision").notNull(),
+    environmentTier: text("environment_tier", {
+      enum: ["dev", "staging", "canary", "production"],
+    }).notNull(),
+    contractVersion: text("contract_version").notNull(),
+    baselineTuple: jsonb("baseline_tuple_json")
+      .$type<import("@/lib/spaces/release-matrix").ReleaseTuple>()
+      .notNull(),
+    candidateTuple: jsonb("candidate_tuple_json")
+      .$type<import("@/lib/spaces/release-matrix").ReleaseTuple>()
+      .notNull(),
+    declaredOrders: jsonb("declared_orders_json")
+      .$type<string[][]>()
+      .notNull()
+      .default([]),
+    requestedSteps: jsonb("requested_steps_json")
+      .$type<import("@/lib/spaces/release-contract").RequestedReleaseStep[]>()
+      .notNull(),
+    requiredChecks: jsonb("required_checks_json").$type<string[]>().notNull(),
+    tupleDigest: text("tuple_digest").notNull(),
+    status: text("status", {
+      enum: [
+        "pending",
+        "qualified",
+        "target_failed",
+        "no_safe_order",
+        "held",
+        "stale",
+      ],
+    })
+      .notNull()
+      .default("pending"),
+    selectedOrder: jsonb("selected_order_json").$type<string[]>(),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    agreementFk: foreignKey({
+      name: "space_release_sets_agreement_fk",
+      columns: [t.initiativeId, t.agreementRevision],
+      foreignColumns: [
+        spaceAgreementRevisions.initiativeId,
+        spaceAgreementRevisions.agreementRevision,
+      ],
+    }).onDelete("cascade"),
+    initiativeIdx: index("space_release_sets_init_idx").on(
+      t.initiativeId,
+      t.agreementRevision,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    shape: check(
+      "space_release_sets_shape_check",
+      sql`
+    ${t.tupleDigest} ~ '^[a-f0-9]{64}$' AND ${t.status} IN ('pending','qualified','target_failed','no_safe_order','held','stale')
+    AND ${t.environmentTier} IN ('dev','staging','canary','production')
+    AND length(${t.contractVersion}) BETWEEN 1 AND 64`,
+    ),
+  }),
+);
+
+export const spaceReleaseMatrixCells = pgTable(
+  "space_release_matrix_cells",
+  {
+    id: text("id").primaryKey(),
+    releaseSetId: text("release_set_id")
+      .notNull()
+      .references(() => spaceReleaseSets.id, { onDelete: "cascade" }),
+    cellKey: text("cell_key").notNull(),
+    cellRole: text("cell_role", {
+      enum: ["baseline", "intermediate", "target", "graph_transition"],
+    }).notNull(),
+    combination: jsonb("combination_json")
+      .$type<import("@/lib/spaces/release-matrix").ReleaseTuple>()
+      .notNull(),
+    combinationDigest: text("combination_digest").notNull(),
+    outcome: text("outcome", {
+      enum: ["pending", "passed", "failed", "guarded_refusal", "stale"],
+    })
+      .notNull()
+      .default("pending"),
+    summary: text("summary"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    cellUq: unique("space_release_matrix_cells_key_uq").on(
+      t.releaseSetId,
+      t.cellKey,
+    ),
+    shape: check(
+      "space_release_matrix_cells_shape_check",
+      sql`
+    length(${t.cellKey}) BETWEEN 1 AND 128 AND ${t.combinationDigest} ~ '^[a-f0-9]{64}$'
+    AND ${t.cellRole} IN ('baseline','intermediate','target','graph_transition')
+    AND ${t.outcome} IN ('pending','passed','failed','guarded_refusal','stale')`,
+    ),
+  }),
+);
+
+export const spaceReleaseChecks = pgTable(
+  "space_release_checks",
+  {
+    id: text("id").primaryKey(),
+    cellId: text("cell_id")
+      .notNull()
+      .references(() => spaceReleaseMatrixCells.id, { onDelete: "cascade" }),
+    checkName: text("check_name").notNull(),
+    combinationDigest: text("combination_digest").notNull(),
+    platformSha: text("platform_sha").notNull(),
+    packagePeeledSha: text("package_peeled_sha"),
+    materialDigest: text("material_digest"),
+    engineVersion: text("engine_version"),
+    outcome: text("outcome", {
+      enum: ["passed", "failed", "guarded_refusal", "expired", "error"],
+    }).notNull(),
+    refusalReason: text("refusal_reason"),
+    evidence: jsonb("evidence_json")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    executedAt: timestamp("executed_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    cellIdx: index("space_release_checks_cell_idx").on(
+      t.cellId,
+      t.executedAt.desc(),
+    ),
+    shape: check(
+      "space_release_checks_shape_check",
+      sql`
+    ${t.combinationDigest} ~ '^[a-f0-9]{64}$' AND ${t.platformSha} ~ '^[a-f0-9]{40}$'
+    AND (${t.packagePeeledSha} IS NULL OR ${t.packagePeeledSha} ~ '^[a-f0-9]{40}$')
+    AND (${t.materialDigest} IS NULL OR ${t.materialDigest} ~ '^[a-f0-9]{64}$')
+    AND ${t.outcome} IN ('passed','failed','guarded_refusal','expired','error')`,
+    ),
+  }),
+);

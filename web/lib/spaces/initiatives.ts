@@ -13,6 +13,7 @@ import {
 } from "./access";
 import { decodeSpaceCursor, encodeSpaceCursor } from "./http";
 import { readSpaceReviewBasis } from "./evidence";
+import { listSpaceReleaseSets } from "./release-set";
 import { canReadProposalRevision } from "./proposals";
 
 import {
@@ -304,6 +305,12 @@ export async function readSpaceInitiative(
       number: task.number,
     };
   });
+  const release =
+    agreement.coverageKind === "release_coupled"
+      ? (
+          await listSpaceReleaseSets(db, viewer, spaceId, initiativeId)
+        ).items.find((entry) => entry.status !== "stale")
+      : undefined;
   return {
     initiative: summary(row, held),
     outcomeSummary: row.outcomeSummary,
@@ -311,8 +318,17 @@ export async function readSpaceInitiative(
     originMessageId: row.originMessageId,
     participatingProjectIds: agreement.participatingProjectIds,
     tasks: contributions,
-    releaseSetId: null,
-    releaseSummary: null,
+    releaseSetId: release?.releaseSetId ?? null,
+    releaseSummary: release
+      ? {
+          releaseSetId: release.releaseSetId,
+          status: release.status,
+          selectedOrder: release.selectedOrder,
+          verifiedStepCount: 0,
+          totalStepCount: release.steps.length,
+          holdReason: release.transitionSafetySummary.heldReason,
+        }
+      : null,
     reviewBasis: await readSpaceReviewBasis(db, viewer, spaceId, initiativeId),
   };
 }

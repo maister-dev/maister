@@ -6,6 +6,7 @@ import { EngineeringSpaceView } from "@/components/spaces/engineering-space-view
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { listSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { getSpaceWorkDetails } from "@/lib/spaces/overview";
 import { spaceUuidSchema } from "@/lib/spaces/schemas";
 
@@ -32,5 +33,8 @@ export default async function EngineeringSpacePage({
     throw err;
   }
 
-  return <EngineeringSpaceView details={details} />;
+  const initiatives = (
+    await listSpaceInitiatives(getDb(), user, spaceId)
+  ).items.filter((item) => item.coverageKind === "release_coupled");
+  return <EngineeringSpaceView details={details} initiatives={initiatives} />;
 }

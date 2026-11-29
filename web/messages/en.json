@@ -8544,6 +8544,39 @@
     "groupByInitiative": "By initiative",
     "groupByProject": "By project",
     "initiativesEmptyPhase1": "No confirmed initiatives yet. Switch to By project to inspect active work across enrolled repositories.",
+    "release": {
+      "matrix": "Compatibility by installed version",
+      "delivery": "Coordinated delivery",
+      "noCandidate": "No release candidate recorded",
+      "targetPassed": "The final combination passed qualification.",
+      "targetUnverified": "The final combination has not passed qualification.",
+      "exactEvidence": "Combination fingerprint",
+      "transition": "Declared transition",
+      "productInitiative": "Open Product initiative",
+      "installationNeeded": "Acceptance requires a verified installation.",
+      "engineeringDetails": "Engineering details",
+      "status": {
+        "pending": "Awaiting qualification",
+        "qualified": "Safe rollout available",
+        "target_failed": "Final combination failed",
+        "no_safe_order": "Neither rollout order is safe",
+        "held": "On hold",
+        "stale": "Superseded"
+      },
+      "outcome": {
+        "pending": "Awaiting check",
+        "passed": "Passed",
+        "failed": "Failed",
+        "guarded_refusal": "Incompatible",
+        "stale": "Superseded"
+      },
+      "cell": {
+        "current/current": "Current platform and package",
+        "candidate/current": "Candidate platform, current package",
+        "current/candidate": "Current platform, candidate package",
+        "candidate/candidate": "Candidate platform and package"
+      }
+    },
     "review": {
       "title": "Outcome review",
       "sample": "View exact sample",

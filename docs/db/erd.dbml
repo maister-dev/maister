@@ -4488,6 +4488,93 @@ table space_references {
   }
 }
 
+table space_release_checks {
+  id text [pk, not null]
+  cell_id text [not null]
+  check_name text [not null]
+  combination_digest text [not null]
+  platform_sha text [not null]
+  package_peeled_sha text
+  material_digest text
+  engine_version text
+  outcome text [not null]
+  refusal_reason text
+  evidence_json jsonb [not null, default: `{}`]
+  executed_at "timestamp with time zone" [not null]
+
+  indexes {
+    (cell_id, executed_at) [name: 'space_release_checks_cell_idx']
+
+  }
+}
+
+table space_release_matrix_cells {
+  id text [pk, not null]
+  release_set_id text [not null]
+  cell_key text [not null]
+  cell_role text [not null]
+  combination_json jsonb [not null]
+  combination_digest text [not null]
+  outcome text [not null, default: 'pending']
+  summary text
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (release_set_id, cell_key) [name: 'space_release_matrix_cells_key_uq', unique]
+
+  }
+}
+
+table space_release_sets {
+  id text [pk, not null]
+  space_id text [not null]
+  initiative_id text [not null]
+  agreement_revision integer [not null]
+  environment_tier text [not null]
+  contract_version text [not null]
+  baseline_tuple_json jsonb [not null]
+  candidate_tuple_json jsonb [not null]
+  declared_orders_json jsonb [not null, default: `[]`]
+  requested_steps_json jsonb [not null]
+  required_checks_json jsonb [not null]
+  tuple_digest text [not null]
+  status text [not null, default: 'pending']
+  selected_order_json jsonb
+  created_by_user_id text
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+
+    (initiative_id, agreement_revision, created_at, id) [name: 'space_release_sets_init_idx']
+
+  }
+}
+
+table space_release_targets {
+  id text [pk, not null]
+  space_id text [not null]
+  project_id text [not null]
+  target_key text [not null]
+  display_name text [not null]
+  target_kind text [not null]
+  environment_tier text [not null, default: 'staging']
+  package_name text
+  canonical_target_ref text
+  deployment_scope_key text [not null]
+  observer_principal_id text
+  status text [not null, default: 'active']
+  revision integer [not null, default: 1]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (space_id, target_key) [name: 'space_release_targets_space_key_uq', unique]
+    deployment_scope_key [name: 'space_release_targets_scope_idx']
+
+  }
+}
+
 table space_review_bases {
   id text [pk, not null]
   initiative_id text [not null]
@@ -6968,6 +7055,20 @@ ref space_references_space_id_spaces_id_fk: space_references.space_id > spaces.i
 ref space_references_project_id_projects_id_fk: space_references.project_id > projects.id [delete: set null, update: no action]
 
 ref space_references_added_by_user_id_users_id_fk: space_references.added_by_user_id > users.id [delete: set null, update: no action]
+
+ref space_release_checks_cell_id_space_release_matrix_cells_id_fk: space_release_checks.cell_id > space_release_matrix_cells.id [delete: cascade, update: no action]
+
+ref space_release_matrix_cells_release_set_id_space_release_sets_id_fk: space_release_matrix_cells.release_set_id > space_release_sets.id [delete: cascade, update: no action]
+
+ref space_release_sets_space_id_spaces_id_fk: space_release_sets.space_id > spaces.id [delete: cascade, update: no action]
+
+ref space_release_sets_created_by_user_id_users_id_fk: space_release_sets.created_by_user_id > users.id [delete: set null, update: no action]
+
+ref space_release_sets_agreement_fk: space_release_sets.(initiative_id, agreement_revision) > space_agreement_revisions.(initiative_id, agreement_revision) [delete: cascade, update: no action]
+
+ref space_release_targets_space_id_spaces_id_fk: space_release_targets.space_id > spaces.id [delete: cascade, update: no action]
+
+ref space_release_targets_project_id_projects_id_fk: space_release_targets.project_id > projects.id [delete: cascade, update: no action]
 
 ref space_review_bases_agreement_fk: space_review_bases.(initiative_id, agreement_revision) > space_agreement_revisions.(initiative_id, agreement_revision) [delete: cascade, update: no action]
 

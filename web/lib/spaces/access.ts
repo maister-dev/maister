@@ -391,7 +391,7 @@ export interface SpaceReferenceAccessInput {
 
 const UNSAFE_EXTERNAL_SCHEME = /^\s*(?:javascript|data|vbscript):/i;
 
-async function hasProjectActionInTx(
+export async function hasProjectActionInTx(
   tx: SpaceDb,
   projectId: string,
   viewer: Pick<SessionUser, "id" | "role">,

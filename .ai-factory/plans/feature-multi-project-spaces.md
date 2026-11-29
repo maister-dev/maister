@@ -159,6 +159,8 @@ Paths beginning with `web/lib/spaces/`, `web/components/spaces/` and `web/e2e/sp
 
 - Phase 4 began at `628b563fa`. The PostgreSQL migration witness failed before `0423` on the missing one-decision-per-basis constraint. The focused two-case PostgreSQL integration run passed with the migration applied. It verifies incomplete work, a discussion-linked return, same-decision replay after a lost response, rejection of the old sample during rework, an exact historical pin after replacement, and one acceptance under concurrent requests. Browser review and full regression receipts remain required.
 
+- Phase 5 began at `ba4927b58`. Matrix tests failed before the evaluator was added. The focused matrix and HTTP/schema cases passed (10 tests). The explicit native qualification lane passed all four separate executions against platform `b49f95cbbea73445ff3867bdb92f168266ac7a4a` (engine 3.13.0), platform `ba4927b58f0be1396992166b354ac37a175e3378` (engine 3.15.0), and annotated package tags `rah/v1.0.0` and `rah/v1.0.9`. The qualification uses isolated clones, a digest and checkout check, and a separate PostgreSQL for each pair. Native controlled adoption, external deploy and final acceptance have separate witnesses in Phases 6–7.
+
 ## Commit Plan
 
 | Checkpoint | Proposed commit |
