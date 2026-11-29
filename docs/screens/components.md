@@ -46,6 +46,8 @@ expressed in those tokens — never raw hex.
 
 Native radio groups in run recovery, MCP binding and evaluation studies keep their browser keyboard behavior with `accent-amber` and the forest focus ring. The Librarian panel, Run peek panel, Run shell and Flow run center keep the responsive split-pane shell so they can switch between inline complementary content and an overlay dialog without losing mounted state.
 
+The sign-in, registration and forced password-change forms use shared fields and submit buttons. The password visibility control sits inside the field and accepts keyboard activation. Form errors use localized alerts, and a status message announces that a newly registered account awaits administrator activation.
+
 ## Feedback primitives (Implemented — UI completion batch)
 
 The shared feedback layer is the only app-wide owner for transient mutation

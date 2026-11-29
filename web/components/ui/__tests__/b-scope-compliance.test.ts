@@ -12,6 +12,8 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/admin/user-create-modal.tsx",
   "components/admin/user-edit-modal.tsx",
   "components/admin/users-table.tsx",
+  "components/auth/auth-card.tsx",
+  "components/auth/change-password-form.tsx",
   "components/chrome/collapsed-rail-flyout.tsx",
   "components/chrome/home-switch.tsx",
   "components/chrome/lang-switch.tsx",

@@ -309,7 +309,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
 
 ### Phase 2: Core User Entry, Desk/Inbox, Portfolio, Account & Work/Activity
 
-- [ ] **Task 3 (`B2` / `UIB-07`): Migrate Auth screens (`/login`, `/change-password`)** (depends on 0c)
+- [x] **Task 3 (`B2` / `UIB-07`): Migrate Auth screens (`/login`, `/change-password`)** (depends on 0c)
   - **RED → GREEN:**
     - **RED:** Add B2 files to `MIGRATED_B_SCOPE_FILES`; create `web/components/auth/__tests__/{auth-card,change-password-form}.dom.test.ts` verifying `role="alert"` on login/register/change-password errors, `role="status"` on `registeredPending`, password show/hide `endContent` keyboard toggle, `CheckboxField` Tab/Space toggle, and native `FormData` `email`/`password` submission.
     - **GREEN:**
@@ -318,6 +318,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** `web/components/auth/{auth-card,change-password-form}.tsx`, create `web/components/auth/__tests__/{auth-card,change-password-form}.dom.test.ts`, `b-scope-compliance.test.ts`.
   - **Logging & Diagnostics:** Zero `console.*`; auth errors render localized copy in `role="alert"` without leaking raw auth internals or passwords.
   - **Verification:** `vitest` (`components/auth`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/auth.spec.ts e2e/auth-lifecycle.spec.ts`.
+  - **Evidence:** Three RED DOM cases reproduced the unannounced errors and missing shared keyboard press behavior. All three passed after the migration, including the native email, password, redirect and confirmation values. The compliance guard, touched-file lint and Web typecheck passed. The eight Chromium auth cases verified sign-in, invalid and inactive accounts, forced password change, pending registration, password visibility and the Tab/Space checkbox interaction.
 <!-- Commit checkpoint: PR #3 (B2 Auth) -->
 
 - [ ] **Task 4 (`B3` / `UIB-08`): Migrate Desk (`/`) & Inbox (`/inbox`) controls** (depends on 0c, 0d)
