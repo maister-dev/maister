@@ -22,12 +22,15 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/admin/user-create-modal.tsx",
   "components/admin/user-edit-modal.tsx",
   "components/admin/users-table.tsx",
+  "components/agents/task-agent-launch-control.tsx",
+  "components/agents/task-qualification-control.tsx",
   "components/auth/auth-card.tsx",
   "components/auth/change-password-form.tsx",
   "components/automations/automations-panel.tsx",
   "components/board/assignment-actions.tsx",
   "components/board/board-tools.tsx",
   "components/board/hitl-decision-controls.tsx",
+  "components/board/launch-popover.tsx",
   "components/board/new-task-modal.tsx",
   "components/board/panels/agents-attach-edit-modal.tsx",
   "components/board/panels/agents-attach-panel.tsx",
@@ -42,9 +45,11 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/board/panels/repo-fetch-button.tsx",
   "components/board/run-hitl-response.tsx",
   "components/board/run-takeover-actions.tsx",
+  "components/board/task-card-editing.tsx",
   "components/board/task-launch-hold-control.tsx",
   "components/board/task-launch-intent-status.tsx",
   "components/board/task-queue-controls.tsx",
+  "components/board/task-user-clarifications.tsx",
   "components/board/token-actions.tsx",
   "components/chrome/collapsed-rail-flyout.tsx",
   "components/chrome/home-switch.tsx",
@@ -83,6 +88,11 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/settings/evaluations/evaluations-settings.tsx",
   "components/settings/evaluations/judge-panel-modal.tsx",
   "components/settings/evaluations/profile-modal.tsx",
+  "components/social/comment-composer.tsx",
+  "components/social/follow-button.tsx",
+  "components/social/relations-editor.tsx",
+  "components/social/task-agent-actions.tsx",
+  "components/social/task-complete-action.tsx",
   "components/work/work-table.tsx",
 ];
 
@@ -110,6 +120,7 @@ const NATIVE_CHOICE_TYPES: ReadonlySet<string> = new Set(["checkbox", "radio"]);
 const NATIVE_CONTROLS = new Set(["button", "select", "textarea"]);
 const LEGACY_OVERLAYS = new Set(["useModalFocusTrap", "AutoCloseDetails"]);
 const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
+  "components/social/comment-composer.tsx:190:native-control:<textarea",
   "components/evaluations/study-lab.tsx:597:native-control:<input",
   // Native radio choices keep browser keyboard behavior in the MCP match list.
   "components/board/panels/mcp-bind-dialogs.tsx:177:native-control:<input",

@@ -2,7 +2,7 @@
 
 import type { ButtonRecipeProps } from "@/components/ui/primitives";
 import type { ButtonRootProps } from "@heroui/react";
-import type { ReactElement } from "react";
+import type { AriaRole, ReactElement } from "react";
 
 import { Button as HeroUIButton } from "@heroui/react";
 
@@ -23,6 +23,7 @@ export type ButtonProps = Omit<
   fullWidth?: boolean;
   disabled?: boolean;
   title?: string;
+  role?: AriaRole;
   className?: string;
 };
 
@@ -36,6 +37,7 @@ export function Button({
   isPending,
   onClick,
   render,
+  role,
   size = "md",
   title,
   type = "button",
@@ -55,11 +57,19 @@ export function Button({
     : undefined;
 
   const resolvedRender: ButtonRootProps["render"] =
-    title === undefined
+    title === undefined && role === undefined
       ? render
       : render
-        ? (props, state) => render({ ...props, title }, state)
-        : (props) => <button {...props} title={title} />;
+        ? (props, state) =>
+            render(
+              {
+                ...props,
+                ...(title === undefined ? {} : { title }),
+                ...(role === undefined ? {} : { role }),
+              },
+              state,
+            )
+        : (props) => <button {...props} role={role} title={title} />;
 
   return (
     <HeroUIButton

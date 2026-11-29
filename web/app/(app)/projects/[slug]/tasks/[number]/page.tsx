@@ -942,6 +942,7 @@ export default async function TaskDetailPage({
             submit: t("clarificationSubmit"),
             cancel: t("clarificationCancel"),
             recipientUnavailable: t("clarificationRecipientUnavailable"),
+            chooseBoolean: t("clarificationChooseBoolean"),
             yes: t("clarificationYes"),
             no: t("clarificationNo"),
           }}

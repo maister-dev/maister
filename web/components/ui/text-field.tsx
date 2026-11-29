@@ -70,8 +70,8 @@ export interface TextFieldProps extends SharedFieldProps {
   list?: string;
   minLength?: number;
   maxLength?: number;
-  min?: number;
-  max?: number;
+  min?: InputHTMLAttributes<HTMLInputElement>["min"];
+  max?: InputHTMLAttributes<HTMLInputElement>["max"];
   step?: number;
   inputMode?: InputHTMLAttributes<HTMLInputElement>["inputMode"];
   inputRef?: Ref<HTMLInputElement>;
@@ -148,7 +148,6 @@ export function TextField({
               tone,
             })
       }
-      id={id}
       inputMode={inputMode}
       list={list}
       max={max}
@@ -175,6 +174,7 @@ export function TextField({
       }
       data-testid={testId}
       defaultValue={defaultValue}
+      id={id}
       isDisabled={effectiveDisabled}
       isInvalid={effectiveInvalid}
       isReadOnly={readOnly}
@@ -214,11 +214,7 @@ export function TextField({
       ) : null}
       {errorMessage ? (
         <FieldError className={ERROR_CLASS}>
-          {hasAdornments ? (
-            <span role="alert">{errorMessage}</span>
-          ) : (
-            errorMessage
-          )}
+          <span role="alert">{errorMessage}</span>
         </FieldError>
       ) : null}
     </HeroUITextField>
@@ -279,6 +275,7 @@ export function SearchField({
       }
       data-testid={testId}
       defaultValue={defaultValue}
+      id={id}
       isDisabled={effectiveDisabled}
       isInvalid={effectiveInvalid}
       isReadOnly={readOnly}
@@ -312,7 +309,6 @@ export function SearchField({
               ? `min-w-0 flex-1 bg-transparent p-0 ps-0 pe-0 text-[inherit] text-ink outline-none placeholder:text-mute ${inputClassName}`
               : "min-w-0 flex-1 bg-transparent p-0 ps-0 pe-0 text-[inherit] text-ink outline-none placeholder:text-mute"
           }
-          id={id}
           placeholder={placeholder}
           spellCheck={spellCheck}
         />
@@ -383,6 +379,7 @@ export function TextareaField({
       }
       data-testid={testId}
       defaultValue={defaultValue}
+      id={id}
       isDisabled={effectiveDisabled}
       isInvalid={effectiveInvalid}
       isReadOnly={readOnly}
@@ -405,7 +402,6 @@ export function TextareaField({
           surface,
           tone: effectiveInvalid ? "invalid" : "default",
         })}
-        id={id}
         maxLength={maxLength}
         placeholder={placeholder}
         rows={rows}

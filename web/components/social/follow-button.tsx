@@ -5,6 +5,8 @@ import type { ReactElement } from "react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+
 export interface FollowButtonLabels {
   follow: string;
   unfollow: string;
@@ -40,13 +42,14 @@ export function FollowButton({
   }
 
   return (
-    <button
-      className="rounded-lg border border-line bg-paper px-2.5 py-1 text-[12px] font-semibold text-ink transition hover:border-amber hover:text-amber disabled:opacity-50"
+    <Button
       disabled={busy}
+      size="sm"
       type="button"
+      variant="secondary"
       onClick={() => void toggle()}
     >
       {busy ? labels.busy : isFollowing ? labels.unfollow : labels.follow}
-    </button>
+    </Button>
   );
 }

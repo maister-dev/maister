@@ -47,6 +47,7 @@ export interface ModalSurfaceProps {
   isOpen: boolean;
   onClose: () => void;
   closeLabel?: string;
+  autoFocusClose?: boolean;
   title?: ReactNode;
   titleId?: string;
   subtitle?: ReactNode;
@@ -67,6 +68,7 @@ export interface ModalSurfaceProps {
 
 export function ModalSurface({
   ariaLabel,
+  autoFocusClose,
   backdropClassName,
   backdropTestId,
   bodyClassName,
@@ -219,6 +221,8 @@ export function ModalSurface({
               </div>
               <Modal.CloseTrigger
                 aria-label={closeLabel}
+                // eslint-disable-next-line jsx-a11y-x/no-autofocus -- The caller opts in when opening a dialog with no primary input.
+                autoFocus={autoFocusClose}
                 className={slots.close()}
                 isDisabled={busy}
               >

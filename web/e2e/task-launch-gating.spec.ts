@@ -482,12 +482,19 @@ test.describe("Manual task admission through the real browser and controlled pro
       { timeout: 15_000 },
     );
     await page.unroute("**/api/attention/stream**");
+    const reconnected = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/attention/stream" &&
+        response.ok() &&
+        response.headers()["content-type"]?.includes("text/event-stream") ===
+          true,
+    );
+
     await recovered
       .getByRole("button", { name: "Reconnect", exact: true })
       .click();
-    await expect(recovered.getByTestId("run-stream-liveness")).toHaveText(
-      "Live",
-    );
+    await reconnected;
+    await expect(recovered.getByTestId("run-stream-liveness")).toHaveCount(0);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toEqual(requests[0]);
     expect(originalReceipt).not.toBeNull();

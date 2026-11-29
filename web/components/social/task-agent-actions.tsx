@@ -5,6 +5,8 @@ import type { ReactElement } from "react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import { readApiError } from "@/lib/api-error";
 import { TaskAgentLaunchControl } from "@/components/agents/task-agent-launch-control";
 
@@ -74,25 +76,20 @@ export function TaskAgentActions({
 
   const selectedAgent = agents.find((agent) => agent.id === agentId);
 
-  const buttonClass =
-    "inline-flex items-center rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] text-ink transition-colors hover:border-amber hover:text-amber disabled:cursor-not-allowed disabled:opacity-50";
-
   return (
     <div className="flex flex-wrap items-center gap-2">
       {agents.length > 0 ? (
         <div className="inline-flex items-start gap-1.5">
-          <select
+          <SelectField
             aria-label={labels.agentPickerLabel}
-            className="rounded-md border border-line-soft bg-paper px-2 py-1.5 font-mono text-[10.5px] text-ink outline-none focus:border-amber"
+            options={agents.map((agent) => ({
+              value: agent.id,
+              label: agent.name,
+            }))}
+            size="sm"
             value={agentId}
-            onChange={(event) => setAgentId(event.target.value)}
-          >
-            {agents.map((agent) => (
-              <option key={agent.id} value={agent.id}>
-                {agent.name}
-              </option>
-            ))}
-          </select>
+            onChange={(nextValue) => setAgentId(nextValue)}
+          />
           {selectedAgent?.kind === "code_delivery" ? (
             <TaskAgentLaunchControl
               key={selectedAgent.id}
@@ -106,10 +103,11 @@ export function TaskAgentActions({
               taskId={taskId}
             />
           ) : (
-            <button
-              className={buttonClass}
+            <Button
               disabled={busy || agentId === ""}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() =>
                 void post(
                   `/api/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/launch`,
@@ -120,15 +118,16 @@ export function TaskAgentActions({
               }
             >
               {busy ? labels.busy : labels.runAgent}
-            </button>
+            </Button>
           )}
         </div>
       ) : null}
       {showSendToTriage ? (
-        <button
-          className={buttonClass}
+        <Button
           disabled={busy}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() =>
             void post(
               `/api/projects/${slug}/tasks/${taskNumber}/send-to-triage`,
@@ -136,7 +135,7 @@ export function TaskAgentActions({
           }
         >
           {busy ? labels.busy : labels.sendToTriage}
-        </button>
+        </Button>
       ) : null}
       {error ? (
         <span

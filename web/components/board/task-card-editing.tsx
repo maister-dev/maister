@@ -35,16 +35,12 @@ import clsx from "clsx";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  useTransition,
-} from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 
+import { ModalSurface } from "@/components/ui/modal";
+import { SelectField as SharedSelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import { MarkdownBody } from "@/components/social/markdown-body";
 import { RelationsEditor } from "@/components/social/relations-editor";
 import {
@@ -173,27 +169,19 @@ function SelectField<T extends string>(props: {
   onChange: (value: T) => void;
 }): ReactElement {
   return (
-    <label className="flex min-w-0 flex-col gap-1">
-      <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
-        {props.label}
-      </span>
-      <select
-        className="h-9 w-full min-w-0 rounded-md border border-line-soft bg-paper px-2 font-mono text-[11px] text-ink outline-none transition focus:border-amber disabled:cursor-not-allowed disabled:opacity-60"
-        disabled={props.disabled}
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value as T)}
-      >
-        {props.options.map((option) => (
-          <option
-            key={option.value || "__empty"}
-            disabled={option.disabled}
-            value={option.value}
-          >
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </label>
+    <SharedSelectField
+      disabled={props.disabled}
+      label={props.label}
+      options={props.options}
+      value={props.value}
+      onChange={(value) => {
+        const option = props.options.find(
+          (candidate) => candidate.value === value,
+        );
+
+        if (option && !option.disabled) props.onChange(option.value);
+      }}
+    />
   );
 }
 
@@ -492,33 +480,39 @@ export function TaskInlineEditableField({
             onSubmitShortcut={save}
           />
         ) : (
-          <input
-            ref={inputRef as RefObject<HTMLInputElement>}
-            className="h-8 w-full min-w-0 rounded-md border border-amber bg-paper px-2 text-[13px] font-semibold leading-[1.35] text-ink outline-none"
+          <TextField
+            aria-label={tBoard("editTitleLabel")}
             disabled={busy || pending}
+            font="sans"
+            inputRef={inputRef as RefObject<HTMLInputElement>}
+            size="sm"
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={setDraft}
             onKeyDown={onKeyDown}
           />
         )}
         <div className="flex items-center gap-1.5">
-          <button
+          <Button
+            isIconOnly
             aria-label={tBoard("editSave")}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-line bg-paper text-ink transition hover:border-amber hover:text-amber disabled:cursor-not-allowed disabled:opacity-50"
             disabled={busy || pending}
+            size="sm"
             type="submit"
+            variant="secondary"
           >
             <CheckIcon className="h-3.5 w-3.5" />
-          </button>
-          <button
+          </Button>
+          <Button
+            isIconOnly
             aria-label={tBoard("editCancel")}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-line bg-paper text-mute transition hover:border-danger hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
             disabled={busy || pending}
+            size="sm"
             type="button"
+            variant="danger-soft"
             onClick={cancel}
           >
             <XMarkIcon className="h-3.5 w-3.5" />
-          </button>
+          </Button>
           {error ? (
             <span className="text-[11px] font-medium text-danger" role="alert">
               {error}
@@ -552,17 +546,20 @@ export function TaskInlineEditableField({
     >
       <div className="min-w-0 flex-1">{content}</div>
       {canEdit ? (
-        <button
+        <Button
+          isIconOnly
           aria-label={editLabel}
-          className="mt-px inline-flex h-5 w-5 flex-none items-center justify-center rounded-md border border-transparent text-mute opacity-0 transition hover:border-line hover:bg-ivory hover:text-amber group-hover/edit:opacity-100 focus:opacity-100"
+          className="mt-px flex-none opacity-0 group-hover/edit:opacity-100 focus:opacity-100"
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => {
             setDraft(value);
             setEditing(true);
           }}
         >
           <PencilSquareIcon className="h-3.5 w-3.5" />
-        </button>
+        </Button>
       ) : null}
     </div>
   );
@@ -607,12 +604,10 @@ export function TaskCardEditModal({
     useState<PromotionTrigger>("manual");
   const dialogId = useId();
   const branchListId = useId();
-  const openerRef = useRef<HTMLButtonElement | null>(null);
-  const closeRef = useRef<HTMLButtonElement | null>(null);
-  const close = useCallback(() => {
+
+  function close(): void {
     setOpen(false);
-    openerRef.current?.focus();
-  }, []);
+  }
 
   function reseedFromCard(): void {
     setTitle(card.title);
@@ -682,27 +677,6 @@ export function TaskCardEditModal({
       setExecPromotion,
     });
   }, [card.executionPolicy, execPreset, open, options]);
-
-  useEffect(() => {
-    if (!open) return;
-
-    closeRef.current?.focus();
-
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") close();
-    }
-
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [close, open]);
 
   function onExecPresetChange(value: ExecutionPresetChoice): void {
     setExecPreset(value);
@@ -832,340 +806,300 @@ export function TaskCardEditModal({
     humanGate: execHumanGate,
     promotion: execPromotion,
   });
-  const modal = open
-    ? createPortal(
-        <div
-          className="fixed inset-0 z-[220] flex items-center justify-center bg-[rgba(22,20,15,0.46)] p-4 backdrop-blur-[2px]"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) close();
-          }}
-        >
-          <section
-            aria-labelledby={dialogId}
-            aria-modal="true"
-            className="relative grid max-h-[calc(100vh-32px)] w-full max-w-[1080px] grid-cols-1 overflow-hidden rounded-[14px] border border-line bg-paper shadow-[0_26px_80px_-30px_rgba(22,20,15,0.42)] lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[minmax(0,1fr)]"
-            role="dialog"
-          >
-            <button
-              ref={closeRef}
-              aria-label={tBoard("editClose")}
-              className="absolute right-3 top-3 z-10 inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-paper text-mute shadow-sm transition hover:border-amber hover:text-amber"
+  const modal = (
+    <ModalSurface
+      autoFocusClose
+      disableTransform
+      bodyClassName="grid min-h-0 grid-cols-1 gap-0 overflow-y-auto p-0 lg:grid-cols-[minmax(0,1fr)_320px] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
+      busy={disabled}
+      closeLabel={tBoard("editClose")}
+      isOpen={open}
+      size="xl"
+      subtitle={card.keyRef}
+      title={tBoard("editTask")}
+      titleId={dialogId}
+      onClose={close}
+    >
+      <div className="min-h-0 overflow-hidden">
+        <div className="flex h-full min-h-0 flex-col gap-4 px-5 py-4 lg:overflow-y-auto">
+          <TextField
+            disabled={disabled}
+            label={tBoard("editTitleLabel")}
+            size="sm"
+            value={title}
+            onChange={(nextValue) => setTitle(nextValue)}
+          />
+
+          <div className="flex min-h-[290px] flex-col gap-1.5">
+            <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
+              {tBoard("editDescriptionLabel")}
+            </span>
+            <TaskMarkdownEditor
+              className="min-h-[250px] flex-1 bg-ivory"
               disabled={disabled}
+              labels={markdownEditorLabels(tBoard)}
+              textareaClassName="min-h-[200px] flex-1 bg-ivory"
+              value={prompt}
+              onChange={setPrompt}
+            />
+          </div>
+
+          {error ? (
+            <p className="m-0 text-[12px] font-medium text-danger" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      <aside className="min-h-0 overflow-hidden border-t border-line bg-ivory lg:border-l lg:border-t-0">
+        <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-4 py-4 max-lg:overflow-y-visible">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="m-0 text-sm font-semibold text-ink">
+              {tBoard("editProperties")}
+            </h3>
+            {loadingOptions ? (
+              <span className="font-mono text-[10px] text-mute">
+                {tBoard("editOptionsLoading")}
+              </span>
+            ) : null}
+          </div>
+          {optionsError ? (
+            <p
+              className="m-0 rounded-md border border-[color-mix(in_oklab,var(--attention)_45%,var(--line))] bg-[color-mix(in_oklab,var(--attention)_14%,var(--paper))] px-2 py-1.5 text-[11px] font-medium text-attention"
+              role="status"
+            >
+              {tBoard("editOptionsUnavailable")}
+            </p>
+          ) : null}
+          <div className="grid gap-3">
+            <div className="flex min-w-0 flex-col gap-1">
+              <SelectField
+                disabled={disabled || loadingOptions || optionsError}
+                label={tLaunch("flow")}
+                options={[
+                  { value: "", label: tBoard("editNoFlow") },
+                  ...flowOptions.map((flow) => ({
+                    value: flow.id,
+                    label: flowOptionLabel(flow, tBoard),
+                    disabled: !flow.enabled,
+                  })),
+                ]}
+                value={flowId}
+                onChange={setFlowId}
+              />
+              {flowOptions.length > 0 && !hasLaunchableFlowOptions ? (
+                <p className="m-0 font-mono text-[10px] leading-snug text-mute">
+                  {tBoard("editNoLaunchableFlows")}
+                </p>
+              ) : null}
+            </div>
+            <SelectField
+              disabled={disabled || loadingOptions || optionsError}
+              label={tLaunch("runner")}
+              options={[
+                { value: "", label: runnerDefaultOptionLabel },
+                ...runnerOptions.map((runner) => ({
+                  value: runner.id,
+                  label: runnerLabel(runner),
+                  disabled:
+                    !runner.enabled || runner.readinessStatus !== "Ready",
+                })),
+              ]}
+              value={runnerId}
+              onChange={setRunnerId}
+            />
+            <TextField
+              disabled={disabled}
+              label={tRun("baseBranch")}
+              list={branchListId}
+              placeholder={baseBranchDefaultLabel}
+              size="sm"
+              value={baseBranch}
+              onChange={(nextValue) => setBaseBranch(nextValue)}
+            />
+            <TextField
+              disabled={disabled}
+              label={tRun("targetBranch")}
+              list={branchListId}
+              placeholder={targetBranchDefaultLabel}
+              value={targetBranch}
+              onChange={setTargetBranch}
+            />
+            <datalist id={branchListId}>
+              {(options?.branches ?? []).map((branch) => (
+                <option key={branch} value={branch} />
+              ))}
+            </datalist>
+            <SelectField<PromotionMode>
+              disabled={disabled}
+              label={tBoard("editDeliveryStrategyLabel")}
+              options={[
+                { value: "", label: deliveryStrategyDefaultLabel },
+                {
+                  value: "local_merge",
+                  label: tBoard("editPromotionLocalMerge"),
+                },
+                {
+                  value: "pull_request",
+                  label: tLaunch("promotionPullRequest"),
+                },
+              ]}
+              value={promotionMode}
+              onChange={setPromotionMode}
+            />
+            <SelectField<TaskPriority>
+              disabled={disabled}
+              label={tBoard("editPriorityLabel")}
+              options={[
+                { value: "low", label: tBoard("priorityLow") },
+                { value: "normal", label: tBoard("priorityNormal") },
+                { value: "high", label: tBoard("priorityHigh") },
+                { value: "urgent", label: tBoard("priorityUrgent") },
+              ]}
+              value={priority}
+              onChange={setPriority}
+            />
+          </div>
+
+          <div className="border-t border-line-soft pt-3">
+            <div className="grid gap-3">
+              <SelectField<ExecutionPresetChoice>
+                disabled={disabled}
+                label={tLaunch("execPreset")}
+                options={[
+                  {
+                    value: "",
+                    label: executionPresetDefaultLabel,
+                  },
+                  {
+                    value: "supervised",
+                    label: tLaunch("execPresetSupervised"),
+                  },
+                  {
+                    value: "assisted",
+                    label: tLaunch("execPresetAssisted"),
+                  },
+                  {
+                    value: "unattended",
+                    label: tLaunch("execPresetUnattended"),
+                  },
+                ]}
+                value={execPreset}
+                onChange={onExecPresetChange}
+              />
+              <SelectField<CheckStrictness>
+                disabled={disabled || execDisabled}
+                label={tLaunch("execChecks")}
+                options={[
+                  { value: "strict", label: tLaunch("execChecksStrict") },
+                  {
+                    value: "advisory",
+                    label: tLaunch("execChecksAdvisory"),
+                    disabled: execLocks.relaxedChecksDisabled,
+                  },
+                  {
+                    value: "skip",
+                    label: tLaunch("execChecksSkip"),
+                    disabled: execLocks.relaxedChecksDisabled,
+                  },
+                ]}
+                value={execChecks}
+                onChange={setExecChecks}
+              />
+              <SelectField<HumanGateAutonomy>
+                disabled={disabled || execDisabled}
+                label={tLaunch("execHumanGate")}
+                options={[
+                  {
+                    value: "stop",
+                    label: tLaunch("execHumanGateStop"),
+                  },
+                  {
+                    value: "auto_pass",
+                    label: tLaunch("execHumanGateAutoPass"),
+                    disabled: execLocks.autoPassDisabled,
+                  },
+                ]}
+                value={execHumanGate}
+                onChange={setExecHumanGate}
+              />
+              <SelectField<PromotionTrigger>
+                disabled={disabled || execDisabled}
+                label={tBoard("editExecutionPromotionLabel")}
+                options={[
+                  {
+                    value: "manual",
+                    label: tLaunch("execPromotionManual"),
+                  },
+                  {
+                    value: "auto_on_ready",
+                    label: tLaunch("execPromotionAuto"),
+                    disabled: execLocks.autoPromoteDisabled,
+                  },
+                ]}
+                value={execPromotion}
+                onChange={setExecPromotion}
+              />
+            </div>
+          </div>
+
+          <div className="border-t border-line-soft pt-3">
+            <RelationsEditor
+              canEdit={!disabled}
+              labels={relationLabels(tTaskDetail)}
+              relationCandidates={relationCandidates}
+              relations={card.relations}
+              slug={slug}
+              taskNumber={card.number}
+            />
+          </div>
+
+          <div className="mt-auto flex items-center justify-end gap-2 border-t border-line-soft pt-3">
+            <Button
+              disabled={disabled}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={close}
             >
-              <XMarkIcon className="h-4 w-4" />
-            </button>
-            <div className="min-h-0 overflow-hidden">
-              <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4">
-                <div className="min-w-0 pr-10">
-                  <div className="min-w-0">
-                    <span className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-amber">
-                      {card.keyRef}
-                    </span>
-                    <h2
-                      className="m-0 mt-1 text-xl font-semibold leading-tight tracking-[-0.01em] text-ink"
-                      id={dialogId}
-                    >
-                      {tBoard("editTask")}
-                    </h2>
-                  </div>
-                </div>
-
-                <label className="flex flex-col gap-1.5">
-                  <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
-                    {tBoard("editTitleLabel")}
-                  </span>
-                  <input
-                    className="min-h-10 rounded-md border border-line-soft bg-ivory px-3 py-2 text-[18px] font-semibold leading-tight text-ink outline-none transition focus:border-amber"
-                    disabled={disabled}
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
-                  />
-                </label>
-
-                <div className="flex min-h-[290px] flex-col gap-1.5">
-                  <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
-                    {tBoard("editDescriptionLabel")}
-                  </span>
-                  <TaskMarkdownEditor
-                    className="min-h-[250px] flex-1 bg-ivory"
-                    disabled={disabled}
-                    labels={markdownEditorLabels(tBoard)}
-                    textareaClassName="min-h-[200px] flex-1 bg-ivory"
-                    value={prompt}
-                    onChange={setPrompt}
-                  />
-                </div>
-
-                {error ? (
-                  <p
-                    className="m-0 text-[12px] font-medium text-danger"
-                    role="alert"
-                  >
-                    {error}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-
-            <aside className="min-h-0 overflow-hidden border-t border-line bg-ivory lg:border-l lg:border-t-0">
-              <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-4 py-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="m-0 text-sm font-semibold text-ink">
-                    {tBoard("editProperties")}
-                  </h3>
-                  {loadingOptions ? (
-                    <span className="font-mono text-[10px] text-mute">
-                      {tBoard("editOptionsLoading")}
-                    </span>
-                  ) : null}
-                </div>
-                {optionsError ? (
-                  <p
-                    className="m-0 rounded-md border border-[color-mix(in_oklab,var(--attention)_45%,var(--line))] bg-[color-mix(in_oklab,var(--attention)_14%,var(--paper))] px-2 py-1.5 text-[11px] font-medium text-attention"
-                    role="status"
-                  >
-                    {tBoard("editOptionsUnavailable")}
-                  </p>
-                ) : null}
-                <div className="grid gap-3">
-                  <div className="flex min-w-0 flex-col gap-1">
-                    <SelectField
-                      disabled={disabled || loadingOptions || optionsError}
-                      label={tLaunch("flow")}
-                      options={[
-                        { value: "", label: tBoard("editNoFlow") },
-                        ...flowOptions.map((flow) => ({
-                          value: flow.id,
-                          label: flowOptionLabel(flow, tBoard),
-                          disabled: !flow.enabled,
-                        })),
-                      ]}
-                      value={flowId}
-                      onChange={setFlowId}
-                    />
-                    {flowOptions.length > 0 && !hasLaunchableFlowOptions ? (
-                      <p className="m-0 font-mono text-[10px] leading-snug text-mute">
-                        {tBoard("editNoLaunchableFlows")}
-                      </p>
-                    ) : null}
-                  </div>
-                  <SelectField
-                    disabled={disabled || loadingOptions || optionsError}
-                    label={tLaunch("runner")}
-                    options={[
-                      { value: "", label: runnerDefaultOptionLabel },
-                      ...runnerOptions.map((runner) => ({
-                        value: runner.id,
-                        label: runnerLabel(runner),
-                        disabled:
-                          !runner.enabled || runner.readinessStatus !== "Ready",
-                      })),
-                    ]}
-                    value={runnerId}
-                    onChange={setRunnerId}
-                  />
-                  <label className="flex min-w-0 flex-col gap-1">
-                    <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
-                      {tRun("baseBranch")}
-                    </span>
-                    <input
-                      className="h-9 w-full min-w-0 rounded-md border border-line-soft bg-paper px-2 font-mono text-[11px] text-ink outline-none transition focus:border-amber disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={disabled}
-                      list={branchListId}
-                      placeholder={baseBranchDefaultLabel}
-                      value={baseBranch}
-                      onChange={(event) => setBaseBranch(event.target.value)}
-                    />
-                  </label>
-                  <label className="flex min-w-0 flex-col gap-1">
-                    <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
-                      {tRun("targetBranch")}
-                    </span>
-                    <input
-                      className="h-9 w-full min-w-0 rounded-md border border-line-soft bg-paper px-2 font-mono text-[11px] text-ink outline-none transition focus:border-amber disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={disabled}
-                      list={branchListId}
-                      placeholder={targetBranchDefaultLabel}
-                      value={targetBranch}
-                      onChange={(event) => setTargetBranch(event.target.value)}
-                    />
-                    <datalist id={branchListId}>
-                      {(options?.branches ?? []).map((branch) => (
-                        <option key={branch} value={branch} />
-                      ))}
-                    </datalist>
-                  </label>
-                  <SelectField<PromotionMode>
-                    disabled={disabled}
-                    label={tBoard("editDeliveryStrategyLabel")}
-                    options={[
-                      { value: "", label: deliveryStrategyDefaultLabel },
-                      {
-                        value: "local_merge",
-                        label: tBoard("editPromotionLocalMerge"),
-                      },
-                      {
-                        value: "pull_request",
-                        label: tLaunch("promotionPullRequest"),
-                      },
-                    ]}
-                    value={promotionMode}
-                    onChange={setPromotionMode}
-                  />
-                  <SelectField<TaskPriority>
-                    disabled={disabled}
-                    label={tBoard("editPriorityLabel")}
-                    options={[
-                      { value: "low", label: tBoard("priorityLow") },
-                      { value: "normal", label: tBoard("priorityNormal") },
-                      { value: "high", label: tBoard("priorityHigh") },
-                      { value: "urgent", label: tBoard("priorityUrgent") },
-                    ]}
-                    value={priority}
-                    onChange={setPriority}
-                  />
-                </div>
-
-                <div className="border-t border-line-soft pt-3">
-                  <div className="grid gap-3">
-                    <SelectField<ExecutionPresetChoice>
-                      disabled={disabled}
-                      label={tLaunch("execPreset")}
-                      options={[
-                        {
-                          value: "",
-                          label: executionPresetDefaultLabel,
-                        },
-                        {
-                          value: "supervised",
-                          label: tLaunch("execPresetSupervised"),
-                        },
-                        {
-                          value: "assisted",
-                          label: tLaunch("execPresetAssisted"),
-                        },
-                        {
-                          value: "unattended",
-                          label: tLaunch("execPresetUnattended"),
-                        },
-                      ]}
-                      value={execPreset}
-                      onChange={onExecPresetChange}
-                    />
-                    <SelectField<CheckStrictness>
-                      disabled={disabled || execDisabled}
-                      label={tLaunch("execChecks")}
-                      options={[
-                        { value: "strict", label: tLaunch("execChecksStrict") },
-                        {
-                          value: "advisory",
-                          label: tLaunch("execChecksAdvisory"),
-                          disabled: execLocks.relaxedChecksDisabled,
-                        },
-                        {
-                          value: "skip",
-                          label: tLaunch("execChecksSkip"),
-                          disabled: execLocks.relaxedChecksDisabled,
-                        },
-                      ]}
-                      value={execChecks}
-                      onChange={setExecChecks}
-                    />
-                    <SelectField<HumanGateAutonomy>
-                      disabled={disabled || execDisabled}
-                      label={tLaunch("execHumanGate")}
-                      options={[
-                        {
-                          value: "stop",
-                          label: tLaunch("execHumanGateStop"),
-                        },
-                        {
-                          value: "auto_pass",
-                          label: tLaunch("execHumanGateAutoPass"),
-                          disabled: execLocks.autoPassDisabled,
-                        },
-                      ]}
-                      value={execHumanGate}
-                      onChange={setExecHumanGate}
-                    />
-                    <SelectField<PromotionTrigger>
-                      disabled={disabled || execDisabled}
-                      label={tBoard("editExecutionPromotionLabel")}
-                      options={[
-                        {
-                          value: "manual",
-                          label: tLaunch("execPromotionManual"),
-                        },
-                        {
-                          value: "auto_on_ready",
-                          label: tLaunch("execPromotionAuto"),
-                          disabled: execLocks.autoPromoteDisabled,
-                        },
-                      ]}
-                      value={execPromotion}
-                      onChange={setExecPromotion}
-                    />
-                  </div>
-                </div>
-
-                <div className="border-t border-line-soft pt-3">
-                  <RelationsEditor
-                    canEdit={!disabled}
-                    labels={relationLabels(tTaskDetail)}
-                    relationCandidates={relationCandidates}
-                    relations={card.relations}
-                    slug={slug}
-                    taskNumber={card.number}
-                  />
-                </div>
-
-                <div className="mt-auto flex items-center justify-end gap-2 border-t border-line-soft pt-3">
-                  <button
-                    className="rounded-md border border-line bg-paper px-3 py-1.5 text-[12px] font-semibold text-mute transition hover:border-mute hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-                    disabled={disabled}
-                    type="button"
-                    onClick={close}
-                  >
-                    {tCommon("cancel")}
-                  </button>
-                  <button
-                    className="rounded-md border border-amber bg-amber px-3 py-1.5 text-[12px] font-semibold text-paper transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
-                    disabled={disabled}
-                    type="button"
-                    onClick={() => void save()}
-                  >
-                    {busy || pending ? tBoard("editSaving") : tCommon("save")}
-                  </button>
-                </div>
-              </div>
-            </aside>
-          </section>
-        </div>,
-        document.body,
-      )
-    : null;
+              {tCommon("cancel")}
+            </Button>
+            <Button
+              disabled={disabled}
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={() => void save()}
+            >
+              {busy || pending ? tBoard("editSaving") : tCommon("save")}
+            </Button>
+          </div>
+        </div>
+      </aside>
+    </ModalSurface>
+  );
 
   if (!canEdit) return null;
 
   const triggerClass =
     triggerClassName ??
-    "inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border border-line bg-paper text-mute opacity-0 transition hover:border-amber hover:text-amber group-hover/task:opacity-100 focus:opacity-100";
+    "flex-none opacity-0 group-hover/task:opacity-100 focus:opacity-100";
 
   return (
     <>
-      <button
-        ref={openerRef}
+      <Button
+        isIconOnly
         aria-label={tBoard("editTask")}
         className={triggerClass}
         data-testid="task-card-edit-trigger"
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => setOpen(true)}
       >
         <PencilSquareIcon className="h-4 w-4" />
-      </button>
+      </Button>
       {modal}
     </>
   );

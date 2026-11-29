@@ -5,6 +5,8 @@ import type { KeyboardEvent, ReactElement } from "react";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { fieldRecipe } from "@/components/ui/primitives";
 import {
   applyMentionSelection,
   detectMentionQuery,
@@ -188,7 +190,11 @@ export function CommentComposer({
         <textarea
           ref={textareaRef}
           {...comboboxProps}
-          className="min-h-[88px] w-full rounded-lg border border-line bg-paper p-3 text-[13px] leading-[1.6] text-ink outline-none transition focus:border-amber"
+          className={fieldRecipe({
+            multiline: true,
+            font: "sans",
+            className: "min-h-[88px]",
+          })}
           disabled={busy}
           id="task-comment-body"
           maxLength={10_000}
@@ -213,17 +219,14 @@ export function CommentComposer({
           >
             {matches.map((candidate, index) => (
               <li key={candidate.id} role="none">
-                <button
+                <Button
                   ref={index === activeIndex ? activeOptionRef : undefined}
                   aria-selected={index === activeIndex}
-                  className={`flex w-full flex-col items-start gap-0.5 px-2.5 py-1.5 text-left ${
-                    index === activeIndex ? "bg-ivory" : ""
-                  }`}
                   id={`${listId}-${index}`}
                   role="option"
+                  size="sm"
                   type="button"
-                  // Selecting must not blur the textarea first, or the caret
-                  // position the splice needs is already gone.
+                  variant="secondary"
                   onClick={() => choose(candidate.id)}
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => setActiveIndex(index)}
@@ -234,7 +237,7 @@ export function CommentComposer({
                   <span className="text-[11px] text-mute">
                     {candidate.name}
                   </span>
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -247,14 +250,15 @@ export function CommentComposer({
       </span>
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-mute">{labels.hint}</span>
-        <button
-          className="rounded-lg border border-amber bg-amber-soft px-3 py-1.5 text-[12px] font-semibold text-amber transition hover:bg-amber/20 disabled:cursor-not-allowed disabled:opacity-50"
+        <Button
           disabled={busy || body.trim().length === 0}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => void submit()}
         >
           {busy ? labels.submitting : labels.submit}
-        </button>
+        </Button>
       </div>
       {error ? (
         <p className="text-[12px] text-danger" role="alert">

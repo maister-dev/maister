@@ -6056,6 +6056,7 @@
     "clarificationSubmit": "Отправить ответ",
     "clarificationCancel": "Отменить запрос",
     "clarificationRecipientUnavailable": "Адресат больше не может ответить. Запросивший может отменить запрос.",
+    "clarificationChooseBoolean": "Выберите «Да» или «Нет».",
     "clarificationYes": "Да",
     "clarificationNo": "Нет",
     "timelineEmpty": "Комментариев и событий пока нет.",

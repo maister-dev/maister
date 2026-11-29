@@ -8,6 +8,9 @@ import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { useTaskLaunchIntent } from "@/components/board/use-task-launch-intent";
 import { TaskEnforcementRefusalNotice } from "@/components/board/task-enforcement-refusal-notice";
 import { nodeEnforcementRefusalSchema } from "@/lib/flows/enforcement-refusal";
@@ -213,20 +216,19 @@ export function TaskAgentLaunchControl({
           : qualification?.decision && qualification.decision !== "ready"
             ? "triageNegative"
             : "triageMissing";
-  const buttonClass =
-    "inline-flex items-center rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] text-ink transition-colors hover:border-amber hover:text-amber disabled:cursor-not-allowed disabled:opacity-50";
 
   return (
     <div className="flex flex-col gap-2">
-      <button
+      <Button
         aria-controls={controlId}
         aria-expanded={open}
-        className={buttonClass}
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => setOpen((value) => !value)}
       >
         {label}
-      </button>
+      </Button>
       {open ? (
         <section
           aria-label={t("agent.title")}
@@ -270,58 +272,50 @@ export function TaskAgentLaunchControl({
             <>
               <p className="text-sm font-semibold">{t("agent.title")}</p>
               {target.kind === "agent" ? (
-                <label className="flex flex-col gap-1 text-sm">
-                  {t("agent.workspace")}
-                  <select
-                    className="rounded-md border border-line-soft bg-paper px-2 py-1.5"
-                    disabled={intent.busy}
-                    value={workspace}
-                    onChange={(event) => {
-                      if (isWorkspace(event.target.value)) {
-                        setWorkspace(event.target.value);
-                        setPreviewFailed(false);
-                      }
-                    }}
-                  >
-                    {WORKSPACES.map((value) => (
-                      <option key={value} value={value}>
-                        {t(`agent.workspaceOptions.${value}`)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <SelectField
+                  disabled={intent.busy}
+                  label={t("agent.workspace")}
+                  options={WORKSPACES.map((value) => ({
+                    value,
+                    label: t(`agent.workspaceOptions.${value}`),
+                  }))}
+                  size="sm"
+                  value={workspace}
+                  onChange={(nextValue) => {
+                    if (isWorkspace(nextValue)) {
+                      setWorkspace(nextValue);
+                      setPreviewFailed(false);
+                    }
+                  }}
+                />
               ) : null}
               {preview?.snapshot.target ? (
-                <label className="flex flex-col gap-1 text-sm">
-                  {t("agent.runner")}
-                  <select
-                    className="rounded-md border border-line-soft bg-paper px-2 py-1.5"
-                    disabled={intent.busy}
-                    value={runnerId}
-                    onChange={(event) => {
-                      setRunnerId(event.target.value);
-                      setPreviewFailed(false);
-                    }}
-                  >
-                    <option value="">{t("agent.runnerDefault")}</option>
-                    {preview.snapshot.target.runners.map((runner) => (
-                      <option key={runner.id} value={runner.id}>
-                        {runner.capabilityAgent} · {runner.model}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <SelectField
+                  disabled={intent.busy}
+                  label={t("agent.runner")}
+                  options={[
+                    { value: "", label: t("agent.runnerDefault") },
+                    ...preview.snapshot.target.runners.map((runner) => ({
+                      value: runner.id,
+                      label: `${runner.capabilityAgent} · ${runner.model}`,
+                    })),
+                  ]}
+                  size="sm"
+                  value={runnerId}
+                  onChange={(value) => {
+                    setRunnerId(value);
+                    setPreviewFailed(false);
+                  }}
+                />
               ) : null}
               {canPublishBranch ? (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    checked={publishBranch}
-                    disabled={intent.busy}
-                    type="checkbox"
-                    onChange={(event) => setPublishBranch(event.target.checked)}
-                  />
+                <CheckboxField
+                  disabled={intent.busy}
+                  isSelected={publishBranch}
+                  onChange={(nextValue) => setPublishBranch(nextValue)}
+                >
                   {t("strategyPublishBranch")}
-                </label>
+                </CheckboxField>
               ) : null}
               {currentPreview?.target ? (
                 <>
@@ -402,16 +396,17 @@ export function TaskAgentLaunchControl({
                   ) : (
                     <p role="alert">{t("optionsError")}</p>
                   )}
-                  <button
-                    className={buttonClass}
+                  <Button
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => {
                       setPreviewFailed(false);
                       setReload((value) => value + 1);
                     }}
                   >
                     {t("retryPreview")}
-                  </button>
+                  </Button>
                 </div>
               ) : null}
               {intent.errorReason === "flow_settings_enforcement_refused" &&
@@ -422,8 +417,7 @@ export function TaskAgentLaunchControl({
               ) : intent.errorReason ? (
                 <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p>
               ) : null}
-              <button
-                className={buttonClass}
+              <Button
                 disabled={
                   !currentPreview ||
                   previewFailed ||
@@ -431,11 +425,13 @@ export function TaskAgentLaunchControl({
                   Boolean(intent.attempt) ||
                   intent.errorReason === "launch_storage_unavailable"
                 }
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => void launch()}
               >
                 {t("createRun")}
-              </button>
+              </Button>
             </>
           )}
         </section>
