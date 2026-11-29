@@ -328,7 +328,7 @@ export function AutomationsPanel(props: {
         {error && !cancelling ? (
           <p
             aria-live="polite"
-            className="mb-3 rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+            className="mb-3 rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
             role="alert"
           >
             {error}
@@ -398,7 +398,7 @@ export function AutomationsPanel(props: {
                 {props.labels.cancelEdit}
               </button>
               <button
-                className="rounded border border-amber bg-amber px-2 py-1 font-mono text-[10px] font-bold uppercase text-white hover:bg-amber-2"
+                className="rounded border border-amber bg-amber px-2 py-1 font-mono text-[10px] font-bold uppercase text-on-amber hover:bg-amber-2"
                 disabled={busyId === editing.id}
                 type="submit"
               >
@@ -469,7 +469,7 @@ export function AutomationsPanel(props: {
                         {props.labels.edit}
                       </button>
                       <button
-                        className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-red-500"
+                        className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-danger"
                         disabled={busyId === row.id}
                         type="button"
                         onClick={() => {
@@ -528,7 +528,7 @@ export function AutomationsPanel(props: {
           {error ? (
             <p
               aria-live="assertive"
-              className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+              className="rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
               role="alert"
             >
               {error}
@@ -544,7 +544,7 @@ export function AutomationsPanel(props: {
               {props.labels.cancelEdit}
             </button>
             <button
-              className="rounded border border-red-500 px-2 py-1 font-mono text-[10px] font-bold uppercase text-red-700 hover:bg-red-50"
+              className="rounded border border-danger px-2 py-1 font-mono text-[10px] font-bold uppercase text-danger hover:bg-danger-soft"
               data-testid="automation-cancel-confirm-submit"
               disabled={busyId === cancelling.id}
               type="button"

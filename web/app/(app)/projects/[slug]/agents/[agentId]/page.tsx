@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations, getLocale } from "next-intl/server";
@@ -79,6 +80,12 @@ const querySchema = z
     ),
   })
   .strict();
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("nav");
+
+  return { title: t("agents") };
+}
 
 export default async function ProjectAgentPage({
   params,

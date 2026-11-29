@@ -1,8 +1,15 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
 
 import { ScratchLauncher } from "@/components/scratch/scratch-launcher";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("scratch");
+
+  return { title: t("eyebrow") };
+}
 
 export default async function NewScratchRunPage(): Promise<ReactElement> {
   const t = await getTranslations("scratch");

@@ -159,15 +159,19 @@ export function HitlCard({
               stage="WaitingOnHuman"
             />
             <StatusChip
-              className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em] text-ink-2"
+              casing="normal"
+              className="px-1.5 text-[10.5px] tracking-[0.02em] text-ink-2"
               shape="tag"
               tone="muted"
             >
-              {StageIcon ? <StageIcon className="h-3 w-3" /> : null}
+              {StageIcon ? (
+                <StageIcon aria-hidden="true" className="h-3 w-3" />
+              ) : null}
               {item.stage.label}
             </StatusChip>
             <StatusChip
-              className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+              casing="normal"
+              className="px-1.5 text-[10.5px] tracking-[0.02em]"
               shape="tag"
               tone="neutral"
             >
@@ -175,7 +179,8 @@ export function HitlCard({
             </StatusChip>
             {isAgentQuestion ? (
               <StatusChip
-                className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+                casing="normal"
+                className="px-1.5 text-[10.5px] tracking-[0.02em]"
                 shape="tag"
                 tone="attention"
               >
@@ -196,9 +201,9 @@ export function HitlCard({
 
         <span className="flex-none pt-0.5 text-mute">
           {expanded ? (
-            <ChevronUpIcon className="h-4 w-4" />
+            <ChevronUpIcon aria-hidden="true" className="h-4 w-4" />
           ) : (
-            <ChevronDownIcon className="h-4 w-4" />
+            <ChevronDownIcon aria-hidden="true" className="h-4 w-4" />
           )}
         </span>
       </button>

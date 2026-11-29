@@ -178,6 +178,16 @@ export type ConsensusFormLabels = {
 };
 
 const FIELD_CLS = fieldRecipe({ size: "sm" });
+const COMPOSER_FIELD_CLS = fieldRecipe({
+  className: "min-h-[90px] overflow-y-auto",
+  multiline: true,
+  size: "sm",
+});
+const TEXTAREA_FIELD_CLS = fieldRecipe({
+  className: "min-h-[90px] resize-y",
+  multiline: true,
+  size: "sm",
+});
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 // ADR-165: the four budget keys, table-driven so the form and the loader's
@@ -765,7 +775,7 @@ export function NodeSideForm({
               agent={promptAdapter ?? "claude"}
               ariaLabel={labels.prompt}
               catalog={promptCatalog}
-              className={`${FIELD_CLS} min-h-[90px] overflow-y-auto`}
+              className={COMPOSER_FIELD_CLS}
               disabled={readOnly}
               labels={{
                 placeholder: labels.promptComposer.placeholder,
@@ -786,7 +796,7 @@ export function NodeSideForm({
           <label className="grid gap-1">
             <span className={LABEL_CLS}>{labels.prompt}</span>
             <textarea
-              className={`${FIELD_CLS} min-h-[90px] resize-y`}
+              className={TEXTAREA_FIELD_CLS}
               data-testid="node-action-prompt"
               readOnly={readOnly}
               spellCheck={false}
@@ -799,7 +809,7 @@ export function NodeSideForm({
           <label className="grid gap-1">
             <span className={LABEL_CLS}>{labels.prompt}</span>
             <textarea
-              className={`${FIELD_CLS} min-h-[90px] resize-y`}
+              className={TEXTAREA_FIELD_CLS}
               data-testid="node-consensus-prompt"
               readOnly={readOnly}
               spellCheck={false}

@@ -14,6 +14,7 @@ import {
   neutral,
   primary,
   Section,
+  textareaClass,
   type GitSectionProps,
 } from "@/components/workbench/git-panel-kit";
 
@@ -117,7 +118,7 @@ export function GitPrSection({
           <label className="flex flex-col gap-1">
             <span className={fieldLabel}>{t("pr.body")}</span>
             <textarea
-              className={clsx(inputClass, "min-h-[72px] py-1.5")}
+              className={textareaClass}
               data-testid="git-panel-pr-body"
               value={prBody}
               onChange={(event) => setPrBody(event.target.value)}

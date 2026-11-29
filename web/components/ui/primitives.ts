@@ -6,25 +6,28 @@ const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/40 focus-visible:ring-offset-1 focus-visible:ring-offset-paper";
 
 const FIELD_FOCUS =
-  "outline-none transition-colors focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)]";
+  "outline-none ring-0 transition-colors focus:border-amber focus:ring-0 focus-visible:ring-0 focus-within:ring-0 focus:shadow-[0_0_0_3px_var(--amber-soft)]";
+
+export const FIELD_LABEL_CLASS =
+  "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
 
 export const buttonRecipe = tv({
   base: [
-    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap border font-semibold transition-colors touch-manipulation",
+    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap border font-semibold transition-colors touch-manipulation active:scale-100 [&_svg]:mx-0 [&_svg]:my-0",
     "disabled:pointer-events-none disabled:opacity-50",
     FOCUS_RING,
   ],
   variants: {
     variant: {
       primary:
-        "border-amber bg-amber text-white hover:border-amber-2 hover:bg-amber-2",
+        "border-amber bg-amber text-on-amber hover:border-amber-2 hover:bg-amber-2",
       secondary:
         "border-line bg-paper text-ink hover:border-mute hover:bg-ivory",
       ghost:
         "border-transparent bg-transparent text-mute hover:bg-ivory hover:text-ink",
-      danger: "border-danger bg-danger text-white hover:opacity-90",
+      danger: "border-danger bg-danger text-on-danger hover:opacity-90",
       "danger-soft":
-        "border-danger/40 bg-danger-soft text-danger hover:border-danger hover:bg-danger hover:text-white",
+        "border-danger/40 bg-danger-soft text-danger hover:border-danger hover:bg-danger hover:text-on-danger",
     },
     size: {
       sm: "h-7 rounded-md px-2.5 text-[11px]",
@@ -96,13 +99,14 @@ export const fieldRecipe = tv({
 export type FieldRecipeProps = VariantProps<typeof fieldRecipe>;
 
 export const chipRecipe = tv({
-  base: "inline-flex items-center gap-1 border font-mono text-[10px] font-semibold uppercase tracking-[0.06em] leading-none whitespace-nowrap",
+  base: "inline-flex items-center gap-1 border font-mono font-semibold leading-none whitespace-nowrap",
   variants: {
     tone: {
       neutral: "border-line bg-paper text-ink-2",
       muted: "border-line bg-ivory text-mute",
       good: "border-[color-mix(in_oklab,var(--good)_35%,var(--line))] bg-good-soft text-good",
-      attention: "border-amber-line bg-amber-soft text-amber",
+      attention:
+        "border-[color-mix(in_oklab,var(--attention)_38%,var(--line))] bg-attention-soft text-attention",
       danger:
         "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-danger-soft text-danger",
       info: "border-[color-mix(in_oklab,var(--accent-2)_35%,var(--line))] bg-accent-2-soft text-accent-2",
@@ -110,6 +114,14 @@ export const chipRecipe = tv({
     shape: {
       pill: "rounded-full px-2 py-0.5",
       tag: "rounded-md px-2 py-0.5",
+    },
+    size: {
+      sm: "text-[10px]",
+      md: "text-[11px]",
+    },
+    casing: {
+      upper: "uppercase tracking-[0.06em]",
+      normal: "normal-case tracking-normal",
     },
     interactive: {
       true: ["transition-colors hover:border-amber hover:text-ink", FOCUS_RING],
@@ -119,11 +131,68 @@ export const chipRecipe = tv({
   defaultVariants: {
     tone: "neutral",
     shape: "pill",
+    size: "sm",
+    casing: "upper",
     interactive: false,
   },
 });
 
 export type ChipRecipeProps = VariantProps<typeof chipRecipe>;
+
+export const tabsRecipe = tv({
+  slots: {
+    track:
+      "max-w-full items-center gap-0.5 overflow-x-auto rounded-full border border-line bg-ivory align-middle",
+    tab: [
+      "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full font-semibold leading-none no-underline transition-colors",
+      FOCUS_RING,
+    ],
+    count:
+      "rounded-full border px-1.5 py-px font-mono text-[9.5px] font-bold leading-none",
+  },
+  variants: {
+    layout: {
+      inline: { track: "inline-flex" },
+      fill: { track: "flex w-full", tab: "flex-1" },
+    },
+    size: {
+      sm: {
+        track: "p-0.5",
+        tab: "min-h-6 px-2.5 py-1 text-[11px]",
+      },
+      md: {
+        track: "p-[3px]",
+        tab: "min-h-7 px-3.5 py-[7px] text-[11px]",
+      },
+    },
+    tone: {
+      mono: {
+        tab: "font-mono uppercase tracking-[0.06em]",
+      },
+      sans: {
+        tab: "font-sans text-[12px] tracking-[-0.005em]",
+      },
+    },
+    active: {
+      true: {
+        tab: "bg-paper text-ink shadow-[var(--shadow-sm)]",
+        count: "border-amber-line bg-amber-soft text-amber",
+      },
+      false: {
+        tab: "text-mute hover:text-ink",
+        count: "border-line bg-paper text-mute",
+      },
+    },
+  },
+  defaultVariants: {
+    layout: "inline",
+    size: "md",
+    tone: "mono",
+    active: false,
+  },
+});
+
+export type TabsRecipeProps = VariantProps<typeof tabsRecipe>;
 
 export const pageHeaderRecipe = tv({
   slots: {
@@ -140,7 +209,7 @@ export const pageHeaderRecipe = tv({
   variants: {
     size: {
       md: {
-        title: "text-[30px] leading-[1.15] tracking-[-0.025em]",
+        title: "text-[26px] leading-[1.15] tracking-[-0.025em] sm:text-[30px]",
       },
       compact: {
         title: "text-[24px] leading-[1.2] tracking-[-0.02em]",
@@ -156,19 +225,19 @@ export type PageHeaderRecipeProps = VariantProps<typeof pageHeaderRecipe>;
 
 export const modalRecipe = tv({
   slots: {
-    backdrop: "fixed inset-0 z-50 flex bg-black/45",
+    backdrop: "fixed inset-0 z-[200] flex bg-black/45 backdrop-blur-sm",
     container: "pointer-events-none flex min-w-0 flex-1",
     dialog:
-      "pointer-events-auto relative flex flex-col border border-line bg-paper text-ink shadow-[var(--shadow-lg)] outline-none",
+      "pointer-events-auto relative flex flex-col border border-line bg-paper p-0 text-ink shadow-[var(--shadow-lg)] outline-none",
     header:
       "flex items-start justify-between gap-3 border-b border-line px-5 py-4",
     heading:
       "m-0 font-sans text-[15px] font-semibold tracking-[-0.01em] text-ink",
-    body: "min-w-0 flex-1 px-5 py-4",
+    body: "m-0 mt-0 min-w-0 flex-1 px-5 py-4",
     footer:
-      "flex items-center justify-end gap-2 border-t border-line px-5 py-3.5",
+      "mt-0 flex items-center justify-end gap-2 border-t border-line px-5 py-3.5",
     close: [
-      "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-transparent text-mute transition-colors hover:bg-ivory hover:text-ink disabled:pointer-events-none disabled:opacity-50",
+      "static inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-transparent text-mute transition-colors hover:bg-ivory hover:text-ink disabled:pointer-events-none disabled:opacity-50",
       FOCUS_RING,
     ],
   },

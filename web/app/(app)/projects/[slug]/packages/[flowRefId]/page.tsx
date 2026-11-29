@@ -3,6 +3,7 @@ import type {
   FlowPackageDetail,
   FlowRevisionDetail,
 } from "@/lib/queries/flow-packages";
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
@@ -60,6 +61,12 @@ interface PageProps {
     rev?: string | string[];
     file?: string | string[];
   }>;
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("nav");
+
+  return { title: t("packages") };
 }
 
 function firstParam(raw: string | string[] | undefined): string | null {

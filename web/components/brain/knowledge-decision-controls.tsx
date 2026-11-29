@@ -23,6 +23,7 @@ import { fieldRecipe } from "@/components/ui/primitives";
 const fieldClass = fieldRecipe({
   className: "block",
   font: "sans",
+  multiline: true,
   size: "md",
 });
 

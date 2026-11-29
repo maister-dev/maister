@@ -165,11 +165,11 @@ export function AutoPromotionSettingsControl({
         {showSaved && !changed ? (
           <span
             aria-label={t("saved")}
-            className="flex items-center text-emerald-600"
+            className="flex items-center text-good"
             role="status"
             title={t("saved")}
           >
-            <CheckIcon className="h-5 w-5" />
+            <CheckIcon aria-hidden="true" className="h-5 w-5" />
           </span>
         ) : null}
       </div>
@@ -307,7 +307,7 @@ export function AutoPromotionSettingsControl({
 
       {error ? (
         <p
-          className="m-0 mt-2 text-[12px] leading-[1.45] text-red-700"
+          className="m-0 mt-2 text-[12px] leading-[1.45] text-danger"
           role="alert"
         >
           {error}

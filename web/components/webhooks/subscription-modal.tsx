@@ -340,7 +340,7 @@ export function SubscriptionModal({
                   <input
                     aria-label={t("headerKeyLabel")}
                     autoComplete="off"
-                    className={`${inputClass} flex-1`}
+                    className={`${inputClass} min-w-0 flex-1`}
                     placeholder={t("headerKeyPlaceholder")}
                     spellCheck={false}
                     type="text"
@@ -352,7 +352,7 @@ export function SubscriptionModal({
                   <input
                     aria-label={t("headerValueLabel")}
                     autoComplete="off"
-                    className={`${inputClass} flex-1`}
+                    className={`${inputClass} min-w-0 flex-1`}
                     placeholder="env:HOOK_TOKEN"
                     spellCheck={false}
                     type="text"

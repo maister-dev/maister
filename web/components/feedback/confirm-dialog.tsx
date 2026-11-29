@@ -5,23 +5,12 @@ import type { ReactElement } from "react";
 
 import { ConfirmDialogFrame } from "@/components/feedback/confirm-dialog-frame";
 
-export interface ConfirmDialogProps extends Omit<
-  ConfirmDialogFrameProps,
-  "dialogRef" | "onClose"
-> {
-  onClose: () => void;
-}
+export type ConfirmDialogProps = ConfirmDialogFrameProps;
 
 export function ConfirmDialog({
   busy,
   onClose,
   ...props
-}: ConfirmDialogProps): ReactElement | null {
-  if (typeof document === "undefined") return null;
-
-  function requestClose(): void {
-    if (!busy) onClose();
-  }
-
-  return <ConfirmDialogFrame {...props} busy={busy} onClose={requestClose} />;
+}: ConfirmDialogProps): ReactElement {
+  return <ConfirmDialogFrame {...props} busy={busy} onClose={onClose} />;
 }

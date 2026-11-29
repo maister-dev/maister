@@ -7,11 +7,15 @@ import { chipRecipe } from "@/components/ui/primitives";
 
 export type StatusChipTone = NonNullable<ChipRecipeProps["tone"]>;
 export type StatusChipShape = NonNullable<ChipRecipeProps["shape"]>;
+export type StatusChipSize = NonNullable<ChipRecipeProps["size"]>;
+export type StatusChipCasing = NonNullable<ChipRecipeProps["casing"]>;
 
 export interface StatusChipProps {
   children?: ReactNode;
   tone?: StatusChipTone;
   shape?: StatusChipShape;
+  size?: StatusChipSize;
+  casing?: StatusChipCasing;
   href?: string;
   title?: string;
   className?: string;
@@ -27,16 +31,19 @@ export function statusChipClass(
 
 export function StatusChip({
   "aria-label": ariaLabel,
+  casing = "upper",
   children,
   className,
   "data-testid": testId,
   href,
   shape = "pill",
+  size = "sm",
   title,
   tone = "neutral",
 }: StatusChipProps): ReactElement {
   const interactive = href !== undefined;
   const resolvedClassName = statusChipClass({
+    casing,
     className: interactive
       ? className
         ? `no-underline ${className}`
@@ -44,6 +51,7 @@ export function StatusChip({
       : className,
     interactive,
     shape,
+    size,
     tone,
   });
 

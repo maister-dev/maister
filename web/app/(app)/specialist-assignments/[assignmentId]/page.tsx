@@ -57,6 +57,7 @@ export default async function SpecialistAssignmentPage({
   params: Promise<{ assignmentId: string }>;
   searchParams: Promise<{ workCursor?: string | string[] }>;
 }): Promise<ReactElement> {
+  const user = await requireActiveSession();
   const { assignmentId } = await params;
   const { workCursor } = await searchParams;
 
@@ -66,7 +67,6 @@ export default async function SpecialistAssignmentPage({
       (workCursor.length === 0 || workCursor.length > 2048))
   )
     notFound();
-  const user = await requireActiveSession();
   const t = await getTranslations("specialistAssignments");
   const format = await getFormatter();
 

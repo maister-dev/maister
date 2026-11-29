@@ -224,4 +224,158 @@ describe("UIA-13 web/components/ui/modal.tsx (ModalSurface)", () => {
     expect(document.activeElement).toBe(opener);
     expect(document.body.style.overflow).not.toBe("hidden");
   });
+
+  it("restores focus to the opener even after focus moved inside the dialog", () => {
+    function Harness() {
+      const [open, setOpen] = useState(false);
+
+      return createElement(
+        "div",
+        null,
+        createElement(
+          "button",
+          {
+            "data-testid": "opener",
+            type: "button",
+            onClick: () => setOpen(true),
+          },
+          "Open",
+        ),
+        open
+          ? createElement(
+              ModalSurface,
+              {
+                isOpen: true,
+                testId: "inner-focus-modal",
+                title: "Confirm",
+                onClose: () => setOpen(false),
+              },
+              createElement(
+                "button",
+                { "data-testid": "inner", type: "button" },
+                "Inner",
+              ),
+            )
+          : null,
+      );
+    }
+
+    const { host } = mount(createElement(Harness));
+    const opener = host.querySelector<HTMLButtonElement>(
+      '[data-testid="opener"]',
+    )!;
+
+    act(() => {
+      opener.focus();
+      opener.click();
+    });
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="inner"]')!
+        .focus();
+    });
+    expect(document.activeElement).not.toBe(opener);
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+
+    expect(
+      document.querySelector('[data-testid="inner-focus-modal"]'),
+    ).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("document Escape targets only the topmost modal and honours its busy lock", () => {
+    const onParentClose = vi.fn();
+    const onChildClose = vi.fn();
+
+    function Stack({ childBusy }: { childBusy: boolean }) {
+      return createElement(
+        ModalSurface,
+        { isOpen: true, title: "Parent", onClose: onParentClose },
+        createElement(ModalSurface, {
+          busy: childBusy,
+          isOpen: true,
+          title: "Child",
+          onClose: onChildClose,
+        }),
+      );
+    }
+
+    const { rerender } = mount(createElement(Stack, { childBusy: true }));
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(onChildClose).not.toHaveBeenCalled();
+    expect(onParentClose).not.toHaveBeenCalled();
+
+    rerender(createElement(Stack, { childBusy: false }));
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(onChildClose).toHaveBeenCalledTimes(1);
+    expect(onParentClose).not.toHaveBeenCalled();
+  });
+
+  it("labels the dialog by its title when no titleId is supplied", () => {
+    mount(
+      createElement(ModalSurface, {
+        isOpen: true,
+        testId: "auto-label",
+        title: "Rename run",
+        onClose: vi.fn(),
+      }),
+    );
+
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-testid="auto-label"]',
+    )!;
+    const labelledBy = dialog.getAttribute("aria-labelledby");
+
+    expect(labelledBy).toBeTruthy();
+    expect(document.getElementById(labelledBy!)?.textContent).toBe(
+      "Rename run",
+    );
+    expect(dialog.querySelector('button[aria-label="Close"]')).not.toBeNull();
+  });
+
+  it("controlled isOpen true -> false removes the dialog", () => {
+    const props = { onClose: vi.fn(), testId: "controlled", title: "Edit" };
+    const { rerender } = mount(
+      createElement(ModalSurface, { ...props, isOpen: true }),
+    );
+
+    expect(document.querySelector('[data-testid="controlled"]')).not.toBeNull();
+    rerender(createElement(ModalSurface, { ...props, isOpen: false }));
+    expect(document.querySelector('[data-testid="controlled"]')).toBeNull();
+  });
+
+  it("stacks above app overlays and neutralises HeroUI dialog padding and absolute close", () => {
+    mount(
+      createElement(ModalSurface, {
+        backdropTestId: "layer",
+        isOpen: true,
+        testId: "layered",
+        title: "Layered",
+        onClose: vi.fn(),
+      }),
+    );
+
+    const backdrop = document.querySelector<HTMLElement>(
+      '[data-testid="layer"]',
+    )!;
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-testid="layered"]',
+    )!;
+    const close = dialog.querySelector<HTMLElement>(
+      'button[aria-label="Close"]',
+    )!;
+
+    // Librarian panel is z-[60] and its memory dialog z-[71].
+    expect(backdrop.className).toContain("z-[200]");
+    expect(dialog.className.split(" ")).toContain("p-0");
+    expect(close.className.split(" ")).toContain("static");
+  });
 });

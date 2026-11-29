@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { LeftRailNavSection } from "@/components/chrome/left-rail-nav";
 import type { Root } from "react-dom/client";
 
 import { act, createElement } from "react";
@@ -7,14 +8,43 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockPathname = "/";
+const railCalls: Array<{ ariaLabel: string; sectionIds: string[] }> = [];
+const translators = new Map<string, (key: string) => string>();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
 }));
 
+// Stable translator per namespace, like next-intl itself.
+vi.mock("next-intl", () => ({
+  useTranslations: (ns: string) => {
+    let t = translators.get(ns);
+
+    if (!t) {
+      t = (key: string) => `${ns}.${key}`;
+      translators.set(ns, t);
+    }
+
+    return t;
+  },
+}));
+
 vi.mock("@/components/chrome/left-rail-nav", () => ({
-  LeftRailNav: () =>
-    createElement("nav", { "data-testid": "stub-rail-nav" }, "Stub rail"),
+  LeftRailNav: (props: {
+    ariaLabel: string;
+    sections: readonly LeftRailNavSection[];
+  }) => {
+    railCalls.push({
+      ariaLabel: props.ariaLabel,
+      sectionIds: props.sections.map(({ id }) => id),
+    });
+
+    return createElement(
+      "nav",
+      { "aria-label": props.ariaLabel, "data-testid": "stub-rail-nav" },
+      "Stub rail",
+    );
+  },
 }));
 
 import { MobileRailDrawer } from "@/components/chrome/mobile-rail-drawer";
@@ -24,23 +54,24 @@ import { MobileRailDrawer } from "@/components/chrome/mobile-rail-drawer";
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const roots: Root[] = [];
+const SECTIONS = ["inbox", "activity", "flows", "settings"].map(
+  (id) => ({ id }) as unknown as LeftRailNavSection,
+);
 
 beforeEach(() => {
   mockPathname = "/";
+  railCalls.length = 0;
 });
 
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.innerHTML = "";
-  vi.restoreAllMocks();
+  document.body.style.overflow = "";
 });
 
 function renderDrawer(
   props?: Partial<Parameters<typeof MobileRailDrawer>[0]>,
-): {
-  host: HTMLElement;
-  rerender: () => void;
-} {
+): { host: HTMLElement; rerender: () => void } {
   const host = document.createElement("div");
 
   document.body.append(host);
@@ -52,7 +83,7 @@ function renderDrawer(
     closeLabel: "Close navigation",
     comingSoon: "Coming soon",
     openLabel: "Open navigation",
-    sections: [],
+    sections: SECTIONS,
     ...props,
   };
 
@@ -65,60 +96,91 @@ function renderDrawer(
   };
 }
 
-describe("UIA-13 web/components/chrome/mobile-rail-drawer.tsx", () => {
-  it("stays unmounted when closed, opens via toggle with ModalSurface, restores focus on Escape, and closes on pathname change", () => {
-    const { host, rerender } = renderDrawer();
-    const toggle = host.querySelector<HTMLButtonElement>(
-      '[data-testid="mobile-rail-toggle"]',
-    )!;
+function toggleOf(host: HTMLElement): HTMLButtonElement {
+  return host.querySelector<HTMLButtonElement>(
+    '[data-testid="mobile-rail-toggle"]',
+  )!;
+}
 
-    expect(toggle).not.toBeNull();
-    expect(
-      document.querySelector('[data-testid="mobile-rail-drawer"]'),
-    ).toBeNull();
-    expect(document.querySelector('[data-testid="stub-rail-nav"]')).toBeNull();
+function drawer(): HTMLElement | null {
+  return document.querySelector('[data-testid="mobile-rail-drawer"]');
+}
+
+describe("UIA-13 web/components/chrome/mobile-rail-drawer.tsx", () => {
+  it("stays unmounted while closed and exposes the open state on the toggle", () => {
+    const { host } = renderDrawer();
+    const toggle = toggleOf(host);
+
+    expect(drawer()).toBeNull();
+    expect(railCalls).toHaveLength(0);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-label")).toBe("Open navigation");
+
+    act(() => toggle.click());
+
+    expect(drawer()?.getAttribute("aria-modal")).toBe("true");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Close navigation");
+  });
+
+  it("closes on Escape, restores focus to the toggle and releases the scroll lock", () => {
+    const { host } = renderDrawer();
+    const toggle = toggleOf(host);
 
     act(() => {
       toggle.focus();
       toggle.click();
     });
-
-    const drawer = document.querySelector<HTMLElement>(
-      '[data-testid="mobile-rail-drawer"]',
-    );
-
-    expect(drawer).not.toBeNull();
-    expect(
-      document.querySelector('[role="dialog"]')?.getAttribute("aria-modal"),
-    ).toBe("true");
-    expect(
-      document.querySelector('[data-slot="modal-backdrop"]'),
-    ).not.toBeNull();
-    expect(
-      document.querySelector('[data-testid="stub-rail-nav"]'),
-    ).not.toBeNull();
-
     act(() => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
 
-    expect(
-      document.querySelector('[data-testid="mobile-rail-drawer"]'),
-    ).toBeNull();
+    expect(drawer()).toBeNull();
     expect(document.activeElement).toBe(toggle);
+    expect(document.body.style.overflow).not.toBe("hidden");
+  });
 
-    // Re-open and navigate to another pathname -> auto-closes
-    act(() => {
-      toggle.click();
-    });
-    expect(
-      document.querySelector('[data-testid="mobile-rail-drawer"]'),
-    ).not.toBeNull();
+  it("closes itself when the pathname changes", () => {
+    const { host, rerender } = renderDrawer();
+
+    act(() => toggleOf(host).click());
+    expect(drawer()).not.toBeNull();
 
     mockPathname = "/projects";
     rerender();
+    expect(drawer()).toBeNull();
+  });
+
+  it("engineering mode forwards every section to one rail", () => {
+    const { host } = renderDrawer({ workspacePreference: "engineering" });
+
+    act(() => toggleOf(host).click());
+
+    expect(railCalls.at(-1)).toEqual({
+      ariaLabel: "Navigation",
+      sectionIds: ["inbox", "activity", "flows", "settings"],
+    });
     expect(
-      document.querySelector('[data-testid="mobile-rail-drawer"]'),
-    ).toBeNull();
+      document.querySelectorAll('[data-testid="stub-rail-nav"]'),
+    ).toHaveLength(1);
+  });
+
+  it("product mode splits sections around the project navigation", () => {
+    mockPathname = "/product";
+    const { host } = renderDrawer({
+      projectNavigation: createElement("div", { "data-testid": "projects" }),
+      workspacePreference: "product",
+    });
+
+    act(() => toggleOf(host).click());
+
+    expect(document.querySelector('[data-testid="projects"]')).not.toBeNull();
+    expect(railCalls.slice(-2)).toEqual([
+      { ariaLabel: "Navigation", sectionIds: ["inbox", "activity"] },
+      {
+        ariaLabel: "productWorkspace.otherSections",
+        sectionIds: ["flows", "settings"],
+      },
+    ]);
   });
 });

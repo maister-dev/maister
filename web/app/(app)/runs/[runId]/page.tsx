@@ -1,4 +1,7 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
+
+import { getTranslations } from "next-intl/server";
 
 import {
   parseFilePaneFile,
@@ -9,6 +12,12 @@ type PageProps = {
   params: Promise<{ runId: string }>;
   searchParams: Promise<Record<string, string | string[]>>;
 };
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("runsList");
+
+  return { title: t("title") };
+}
 
 // The `?file=`-driven workbench pane (FINDING A): the heavy runId-scoped loads
 // live in the persistent layout; this child re-renders alone on a `?file=`

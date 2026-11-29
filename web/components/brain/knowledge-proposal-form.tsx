@@ -38,6 +38,12 @@ const fieldClass = fieldRecipe({
   font: "sans",
   size: "md",
 });
+const textareaClass = fieldRecipe({
+  className: "block",
+  font: "sans",
+  multiline: true,
+  size: "md",
+});
 
 type WitnessLink = Readonly<{
   relation: KnowledgeDraft["evidence"][number]["relation"];
@@ -328,7 +334,7 @@ export function KnowledgeProposalForm({
           <textarea
             required
             aria-label={t("assertion")}
-            className={`${fieldClass} mt-1`}
+            className={`${textareaClass} mt-1`}
             defaultValue={record?.assertion ?? ""}
             maxLength={32000}
             name="assertion"
@@ -395,7 +401,7 @@ export function KnowledgeProposalForm({
           {t("sourceText")}
           <textarea
             aria-label={t("sourceText")}
-            className={`${fieldClass} mt-1`}
+            className={`${textareaClass} mt-1`}
             maxLength={32000}
             name="sourceText"
             rows={5}
@@ -406,7 +412,7 @@ export function KnowledgeProposalForm({
           {t("missingReason")}
           <textarea
             aria-label={t("missingReason")}
-            className={`${fieldClass} mt-1`}
+            className={`${textareaClass} mt-1`}
             maxLength={1000}
             name="missingReason"
             rows={2}
@@ -448,7 +454,7 @@ export function KnowledgeProposalForm({
           {t("limitationsInput")}
           <textarea
             aria-label={t("limitations")}
-            className={`${fieldClass} mt-1`}
+            className={`${textareaClass} mt-1`}
             maxLength={1000}
             name="limitations"
             rows={3}

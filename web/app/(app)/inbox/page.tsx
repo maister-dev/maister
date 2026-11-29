@@ -9,7 +9,7 @@ import { ProposalReviews } from "@/components/inbox/proposal-reviews";
 import { InboxPanel } from "@/components/portfolio/inbox-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
-import { requireSession } from "@/lib/authz";
+import { requireActiveSession } from "@/lib/authz";
 import {
   decisionQueueReadsRepoFiles,
   getDecisionsQueue,
@@ -34,7 +34,7 @@ export default async function InboxPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }): Promise<ReactElement> {
-  const user = await requireSession();
+  const user = await requireActiveSession();
   const t = await getTranslations("inbox");
   const tp = await getTranslations("portfolio");
   const tStage = await getTranslations("workStage");

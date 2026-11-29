@@ -168,7 +168,7 @@ export async function ProjectCard({
       </div>
 
       <div className="mb-3.5 flex items-stretch overflow-hidden rounded-[10px] border border-line-soft bg-[color-mix(in_oklab,var(--ivory)_50%,var(--paper))] p-0.5">
-        <span className="relative flex min-w-0 flex-1 cursor-pointer flex-col gap-px rounded-lg px-2.5 py-2 font-mono text-[10.5px] tracking-[0.02em] transition-colors hover:bg-paper">
+        <span className="relative flex min-w-0 flex-1 flex-col gap-px rounded-lg px-2.5 py-2 font-mono text-[10.5px] tracking-[0.02em] transition-colors hover:bg-paper">
           <span className="inline-flex items-center gap-[5px] text-[9px] font-semibold uppercase tracking-[0.12em] text-mute">
             <span
               className={clsx(
@@ -184,7 +184,7 @@ export async function ProjectCard({
             {project.defaultAgent ?? "—"}
           </b>
         </span>
-        <span className="relative flex min-w-0 flex-1 cursor-pointer flex-col gap-px rounded-lg px-2.5 py-2 font-mono text-[10.5px] tracking-[0.02em] transition-colors before:absolute before:inset-y-2 before:-left-px before:w-px before:bg-line before:content-[''] hover:bg-paper">
+        <span className="relative flex min-w-0 flex-1 flex-col gap-px rounded-lg px-2.5 py-2 font-mono text-[10.5px] tracking-[0.02em] transition-colors before:absolute before:inset-y-2 before:-left-px before:w-px before:bg-line before:content-[''] hover:bg-paper">
           <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-mute">
             flows
           </span>
@@ -192,7 +192,7 @@ export async function ProjectCard({
             {project.flowsCount} configured
           </b>
         </span>
-        <span className="relative flex min-w-0 flex-1 cursor-pointer flex-col gap-px rounded-lg px-2.5 py-2 font-mono text-[10.5px] tracking-[0.02em] transition-colors before:absolute before:inset-y-2 before:-left-px before:w-px before:bg-line before:content-[''] hover:bg-paper">
+        <span className="relative flex min-w-0 flex-1 flex-col gap-px rounded-lg px-2.5 py-2 font-mono text-[10.5px] tracking-[0.02em] transition-colors before:absolute before:inset-y-2 before:-left-px before:w-px before:bg-line before:content-[''] hover:bg-paper">
           <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-mute">
             mcps
           </span>
@@ -348,7 +348,7 @@ export async function ProjectCard({
             {project.recentMerges.map((merge, idx) => (
               <li
                 key={`${merge.branch}-${idx}`}
-                className="grid cursor-pointer grid-cols-[1fr_auto_auto] items-center gap-2 py-0.5 font-mono text-[10.5px] text-ink-2 hover:text-ink"
+                className="grid grid-cols-[1fr_auto_auto] items-center gap-2 py-0.5 font-mono text-[10.5px] text-ink-2 hover:text-ink"
               >
                 <span className="truncate font-semibold text-ink-2 before:mr-1.5 before:inline-block before:h-[5px] before:w-[5px] before:rounded-full before:bg-accent-4 before:align-[1px] before:opacity-[0.65] before:content-['']">
                   {merge.branch}

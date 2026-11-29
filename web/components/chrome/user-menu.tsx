@@ -31,7 +31,7 @@ export async function UserMenu({ user }: UserMenuProps): Promise<ReactElement> {
           strip the user's name out of the control's accessible name, and the
           visible text stays a prefix of that name rather than a different
           string. */}
-      <summary className="inline-flex min-w-0 max-w-full cursor-pointer list-none items-center gap-1 sm:gap-2 rounded-full border border-line bg-paper py-1.5 pl-1.5 pr-2.5 font-mono text-[11px] tracking-[0.04em] text-ink-2 transition-colors hover:border-mute group-open:border-amber-line group-open:bg-amber-soft lg:pr-3 [&::-webkit-details-marker]:hidden">
+      <summary className="inline-flex min-w-0 max-w-full list-none items-center gap-1 sm:gap-2 rounded-full border border-line bg-paper py-1.5 pl-1.5 pr-2.5 font-mono text-[11px] tracking-[0.04em] text-ink-2 transition-colors hover:border-mute group-open:border-amber-line group-open:bg-amber-soft lg:pr-3 [&::-webkit-details-marker]:hidden">
         <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border border-amber-line bg-amber-soft text-[10.5px] font-bold text-amber">
           {user.initials}
         </span>
@@ -64,7 +64,7 @@ export async function UserMenu({ user }: UserMenuProps): Promise<ReactElement> {
 
         <form action={signOutUser} className="border-t border-line p-1.5">
           <button
-            className="flex w-full cursor-pointer items-center rounded-[10px] px-3 py-2.5 text-left font-mono text-[11px] font-semibold tracking-[0.03em] text-mute transition-colors hover:bg-ivory hover:text-ink"
+            className="flex w-full items-center rounded-[10px] px-3 py-2.5 text-left font-mono text-[11px] font-semibold tracking-[0.03em] text-mute transition-colors hover:bg-ivory hover:text-ink"
             type="submit"
           >
             {t("signOut")}

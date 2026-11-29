@@ -54,6 +54,13 @@ export function Button({
       }
     : undefined;
 
+  const resolvedRender: ButtonRootProps["render"] =
+    title === undefined
+      ? render
+      : render
+        ? (props, state) => render({ ...props, title }, state)
+        : (props) => <button {...props} title={title} />;
+
   return (
     <HeroUIButton
       {...rest}
@@ -68,12 +75,7 @@ export function Button({
       isDisabled={effectiveDisabled}
       isIconOnly={isIconOnly}
       isPending={isPending}
-      render={
-        render ??
-        (title !== undefined
-          ? (props) => <button {...props} title={title} />
-          : undefined)
-      }
+      render={resolvedRender}
       size={size}
       type={type}
       variant={variant}

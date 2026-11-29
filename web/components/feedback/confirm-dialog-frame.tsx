@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactElement, ReactNode, RefObject } from "react";
+import type { ReactElement, ReactNode } from "react";
 
 import { ModalSurface } from "@/components/ui/modal";
 
@@ -9,7 +9,6 @@ export interface ConfirmDialogFrameProps {
   busy: boolean;
   cancelLabel: string;
   children?: ReactNode;
-  dialogRef?: RefObject<HTMLDivElement | null>;
   testId: string;
   title: string;
   titleId: string;

@@ -126,6 +126,11 @@ export const primary = "border-amber bg-amber text-white hover:bg-amber-2";
 export const danger =
   "border-amber-line bg-amber-soft text-amber hover:bg-ivory";
 export const inputClass = fieldRecipe({ size: "sm" });
+export const textareaClass = fieldRecipe({
+  className: "min-h-[72px]",
+  multiline: true,
+  size: "sm",
+});
 export const fieldLabel =
   "font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-mute";
 

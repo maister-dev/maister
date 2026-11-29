@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
@@ -11,6 +12,12 @@ import { getDb } from "@/lib/db/client";
 import { listCompanyPrincipalOptions } from "@/lib/company/principal-options";
 import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
 import { requireKnowledgeQueryKeys } from "@/lib/brain/knowledge-url";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge");
+
+  return { title: t("grantAccess") };
+}
 
 export default async function NewCompanyGrantPage({
   searchParams,

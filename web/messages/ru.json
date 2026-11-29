@@ -1317,6 +1317,7 @@
     "emptyTitleEm": "Давайте подключим.",
     "emptyBody": "MAIster управляет репозиториями, запусками и агентами. Укажите git-remote или папку — остальное за нами.",
     "connectRepo": "Подключить репозиторий",
+    "densityLabel": "Плотность списка",
     "densityComfy": "Просторно",
     "densityCompact": "Компактно",
     "densityList": "Список",

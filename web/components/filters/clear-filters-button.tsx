@@ -17,6 +17,7 @@ export interface ClearFiltersButtonProps {
   label?: string;
   size?: ButtonSize;
   disabled?: boolean;
+  isDisabled?: boolean;
   className?: string;
   testId?: string;
 }
@@ -26,6 +27,7 @@ export function ClearFiltersButton({
   className,
   disabled,
   href,
+  isDisabled,
   label,
   onClear,
   size = "sm",
@@ -35,12 +37,32 @@ export function ClearFiltersButton({
 
   if (!active) return null;
 
+  const effectiveDisabled = Boolean(isDisabled || disabled);
   const text = label ?? t("clearFilters");
   const icon = (
     <XMarkIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
   );
 
   if (href !== undefined) {
+    if (effectiveDisabled) {
+      return (
+        <span
+          aria-disabled="true"
+          className={buttonRecipe({
+            className: className
+              ? `pointer-events-none opacity-50 no-underline ${className}`
+              : "pointer-events-none opacity-50 no-underline",
+            size,
+            variant: "secondary",
+          })}
+          data-testid={testId}
+        >
+          {icon}
+          {text}
+        </span>
+      );
+    }
+
     return (
       <Link
         className={buttonRecipe({
@@ -61,7 +83,7 @@ export function ClearFiltersButton({
     <Button
       className={className}
       data-testid={testId}
-      isDisabled={disabled}
+      isDisabled={effectiveDisabled}
       size={size}
       variant="secondary"
       onClick={onClear}

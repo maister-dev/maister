@@ -1,6 +1,7 @@
 import type { ObservatoryLabels } from "@/components/observatory/types";
 import type { ObservatorySearchParams } from "@/lib/observatory/filters";
 import type { ObservatoryPortfolio } from "@/lib/queries/observatory";
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getLocale, getTranslations } from "next-intl/server";
@@ -39,6 +40,12 @@ interface PageProps {
 
 function formatTokens(locale: string, value: number): string {
   return new Intl.NumberFormat(locale).format(value);
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("observatory");
+
+  return { title: t("title") };
 }
 
 export default async function ObservatoryPage({

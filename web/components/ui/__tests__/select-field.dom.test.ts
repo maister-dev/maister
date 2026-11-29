@@ -205,4 +205,103 @@ describe("UIA-05 web/components/ui/select-field.tsx", () => {
     expect(workSrc).not.toContain("function FilterSelect");
     expect(activitySrc).not.toContain("function FilterSelect");
   });
+
+  it("a disabled select is excluded from form submission", () => {
+    const { host } = mount(
+      createElement(
+        "form",
+        null,
+        createElement(SelectField, {
+          defaultValue: "alpha",
+          disabled: true,
+          label: "Project",
+          name: "project",
+          options: OPTIONS,
+        }),
+      ),
+    );
+
+    expect(new FormData(host.querySelector("form")!).has("project")).toBe(
+      false,
+    );
+  });
+
+  it("a stale defaultValue (deleted project slug) falls back to the All option", () => {
+    const { host } = mount(
+      createElement(
+        "form",
+        null,
+        createElement(SelectField, {
+          defaultValue: "deleted-project",
+          label: "Project",
+          name: "project",
+          options: OPTIONS,
+        }),
+      ),
+    );
+
+    expect(new FormData(host.querySelector("form")!).get("project")).toBe("");
+    expect(host.querySelector("button")!.textContent).toContain("All projects");
+  });
+
+  it("option values that look like internal keys round-trip verbatim", () => {
+    const onChange = vi.fn();
+    const { host } = mount(
+      createElement(SelectField, {
+        label: "Key",
+        options: [
+          { value: "", label: "None" },
+          { value: "__maister_select_empty__", label: "Literal sentinel" },
+          { value: "v:prefixed", label: "Prefixed" },
+        ],
+        value: "",
+        onChange,
+      }),
+    );
+
+    openAndPick(host, "Literal sentinel");
+    expect(onChange).toHaveBeenLastCalledWith("__maister_select_empty__");
+    openAndPick(host, "Prefixed");
+    expect(onChange).toHaveBeenLastCalledWith("v:prefixed");
+  });
+
+  it("errorMessage alone renders the error with the invalid tone", () => {
+    const { host } = mount(
+      createElement(SelectField, {
+        errorMessage: "Pick a runner",
+        label: "Runner",
+        options: OPTIONS,
+      }),
+    );
+
+    expect(host.textContent).toContain("Pick a runner");
+    expect(host.querySelector("button")!.className).toContain("border-danger");
+  });
+
+  it("a disabled option cannot be chosen", () => {
+    const onChange = vi.fn();
+    const { host } = mount(
+      createElement(SelectField, {
+        label: "Project",
+        options: [...OPTIONS, { value: "gamma", label: "Gamma", disabled: true }],
+        value: "",
+        onChange,
+      }),
+    );
+    const trigger = host.querySelector<HTMLButtonElement>("button")!;
+
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const gamma = [
+      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ].find((option) => option.textContent?.trim() === "Gamma")!;
+
+    expect(gamma.getAttribute("aria-disabled")).toBe("true");
+    act(() => {
+      gamma.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

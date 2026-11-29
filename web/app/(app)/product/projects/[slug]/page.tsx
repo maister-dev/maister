@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement, ReactNode } from "react";
 
 import { notFound } from "next/navigation";
@@ -35,6 +36,12 @@ function WorkSection({
       )}
     </section>
   );
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("productWorkspace");
+
+  return { title: t("projectWork") };
 }
 
 export default async function ProductProject({

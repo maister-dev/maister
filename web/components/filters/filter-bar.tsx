@@ -35,6 +35,7 @@ export function FilterBar({
   trailing,
 }: FilterBarProps): ReactElement {
   const t = useTranslations("common");
+  const showTrailing = hasActiveFilters || Boolean(trailing);
 
   return (
     <section
@@ -49,16 +50,18 @@ export function FilterBar({
       <div className="flex min-w-0 flex-1 flex-wrap items-end gap-3">
         {children}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
-        <ClearFiltersButton
-          active={hasActiveFilters}
-          href={clearHref}
-          label={clearLabel}
-          size="sm"
-          onClear={onClear}
-        />
-        {trailing}
-      </div>
+      {showTrailing ? (
+        <div className="flex shrink-0 items-center gap-2">
+          <ClearFiltersButton
+            active={hasActiveFilters}
+            href={clearHref}
+            label={clearLabel}
+            size="sm"
+            onClear={onClear}
+          />
+          {trailing}
+        </div>
+      ) : null}
       <p aria-live="polite" className="sr-only" role="status">
         {isPending ? (pendingLabel ?? t("filtering")) : ""}
       </p>

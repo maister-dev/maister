@@ -238,7 +238,7 @@ export function McpSelect({
             <input
               aria-label={labels.placeholder}
               autoComplete="off"
-              className={`${FIELD_CLS} flex-1`}
+              className={`${FIELD_CLS} min-w-0 flex-1`}
               data-testid={`${testid}-input`}
               placeholder={labels.placeholder}
               spellCheck={false}

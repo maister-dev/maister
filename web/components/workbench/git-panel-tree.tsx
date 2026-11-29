@@ -11,10 +11,10 @@ import {
   CopyLine,
   danger,
   fieldLabel,
-  inputClass,
   neutral,
   primary,
   Section,
+  textareaClass,
   type GitSectionProps,
 } from "@/components/workbench/git-panel-kit";
 
@@ -89,7 +89,7 @@ export function GitTreeSection({
           <label className="flex flex-col gap-1">
             <span className={fieldLabel}>{t("commit.message")}</span>
             <textarea
-              className={clsx(inputClass, "min-h-[72px] py-2")}
+              className={textareaClass}
               data-testid="git-panel-commit-message"
               value={commitMessage}
               onChange={(event) => setCommitMessage(event.target.value)}

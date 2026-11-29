@@ -207,7 +207,7 @@ function SourceIndexedFilesCell({
 
   return (
     <details className="group">
-      <summary className="cursor-pointer font-mono text-[12px] font-semibold text-ink underline-offset-2 hover:underline">
+      <summary className="font-mono text-[12px] font-semibold text-ink underline-offset-2 hover:underline">
         {source.indexedFileCount}
       </summary>
       <div className="mt-2 max-h-[180px] overflow-auto rounded-md border border-line bg-canvas p-2">

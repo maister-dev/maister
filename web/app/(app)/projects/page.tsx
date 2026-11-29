@@ -13,7 +13,7 @@ import { NewProjectTile } from "@/components/portfolio/new-project-tile";
 import { OnboardingChecklist } from "@/components/portfolio/onboarding-checklist";
 import { ProjectCard } from "@/components/portfolio/project-card";
 import { PageHeader } from "@/components/ui/page-header";
-import { requireSession } from "@/lib/authz";
+import { requireActiveSession } from "@/lib/authz";
 import { getDecisionsCount } from "@/lib/queries/decisions";
 import {
   getCrossProjectHitlInbox,
@@ -27,7 +27,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function PortfolioPage(): Promise<ReactElement> {
-  const user = await requireSession();
+  const user = await requireActiveSession();
   const t = await getTranslations("portfolio");
   const tInbox = await getTranslations("inbox");
 
@@ -47,7 +47,7 @@ export default async function PortfolioPage(): Promise<ReactElement> {
           !isEmpty ? (
             <>
               <Link
-                className="inline-flex h-[34px] items-center gap-2 rounded-full bg-amber px-4 text-[13px] font-semibold text-white shadow-[0_8px_24px_-10px_var(--amber)] transition-[transform,background] hover:-translate-y-px hover:bg-amber-2"
+                className="inline-flex h-[34px] items-center gap-2 rounded-full bg-amber px-4 text-[13px] font-semibold text-on-amber shadow-[0_8px_24px_-10px_var(--amber)] transition-[transform,background] hover:-translate-y-px hover:bg-amber-2"
                 href="/scratch-runs/new"
               >
                 <PlusIcon aria-hidden="true" className="h-4 w-4" />
@@ -56,6 +56,7 @@ export default async function PortfolioPage(): Promise<ReactElement> {
               <DensityToggle
                 comfyLabel={t("densityComfy")}
                 compactLabel={t("densityCompact")}
+                label={t("densityLabel")}
                 listLabel={t("densityList")}
               />
             </>

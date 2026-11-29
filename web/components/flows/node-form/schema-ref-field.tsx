@@ -50,6 +50,11 @@ const LABEL_CLS =
 const BTN_CLS =
   "rounded-md border border-line px-2 py-1 font-mono text-[11px] text-mute hover:bg-ivory hover:text-ink";
 const INPUT_CLS = fieldRecipe({ size: "sm" });
+const TEXTAREA_CLS = fieldRecipe({
+  className: "min-h-[80px] resize-y",
+  multiline: true,
+  size: "sm",
+});
 
 export function SchemaRefField({
   value,
@@ -147,7 +152,7 @@ export function SchemaRefField({
           <label className="grid gap-1">
             <span className={LABEL_CLS}>{labels.json}</span>
             <textarea
-              className={`${INPUT_CLS} min-h-[80px] resize-y`}
+              className={TEXTAREA_CLS}
               data-testid={`${testid}-json`}
               value={jsonDraft}
               onChange={(event) => setJsonDraft(event.target.value)}

@@ -14,6 +14,7 @@ import { Tabs, type TabItem } from "@/components/navigation/tabs";
 type Density = "comfy" | "compact" | "list";
 
 export interface DensityToggleProps {
+  label: string;
   comfyLabel: string;
   compactLabel: string;
   listLabel: string;
@@ -32,6 +33,7 @@ function setDensity(density: Density): void {
 }
 
 export function DensityToggle({
+  label,
   comfyLabel,
   compactLabel,
   listLabel,
@@ -44,17 +46,18 @@ export function DensityToggle({
       { id: "compact", label: compactLabel },
       { id: "list", label: listLabel },
     ] as const
-  ).map(({ id, label }) => ({
+  ).map(({ id, label: itemLabel }) => ({
     key: id,
-    label,
+    label: itemLabel,
     icon: ICONS[id],
   }));
 
   return (
     <Tabs
       activeKey={active}
-      ariaLabel="Density"
+      ariaLabel={label}
       items={items}
+      mode="radio"
       onSelect={(key) => {
         setActive(key as Density);
         setDensity(key as Density);

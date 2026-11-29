@@ -60,11 +60,11 @@ const GATE_CHIP_TONE: Record<GateTone, StatusChipTone> = {
 function GateIcon({ tone }: { tone: GateTone }): ReactElement {
   const cls = "h-3 w-3";
 
-  if (tone === "ok") return <CheckIcon className={cls} />;
-  if (tone === "bad") return <XMarkIcon className={cls} />;
-  if (tone === "warn") return <ClockIcon className={cls} />;
+  if (tone === "ok") return <CheckIcon aria-hidden="true" className={cls} />;
+  if (tone === "bad") return <XMarkIcon aria-hidden="true" className={cls} />;
+  if (tone === "warn") return <ClockIcon aria-hidden="true" className={cls} />;
 
-  return <MinusIcon className={cls} />;
+  return <MinusIcon aria-hidden="true" className={cls} />;
 }
 
 const MAX_GATE_CHIPS = 5;
@@ -166,11 +166,14 @@ export function HitlPanel({
       <div className="flex flex-wrap items-center gap-2 px-4 pb-3.5 pt-2.5">
         {isReview && item.answerState === "open" ? (
           <a
-            className="inline-flex items-center gap-1.5 rounded-md border border-amber bg-amber px-2.5 py-1 font-mono text-[11px] font-semibold text-white transition-colors hover:bg-amber-2"
+            className="inline-flex items-center gap-1.5 rounded-md border border-amber bg-amber px-2.5 py-1 font-mono text-[11px] font-semibold text-on-amber transition-colors hover:bg-amber-2"
             href={reviewHref}
           >
             {t("reviewCode")}
-            <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+            <ArrowTopRightOnSquareIcon
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+            />
           </a>
         ) : (isPermission && canAct) ||
           (item.answerState === "answer_stored" &&
@@ -227,7 +230,10 @@ export function HitlPanel({
           href={isReview ? reviewHref : `/runs/${item.runId}`}
         >
           {t("viewRun")}
-          <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+          <ArrowTopRightOnSquareIcon
+            aria-hidden="true"
+            className="h-3.5 w-3.5"
+          />
         </a>
       </div>
 
@@ -338,7 +344,8 @@ function ExpandedContext({
               return (
                 <StatusChip
                   key={gate.gateId}
-                  className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+                  casing="normal"
+                  className="px-1.5 text-[10.5px] tracking-[0.02em]"
                   shape="tag"
                   tone={GATE_CHIP_TONE[tone]}
                 >
@@ -349,7 +356,8 @@ function ExpandedContext({
             })}
             {overflow > 0 ? (
               <StatusChip
-                className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+                casing="normal"
+                className="px-1.5 text-[10.5px] tracking-[0.02em]"
                 shape="tag"
                 tone="muted"
               >
@@ -358,11 +366,15 @@ function ExpandedContext({
             ) : null}
             {stale > 0 ? (
               <StatusChip
-                className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+                casing="normal"
+                className="px-1.5 text-[10.5px] tracking-[0.02em]"
                 shape="tag"
                 tone="muted"
               >
-                <ExclamationTriangleIcon className="h-3 w-3" />
+                <ExclamationTriangleIcon
+                  aria-hidden="true"
+                  className="h-3 w-3"
+                />
                 {t("staleEvidence", { count: stale })}
               </StatusChip>
             ) : null}

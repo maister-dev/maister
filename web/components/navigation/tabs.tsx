@@ -1,7 +1,8 @@
-import type { AriaRole, ReactElement, ReactNode } from "react";
+import type { AriaRole, KeyboardEvent, ReactElement, ReactNode } from "react";
 
-import clsx from "clsx";
 import Link from "next/link";
+
+import { tabsRecipe } from "@/components/ui/primitives";
 
 // Shared segmented-control bar (style A). Intentionally NOT a client component:
 // it uses no hooks, so it adopts its importer's environment — rendering <Link>
@@ -39,6 +40,7 @@ export interface TabsProps {
 interface ModeAdapter {
   containerTag: "div" | "nav";
   containerRole?: AriaRole;
+  rovingKeyboard: boolean;
   itemProps: (isActive: boolean) => {
     "aria-checked"?: boolean;
     "aria-current"?: "page";
@@ -52,6 +54,7 @@ const ARIA_MODE_ADAPTERS = {
   tabs: {
     containerTag: "div",
     containerRole: "tablist",
+    rovingKeyboard: true,
     itemProps: (isActive) => ({
       "aria-selected": isActive,
       role: "tab",
@@ -60,6 +63,7 @@ const ARIA_MODE_ADAPTERS = {
   nav: {
     containerRole: undefined,
     containerTag: "nav",
+    rovingKeyboard: false,
     itemProps: (isActive) => ({
       "aria-current": isActive ? "page" : undefined,
     }),
@@ -67,6 +71,7 @@ const ARIA_MODE_ADAPTERS = {
   radio: {
     containerTag: "div",
     containerRole: "radiogroup",
+    rovingKeyboard: true,
     itemProps: (isActive) => ({
       "aria-checked": isActive,
       role: "radio",
@@ -75,66 +80,46 @@ const ARIA_MODE_ADAPTERS = {
   group: {
     containerTag: "div",
     containerRole: "group",
+    rovingKeyboard: false,
     itemProps: (isActive) => ({
       "aria-pressed": isActive,
     }),
   },
 } satisfies Record<TabsMode, ModeAdapter>;
 
-const TRACK_BASE =
-  "gap-0.5 rounded-full border border-line bg-ivory align-middle";
+function handleRovingKeyDown(
+  event: KeyboardEvent<HTMLButtonElement>,
+  index: number,
+  items: readonly TabItem[],
+  onSelect: (key: string) => void,
+): void {
+  if (items.length === 0) return;
+  let nextIndex: number | null = null;
 
-const TRACK_SIZE: Record<TabsSize, string> = {
-  sm: "p-0.5",
-  md: "p-[3px]",
-};
+  if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+    nextIndex = (index + 1) % items.length;
+  } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+    nextIndex = (index - 1 + items.length) % items.length;
+  } else if (event.key === "Home") {
+    nextIndex = 0;
+  } else if (event.key === "End") {
+    nextIndex = items.length - 1;
+  }
 
-const TAB_SIZE: Record<TabsSize, string> = {
-  sm: "px-2.5 py-1 text-[11px]",
-  md: "px-3.5 py-[7px] text-[11px]",
-};
+  if (nextIndex === null) return;
 
-const TAB_TONE: Record<TabsTone, string> = {
-  mono: "font-mono uppercase tracking-[0.06em]",
-  sans: "font-sans tracking-[-0.005em] text-[12px]",
-};
+  event.preventDefault();
+  const nextItem = items[nextIndex];
 
-function tabClass(
-  isActive: boolean,
-  fill: boolean,
-  size: TabsSize,
-  tone: TabsTone,
-): string {
-  return clsx(
-    "inline-flex items-center justify-center gap-1.5 rounded-full font-semibold leading-none no-underline transition-colors",
-    TAB_SIZE[size],
-    TAB_TONE[tone],
-    fill && "flex-1",
-    isActive
-      ? "bg-paper text-ink shadow-[var(--shadow-sm)]"
-      : "text-mute hover:text-ink",
-  );
-}
+  if (!nextItem) return;
 
-function CountBadge({
-  count,
-  isActive,
-}: {
-  count: number;
-  isActive: boolean;
-}): ReactElement {
-  return (
-    <span
-      className={clsx(
-        "rounded-full border px-1.5 py-px font-mono text-[9.5px] font-bold leading-none",
-        isActive
-          ? "border-amber-line bg-amber-soft text-amber"
-          : "border-line bg-paper text-mute",
-      )}
-    >
-      {count}
-    </span>
-  );
+  const buttons =
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+      "button",
+    );
+
+  buttons?.[nextIndex]?.focus();
+  onSelect(nextItem.key);
 }
 
 export function Tabs({
@@ -149,31 +134,30 @@ export function Tabs({
   testId,
   tone = "mono",
 }: TabsProps): ReactElement {
-  const fill = layout === "fill";
   const adapter = ARIA_MODE_ADAPTERS[mode];
   const Container = adapter.containerTag;
+  const trackSlots = tabsRecipe({ layout, size, tone });
+  const activeSlots = tabsRecipe({ active: true, layout, size, tone });
+  const inactiveSlots = tabsRecipe({ active: false, layout, size, tone });
+  const hasActiveMatch = items.some((item) => item.key === activeKey);
 
   return (
     <Container
       aria-label={ariaLabel}
-      className={clsx(
-        fill ? "flex w-full" : "inline-flex",
-        TRACK_BASE,
-        TRACK_SIZE[size],
-        className,
-      )}
+      className={trackSlots.track({ className })}
       data-testid={testId}
       role={adapter.containerRole}
     >
-      {items.map((item) => {
+      {items.map((item, index) => {
         const isActive = item.key === activeKey;
         const itemAria = adapter.itemProps(isActive);
+        const itemSlots = isActive ? activeSlots : inactiveSlots;
         const inner = (
           <>
             {item.icon}
             {item.label}
             {item.count !== undefined ? (
-              <CountBadge count={item.count} isActive={isActive} />
+              <span className={itemSlots.count()}>{item.count}</span>
             ) : null}
           </>
         );
@@ -183,7 +167,7 @@ export function Tabs({
             <Link
               key={item.key}
               {...itemAria}
-              className={tabClass(isActive, fill, size, tone)}
+              className={itemSlots.tab()}
               data-testid={item.testId}
               href={item.href}
               prefetch={item.prefetch}
@@ -194,14 +178,27 @@ export function Tabs({
           );
         }
 
+        const useRoving = Boolean(adapter.rovingKeyboard && onSelect);
+        const rovingTabIndex = useRoving
+          ? isActive || (!hasActiveMatch && index === 0)
+            ? 0
+            : -1
+          : undefined;
+
         return (
           <button
             key={item.key}
             {...itemAria}
-            className={tabClass(isActive, fill, size, tone)}
+            className={itemSlots.tab()}
             data-testid={item.testId}
+            tabIndex={rovingTabIndex}
             type="button"
             onClick={onSelect ? () => onSelect(item.key) : undefined}
+            onKeyDown={
+              useRoving && onSelect
+                ? (event) => handleRovingKeyDown(event, index, items, onSelect)
+                : undefined
+            }
           >
             {inner}
           </button>

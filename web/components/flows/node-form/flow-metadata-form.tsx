@@ -41,6 +41,11 @@ type SourceRow = NonNullable<FlowMetadata["sources"]>[number];
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 const FIELD_CLS = fieldRecipe({ className: "min-w-0 flex-1", size: "sm" });
+const TEXTAREA_CLS = fieldRecipe({
+  className: "min-w-0 flex-1 min-h-[56px]",
+  multiline: true,
+  size: "sm",
+});
 
 // Flow-level `metadata` editor for the Studio graph editor's right sidebar,
 // shown when NO node is selected (the flow "header": title/summary/labels/
@@ -102,7 +107,7 @@ export function FlowMetadataForm({
 
       <Field label={labels.summary}>
         <textarea
-          className={`min-h-[56px] ${FIELD_CLS}`}
+          className={TEXTAREA_CLS}
           data-testid="flow-meta-summary"
           disabled={readOnly}
           value={m.summary ?? ""}
@@ -112,7 +117,7 @@ export function FlowMetadataForm({
 
       <Field hint={labels.routeWhenHint} label={labels.routeWhen}>
         <textarea
-          className={`min-h-[56px] ${FIELD_CLS}`}
+          className={TEXTAREA_CLS}
           data-testid="flow-meta-route-when"
           disabled={readOnly}
           value={m.route_when ?? ""}

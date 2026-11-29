@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { sql } from "drizzle-orm";
@@ -21,6 +22,12 @@ import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { installationCompany } from "@/lib/company/grants";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("specialistAssignments");
+
+  return { title: t("settingsTitle") };
+}
 
 export default async function SpecialistsSettings({
   searchParams,

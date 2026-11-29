@@ -83,7 +83,7 @@ export function buildFilterUrl<T extends FilterValues>(
     const defaultValue = defaults[key] ?? "";
     const normalized = normalizeFilterValue(values[key] ?? "", defaultValue);
 
-    if (normalized !== defaultValue && normalized !== "") {
+    if (normalized !== defaultValue) {
       entries.set(key, normalized);
     }
   }

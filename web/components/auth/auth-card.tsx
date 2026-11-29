@@ -58,7 +58,7 @@ const inputIco =
   "pointer-events-none absolute left-3.5 flex items-center justify-center text-mute";
 const submitBtn = clsx(
   "mt-2 flex w-full items-center justify-center gap-2.5 rounded-full border-0 bg-amber px-5 py-3.5",
-  "font-sans text-sm font-semibold tracking-[-0.005em] text-white transition-all",
+  "font-sans text-sm font-semibold tracking-[-0.005em] text-on-amber transition-all",
   "shadow-[0_8px_24px_-8px_var(--amber),0_2px_6px_-2px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.15)_inset]",
   "hover:-translate-y-px hover:bg-amber-2 disabled:cursor-wait disabled:opacity-70",
 );
@@ -204,7 +204,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
                 {t("password")}
               </label>
               <button
-                className="relative cursor-pointer font-sans text-xs font-medium text-amber hover:text-amber-2"
+                className="relative font-sans text-xs font-medium text-amber hover:text-amber-2"
                 type="button"
                 onClick={() => setForgotOpen((v) => !v)}
               >
@@ -395,7 +395,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
       <div className="-mx-9 mt-6 border-t border-line-soft px-9 pt-[18px] text-center text-[13px] text-mute">
         <span>{isLogin ? t("swapToRegister") : t("swapToLogin")}</span>
         <button
-          className="group relative ml-1 inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent font-semibold text-amber hover:text-amber-2"
+          className="group relative ml-1 inline-flex items-center gap-1.5 border-0 bg-transparent font-semibold text-amber hover:text-amber-2"
           type="button"
           onClick={() => setMode(isLogin ? "register" : "login")}
         >

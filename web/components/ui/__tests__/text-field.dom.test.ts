@@ -173,4 +173,88 @@ describe("UIA-06 web/components/ui/text-field.tsx", () => {
     setInputValue(textarea, "updated");
     expect(onChange).toHaveBeenCalledWith("updated");
   });
+
+  it("errorMessage alone marks the field invalid and renders the error", () => {
+    // React Aria's FieldError renders nothing unless the field is invalid.
+    const host = mount(
+      createElement(TextField, {
+        errorMessage: "Slug already taken",
+        label: "Slug",
+        name: "slug",
+      }),
+    );
+    const input = host.querySelector<HTMLInputElement>('input[name="slug"]')!;
+
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.className).toContain("border-danger");
+    expect(host.textContent).toContain("Slug already taken");
+  });
+
+  it("uncontrolled typing submits the typed value", () => {
+    const host = mount(
+      createElement(
+        "form",
+        null,
+        createElement(TextField, { label: "Name", name: "name" }),
+      ),
+    );
+    const input = host.querySelector<HTMLInputElement>('input[name="name"]')!;
+
+    setInputValue(input, "Ada");
+    expect(new FormData(host.querySelector("form")!).get("name")).toBe("Ada");
+  });
+
+  it("disabled and readOnly reach the native input", () => {
+    const host = mount(
+      createElement(
+        "div",
+        null,
+        createElement(TextField, { "aria-label": "Locked", disabled: true }),
+        createElement(TextField, { "aria-label": "Shown", readOnly: true }),
+      ),
+    );
+
+    expect(
+      host.querySelector<HTMLInputElement>('input[aria-label="Locked"]')!
+        .disabled,
+    ).toBe(true);
+    expect(
+      host.querySelector<HTMLInputElement>('input[aria-label="Shown"]')!
+        .readOnly,
+    ).toBe(true);
+  });
+
+  it("SearchField: invalid swaps the amber focus ring for danger; Enter submits; Escape clears", () => {
+    const onSubmit = vi.fn();
+    const onClear = vi.fn();
+    const host = mount(
+      createElement(SearchField, {
+        "aria-label": "Search",
+        defaultValue: "flows",
+        errorMessage: "Too short",
+        onClear,
+        onSubmit,
+      }),
+    );
+    const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const group = input.parentElement!;
+
+    expect(group.className).toContain("focus-within:border-danger");
+    expect(group.className).not.toContain("focus-within:border-amber");
+
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+      );
+    });
+    expect(onSubmit).toHaveBeenCalledWith("flows");
+
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
+      );
+    });
+    expect(input.value).toBe("");
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
 });

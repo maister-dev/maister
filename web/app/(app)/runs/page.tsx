@@ -11,7 +11,7 @@ import clsx from "clsx";
 import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 import { LocalTime } from "@/components/ui/local-time";
 import { PageHeader } from "@/components/ui/page-header";
-import { fieldRecipe } from "@/components/ui/primitives";
+import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
 import { SelectField } from "@/components/ui/select-field";
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { requireActiveSession } from "@/lib/authz";
@@ -205,14 +205,14 @@ export default async function RunsPage({
         />
         <div className="flex flex-wrap items-end gap-2 sm:col-span-2 lg:col-span-4">
           <button
-            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-amber-line bg-amber-soft px-3 font-mono text-[11px] font-semibold text-amber transition-colors hover:border-amber hover:bg-paper"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-line bg-amber-soft px-3 font-mono text-[11px] font-semibold text-amber transition-colors hover:border-amber hover:bg-paper"
             type="submit"
           >
             <FunnelIcon aria-hidden="true" className="h-3.5 w-3.5" />
             {t("filters.apply")}
           </button>
           <Link
-            className="inline-flex h-10 items-center rounded-lg border border-line bg-paper px-3 font-mono text-[11px] font-semibold text-mute transition-colors hover:border-mute hover:text-ink"
+            className="inline-flex h-9 items-center rounded-lg border border-line bg-paper px-3 font-mono text-[11px] font-semibold text-mute transition-colors hover:border-mute hover:text-ink"
             href="/runs"
           >
             {t("filters.reset")}
@@ -305,11 +305,10 @@ function FilterInput({
   value: string;
 }): ReactElement {
   return (
-    <label className="flex min-w-0 flex-col gap-1.5">
-      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-        {label}
-      </span>
+    <label className="flex min-w-0 flex-col gap-1">
+      <span className={FIELD_LABEL_CLASS}>{label}</span>
       <input
+        key={value}
         className={fieldRecipe({
           className: "min-w-0",
           size: "md",

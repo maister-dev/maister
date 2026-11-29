@@ -29,7 +29,7 @@ import { SchedulesPanel } from "@/components/schedules/schedules-panel";
 import { AutomationsPanel } from "@/components/automations/automations-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import {
-  getProjectRole,
+  getProjectRoleCached,
   getSessionUser,
   requireProjectAction,
 } from "@/lib/authz";
@@ -159,7 +159,9 @@ export async function generateMetadata({
   }
 
   const role =
-    user.role === "admin" ? "owner" : await getProjectRole(user.id, project.id);
+    user.role === "admin"
+      ? "owner"
+      : await getProjectRoleCached(user.id, project.id);
 
   if (role === null) {
     return fallback;
@@ -225,7 +227,9 @@ export default async function ProjectBoardPage({
   if (!project || project.archivedAt) notFound();
 
   const role =
-    user.role === "admin" ? "owner" : await getProjectRole(user.id, project.id);
+    user.role === "admin"
+      ? "owner"
+      : await getProjectRoleCached(user.id, project.id);
 
   if (role === null) notFound();
 

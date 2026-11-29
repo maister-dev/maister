@@ -12,14 +12,21 @@ import { Button } from "@/components/ui/button";
 export function AddButton({
   label,
   disabled,
+  isDisabled,
   onClick,
 }: {
   label: string;
   disabled?: boolean;
+  isDisabled?: boolean;
   onClick: () => void;
 }): ReactElement {
   return (
-    <Button isDisabled={disabled} size="lg" variant="primary" onClick={onClick}>
+    <Button
+      isDisabled={Boolean(isDisabled || disabled)}
+      size="lg"
+      variant="primary"
+      onClick={onClick}
+    >
       <PlusIcon aria-hidden="true" className="h-4 w-4" />
       {label}
     </Button>

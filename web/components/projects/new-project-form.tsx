@@ -111,7 +111,7 @@ export function CloneErrorBlock({
       ) : null}
       {cloneDetail ? (
         <details className="text-[11.5px] leading-[1.5] text-mute">
-          <summary className="cursor-pointer">{t("errorCloneDetail")}</summary>
+          <summary>{t("errorCloneDetail")}</summary>
           <pre className="mt-1 overflow-x-auto whitespace-pre-wrap rounded-md border border-line bg-paper p-2 font-mono text-[10.5px] text-ink-2">
             {cloneDetail}
           </pre>
@@ -121,9 +121,7 @@ export function CloneErrorBlock({
         // A bare-code refusal (CONFIG spans manifest, slug, body and runner
         // references) states its actual reason only in the server message.
         <details className="text-[11.5px] leading-[1.5] text-mute">
-          <summary className="cursor-pointer">
-            {t("errorServerResponse")}
-          </summary>
+          <summary>{t("errorServerResponse")}</summary>
           <pre className="mt-1 overflow-x-auto whitespace-pre-wrap rounded-md border border-line bg-paper p-2 font-mono text-[10.5px] text-ink-2">
             {serverMessage}
           </pre>

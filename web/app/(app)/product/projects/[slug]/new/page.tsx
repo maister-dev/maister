@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { and, eq } from "drizzle-orm";
@@ -12,6 +13,12 @@ import { projects as projectRows, tasks } from "@/lib/db/schema";
 import { readProductArtifactTarget } from "@/lib/product-workspace/artifact-target";
 import { isMaisterError } from "@/lib/errors";
 import { getVisibleProjects } from "@/lib/queries/visible-projects";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("productWorkspace");
+
+  return { title: t("newChat") };
+}
 
 export default async function ProjectConversationDraft({
   params,

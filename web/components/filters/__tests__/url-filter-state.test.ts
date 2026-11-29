@@ -81,4 +81,46 @@ describe("UIA-09 web/components/filters/url-filter-state.ts", () => {
       status: "active",
     });
   });
+
+  it("round-trips a non-empty default explicitly cleared to '' (URL, parse and active state agree)", () => {
+    const cleared = { q: "", role: "", status: "all" };
+    const url = buildFilterUrl("/admin/users", cleared, { defaults: DEFAULTS });
+
+    // `role` defaults to "all", so an empty selection is a real filter value.
+    expect(url).toBe("/admin/users?role=");
+    const parsed = parseUrlFilters(
+      new URLSearchParams(url.split("?")[1]),
+      DEFAULTS,
+    );
+
+    expect(parsed).toEqual(cleared);
+    expect(hasActiveFilters(parsed, DEFAULTS)).toBe(true);
+  });
+
+  it("never serializes a filter key listed in custom resetParams", () => {
+    expect(
+      buildFilterUrl(
+        "/runs",
+        { q: "x", role: "admin", status: "all" },
+        { defaults: DEFAULTS, resetParams: ["role"] },
+      ),
+    ).toBe("/runs?q=x");
+  });
+
+  it("ignores preserveParams that collide with filter keys or reset params", () => {
+    const current = new URLSearchParams("role=stale&offset=40&tab=users");
+
+    expect(
+      buildFilterUrl(
+        "/admin/users",
+        { q: "", role: "all", status: "all" },
+        {
+          currentSearchParams: current,
+          defaults: DEFAULTS,
+          preserveParams: ["role", "offset", "tab"],
+          resetParams: ["offset"],
+        },
+      ),
+    ).toBe("/admin/users?tab=users");
+  });
 });

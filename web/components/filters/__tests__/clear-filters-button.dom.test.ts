@@ -9,8 +9,19 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const translators = new Map<string, (key: string) => string>();
+
 vi.mock("next-intl", () => ({
-  useTranslations: (ns: string) => (key: string) => `${ns}.${key}`,
+  useTranslations: (ns: string) => {
+    let t = translators.get(ns);
+
+    if (!t) {
+      t = (key: string) => `${ns}.${key}`;
+      translators.set(ns, t);
+    }
+
+    return t;
+  },
 }));
 
 import { ClearFiltersButton } from "@/components/filters/clear-filters-button";
@@ -86,6 +97,39 @@ describe("UIA-08 web/components/filters/clear-filters-button.tsx", () => {
     expect(link!.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(link!.className).toContain("rounded-lg");
     expect(link!.className).not.toContain("rounded-3xl");
+  });
+
+  it("disabled button mode rejects clicks", () => {
+    const onClear = vi.fn();
+    const host = mount(
+      createElement(ClearFiltersButton, {
+        active: true,
+        isDisabled: true,
+        onClear,
+      }),
+    );
+    const btn = host.querySelector<HTMLButtonElement>("button")!;
+
+    expect(btn.disabled).toBe(true);
+    act(() => {
+      btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onClear).not.toHaveBeenCalled();
+  });
+
+  it("disabled href mode renders no navigable link", () => {
+    const host = mount(
+      createElement(ClearFiltersButton, {
+        active: true,
+        disabled: true,
+        href: "/runs",
+      }),
+    );
+    const inert = host.querySelector<HTMLElement>('[aria-disabled="true"]');
+
+    expect(host.querySelector("a")).toBeNull();
+    expect(inert?.textContent).toContain("common.clearFilters");
+    expect(inert?.className).toContain("pointer-events-none");
   });
 
   it("is adopted in web/components/board/evidence-graph.tsx", async () => {

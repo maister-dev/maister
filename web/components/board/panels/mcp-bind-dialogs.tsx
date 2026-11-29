@@ -382,7 +382,7 @@ export function OverlayDialog({
         <div key={index} className="flex items-center gap-2">
           <input
             aria-label={t("overlaySlotPlaceholder")}
-            className={`${inputClass} flex-1`}
+            className={`${inputClass} min-w-0 flex-1`}
             disabled={busy}
             list={slotHints.length > 0 ? listId : undefined}
             placeholder={t("overlaySlotPlaceholder")}
@@ -396,10 +396,10 @@ export function OverlayDialog({
               )
             }
           />
-          <div className="flex flex-1 flex-col gap-1">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
             <input
               aria-label={t("overlayValuePlaceholder")}
-              className={`${inputClass} w-full`}
+              className={inputClass}
               disabled={busy}
               placeholder={t("overlayValuePlaceholder")}
               spellCheck={false}

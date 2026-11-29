@@ -1317,6 +1317,7 @@
     "emptyTitleEm": "Let's connect one.",
     "emptyBody": "MAIster manages repos, runs, and agents for you. Point us at a git remote or a folder — we'll do the rest.",
     "connectRepo": "Connect a repo",
+    "densityLabel": "Layout density",
     "densityComfy": "Comfy",
     "densityCompact": "Compact",
     "densityList": "List",

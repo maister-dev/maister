@@ -147,9 +147,7 @@ export default async function SpecialistAssignmentsPage({
         title={t("title")}
       />
       <details className="max-w-[760px] rounded-xl border border-line bg-paper p-5">
-        <summary className="cursor-pointer font-semibold">
-          {t("newAssignment")}
-        </summary>
+        <summary className="font-semibold">{t("newAssignment")}</summary>
         <div className="mt-4">
           {choices.length ? (
             <SpecialistAssignmentForm choices={choices} targets={targets} />

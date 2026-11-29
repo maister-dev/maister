@@ -1,6 +1,10 @@
 import type { ReactElement } from "react";
 
-import { ChevronLeftIcon, ChevronRightIcon } from "@heroicons/react/24/outline";
+import {
+  ChevronDoubleLeftIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+} from "@heroicons/react/24/outline";
 import clsx from "clsx";
 import Link from "next/link";
 
@@ -21,6 +25,7 @@ export interface CursorPagerProps {
   onFirst?: () => void;
   onPrev?: () => void;
   onNext?: () => void;
+  disabled?: boolean;
   pageExpired?: boolean;
   labels: CursorPagerLabels;
   surface?: "inline" | "panel";
@@ -34,18 +39,26 @@ const CONTROL_CLASS = buttonRecipe({
 });
 
 function PagerAction({
+  disabled = false,
   href,
   iconPosition,
   label,
   onClick,
 }: {
+  disabled?: boolean;
   href?: string;
-  iconPosition?: "left" | "right";
+  iconPosition?: "first" | "left" | "right";
   label: string;
   onClick?: () => void;
 }): ReactElement {
   const content = (
     <>
+      {iconPosition === "first" ? (
+        <ChevronDoubleLeftIcon
+          aria-hidden="true"
+          className="h-3.5 w-3.5 shrink-0"
+        />
+      ) : null}
       {iconPosition === "left" ? (
         <ChevronLeftIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
       ) : null}
@@ -57,6 +70,17 @@ function PagerAction({
   );
 
   if (href !== undefined) {
+    if (disabled) {
+      return (
+        <span
+          aria-disabled="true"
+          className={clsx(CONTROL_CLASS, "pointer-events-none opacity-50")}
+        >
+          {content}
+        </span>
+      );
+    }
+
     return (
       <Link className={CONTROL_CLASS} href={href}>
         {content}
@@ -65,7 +89,12 @@ function PagerAction({
   }
 
   return (
-    <button className={CONTROL_CLASS} type="button" onClick={onClick}>
+    <button
+      className={CONTROL_CLASS}
+      disabled={disabled}
+      type="button"
+      onClick={onClick}
+    >
       {content}
     </button>
   );
@@ -73,6 +102,7 @@ function PagerAction({
 
 export function CursorPager({
   className,
+  disabled = false,
   firstHref,
   labels,
   nextHref,
@@ -100,12 +130,16 @@ export function CursorPager({
           className,
         )}
       >
-        <p className="m-0 text-sm text-mute" role="status">
-          {labels.pageExpired}
-        </p>
+        {labels.pageExpired ? (
+          <p className="m-0 text-sm text-mute" role="status">
+            {labels.pageExpired}
+          </p>
+        ) : null}
         {hasFirst ? (
           <PagerAction
+            disabled={disabled}
             href={firstHref}
+            iconPosition="first"
             label={labels.first!}
             onClick={onFirst}
           />
@@ -121,21 +155,23 @@ export function CursorPager({
       aria-label={labels.ariaLabel}
       className={clsx(
         "flex flex-wrap items-center justify-between gap-3",
-        surface === "panel" &&
-          "rounded-[10px] border border-line bg-paper px-4 py-3",
+        surface === "panel" && "border-t border-line px-5 py-3",
         className,
       )}
     >
       <div className="flex flex-wrap items-center gap-2">
         {hasFirst ? (
           <PagerAction
+            disabled={disabled}
             href={firstHref}
+            iconPosition="first"
             label={labels.first!}
             onClick={onFirst}
           />
         ) : null}
         {hasPrev ? (
           <PagerAction
+            disabled={disabled}
             href={prevHref}
             iconPosition="left"
             label={labels.previous!}
@@ -146,6 +182,7 @@ export function CursorPager({
       <div className="flex items-center gap-2">
         {hasNext ? (
           <PagerAction
+            disabled={disabled}
             href={nextHref}
             iconPosition="right"
             label={labels.next!}

@@ -134,11 +134,7 @@ describe("UIA-07 web/components/ui/checkbox-field.tsx", () => {
     expect(onChange).toHaveBeenCalledWith(true);
     const rootEl = host.querySelector('[data-testid="auto-promotion-master"]');
 
-    expect(rootEl).not.toBeNull();
-    expect(
-      rootEl!.getAttribute("data-selected") === "true" ||
-        rootEl!.querySelector('[data-selected="true"]') !== null,
-    ).toBe(true);
+    expect(rootEl?.getAttribute("data-selected")).toBe("true");
   });
 
   it("eliminates peer hidden checkboxes in auth-card.tsx and fixes Switch in auto-promotion-settings-control.tsx", async () => {
@@ -156,5 +152,93 @@ describe("UIA-07 web/components/ui/checkbox-field.tsx", () => {
 
     expect(authSrc).not.toContain("peer hidden");
     expect(autoPromoSrc).toContain("SwitchField");
+  });
+
+  it("is labelled by its visible text and unchecks on a second activation", () => {
+    const onChange = vi.fn();
+    const host = mount(
+      createElement(CheckboxField, { onChange }, "Accept terms"),
+    );
+    const input = host.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )!;
+
+    // A wrapping <label> is what makes the text itself a click target.
+    expect(input.closest("label")?.textContent).toBe("Accept terms");
+
+    act(() => input.click());
+    expect(input.checked).toBe(true);
+
+    act(() => input.click());
+    expect(input.checked).toBe(false);
+    expect(onChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("disabled rejects activation", () => {
+    const onChange = vi.fn();
+    const host = mount(
+      createElement(CheckboxField, { disabled: true, onChange }, "Locked"),
+    );
+    const input = host.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )!;
+
+    act(() => input.click());
+    expect(input.checked).toBe(false);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("uncontrolled defaultSelected submits name=value until unchecked", () => {
+    const host = mount(
+      createElement(
+        "form",
+        null,
+        createElement(
+          CheckboxField,
+          { defaultSelected: true, name: "remember", value: "on" },
+          "Remember me",
+        ),
+      ),
+    );
+    const form = host.querySelector("form")!;
+    const input = host.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )!;
+
+    expect(new FormData(form).get("remember")).toBe("on");
+    act(() => input.click());
+    expect(new FormData(form).get("remember")).toBeNull();
+  });
+
+  it("isRequired marks the native input required", () => {
+    const host = mount(
+      createElement(CheckboxField, { isRequired: true }, "Terms"),
+    );
+
+    expect(
+      host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.required,
+    ).toBe(true);
+  });
+
+  it("neutralises HeroUI layers that would repaint the control blue or double-shift the thumb", () => {
+    const host = mount(
+      createElement(
+        "div",
+        null,
+        createElement(CheckboxField, null, "Check"),
+        createElement(SwitchField, null, "Switch"),
+      ),
+    );
+    const control = host.querySelector<HTMLElement>(
+      '[data-slot="checkbox-control"]',
+    );
+    const thumb = host.querySelector<HTMLElement>('[data-slot="switch-thumb"]');
+
+    // `.checkbox__control::before` paints `bg-accent` (blue) over our amber.
+    expect(control?.className.split(" ")).toContain("before:hidden");
+    // `.switch__thumb` adds its own margin shift on top of our translate.
+    expect(thumb?.className.split(" ")).toEqual(
+      expect.arrayContaining(["ms-0", "group-data-[selected=true]:ms-0"]),
+    );
   });
 });

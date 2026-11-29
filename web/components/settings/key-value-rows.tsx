@@ -20,6 +20,7 @@ import { useId } from "react";
 import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 
 import { Button } from "@/components/ui/button";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { TextField } from "@/components/ui/text-field";
 
 export type KeyValueRow = { id: string; key: string; value: string };
@@ -47,9 +48,6 @@ export type KeyValueRowsProps = {
   disabled?: boolean;
   testId?: string;
 };
-
-const fieldLabel =
-  "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
 
 let rowSeq = 0;
 
@@ -119,7 +117,7 @@ export function KeyValueRows({
   return (
     <div className="flex flex-col gap-2" data-testid={testId}>
       <div className="flex items-center justify-between gap-2">
-        <span className={fieldLabel}>{labels.title}</span>
+        <span className={FIELD_LABEL_CLASS}>{labels.title}</span>
         <Button
           className="h-8 font-mono text-[10.5px] uppercase tracking-[0.06em]"
           isDisabled={disabled}
@@ -176,7 +174,7 @@ export function KeyValueRows({
                   <Button
                     isIconOnly
                     aria-label={labels.remove}
-                    className="text-mute hover:text-ink"
+                    className="text-mute hover:border-danger/40 hover:bg-danger-soft hover:text-danger"
                     isDisabled={disabled}
                     size="md"
                     title={labels.remove}
@@ -189,7 +187,10 @@ export function KeyValueRows({
                   </Button>
                 </div>
                 {rowError ? (
-                  <span className="font-mono text-[10.5px] text-danger">
+                  <span
+                    className="font-mono text-[10.5px] text-danger"
+                    role="alert"
+                  >
                     {rowError}
                   </span>
                 ) : null}
@@ -207,7 +208,9 @@ export function KeyValueRows({
         </div>
       ) : null}
       {error ? (
-        <span className="font-mono text-[10.5px] text-danger">{error}</span>
+        <span className="font-mono text-[10.5px] text-danger" role="alert">
+          {error}
+        </span>
       ) : null}
     </div>
   );

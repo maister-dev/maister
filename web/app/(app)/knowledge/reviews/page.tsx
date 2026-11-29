@@ -96,7 +96,7 @@ export default async function KnowledgeReviewPage({
         <label className="text-sm">
           {t("owner")}
           <select
-            className={knowledgeFieldClass}
+            className={`mt-1 ${knowledgeFieldClass}`}
             defaultValue={selectedOwner}
             name="owner"
           >

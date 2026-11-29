@@ -5,7 +5,6 @@ import type { ReactElement } from "react";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
 import { fieldRecipe } from "@/components/ui/primitives";
 import { useLatestRef } from "@/lib/use-latest-ref";
@@ -26,6 +25,12 @@ export interface AutoPromotionLaneModalProps {
 }
 
 const inputClass = fieldRecipe({ size: "md" });
+const invalidInputClass = fieldRecipe({ size: "md", tone: "invalid" });
+const textareaClass = fieldRecipe({
+  className: "min-h-[72px] leading-[1.5]",
+  multiline: true,
+  size: "md",
+});
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 
@@ -197,7 +202,7 @@ export function AutoPromotionLaneModal({
           <label className="flex flex-col gap-1.5">
             <span className={fieldLabel}>{t("fieldDelay")}</span>
             <input
-              className={clsx(inputClass, !delayValid && "border-red-500")}
+              className={delayValid ? inputClass : invalidInputClass}
               inputMode="numeric"
               max={1440}
               min={0}
@@ -222,7 +227,7 @@ export function AutoPromotionLaneModal({
           <label className="flex flex-col gap-1.5">
             <span className={fieldLabel}>{t("fieldExclude")}</span>
             <textarea
-              className={clsx(inputClass, "min-h-[72px] py-2 leading-[1.5]")}
+              className={textareaClass}
               placeholder={t("fieldExcludePlaceholder")}
               spellCheck={false}
               value={excludeGlobs}
@@ -243,10 +248,7 @@ export function AutoPromotionLaneModal({
             {tSettings("cancel")}
           </button>
           <button
-            className={clsx(
-              "touch-manipulation rounded-lg border border-ink bg-ink px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-paper hover:opacity-90",
-              !valid && "opacity-60",
-            )}
+            className="touch-manipulation rounded-lg border border-ink bg-ink px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-paper hover:opacity-90 disabled:opacity-60"
             data-testid="auto-promotion-lane-apply"
             disabled={!valid}
             type="button"

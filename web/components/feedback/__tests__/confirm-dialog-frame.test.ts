@@ -18,35 +18,49 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.innerHTML = "";
+  document.body.style.overflow = "";
   vi.restoreAllMocks();
 });
 
-function render(busy: boolean, onClose: () => void = () => {}): void {
+function render(
+  busy: boolean,
+  onClose: () => void = () => {},
+): (nextBusy: boolean) => void {
   const host = document.createElement("div");
 
   document.body.append(host);
   const root = createRoot(host);
 
   roots.push(root);
-  const props: ConfirmDialogFrameProps = {
-    body: "Discard local changes?",
-    busy,
-    cancelLabel: "Cancel",
-    testId: "discard-confirm",
-    title: "Discard changes",
-    titleId: "discard-confirm-title",
-    onClose,
+  const draw = (isBusy: boolean) => {
+    const props: ConfirmDialogFrameProps = {
+      body: "Discard local changes?",
+      busy: isBusy,
+      cancelLabel: "Cancel",
+      testId: "discard-confirm",
+      title: "Discard changes",
+      titleId: "discard-confirm-title",
+      onClose,
+    };
+
+    act(() =>
+      root.render(
+        createElement(
+          ConfirmDialogFrame,
+          props,
+          createElement(
+            "button",
+            { disabled: isBusy, type: "button" },
+            "Discard",
+          ),
+        ),
+      ),
+    );
   };
 
-  act(() =>
-    root.render(
-      createElement(
-        ConfirmDialogFrame,
-        props,
-        createElement("button", { disabled: busy, type: "button" }, "Discard"),
-      ),
-    ),
-  );
+  draw(busy);
+
+  return draw;
 }
 
 describe("ConfirmDialogFrame", () => {
@@ -95,5 +109,21 @@ describe("ConfirmDialogFrame", () => {
       buttons[0]!.click();
     });
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("becomes dismissible again once the request settles (busy -> idle)", () => {
+    const onClose = vi.fn();
+    const redraw = render(true, onClose);
+
+    redraw(false);
+    const close = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Cancel"]',
+    )!;
+
+    expect(close.disabled).toBe(false);
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -5,6 +6,12 @@ import { getTranslations } from "next-intl/server";
 
 import { AccountPasswordForm } from "@/components/account/password-form";
 import { requireActiveSession } from "@/lib/authz";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("account");
+
+  return { title: t("passwordTitle") };
+}
 
 export default async function AccountPasswordPage(): Promise<ReactElement> {
   await requireActiveSession();

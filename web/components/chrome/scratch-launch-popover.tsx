@@ -80,11 +80,11 @@ export function ScratchLaunchPopover({
 
   const buttonClass =
     variant === "primary"
-      ? "flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] bg-amber px-3 py-[11px] pl-3.5 font-sans text-[13.5px] font-semibold tracking-[-0.005em] text-white shadow-[0_8px_24px_-10px_var(--amber),0_1px_0_rgba(255,255,255,0.18)_inset] transition-[transform,box-shadow,background] hover:-translate-y-px hover:bg-amber-2"
+      ? "flex w-full items-center gap-2.5 rounded-[10px] bg-amber px-3 py-[11px] pl-3.5 font-sans text-[13.5px] font-semibold tracking-[-0.005em] text-on-amber shadow-[0_8px_24px_-10px_var(--amber),0_1px_0_rgba(255,255,255,0.18)_inset] transition-[transform,box-shadow,background] hover:-translate-y-px hover:bg-amber-2"
       : variant === "composer"
-        ? "flex w-full cursor-pointer items-center gap-3 rounded-[14px] border border-line bg-paper px-4 py-3.5 text-left font-sans text-[13.5px] text-mute shadow-[var(--shadow-sm)] transition-[border-color,box-shadow] hover:border-amber-line hover:text-ink"
+        ? "flex w-full items-center gap-3 rounded-[14px] border border-line bg-paper px-4 py-3.5 text-left font-sans text-[13.5px] text-mute shadow-[var(--shadow-sm)] transition-[border-color,box-shadow] hover:border-amber-line hover:text-ink"
         : variant === "rail"
-          ? "inline-flex h-9 w-9 items-center justify-center rounded-[10px] bg-amber text-white shadow-[0_8px_24px_-12px_var(--amber),0_1px_0_rgba(255,255,255,0.18)_inset] transition-[transform,box-shadow,background] hover:-translate-y-px hover:bg-amber-2"
+          ? "inline-flex h-9 w-9 items-center justify-center rounded-[10px] bg-amber text-on-amber shadow-[0_8px_24px_-12px_var(--amber),0_1px_0_rgba(255,255,255,0.18)_inset] transition-[transform,box-shadow,background] hover:-translate-y-px hover:bg-amber-2"
           : "inline-flex h-5 w-5 items-center justify-center rounded-md text-mute hover:bg-ivory hover:text-amber";
 
   return (
@@ -113,7 +113,7 @@ export function ScratchLaunchPopover({
           </>
         ) : variant === "composer" ? (
           <>
-            <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[9px] bg-amber text-white">
+            <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[9px] bg-amber text-on-amber">
               <PlusIcon aria-hidden="true" className="h-4 w-4 stroke-[2.2]" />
             </span>
             <span className="flex-1">{label}</span>
@@ -129,10 +129,10 @@ export function ScratchLaunchPopover({
         <ModalSurface
           disableTransform
           isOpen
-          backdropClassName="z-[1000] bg-paper-warm/80 backdrop-blur-[1px] pt-[72px] sm:pt-[72px]"
+          backdropClassName="z-[1000] bg-paper-warm/80 px-3 pt-[72px] backdrop-blur-[1px] sm:pt-[72px]"
           bodyClassName="max-h-[calc(100vh-153px)] overflow-y-auto p-3"
           closeLabel={t("close")}
-          dialogClassName="max-h-[calc(100vh-96px)] w-[min(900px,calc(100vw-24px))] max-w-[900px] overflow-hidden rounded-[20px] bg-paper-warm"
+          dialogClassName="max-h-[calc(100vh-96px)] w-full max-w-[900px] overflow-hidden rounded-[20px] bg-paper-warm"
           headerClassName="bg-[color-mix(in_oklab,var(--paper)_82%,var(--ivory)_18%)] px-4 py-3"
           placement="top"
           subtitle={hint}
@@ -148,6 +148,7 @@ export function ScratchLaunchPopover({
               router.push(
                 response.dialogUrl ?? `/scratch-runs/${response.runId}`,
               );
+              router.refresh();
             }}
           />
         </ModalSurface>
