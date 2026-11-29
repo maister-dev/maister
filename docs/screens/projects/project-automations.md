@@ -67,6 +67,8 @@ documented future retirement, not a second surface.
 No row renders scheduler job IDs, leases, worktree/repository paths, raw
 targets, secret values, or raw provider errors.
 
+One-time launch edits use the shared date-time and timezone fields, a disambiguation select, and labeled save and cancel actions. The cancellation confirmation stays locked while the request is in progress.
+
 ## States
 
 ```mermaid

@@ -10,16 +10,20 @@ import type {
 } from "@/components/board/panels/agents-attach-panel";
 import type { AgentConfigParam } from "@/lib/agents/definition";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { TextareaField } from "@/components/ui/text-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
 import {
   normalizeScheduledRequest,
   SCHEDULED_REQUEST_MAX_CODE_POINTS,
 } from "@/lib/agents/scheduled-request";
-import { fieldRecipe } from "@/components/ui/primitives";
 import { MaisterError } from "@/lib/errors-core";
-import { useLatestRef } from "@/lib/use-latest-ref";
 
 // (ADR-111) Seed each control from the effective value: the instance config
 // value when the operator set one, else the declared default. A param with
@@ -158,63 +162,6 @@ export function AttachEditModal({
   function setConfigValue(key: string, value: unknown): void {
     setConfigValues((current) => ({ ...current, [key]: value }));
   }
-
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useLatestRef(onClose);
-
-  useEffect(() => {
-    restoreFocusRef.current = document.activeElement as HTMLElement | null;
-
-    const focusable = (): HTMLElement[] =>
-      dialogRef.current
-        ? Array.from(
-            dialogRef.current.querySelectorAll<HTMLElement>(
-              'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
-            ),
-          )
-        : [];
-
-    focusable()[0]?.focus();
-
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCloseRef.current();
-
-        return;
-      }
-
-      if (event.key !== "Tab") return;
-
-      const items = focusable();
-
-      if (items.length === 0) return;
-
-      const first = items[0];
-      const last = items[items.length - 1];
-
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      restoreFocusRef.current?.focus();
-    };
-  }, []);
 
   function patchSchedule(
     index: number,
@@ -365,8 +312,6 @@ export function AttachEditModal({
     }
   }
 
-  const inputClass = fieldRecipe({ size: "md" });
-  const textareaClass = fieldRecipe({ multiline: true, size: "md" });
   const fieldLabel =
     "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 
@@ -380,505 +325,423 @@ export function AttachEditModal({
     : t("budgetInherit");
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <button
-        aria-label={t("cancel")}
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.45)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby="attach-edit-title"
-        aria-modal="true"
-        className="relative flex max-h-[88vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]"
-        role="dialog"
-      >
-        <header className="flex items-center justify-between border-b border-line px-5 py-4">
-          <h2
-            className="m-0 text-[15px] font-semibold text-ink"
-            id="attach-edit-title"
-          >
-            {t("editTitle")} — {row.agent.id}
-          </h2>
-          <button
-            aria-label={t("cancel")}
-            className="rounded-md border border-line px-2 py-1 text-[12px] text-ink"
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-4"
+      busy={busy}
+      closeLabel={t("cancel")}
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-end gap-2">
+          <Button size="sm" type="button" variant="secondary" onClick={onClose}>
+            {t("cancel")}
+          </Button>
+          <Button
+            disabled={busy || !valid}
+            size="sm"
             type="button"
-            onClick={onClose}
+            variant="primary"
+            onClick={() => void save()}
           >
-            ✕
-          </button>
-        </header>
+            {t("save")}
+          </Button>
+        </div>
+      }
+      size="xl"
+      subtitle={row.agent.id}
+      title={t("editTitle")}
+      titleId="attach-edit-title"
+      onClose={onClose}
+    >
+      <CheckboxField
+        isSelected={enabled}
+        onChange={(nextValue) => setEnabled(nextValue)}
+      >
+        {t("linkEnabled")}
+      </CheckboxField>
+      <SelectField
+        aria-label={t("runnerOverride")}
+        options={[
+          { value: "", label: t("runnerNone") },
+          ...runners.map((runner) => ({
+            value: runner.id,
+            label: runner.label,
+          })),
+        ]}
+        size="sm"
+        value={runnerOverrideId}
+        onChange={(nextValue) => setRunnerOverrideId(nextValue)}
+      />
+      <TextField
+        label={t("branchBase")}
+        placeholder={rec?.branchBase ?? t("branchBaseInherit")}
+        size="sm"
+        value={branchBase}
+        onChange={(nextValue) => setBranchBase(nextValue)}
+      />
+      <SelectField
+        label={t("autoApply")}
+        options={[
+          { value: "", label: autoApplyInheritLabel },
+          { value: "off", label: t("autoApplyOff") },
+          { value: "permissions", label: t("autoApplyPermissions") },
+          { value: "full", label: t("autoApplyFull") },
+        ]}
+        size="sm"
+        value={autoApply}
+        onChange={(nextValue) => setAutoApply(nextValue as "" | AutoApplyMode)}
+      />
+      <SelectField
+        label={t("onBudgetBreach")}
+        options={[
+          { value: "", label: budgetInheritLabel },
+          { value: "escalate", label: t("budgetEscalate") },
+          { value: "terminate", label: t("budgetTerminate") },
+          {
+            value: "terminate_restorable",
+            label: t("budgetTerminateRestorable"),
+          },
+        ]}
+        size="sm"
+        value={onBudgetBreach}
+        onChange={(nextValue) =>
+          setOnBudgetBreach(nextValue as "" | OnBudgetBreachMode)
+        }
+      />
 
-        <div className="flex flex-col gap-3.5 overflow-y-auto px-5 py-4">
-          <label className="inline-flex items-center gap-2 font-mono text-[12px] text-ink">
-            <input
-              checked={enabled}
-              type="checkbox"
-              onChange={(event) => setEnabled(event.target.checked)}
-            />
-            {t("linkEnabled")}
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("runnerOverride")}</span>
-            <select
-              aria-label={t("runnerOverride")}
-              className={inputClass}
-              value={runnerOverrideId}
-              onChange={(event) => setRunnerOverrideId(event.target.value)}
-            >
-              <option value="">{t("runnerNone")}</option>
-              {runners.map((runner) => (
-                <option key={runner.id} value={runner.id}>
-                  {runner.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("branchBase")}</span>
-            <input
-              className={inputClass}
-              placeholder={rec?.branchBase ?? t("branchBaseInherit")}
-              value={branchBase}
-              onChange={(event) => setBranchBase(event.target.value)}
-            />
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("autoApply")}</span>
-            <select
-              className={inputClass}
-              value={autoApply}
-              onChange={(event) =>
-                setAutoApply(event.target.value as "" | AutoApplyMode)
-              }
-            >
-              <option value="">{autoApplyInheritLabel}</option>
-              <option value="off">{t("autoApplyOff")}</option>
-              <option value="permissions">{t("autoApplyPermissions")}</option>
-              <option value="full">{t("autoApplyFull")}</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("onBudgetBreach")}</span>
-            <select
-              className={inputClass}
-              value={onBudgetBreach}
-              onChange={(event) =>
-                setOnBudgetBreach(event.target.value as "" | OnBudgetBreachMode)
-              }
-            >
-              <option value="">{budgetInheritLabel}</option>
-              <option value="escalate">{t("budgetEscalate")}</option>
-              <option value="terminate">{t("budgetTerminate")}</option>
-              <option value="terminate_restorable">
-                {t("budgetTerminateRestorable")}
-              </option>
-            </select>
-          </label>
+      <section className="flex flex-col gap-2" data-testid="brain-section">
+        <span className={fieldLabel}>{t("brainSection")}</span>
+        <CheckboxField
+          isSelected={canReadBrain}
+          testId="brain-read"
+          onChange={(nextValue) => setCanReadBrain(nextValue)}
+        >
+          {t("brainRead")}
+        </CheckboxField>
+        <CheckboxField
+          isSelected={canWriteBrain}
+          testId="brain-write"
+          onChange={(nextValue) => setCanWriteBrain(nextValue)}
+        >
+          {t("brainWrite")}
+        </CheckboxField>
+        <CheckboxField
+          disabled={sharesSession}
+          isSelected={memoryEnabled && !sharesSession}
+          testId="memory-enabled"
+          onChange={(nextValue) => setMemoryEnabled(nextValue)}
+        >
+          {t("memoryToggle")}
+        </CheckboxField>
+        {memoryEnabled && !sharesSession ? (
+          <CheckboxField
+            isSelected={memoryWritePolicy === "review"}
+            onChange={(nextValue) =>
+              setMemoryWritePolicy(nextValue ? "review" : "auto")
+            }
+          >
+            {t("reviewMemoryWrites")}
+          </CheckboxField>
+        ) : null}
+        {sharesSession ? (
+          <p className="m-0 font-mono text-[11px] text-mute">
+            {t("memorySharedSession")}
+          </p>
+        ) : null}
+      </section>
 
-          <section className="flex flex-col gap-2" data-testid="brain-section">
-            <span className={fieldLabel}>{t("brainSection")}</span>
-            <label className="inline-flex items-center gap-2 font-mono text-[12px] text-ink">
-              <input
-                checked={canReadBrain}
-                data-testid="brain-read"
-                type="checkbox"
-                onChange={(event) => setCanReadBrain(event.target.checked)}
-              />
-              {t("brainRead")}
-            </label>
-            <label className="inline-flex items-center gap-2 font-mono text-[12px] text-ink">
-              <input
-                checked={canWriteBrain}
-                data-testid="brain-write"
-                type="checkbox"
-                onChange={(event) => setCanWriteBrain(event.target.checked)}
-              />
-              {t("brainWrite")}
-            </label>
-            <label
-              className={`inline-flex items-center gap-2 font-mono text-[12px] ${
-                sharesSession ? "text-mute" : "text-ink"
-              }`}
-            >
-              <input
-                checked={memoryEnabled && !sharesSession}
-                data-testid="memory-enabled"
-                disabled={sharesSession}
-                type="checkbox"
-                onChange={(event) => setMemoryEnabled(event.target.checked)}
-              />
-              {t("memoryToggle")}
-            </label>
-            {memoryEnabled && !sharesSession ? (
-              <label className="inline-flex items-center gap-2 font-mono text-[12px] text-ink">
-                <input
-                  checked={memoryWritePolicy === "review"}
-                  type="checkbox"
-                  onChange={(event) =>
-                    setMemoryWritePolicy(
-                      event.target.checked ? "review" : "auto",
-                    )
-                  }
-                />
-                {t("reviewMemoryWrites")}
-              </label>
-            ) : null}
-            {sharesSession ? (
-              <p className="m-0 font-mono text-[11px] text-mute">
-                {t("memorySharedSession")}
-              </p>
-            ) : null}
-          </section>
-
-          {/* (ADR-156) Cross-project reach — a security grant, so the copy names
+      {/* (ADR-156) Cross-project reach — a security grant, so the copy names
               the whole admitted set AND what it never admits. */}
-          <section
-            className="flex flex-col gap-2"
-            data-testid="cross-project-section"
-          >
-            <span className={fieldLabel}>{t("crossProjectSection")}</span>
-            <label
-              className={`inline-flex items-center gap-2 font-mono text-[12px] ${
-                reachInert ? "text-mute" : "text-ink"
-              }`}
-            >
-              <input
-                checked={crossProjectReach}
-                data-testid="cross-project-reach"
-                disabled={reachInert}
-                type="checkbox"
-                onChange={(event) => setCrossProjectReach(event.target.checked)}
-              />
-              {t("crossProjectToggle")}
-            </label>
-            <p className="m-0 font-mono text-[11px] text-mute">
-              {t("crossProjectAdmits")}
-            </p>
-            <p className="m-0 font-mono text-[11px] text-mute">
-              {t("crossProjectDenies")}
-            </p>
-            {/* State as a glyph, never a word: ✓ while the grant is live, and
+      <section
+        className="flex flex-col gap-2"
+        data-testid="cross-project-section"
+      >
+        <span className={fieldLabel}>{t("crossProjectSection")}</span>
+        <CheckboxField
+          disabled={reachInert}
+          isSelected={crossProjectReach}
+          testId="cross-project-reach"
+          onChange={(nextValue) => setCrossProjectReach(nextValue)}
+        >
+          {t("crossProjectToggle")}
+        </CheckboxField>
+        <p className="m-0 font-mono text-[11px] text-mute">
+          {t("crossProjectAdmits")}
+        </p>
+        <p className="m-0 font-mono text-[11px] text-mute">
+          {t("crossProjectDenies")}
+        </p>
+        {/* State as a glyph, never a word: ✓ while the grant is live, and
                 the amber reason whenever the control is inert — a disabled
                 control without its reason teaches nothing (D22). */}
-            <p
-              aria-live="polite"
-              className="m-0 font-mono text-[11px]"
-              data-testid="cross-project-state"
-            >
-              {reachInert ? (
-                <span className="text-amber-2">
-                  <span aria-hidden="true">⚠</span> {t("crossProjectInert")}
-                </span>
-              ) : crossProjectReach ? (
-                <span className="text-good">
-                  <span aria-hidden="true">✓</span> {t("crossProjectActive")}
-                </span>
-              ) : null}
-            </p>
-          </section>
-
-          {configSchema.length > 0 ? (
-            <section
-              className="flex flex-col gap-2.5"
-              data-testid="config-section"
-            >
-              <span className={fieldLabel}>{t("configuration")}</span>
-              {configSchema.map((param) => (
-                <ConfigField
-                  key={param.key}
-                  inputClass={inputClass}
-                  param={param}
-                  value={configValues[param.key]}
-                  onChange={(value) => setConfigValue(param.key, value)}
-                />
-              ))}
-            </section>
+        <p
+          aria-live="polite"
+          className="m-0 font-mono text-[11px]"
+          data-testid="cross-project-state"
+        >
+          {reachInert ? (
+            <span className="text-amber-2">
+              <span aria-hidden="true">⚠</span> {t("crossProjectInert")}
+            </span>
+          ) : crossProjectReach ? (
+            <span className="text-good">
+              <span aria-hidden="true">✓</span> {t("crossProjectActive")}
+            </span>
           ) : null}
+        </p>
+      </section>
 
-          <div className="flex items-center justify-between">
-            <span className={fieldLabel}>{t("schedules")}</span>
-            <div className="flex gap-2">
-              <button
-                className="h-8 rounded-[8px] border border-line px-2.5 text-[11.5px] font-semibold text-ink"
-                type="button"
-                onClick={() =>
-                  setSchedules((current) => [
-                    ...current,
-                    {
-                      triggerType: "cron",
-                      cronExpr: "*/30 * * * *",
-                      timezone: "UTC",
-                      eventKinds: [],
-                      requestAtLaunch: "",
-                      reviewForAssignments: false,
-                      shareEventContext: false,
-                      enabled: true,
-                    },
-                  ])
+      {configSchema.length > 0 ? (
+        <section className="flex flex-col gap-2.5" data-testid="config-section">
+          <span className={fieldLabel}>{t("configuration")}</span>
+          {configSchema.map((param) => (
+            <ConfigField
+              key={param.key}
+              param={param}
+              value={configValues[param.key]}
+              onChange={(value) => setConfigValue(param.key, value)}
+            />
+          ))}
+        </section>
+      ) : null}
+
+      <div className="flex items-center justify-between">
+        <span className={fieldLabel}>{t("schedules")}</span>
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() =>
+              setSchedules((current) => [
+                ...current,
+                {
+                  triggerType: "cron",
+                  cronExpr: "*/30 * * * *",
+                  timezone: "UTC",
+                  eventKinds: [],
+                  requestAtLaunch: "",
+                  reviewForAssignments: false,
+                  shareEventContext: false,
+                  enabled: true,
+                },
+              ])
+            }
+          >
+            {t("addCron")}
+          </Button>
+          <Button
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() =>
+              setSchedules((current) => [
+                ...current,
+                {
+                  triggerType: "event",
+                  cronExpr: "",
+                  timezone: "UTC",
+                  eventKinds: [],
+                  requestAtLaunch: "",
+                  reviewForAssignments: false,
+                  shareEventContext: false,
+                  enabled: true,
+                },
+              ])
+            }
+          >
+            {t("addEvent")}
+          </Button>
+          <Button
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() =>
+              setSchedules((current) => [
+                ...current,
+                {
+                  triggerType: "mention",
+                  cronExpr: "",
+                  timezone: "UTC",
+                  eventKinds: [],
+                  requestAtLaunch: "",
+                  reviewForAssignments: false,
+                  shareEventContext: false,
+                  enabled: true,
+                },
+              ])
+            }
+          >
+            {t("addMention")}
+          </Button>
+        </div>
+      </div>
+
+      {schedules.length === 0 ? (
+        <p className="m-0 text-[12px] text-mute">{t("noSchedules")}</p>
+      ) : null}
+      {schedules.map((schedule, index) => (
+        <article
+          key={index}
+          className="rounded-[10px] border border-line-soft bg-ivory/40 p-3"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-2">
+              {schedule.triggerType === "mention"
+                ? t("mentionRow")
+                : schedule.triggerType === "cron"
+                  ? t("cronRow")
+                  : t("eventRow")}
+            </span>
+            <div className="flex items-center gap-2">
+              <CheckboxField
+                isSelected={schedule.enabled}
+                onChange={(nextValue) =>
+                  patchSchedule(index, { enabled: nextValue })
                 }
               >
-                {t("addCron")}
-              </button>
-              <button
-                className="h-8 rounded-[8px] border border-line px-2.5 text-[11.5px] font-semibold text-ink"
+                {t("scheduleEnabled")}
+              </CheckboxField>
+              <Button
+                aria-label={t("removeSchedule")}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() =>
-                  setSchedules((current) => [
-                    ...current,
-                    {
-                      triggerType: "event",
-                      cronExpr: "",
-                      timezone: "UTC",
-                      eventKinds: [],
-                      requestAtLaunch: "",
-                      reviewForAssignments: false,
-                      shareEventContext: false,
-                      enabled: true,
-                    },
-                  ])
+                  setSchedules((current) =>
+                    current.filter((_, i) => i !== index),
+                  )
                 }
               >
-                {t("addEvent")}
-              </button>
-              <button
-                className="h-8 rounded-[8px] border border-line px-2.5 text-[11.5px] font-semibold text-ink"
-                type="button"
-                onClick={() =>
-                  setSchedules((current) => [
-                    ...current,
-                    {
-                      triggerType: "mention",
-                      cronExpr: "",
-                      timezone: "UTC",
-                      eventKinds: [],
-                      requestAtLaunch: "",
-                      reviewForAssignments: false,
-                      shareEventContext: false,
-                      enabled: true,
-                    },
-                  ])
-                }
-              >
-                {t("addMention")}
-              </button>
+                ✕
+              </Button>
             </div>
           </div>
-
-          {schedules.length === 0 ? (
-            <p className="m-0 text-[12px] text-mute">{t("noSchedules")}</p>
-          ) : null}
-          {schedules.map((schedule, index) => (
-            <article
-              key={index}
-              className="rounded-[10px] border border-line-soft bg-ivory/40 p-3"
-            >
-              <div className="mb-2 flex items-center justify-between">
-                <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-2">
-                  {schedule.triggerType === "mention"
-                    ? t("mentionRow")
-                    : schedule.triggerType === "cron"
-                      ? t("cronRow")
-                      : t("eventRow")}
-                </span>
-                <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink">
-                    <input
-                      checked={schedule.enabled}
-                      type="checkbox"
-                      onChange={(event) =>
-                        patchSchedule(index, { enabled: event.target.checked })
-                      }
-                    />
-                    {t("scheduleEnabled")}
-                  </label>
-                  <button
-                    aria-label={t("removeSchedule")}
-                    className="rounded-md border border-line px-2 py-0.5 text-[11px] text-ink"
-                    type="button"
-                    onClick={() =>
-                      setSchedules((current) =>
-                        current.filter((_, i) => i !== index),
-                      )
+          {schedule.triggerType !== "mention" ? (
+            <div className="mb-3 text-xs text-ink">
+              <CheckboxField
+                aria-describedby={`schedule-review-help-${index}`}
+                isSelected={schedule.reviewForAssignments}
+                onChange={(nextValue) =>
+                  patchSchedule(index, {
+                    reviewForAssignments: nextValue,
+                  })
+                }
+              >
+                {t("reviewForAssignments")}
+              </CheckboxField>
+              <p
+                className="mt-1 text-mute"
+                id={`schedule-review-help-${index}`}
+              >
+                {t(
+                  schedule.triggerType === "event"
+                    ? "reviewEventForAssignmentsHint"
+                    : "reviewForAssignmentsHint",
+                )}
+              </p>
+              {schedule.triggerType === "event" ? (
+                <>
+                  <CheckboxField
+                    aria-describedby={`schedule-sharing-help-${index}`}
+                    disabled={!schedule.reviewForAssignments}
+                    isSelected={schedule.shareEventContext}
+                    onChange={(nextValue) =>
+                      patchSchedule(index, {
+                        shareEventContext: nextValue,
+                      })
                     }
                   >
-                    ✕
-                  </button>
-                </div>
-              </div>
-              {schedule.triggerType !== "mention" ? (
-                <div className="mb-3 text-xs text-ink">
-                  <label className="flex items-start gap-2">
-                    <input
-                      aria-describedby={`schedule-review-help-${index}`}
-                      checked={schedule.reviewForAssignments}
-                      type="checkbox"
-                      onChange={(event) =>
-                        patchSchedule(index, {
-                          reviewForAssignments: event.target.checked,
-                        })
-                      }
-                    />
-                    {t("reviewForAssignments")}
-                  </label>
+                    {t("shareEventContext")}
+                  </CheckboxField>
                   <p
                     className="mt-1 text-mute"
-                    id={`schedule-review-help-${index}`}
+                    id={`schedule-sharing-help-${index}`}
                   >
-                    {t(
-                      schedule.triggerType === "event"
-                        ? "reviewEventForAssignmentsHint"
-                        : "reviewForAssignmentsHint",
-                    )}
+                    {t("shareEventContextHint")}
                   </p>
-                  {schedule.triggerType === "event" ? (
-                    <>
-                      <label className="mt-2 flex items-start gap-2">
-                        <input
-                          aria-describedby={`schedule-sharing-help-${index}`}
-                          checked={schedule.shareEventContext}
-                          disabled={!schedule.reviewForAssignments}
-                          type="checkbox"
-                          onChange={(event) =>
-                            patchSchedule(index, {
-                              shareEventContext: event.target.checked,
-                            })
-                          }
-                        />
-                        {t("shareEventContext")}
-                      </label>
-                      <p
-                        className="mt-1 text-mute"
-                        id={`schedule-sharing-help-${index}`}
-                      >
-                        {t("shareEventContextHint")}
-                      </p>
-                    </>
-                  ) : null}
-                </div>
+                </>
               ) : null}
-              {schedule.triggerType === "mention" ? (
-                <p className="m-0 text-[12px] leading-[1.45] text-mute">
-                  {t("mentionHint")}
-                </p>
-              ) : schedule.triggerType === "cron" ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1">
-                    <span className={fieldLabel}>{t("cronExpr")}</span>
-                    <input
-                      className={inputClass}
-                      value={schedule.cronExpr}
-                      onChange={(event) =>
-                        patchSchedule(index, { cronExpr: event.target.value })
-                      }
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1">
-                    <span className={fieldLabel}>{t("timezone")}</span>
-                    <input
-                      className={inputClass}
-                      value={schedule.timezone}
-                      onChange={(event) =>
-                        patchSchedule(index, { timezone: event.target.value })
-                      }
-                    />
-                  </label>
+            </div>
+          ) : null}
+          {schedule.triggerType === "mention" ? (
+            <p className="m-0 text-[12px] leading-[1.45] text-mute">
+              {t("mentionHint")}
+            </p>
+          ) : schedule.triggerType === "cron" ? (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <TextField
+                label={t("cronExpr")}
+                size="sm"
+                value={schedule.cronExpr}
+                onChange={(nextValue) =>
+                  patchSchedule(index, { cronExpr: nextValue })
+                }
+              />
+              <TextField
+                label={t("timezone")}
+                size="sm"
+                value={schedule.timezone}
+                onChange={(nextValue) =>
+                  patchSchedule(index, { timezone: nextValue })
+                }
+              />
 
-                  <label className="flex flex-col gap-1 sm:col-span-2">
-                    <span className={fieldLabel}>{t("requestAtLaunch")}</span>
-                    <textarea
-                      aria-describedby={`schedule-request-help-${index}`}
-                      aria-invalid={requestErrors[index] !== null}
-                      aria-label={t("requestAtLaunch")}
-                      className={textareaClass}
-                      rows={4}
-                      value={schedule.requestAtLaunch}
-                      onChange={(event) =>
-                        patchSchedule(index, {
-                          requestAtLaunch: event.target.value,
-                        })
-                      }
-                    />
-                    <span
-                      className="text-xs text-mute"
-                      id={`schedule-request-help-${index}`}
-                    >
-                      {t("requestHint", {
-                        limit: SCHEDULED_REQUEST_MAX_CODE_POINTS,
-                      })}
-                    </span>
-                    <span className="text-xs text-mute">
-                      {requestLengths[index]} /{" "}
-                      {SCHEDULED_REQUEST_MAX_CODE_POINTS}
-                    </span>
-                    {requestErrors[index] ? (
-                      <span className="text-xs text-danger" role="alert">
-                        {t(
+              <div className="flex flex-col gap-1 sm:col-span-2">
+                <TextareaField
+                  description={t("requestHint", {
+                    limit: SCHEDULED_REQUEST_MAX_CODE_POINTS,
+                  })}
+                  errorMessage={
+                    requestErrors[index]
+                      ? t(
                           requestErrors[index] === "length"
                             ? "requestTooLong"
                             : "requestInvalid",
                           { limit: SCHEDULED_REQUEST_MAX_CODE_POINTS },
-                        )}
-                      </span>
-                    ) : null}
-                  </label>
-                </div>
-              ) : (
-                <fieldset className="m-0 border-0 p-0">
-                  <legend className={fieldLabel}>{t("eventKinds")}</legend>
-                  <div className="mt-1 flex flex-wrap gap-2.5">
-                    {eventKinds.map((kind) => (
-                      <label
-                        key={kind}
-                        className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-ink"
-                      >
-                        <input
-                          checked={schedule.eventKinds.includes(kind)}
-                          type="checkbox"
-                          onChange={() => toggleKind(index, kind)}
-                        />
-                        {kind}
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-              )}
-            </article>
-          ))}
+                        )
+                      : null
+                  }
+                  label={t("requestAtLaunch")}
+                  rows={4}
+                  value={schedule.requestAtLaunch}
+                  onChange={(requestAtLaunch) =>
+                    patchSchedule(index, { requestAtLaunch })
+                  }
+                />
+                <span className="text-xs text-mute">
+                  {requestLengths[index]} / {SCHEDULED_REQUEST_MAX_CODE_POINTS}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <fieldset className="m-0 border-0 p-0">
+              <legend className={fieldLabel}>{t("eventKinds")}</legend>
+              <div className="mt-1 flex flex-wrap gap-2.5">
+                {eventKinds.map((kind) => (
+                  <CheckboxField
+                    key={kind}
+                    isSelected={schedule.eventKinds.includes(kind)}
+                    onChange={() => toggleKind(index, kind)}
+                  >
+                    {kind}
+                  </CheckboxField>
+                ))}
+              </div>
+            </fieldset>
+          )}
+        </article>
+      ))}
 
-          {error ? (
-            <p
-              aria-live="polite"
-              className="m-0 text-[12px] leading-[1.45] text-danger"
-              role="alert"
-            >
-              {error}
-            </p>
-          ) : null}
-        </div>
-
-        <footer className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">
-          <button
-            className="h-9 rounded-[8px] border border-line px-4 text-[13px] font-semibold text-ink"
-            type="button"
-            onClick={onClose}
-          >
-            {t("cancel")}
-          </button>
-          <button
-            className="h-9 rounded-[8px] border border-amber bg-amber px-4 text-[13px] font-semibold text-white disabled:opacity-50"
-            disabled={busy || !valid}
-            type="button"
-            onClick={() => void save()}
-          >
-            {t("save")}
-          </button>
-        </footer>
-      </div>
-    </div>
+      {error ? (
+        <p
+          aria-live="polite"
+          className="m-0 text-[12px] leading-[1.45] text-danger"
+          role="alert"
+        >
+          {error}
+        </p>
+      ) : null}
+    </ModalSurface>
   );
 }
 
@@ -890,76 +753,73 @@ function ConfigField({
   param,
   value,
   onChange,
-  inputClass,
 }: {
   param: AgentConfigParam;
   value: unknown;
   onChange: (value: unknown) => void;
-  inputClass: string;
 }): ReactElement {
-  const fieldLabel =
-    "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
   const label = param.label ?? param.key;
   const testId = `config-${param.key}`;
 
   if (param.type === "boolean") {
     return (
-      <label className="flex flex-col gap-1">
-        <span className="inline-flex items-center gap-2 font-mono text-[12px] text-ink">
-          <input
-            checked={value === true}
-            data-testid={testId}
-            type="checkbox"
-            onChange={(event) => onChange(event.target.checked)}
-          />
+      <div className="flex flex-col gap-1">
+        <CheckboxField
+          aria-describedby={
+            param.description ? `${testId}-description` : undefined
+          }
+          isSelected={value === true}
+          testId={testId}
+          onChange={onChange}
+        >
           {label}
-        </span>
+        </CheckboxField>
         {param.description ? (
-          <span className="text-[11px] text-mute">{param.description}</span>
+          <span className="text-[11px] text-mute" id={`${testId}-description`}>
+            {param.description}
+          </span>
         ) : null}
-      </label>
+      </div>
     );
   }
 
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className={fieldLabel}>{label}</span>
-      {param.type === "enum" ? (
-        <select
-          className={inputClass}
-          data-testid={testId}
-          value={String(value ?? "")}
-          onChange={(event) => onChange(event.target.value)}
-        >
-          {(param.values ?? []).map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))}
-        </select>
-      ) : param.type === "number" ? (
-        <input
-          className={inputClass}
-          data-testid={testId}
-          type="number"
-          value={value === "" || value === undefined ? "" : String(value)}
-          onChange={(event) =>
-            onChange(
-              event.target.value === "" ? "" : Number(event.target.value),
-            )
+  if (param.type === "enum") {
+    return (
+      <div className="flex flex-col gap-1">
+        <SelectField
+          aria-describedby={
+            param.description ? `${testId}-description` : undefined
           }
-        />
-      ) : (
-        <input
-          className={inputClass}
-          data-testid={testId}
+          label={label}
+          options={(param.values ?? []).map((option) => ({
+            value: option,
+            label: option,
+          }))}
+          testId={testId}
           value={String(value ?? "")}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={onChange}
         />
-      )}
-      {param.description ? (
-        <span className="text-[11px] text-mute">{param.description}</span>
-      ) : null}
-    </label>
+        {param.description ? (
+          <span className="text-[11px] text-mute" id={`${testId}-description`}>
+            {param.description}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+
+  const numeric = param.type === "number";
+
+  return (
+    <TextField
+      description={param.description}
+      label={label}
+      testId={testId}
+      type={numeric ? "number" : "text"}
+      value={String(value ?? "")}
+      onChange={(next) =>
+        onChange(numeric && next !== "" ? Number(next) : next)
+      }
+    />
   );
 }

@@ -114,36 +114,6 @@ describe("ProjectPackagesSection", () => {
     expect(markup).not.toContain("aif@aif/v2.0.0</option>");
   });
 
-  // ADR-132 §c (T15): a local cut stays selectable even when its name
-  // collides with an attached package (the explainer handles the collision);
-  // an upstream sibling version of an attached name stays hidden (upgrade
-  // path, not attach path).
-  it("offers a name-colliding LOCAL CUT with a local-cut marker, but never an upstream sibling", () => {
-    const markup = renderToStaticMarkup(
-      createElement(ProjectPackagesSection, {
-        slug: "demo",
-        isAdmin: true,
-        canTrust: true,
-        attachments: [
-          {
-            ...attachment,
-            sourceLocalPackageName: "Existing AIF fork",
-            versionLabel: "local-111111111111",
-          },
-        ],
-        availableInstalls: installs,
-      }),
-    );
-
-    expect(markup).toContain('value="inst-cut"');
-    expect(markup).toContain("MAIster AIF — Codex High · local-abcdef123456");
-    expect(markup).toContain("Existing AIF fork");
-    expect(markup).toContain("local-111111111111");
-    expect(markup).not.toContain("aaaaaaaaaaaa");
-    expect(markup).toContain("attachLocalCutBadge");
-    expect(markup).not.toContain('value="inst-2"');
-  });
-
   it("offers a downgrade path but never lists an older version as an upgrade", () => {
     const onNewest = {
       ...attachment,
@@ -219,9 +189,8 @@ describe("ProjectPackagesSection", () => {
       }),
     );
 
-    expect(markup).toMatch(/<option[^>]*disabled=""[^>]*value="inst-3"/);
     expect(markup).toMatch(
-      /<button[^>]*disabled=""[^>]*title="Legacy steps manifests are not supported"/,
+      /<button(?=[^>]*\sdisabled="")(?=[^>]*\stitle="Legacy steps manifests are not supported")[^>]*>/u,
     );
     expect(markup).toContain(
       "core@core/v0.1.0: Legacy steps manifests are not supported",

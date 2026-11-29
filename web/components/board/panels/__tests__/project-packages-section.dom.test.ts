@@ -7,6 +7,7 @@
 // option is picked.
 
 import type { ProjectDependencyView } from "@/lib/project-dependencies/view";
+import type { ComponentProps } from "react";
 
 import { createElement, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -28,7 +29,9 @@ import { ProjectPackagesSection } from "@/components/board/panels/project-packag
 const roots: Root[] = [];
 const fetchMock = vi.fn();
 
-const attachment = {
+type PackageSectionProps = ComponentProps<typeof ProjectPackagesSection>;
+
+const attachment: PackageSectionProps["attachments"][number] = {
   id: "att-1",
   packageInstallId: "inst-1",
   packageName: "aif",
@@ -49,7 +52,7 @@ const attachment = {
   flows: ["aif-dev"],
 };
 
-const installs = [
+const installs: PackageSectionProps["availableInstalls"] = [
   {
     id: "inst-cut",
     name: "aif",
@@ -96,9 +99,14 @@ const failedPin = {
   actions: { edit: true, retry: true, recoverSetup: false },
 };
 
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
 function render(
   attachmentView = attachment,
   declarations: ProjectDependencyView[] = [],
+  availableInstalls = installs,
 ): HTMLElement {
   const host = document.createElement("div");
 
@@ -114,7 +122,7 @@ function render(
         canTrust: true,
         attachments: [attachmentView],
         declarations,
-        availableInstalls: installs,
+        availableInstalls,
       }),
     );
   });
@@ -122,19 +130,21 @@ function render(
   return host;
 }
 
-async function selectOption(host: HTMLElement, value: string): Promise<void> {
-  const select = host.querySelector(
-    "#attach-package-select",
-  ) as HTMLSelectElement;
-  const setter = Object.getOwnPropertyDescriptor(
-    HTMLSelectElement.prototype,
-    "value",
-  )?.set;
+async function openAttachOptions(host: HTMLElement): Promise<void> {
+  const trigger = host.querySelector<HTMLButtonElement>(
+    '[data-testid="attach-package-select"] button',
+  )!;
 
-  await act(async () => {
-    setter?.call(select, value);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await click(trigger);
+}
+
+async function selectOption(host: HTMLElement, value: string): Promise<void> {
+  await openAttachOptions(host);
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key="v:${value}"]`,
+  )!;
+
+  await click(option);
 }
 
 async function click(element: Element): Promise<void> {
@@ -162,9 +172,35 @@ afterEach(() => {
 });
 
 describe("ProjectPackagesSection name-collision pre-flight", () => {
+  it("disables an incompatible install in the attach choices", async () => {
+    const host = render(
+      attachment,
+      [],
+      installs.map((install) =>
+        install.id === "inst-3"
+          ? {
+              ...install,
+              compatible: false,
+              incompatibilityReason: "Legacy steps manifests are not supported",
+            }
+          : install,
+      ),
+    );
+
+    await openAttachOptions(host);
+    const option = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:inst-3"]',
+    )!;
+
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    await click(option);
+    expect(attachButton(host).disabled).toBe(true);
+  });
+
   it("acknowledges a committed attach while its worker still has a link to repair", async () => {
     vi.stubGlobal("fetch", fetchMock);
     const host = render();
+
     await selectOption(host, "inst-3");
     fetchMock.mockResolvedValueOnce(
       Response.json(
@@ -186,6 +222,40 @@ describe("ProjectPackagesSection name-collision pre-flight", () => {
     expect(host.textContent).toContain("packages.flowLinkOccupied");
     expect(attachButton(host).disabled).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a name-colliding local cut and hides an upstream sibling", async () => {
+    const host = render(
+      {
+        ...attachment,
+        sourceLocalPackageName: "Existing AIF fork",
+        versionLabel: "local-111111111111",
+      },
+      [],
+      [
+        ...installs,
+        {
+          ...installs[1]!,
+          id: "inst-2",
+          name: "aif",
+          versionLabel: "aif/v2.0.0",
+        },
+      ],
+    );
+
+    await openAttachOptions(host);
+
+    const options = document.querySelector('[role="listbox"]')!;
+    const cut = options.querySelector('[data-key="v:inst-cut"]')!;
+
+    expect(cut.textContent).toContain(
+      "MAIster AIF — Codex High · local-abcdef123456",
+    );
+    expect(cut.textContent).toContain("attachLocalCutBadge");
+    expect(options.querySelector('[data-key="v:inst-2"]')).toBeNull();
+    expect(host.textContent).toContain("Existing AIF fork");
+    expect(host.textContent).toContain("local-111111111111");
+    expect(host.textContent).not.toContain("aaaaaaaaaaaa");
   });
 
   it("selecting the colliding fork cut shows the rename explainer with the editor link and disables Attach", async () => {
@@ -413,7 +483,15 @@ it("keeps a rejected edit open and associates the translated correction with its
   )!;
   const field = form.querySelector<HTMLInputElement>('[name="version"]')!;
 
-  field.value = "release candidate";
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  await act(async () => {
+    setter.call(field, "release candidate");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   await act(async () => {
     form.dispatchEvent(
       new Event("submit", { bubbles: true, cancelable: true }),
@@ -422,9 +500,10 @@ it("keeps a rejected edit open and associates the translated correction with its
   expect(field.value).toBe("release candidate");
   expect(field.getAttribute("aria-invalid")).toBe("true");
   expect(
-    document.getElementById(field.getAttribute("aria-describedby")!)
-      ?.textContent,
-  ).toBe("dependencies.validation.version");
+    (field.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/u)
+      .map((id) => document.getElementById(id)?.textContent),
+  ).toContain("dependencies.validation.version");
 });
 
 it("submits the reviewed setup witness when server refreshes the row during confirmation", async () => {

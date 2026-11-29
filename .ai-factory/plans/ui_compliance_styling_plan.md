@@ -401,7 +401,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** Compliance and project token focus-restore checks recorded RED and passed. Focused tests passed (563 in 58 files), with clean touched ESLint, TypeScript and documentation links. The six specified Chromium specs passed across two runs, including consensus EN/RU, M17, takeover, external operations, plan review and social Board. New-task focus and failed-draft retention plus CPC-02 through CPC-04 passed against the production build.
 <!-- Commit checkpoint: PR #8 (B5a Project Board & HITL/Token/Config) -->
 
-- [ ] **Task 8b (`B5b` / `UIB-13`): Migrate Project Tabs & Modals — Members, Automations, MCP, Git, Agents-Attach, Dependencies & Packages** (depends on 0c, 0d, 0e)
+- [x] **Task 8b (`B5b` / `UIB-13`): Migrate Project Tabs & Modals — Members, Automations, MCP, Git, Agents-Attach, Dependencies & Packages** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B5b files to `MIGRATED_B_SCOPE_FILES`; create `web/components/project/__tests__/project-members-panel.dom.test.ts` testing all 3 modals' focus trap, focus-inside-before-Escape restore, and `SelectField` role submission.
     - **GREEN:**
@@ -418,6 +418,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 14 components above, tests & E2E specs above, `b-scope-compliance.test.ts`, 4 `docs/screens/projects/*.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `ConfirmDialog` busy-lock and accessible mutation error alerts.
   - **Verification:** `vitest` (`components/project`, `components/board/panels`, `components/automations`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{project-members,project-automations,mcp-hub,auto-promotion,package-management,run-schedules}.spec.ts`.
+  - **Evidence:** Source and all three member-modal regressions recorded RED before migration. All 184 focused cases passed across the Project panels run and the corrected MCP overlay rerun. Touched ESLint and TypeScript passed. All six targeted production Chromium specs passed across two invocations, including the database-verified add/change/remove member lifecycle and package attach/dependency repair. The forked package test now uses the B5b selector for both attach choices; its evaluation-pin selectors belong to B8.
 <!-- Commit checkpoint: PR #9 (B5b Project Tabs & Modals) -->
 
 - [ ] **Task 9 (`B6` / `UIB-14`): Migrate Task Detail (`/projects/[slug]/tasks/[number]`)** (depends on 0c, 0d, 0e)

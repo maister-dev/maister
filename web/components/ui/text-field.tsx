@@ -30,6 +30,7 @@ interface SharedFieldProps {
   id?: string;
   label?: string;
   description?: string | null;
+  "aria-describedby"?: string;
   "aria-label"?: string;
   name?: string;
   value?: string;
@@ -81,6 +82,7 @@ export interface TextFieldProps extends SharedFieldProps {
 }
 
 export function TextField({
+  "aria-describedby": describedBy,
   "aria-label": ariaLabel,
   autoComplete,
   autoFocus,
@@ -162,6 +164,7 @@ export function TextField({
 
   return (
     <HeroUITextField
+      aria-describedby={describedBy}
       aria-label={label ? undefined : ariaLabel}
       // eslint-disable-next-line jsx-a11y-x/no-autofocus -- Focus is opt-in for user-opened editors.
       autoFocus={autoFocus}
@@ -229,6 +232,7 @@ export interface SearchFieldProps extends SharedFieldProps {
 }
 
 export function SearchField({
+  "aria-describedby": describedBy,
   "aria-label": ariaLabel,
   autoComplete,
   className,
@@ -266,6 +270,7 @@ export function SearchField({
 
   return (
     <HeroUISearchField
+      aria-describedby={describedBy}
       aria-label={label ? undefined : ariaLabel}
       className={
         className
@@ -332,6 +337,7 @@ export interface TextareaFieldProps extends SharedFieldProps {
 }
 
 export function TextareaField({
+  "aria-describedby": describedBy,
   "aria-label": ariaLabel,
   autoComplete,
   className,
@@ -368,6 +374,7 @@ export function TextareaField({
 
   return (
     <HeroUITextField
+      aria-describedby={describedBy}
       aria-label={label ? undefined : ariaLabel}
       className={
         className

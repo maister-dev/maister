@@ -122,6 +122,24 @@ function findByTestId<T extends HTMLElement>(id: string): T {
   return el;
 }
 
+function inputByTestId(id: string): HTMLInputElement {
+  const input = findByTestId(id).querySelector("input");
+
+  if (!input) throw new Error(`Input is missing inside ${id}`);
+
+  return input;
+}
+
+async function openConfigEnum(): Promise<HTMLElement[]> {
+  const trigger = findByTestId("config-auto_enqueue").querySelector("button");
+
+  if (!trigger) throw new Error("Missing configuration enum trigger");
+
+  await click(trigger);
+
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+}
+
 function findButton(label: string): HTMLButtonElement {
   const button = Array.from(document.body.querySelectorAll("button")).find(
     (item) => (item.textContent ?? "").includes(label),
@@ -309,31 +327,36 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
     },
   );
 
-  it("renders one control per declared param seeded from the effective value", () => {
+  it("renders one control per declared param seeded from the effective value", async () => {
     render(buildRow({ config: { auto_enqueue: "always" } }));
 
     // boolean → checkbox seeded from default (true)
-    const boolean = findByTestId<HTMLInputElement>("config-detect_duplicates");
+    const boolean = inputByTestId("config-detect_duplicates");
 
     expect(boolean.type).toBe("checkbox");
     expect(boolean.checked).toBe(true);
 
     // enum → select seeded from the INSTANCE value (overrides default)
-    const enumSel = findByTestId<HTMLSelectElement>("config-auto_enqueue");
+    const enumOptions = await openConfigEnum();
 
-    expect(enumSel.tagName).toBe("SELECT");
-    expect(enumSel.value).toBe("always");
+    expect(enumOptions.map((option) => option.textContent?.trim())).toEqual([
+      "off",
+      "when_confident",
+      "always",
+    ]);
     expect(
-      Array.from(enumSel.querySelectorAll("option")).map((o) => o.value),
-    ).toEqual(["off", "when_confident", "always"]);
+      enumOptions
+        .find((option) => option.textContent?.trim() === "always")
+        ?.getAttribute("aria-selected"),
+    ).toBe("true");
 
     // string → text input seeded from default
-    const text = findByTestId<HTMLInputElement>("config-intake_note");
+    const text = inputByTestId("config-intake_note");
 
     expect(text.value).toBe("triage");
 
     // number → number input seeded from default
-    const num = findByTestId<HTMLInputElement>("config-max_rounds");
+    const num = inputByTestId("config-max_rounds");
 
     expect(num.type).toBe("number");
     expect(num.value).toBe("3");
@@ -365,8 +388,8 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
     // read granted, write not — the two axes are independent.
     render(buildRow({ configSchema: null, canReadBrain: true }));
 
-    const read = findByTestId<HTMLInputElement>("brain-read");
-    const write = findByTestId<HTMLInputElement>("brain-write");
+    const read = inputByTestId("brain-read");
+    const write = inputByTestId("brain-write");
 
     expect(read.checked).toBe(true);
     expect(write.checked).toBe(false);
@@ -400,18 +423,16 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
     render(buildRow());
 
     // Flip the boolean off, switch the enum, edit string + number.
-    await toggleCheckbox(
-      findByTestId<HTMLInputElement>("config-detect_duplicates"),
+    await toggleCheckbox(inputByTestId("config-detect_duplicates"));
+    const options = await openConfigEnum();
+    const confident = options.find(
+      (option) => option.textContent?.trim() === "when_confident",
     );
-    await setValue(
-      findByTestId<HTMLSelectElement>("config-auto_enqueue"),
-      "when_confident",
-    );
-    await setValue(
-      findByTestId<HTMLInputElement>("config-intake_note"),
-      "deep",
-    );
-    await setValue(findByTestId<HTMLInputElement>("config-max_rounds"), "5");
+
+    expect(confident).toBeDefined();
+    await click(confident!);
+    await setValue(inputByTestId("config-intake_note"), "deep");
+    await setValue(inputByTestId("config-max_rounds"), "5");
 
     await click(findButton("agentsAttach.save"));
     await flush();
@@ -428,5 +449,76 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
     // The other aggregating fields ride the same body.
     expect(calls[0].body).toHaveProperty("enabled");
     expect(calls[0].body).toHaveProperty("schedules");
+  });
+});
+
+async function selectLabels(fieldLabel: string): Promise<string[]> {
+  const trigger = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    ),
+  ].find((button) =>
+    (button.getAttribute("aria-labelledby") ?? "")
+      .split(/\s+/u)
+      .some((id) => document.getElementById(id)?.textContent === fieldLabel),
+  );
+
+  if (!trigger) throw new Error(`Missing select named ${fieldLabel}`);
+  await click(trigger);
+
+  return [...document.querySelectorAll('[role="option"]')].map(
+    (option) => option.textContent?.trim() ?? "",
+  );
+}
+
+describe("AttachEditModal (M39 instance policy controls)", () => {
+  it("offers the three explicit auto-apply values", async () => {
+    render({
+      ...buildRow({ configSchema: null }),
+      executionPolicyOverride: { autoApply: "full" },
+    });
+
+    expect(await selectLabels("agentsAttach.autoApply")).toEqual(
+      expect.arrayContaining([
+        "agentsAttach.autoApplyOff",
+        "agentsAttach.autoApplyPermissions",
+        "agentsAttach.autoApplyFull",
+      ]),
+    );
+  });
+
+  it("renders the branch base and on-budget-breach choices", async () => {
+    render({
+      ...buildRow({ configSchema: null }),
+      branchBase: "develop",
+      executionPolicyOverride: { onBudgetBreach: "terminate_restorable" },
+    });
+
+    expect(
+      [...document.querySelectorAll("input")].find(
+        (input) => input.value === "develop",
+      ),
+    ).toBeDefined();
+    expect(await selectLabels("agentsAttach.onBudgetBreach")).toEqual(
+      expect.arrayContaining([
+        "agentsAttach.budgetEscalate",
+        "agentsAttach.budgetTerminate",
+        "agentsAttach.budgetTerminateRestorable",
+      ]),
+    );
+  });
+
+  it("offers an add-mention control and renders a mention grant without cron or event fields", () => {
+    render({
+      ...buildRow({ configSchema: null }),
+      schedules: [{ triggerType: "mention", enabled: true }],
+    });
+    const dialog = document.querySelector('[role="dialog"]');
+
+    expect(dialog?.textContent).toContain("agentsAttach.addMention");
+    expect(dialog?.textContent).toContain("agentsAttach.mentionRow");
+    expect(dialog?.textContent).toContain("agentsAttach.mentionHint");
+    expect(dialog?.textContent).not.toContain("agentsAttach.cronExpr");
+    expect(dialog?.textContent).not.toContain("agentsAttach.eventKinds");
   });
 });

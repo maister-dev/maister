@@ -1,7 +1,7 @@
 // M34 (ADR-089 D11) — the per-project attach panel: attached rows with
 // schedule summaries, the attach picker for canManage admins, read-only
 // rendering otherwise. M39 (ADR-106) adds the per-instance policy column +
-// the edit-modal controls (branch base, 3-way auto-apply, on-budget-breach).
+// the edit action for the attachment policy.
 // renderToStaticMarkup — no jsdom (repo convention).
 
 import { createElement } from "react";
@@ -17,7 +17,6 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
 }));
 
-import { AttachEditModal } from "@/components/board/panels/agents-attach-edit-modal";
 import {
   AgentsAttachPanel,
   type AttachedAgentRow,
@@ -212,64 +211,5 @@ describe("AgentsAttachPanel (M34 D11)", () => {
     const html = render({ attached: [] });
 
     expect(html).toContain("agentsAttach.empty");
-  });
-});
-
-describe("AttachEditModal (M39 instance policy controls)", () => {
-  function renderModal(): string {
-    return renderToStaticMarkup(
-      createElement(AttachEditModal, {
-        slug: "demo",
-        row: ATTACHED,
-        runners: [{ id: "runner-2", label: "runner-2" }],
-        eventKinds: ["task.created"],
-        onClose: vi.fn(),
-        onSaved: vi.fn(),
-      }),
-    );
-  }
-
-  it("renders the 3-way auto-apply control (off / permissions / full)", () => {
-    const html = renderModal();
-
-    expect(html).toContain("agentsAttach.autoApply");
-    expect(html).toContain("agentsAttach.autoApplyOff");
-    expect(html).toContain("agentsAttach.autoApplyPermissions");
-    expect(html).toContain("agentsAttach.autoApplyFull");
-  });
-
-  it("renders the on-budget-breach control and the branch-base field", () => {
-    const html = renderModal();
-
-    expect(html).toContain("agentsAttach.branchBase");
-    expect(html).toContain("agentsAttach.onBudgetBreach");
-    expect(html).toContain("agentsAttach.budgetEscalate");
-    expect(html).toContain("agentsAttach.budgetTerminate");
-    expect(html).toContain("agentsAttach.budgetTerminateRestorable");
-  });
-
-  // ADR-151: the mention row takes no cron and no event input — it is a bare
-  // grant. It must not be blocked by the cron/event validity rule.
-  it("offers an add-mention control and renders a mention row with no inputs", () => {
-    expect(renderModal()).toContain("agentsAttach.addMention");
-
-    const html = renderToStaticMarkup(
-      createElement(AttachEditModal, {
-        slug: "demo",
-        row: {
-          ...ATTACHED,
-          schedules: [{ triggerType: "mention", enabled: true }],
-        },
-        runners: [{ id: "runner-2", label: "runner-2" }],
-        eventKinds: ["task.created"],
-        onClose: vi.fn(),
-        onSaved: vi.fn(),
-      }),
-    );
-
-    expect(html).toContain("agentsAttach.mentionRow");
-    expect(html).toContain("agentsAttach.mentionHint");
-    expect(html).not.toContain("agentsAttach.cronExpr");
-    expect(html).not.toContain("agentsAttach.eventKinds");
   });
 });

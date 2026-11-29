@@ -25,6 +25,7 @@ export interface SelectFieldProps {
   onChange?: (value: string) => void;
   name?: string;
   label?: string;
+  "aria-describedby"?: string;
   "aria-label"?: string;
   placeholder?: string;
   size?: NonNullable<FieldRecipeProps["size"]>;
@@ -59,6 +60,7 @@ function fromKey(key: Key | null): string {
 }
 
 export function SelectField({
+  "aria-describedby": describedBy,
   "aria-label": ariaLabel,
   className,
   defaultValue = "",
@@ -138,6 +140,7 @@ export function SelectField({
         />
       ) : null}
       <Select
+        aria-describedby={describedBy}
         aria-label={label ? undefined : effectiveAriaLabel}
         className="flex min-w-0 flex-col gap-1"
         data-testid={testId}

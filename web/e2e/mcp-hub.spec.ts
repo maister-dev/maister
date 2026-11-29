@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 
 // ADR-129 (W-D, T6.5): the project MCP hub end-to-end. Drives the board
@@ -46,7 +47,11 @@ test("admin catalogs, trusts, connects and disconnects a platform MCP via the hu
 
   // --- Connect it into the project through the board MCP tab (T6.2).
   await page.goto(`/projects/${board.projectSlug}?tab=mcps`);
-  await page.getByTestId("mcp-connect-select").selectOption(MCP_ID);
+  await chooseSelectOption(
+    page,
+    { testId: "mcp-connect-select" },
+    { value: MCP_ID },
+  );
   await page.getByRole("button", { name: "Connect", exact: true }).click();
 
   // The connected ref shows in the requirements ledger, classified `bound`.

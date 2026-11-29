@@ -14,6 +14,8 @@ import { useTranslations } from "next-intl";
 
 import { DependencyDeclarations } from "./dependency-declarations";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import {
   studioPackagePath,
   withPackageInstall,
@@ -130,9 +132,11 @@ export function ProjectPackagesSection({
     switch (result.state) {
       case "publicationBusy":
         setNotice(tErr("configPublicationBusy"));
+
         return;
       case "failed":
         setNotice(t("errorGeneric"));
+
         return;
       case "linkPending":
         setNotice(
@@ -244,43 +248,39 @@ export function ProjectPackagesSection({
         </h3>
         {isAdmin && attachable.length > 0 ? (
           <div className="flex items-center gap-2">
-            <label className="sr-only" htmlFor="attach-package-select">
-              {t("attachPackage")}
-            </label>
-            <select
+            <SelectField
               aria-describedby="attach-package-compatibility"
-              className="h-9 rounded-[8px] border border-line bg-paper px-2 font-mono text-[12px] text-ink"
-              id="attach-package-select"
+              aria-label={t("attachPackage")}
+              options={[
+                { value: "", label: t("attachPick") },
+                ...attachable.map((install) => ({
+                  value: install.id,
+                  disabled: !install.compatible,
+                  label:
+                    installLabel(install) +
+                    (install.sourceLocalPackageId
+                      ? ` · ${t("attachLocalCutBadge")}`
+                      : ""),
+                })),
+              ]}
+              testId="attach-package-select"
               value={selectedInstall}
-              onChange={(e) => setSelectedInstall(e.target.value)}
-            >
-              <option value="">{t("attachPick")}</option>
-              {attachable.map((install) => (
-                <option
-                  key={install.id}
-                  disabled={!install.compatible}
-                  value={install.id}
-                >
-                  {installLabel(install)}
-                  {install.sourceLocalPackageId
-                    ? ` · ${t("attachLocalCutBadge")}`
-                    : ""}
-                </option>
-              ))}
-            </select>
-            <button
-              className="h-9 rounded-[8px] border border-amber bg-amber px-3 text-[12.5px] font-semibold text-white hover:bg-amber-2 disabled:opacity-50"
+              onChange={setSelectedInstall}
+            />
+            <Button
               disabled={
                 busy === "attach" ||
                 !selectedInstall ||
                 !selected?.compatible ||
                 nameCollision
               }
+              size="sm"
               type="button"
+              variant="primary"
               onClick={attach}
             >
               {t("attachPackage")}
-            </button>
+            </Button>
             <span className="sr-only" id="attach-package-compatibility">
               {attachable
                 .filter((install) => !install.compatible)
@@ -379,70 +379,67 @@ export function ProjectPackagesSection({
                         {isAdmin ? (
                           <div className="inline-flex gap-2">
                             {canTrust && att.trustStatus === "untrusted" ? (
-                              <button
-                                className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink hover:bg-ivory disabled:opacity-50"
+                              <Button
                                 disabled={busy === `trust:${att.id}`}
+                                size="sm"
                                 type="button"
+                                variant="secondary"
                                 onClick={() => {
                                   setNotice(null);
                                   setTrustingAttachment(att);
                                 }}
                               >
                                 {t("trust")}
-                              </button>
+                              </Button>
                             ) : null}
                             {upgradeTarget ? (
-                              <button
-                                className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink hover:bg-ivory disabled:opacity-50"
+                              <Button
                                 disabled={
                                   busy === `switch:${att.id}` ||
                                   !upgradeTarget.compatible
                                 }
+                                size="sm"
                                 title={
                                   upgradeTarget.incompatibilityReason ??
                                   undefined
                                 }
                                 type="button"
+                                variant="secondary"
                                 onClick={() =>
                                   switchVersion(att, upgradeTarget.installId)
                                 }
                               >
                                 {t("upgrade")} → {upgradeTarget.versionLabel}
-                              </button>
+                              </Button>
                             ) : null}
                             {att.downgradeTargets.length > 0 ? (
-                              <select
+                              <SelectField
                                 aria-label={t("downgrade")}
-                                className="h-8 rounded-[8px] border border-line bg-paper px-2 font-mono text-[12px] text-ink disabled:opacity-50"
                                 disabled={busy === `switch:${att.id}`}
+                                options={[
+                                  { value: "", label: t("downgradePick") },
+                                  ...att.downgradeTargets.map((tgt) => ({
+                                    value: tgt.installId,
+                                    label: tgt.versionLabel,
+                                    disabled: !tgt.compatible,
+                                  })),
+                                ]}
+                                size="sm"
                                 value=""
-                                onChange={(e) =>
-                                  switchVersion(att, e.target.value)
+                                onChange={(nextValue) =>
+                                  switchVersion(att, nextValue)
                                 }
-                              >
-                                <option value="">{t("downgradePick")}</option>
-                                {att.downgradeTargets.map((tgt) => (
-                                  <option
-                                    key={tgt.installId}
-                                    disabled={!tgt.compatible}
-                                    title={
-                                      tgt.incompatibilityReason ?? undefined
-                                    }
-                                    value={tgt.installId}
-                                  >
-                                    {tgt.versionLabel}
-                                  </option>
-                                ))}
-                              </select>
+                              />
                             ) : null}
-                            <button
-                              className="h-8 rounded-[8px] border border-red-500/40 px-3 text-[12px] font-semibold text-red-600 hover:bg-red-500/10 disabled:opacity-50"
+                            <Button
                               disabled={busy === `detach:${att.id}`}
+                              size="sm"
                               type="button"
+                              variant="danger-soft"
                               onClick={() => detach(att.id)}
                             >
                               {t("detach")}
-                            </button>
+                            </Button>
                           </div>
                         ) : null}
                       </div>
@@ -468,23 +465,25 @@ export function ProjectPackagesSection({
         >
           {notice ? <p role="alert">{notice}</p> : null}
           <div className="flex justify-end gap-2">
-            <button
-              className="h-8 rounded-[8px] border border-line px-3 text-[12px] text-mute hover:bg-ivory disabled:opacity-50"
+            <Button
               disabled={busy === `trust:${trustingAttachment.id}`}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setTrustingAttachment(null)}
             >
               {t("trustCancel")}
-            </button>
-            <button
-              className="h-8 rounded-[8px] border border-amber bg-amber px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+            </Button>
+            <Button
               data-testid="package-trust-confirm-submit"
               disabled={busy === `trust:${trustingAttachment.id}`}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={confirmTrust}
             >
               {t("trust")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

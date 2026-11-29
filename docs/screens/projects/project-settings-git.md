@@ -67,6 +67,8 @@ Branch-sync defaults select rebase/merge and an optional resolver runner through
 the aggregate settings PATCH. They remain DB-only; see
 [branch sync](../../system-analytics/branch-sync.md).
 
+Branch synchronization uses shared strategy and runner selects. The remote editor restores focus when it closes, and an in-progress change keeps its actions and dismissal unavailable.
+
 ## Contracts and copy
 
 [OpenAPI](../../api/web.openapi.yaml) owns methods, strict bodies, permissions,

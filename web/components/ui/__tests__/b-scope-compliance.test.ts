@@ -23,10 +23,22 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/admin/users-table.tsx",
   "components/auth/auth-card.tsx",
   "components/auth/change-password-form.tsx",
+  "components/automations/automations-panel.tsx",
   "components/board/assignment-actions.tsx",
   "components/board/board-tools.tsx",
   "components/board/hitl-decision-controls.tsx",
   "components/board/new-task-modal.tsx",
+  "components/board/panels/agents-attach-edit-modal.tsx",
+  "components/board/panels/agents-attach-panel.tsx",
+  "components/board/panels/auto-promotion-lane-modal.tsx",
+  "components/board/panels/dependency-declarations.tsx",
+  "components/board/panels/integrations-panel.tsx",
+  "components/board/panels/mcp-bind-dialogs.tsx",
+  "components/board/panels/mcp-modal.tsx",
+  "components/board/panels/mcp-panel.tsx",
+  "components/board/panels/project-git-settings-control.tsx",
+  "components/board/panels/project-packages-section.tsx",
+  "components/board/panels/repo-fetch-button.tsx",
   "components/board/run-hitl-response.tsx",
   "components/board/run-takeover-actions.tsx",
   "components/board/task-launch-hold-control.tsx",
@@ -56,6 +68,7 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/portfolio/new-project-tile.tsx",
   "components/portfolio/project-card.tsx",
   "components/product-workspace/workspace-switch.tsx",
+  "components/project/project-members-panel.tsx",
   "components/projects/config-persist-control.tsx",
   "components/projects/config-persist-dialog.tsx",
   "components/projects/new-project-form.tsx",
@@ -85,14 +98,17 @@ const BARE_HEROUI = new Set([
   "Modal",
   "Chip",
 ]);
+const NATIVE_CHOICE_TYPES: ReadonlySet<string> = new Set(["checkbox", "radio"]);
 const NATIVE_CONTROLS = new Set(["button", "select", "textarea"]);
 const LEGACY_OVERLAYS = new Set(["useModalFocusTrap", "AutoCloseDetails"]);
 const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
+  // Native radio choices keep browser keyboard behavior in the MCP match list.
+  "components/board/panels/mcp-bind-dialogs.tsx:177:native-control:<input",
   // The complete card is a native keyboard disclosure and contains no actions.
   "components/inbox/hitl-card.tsx:110:native-control:<button",
 ]);
 
-function isCheckbox(
+function isNativeChoice(
   node: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
 ): boolean {
   return node.attributes.properties.some((attribute) => {
@@ -105,11 +121,11 @@ function isCheckbox(
     return (
       value !== undefined &&
       (ts.isStringLiteral(value)
-        ? value.text === "checkbox"
+        ? NATIVE_CHOICE_TYPES.has(value.text)
         : ts.isJsxExpression(value) &&
           value.expression !== undefined &&
           ts.isStringLiteralLike(value.expression) &&
-          value.expression.text === "checkbox")
+          NATIVE_CHOICE_TYPES.has(value.expression.text))
     );
   });
 }
@@ -171,7 +187,10 @@ export function scanUiComplianceViolations(
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = node.tagName.getText(file);
 
-      if (NATIVE_CONTROLS.has(tag) || (tag === "input" && isCheckbox(node))) {
+      if (
+        NATIVE_CONTROLS.has(tag) ||
+        (tag === "input" && isNativeChoice(node))
+      ) {
         report(node, "native-control");
       }
     }
@@ -210,6 +229,7 @@ describe("B-scope source compliance", () => {
     ["<select><option /></select>", "native-control"],
     ["<textarea />", "native-control"],
     ['<input id="enabled" type={"checkbox"} />', "native-control"],
+    ['<input type="radio" />', "native-control"],
     ['<Button className="bg-amber text-white" />', "filled-contrast"],
     ['const style = "text-white hover:bg-danger/90";', "filled-contrast"],
     ['import { useModalFocusTrap as trap } from "./focus";', "legacy-overlay"],
@@ -225,7 +245,7 @@ describe("B-scope source compliance", () => {
       import { Button } from "@/components/ui/button";
       import { Spinner } from "@heroui/react";
       const controls = <><input type="hidden" /><input type="file" />
-        <input type="radio" /><Button className="bg-amber text-on-amber" />
+        <Button className="bg-amber text-on-amber" />
         <span className="text-white bg-ink" /><span className="bg-danger-soft" />
       </>;
     `;

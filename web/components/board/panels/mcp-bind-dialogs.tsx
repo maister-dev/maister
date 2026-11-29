@@ -1,14 +1,14 @@
 "use client";
 
 import type { McpBindingView } from "@/components/board/panels/mcp-panel";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
-import { useModalFocusTrap } from "@/components/feedback/use-modal-focus-trap";
-import { fieldRecipe } from "@/components/ui/primitives";
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import { secretShapedKey } from "@/lib/mcp/value-grammar";
 
 // ADR-129 (W-D, T6.2): the write dialogs over the bindings/overlay routes.
@@ -53,73 +53,8 @@ async function sendJson(
   };
 }
 
-const inputClass = fieldRecipe({ size: "md" });
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
-
-// Shared inline-fixed modal frame: overlay + focus-trap + Escape + scroll-lock,
-// mirroring ProjectMcpModal (kept local — surgical, not a refactor of that file).
-function ModalFrame({
-  titleId,
-  title,
-  closeLabel,
-  onClose,
-  children,
-  footer,
-}: {
-  titleId: string;
-  title: string;
-  closeLabel: string;
-  onClose: () => void;
-  children: ReactNode;
-  footer: ReactNode;
-}): ReactElement {
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useModalFocusTrap(dialogRef, onClose);
-
-  return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <button
-        aria-label={closeLabel}
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.45)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby={titleId}
-        aria-modal="true"
-        className="relative flex max-h-[88vh] w-full max-w-[520px] flex-col overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]"
-        role="dialog"
-      >
-        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
-          <h2
-            className="m-0 font-sans text-base font-bold tracking-[-0.01em] text-ink"
-            id={titleId}
-          >
-            {title}
-          </h2>
-          <button
-            aria-label={closeLabel}
-            className="font-mono text-[14px] text-mute hover:text-ink"
-            type="button"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
-        <div className="flex flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-5">
-          {children}
-        </div>
-        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">
-          {footer}
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function ErrorBanner({ message }: { message: string }): ReactElement {
   return (
@@ -188,32 +123,35 @@ export function MatchDialog({
     trust !== undefined && trust !== "trusted" && trust !== "trusted_by_policy";
 
   return (
-    <ModalFrame
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-4"
+      busy={busy}
       closeLabel={t("close")}
       footer={
         <>
-          <button
-            className="rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold text-mute hover:border-mute hover:text-ink-2"
+          <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={onClose}
           >
             {t("cancel")}
-          </button>
-          <button
-            className={clsx(
-              "rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold text-white hover:bg-amber-2",
-              (busy || picked === "") && "opacity-60",
-            )}
+          </Button>
+          <Button
             data-testid="mcp-match-confirm"
             disabled={busy || picked === ""}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => void bind()}
           >
             {busy ? t("saving") : t("bind")}
-          </button>
+          </Button>
         </>
       }
+      size="lg"
       title={t("matchTitle", { ref: refId })}
       titleId="mcp-match-title"
       onClose={onClose}
@@ -238,6 +176,7 @@ export function MatchDialog({
               >
                 <input
                   checked={picked === value}
+                  className="accent-amber"
                   name="mcp-match-candidate"
                   type="radio"
                   value={value}
@@ -266,7 +205,7 @@ export function MatchDialog({
         </fieldset>
       )}
       {error ? <ErrorBanner message={error} /> : null}
-    </ModalFrame>
+    </ModalSurface>
   );
 }
 
@@ -380,34 +319,34 @@ export function OverlayDialog({
       ) : null}
       {rows.map((row, index) => (
         <div key={index} className="flex items-center gap-2">
-          <input
+          <TextField
             aria-label={t("overlaySlotPlaceholder")}
-            className={`${inputClass} min-w-0 flex-1`}
             disabled={busy}
             list={slotHints.length > 0 ? listId : undefined}
             placeholder={t("overlaySlotPlaceholder")}
+            size="sm"
             spellCheck={false}
             value={row.slot}
-            onChange={(e) =>
+            onChange={(nextValue) =>
               setRows(
                 rows.map((r, i) =>
-                  i === index ? { ...r, slot: e.target.value } : r,
+                  i === index ? { ...r, slot: nextValue } : r,
                 ),
               )
             }
           />
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <input
+            <TextField
               aria-label={t("overlayValuePlaceholder")}
-              className={inputClass}
               disabled={busy}
               placeholder={t("overlayValuePlaceholder")}
+              size="sm"
               spellCheck={false}
               value={row.value}
-              onChange={(e) =>
+              onChange={(nextValue) =>
                 setRows(
                   rows.map((r, i) =>
-                    i === index ? { ...r, value: e.target.value } : r,
+                    i === index ? { ...r, value: nextValue } : r,
                   ),
                 )
               }
@@ -421,25 +360,28 @@ export function OverlayDialog({
               </span>
             ) : null}
           </div>
-          <button
+          <Button
             aria-label={t("delete")}
-            className="text-mute hover:text-danger"
             disabled={busy}
+            size="sm"
             type="button"
+            variant="danger-soft"
             onClick={() => setRows(rows.filter((_, i) => i !== index))}
           >
             ×
-          </button>
+          </Button>
         </div>
       ))}
-      <button
-        className="self-start rounded-md border border-line bg-paper px-2.5 py-1 font-mono text-[10.5px] text-ink-2 hover:border-amber hover:text-ink"
+      <Button
+        className="self-start"
         disabled={busy}
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => setRows([...rows, { slot: "", value: "" }])}
       >
         {t("overlayAddRow")}
-      </button>
+      </Button>
     </div>
   );
 
@@ -447,32 +389,35 @@ export function OverlayDialog({
     binding.targetKind === "platform" || binding.targetKind === "package";
 
   return (
-    <ModalFrame
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-4"
+      busy={busy}
       closeLabel={t("close")}
       footer={
         <>
-          <button
-            className="rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold text-mute hover:border-mute hover:text-ink-2"
+          <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={onClose}
           >
             {t("cancel")}
-          </button>
-          <button
-            className={clsx(
-              "rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold text-white hover:bg-amber-2",
-              busy && "opacity-60",
-            )}
+          </Button>
+          <Button
             data-testid="mcp-overlay-save"
             disabled={busy}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => void save()}
           >
             {busy ? t("saving") : t("save")}
-          </button>
+          </Button>
         </>
       }
+      size="lg"
       title={t("overlayTitle", { ref: binding.refId })}
       titleId="mcp-overlay-title"
       onClose={onClose}
@@ -485,8 +430,8 @@ export function OverlayDialog({
           {t("overlayNoSlots")}
         </p>
       ) : null}
-      <label className="flex flex-col gap-1.5">
-        <span className={fieldLabel}>{t("overlayEnvRemap")}</span>
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className={fieldLabel}>{t("overlayEnvRemap")}</legend>
         {remapEditor(
           envRows,
           setEnvRows,
@@ -494,9 +439,9 @@ export function OverlayDialog({
           "mcp-overlay-env-slots",
           "env",
         )}
-      </label>
-      <label className="flex flex-col gap-1.5">
-        <span className={fieldLabel}>{t("overlayHeaderRemap")}</span>
+      </fieldset>
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className={fieldLabel}>{t("overlayHeaderRemap")}</legend>
         {remapEditor(
           headerRows,
           setHeaderRows,
@@ -504,45 +449,39 @@ export function OverlayDialog({
           "mcp-overlay-header-slots",
           "header",
         )}
-      </label>
+      </fieldset>
       {slots?.transport !== "stdio" ? (
-        <label className="flex flex-col gap-1.5">
-          <span className={fieldLabel}>{t("overlayBearer")}</span>
-          <input
-            className={inputClass}
-            data-testid="mcp-overlay-bearer"
-            disabled={busy}
-            placeholder="env:MCP_TOKEN"
-            spellCheck={false}
-            value={bearerTokenEnv}
-            onChange={(e) => setBearerTokenEnv(e.target.value)}
-          />
-        </label>
-      ) : null}
-      <label className="flex flex-col gap-1.5">
-        <span className={fieldLabel}>{t("overlayArgs")}</span>
-        <input
-          className={inputClass}
+        <TextField
           disabled={busy}
+          label={t("overlayBearer")}
+          placeholder="env:MCP_TOKEN"
+          size="sm"
           spellCheck={false}
-          value={argsText}
-          onChange={(e) => setArgsText(e.target.value)}
+          testId="mcp-overlay-bearer"
+          value={bearerTokenEnv}
+          onChange={(nextValue) => setBearerTokenEnv(nextValue)}
         />
-      </label>
+      ) : null}
+      <TextField
+        disabled={busy}
+        label={t("overlayArgs")}
+        size="sm"
+        spellCheck={false}
+        value={argsText}
+        onChange={(nextValue) => setArgsText(nextValue)}
+      />
       {isHttp ? (
-        <label className="flex flex-col gap-1.5">
-          <span className={fieldLabel}>{t("overlayUrl")}</span>
-          <input
-            className={inputClass}
-            disabled={busy}
-            placeholder="https://…"
-            spellCheck={false}
-            value={urlOverride}
-            onChange={(e) => setUrlOverride(e.target.value)}
-          />
-        </label>
+        <TextField
+          disabled={busy}
+          label={t("overlayUrl")}
+          placeholder="https://…"
+          size="sm"
+          spellCheck={false}
+          value={urlOverride}
+          onChange={(nextValue) => setUrlOverride(nextValue)}
+        />
       ) : null}
       {error ? <ErrorBanner message={error} /> : null}
-    </ModalFrame>
+    </ModalSurface>
   );
 }

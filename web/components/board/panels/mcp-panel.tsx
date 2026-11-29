@@ -5,11 +5,12 @@ import type { ApiErrorBody } from "@/lib/api-error";
 import type { MatchCandidate } from "@/components/board/panels/mcp-bind-dialogs";
 import type { ReactElement } from "react";
 
-import { ListBox, Select } from "@heroui/react";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import {
   ProjectMcpModal,
   type ProjectMcpRow,
@@ -93,9 +94,6 @@ function classBadgeClass(c: McpRequirement["classification"]): string {
 
   return "border-red-500/30 text-red-700";
 }
-
-const actionBtn =
-  "h-7 rounded-[8px] border border-line px-2.5 text-[11px] font-semibold text-ink-2 hover:border-amber hover:text-ink disabled:opacity-50";
 
 export function McpPanel({
   slug,
@@ -378,46 +376,36 @@ export function McpPanel({
                 className="flex flex-wrap items-center gap-2"
               >
                 <span>{label}</span>
-                <Select
+                <SelectField
                   aria-label={t("scopeFor", { ref: label })}
                   className="w-full max-w-64"
-                  isDisabled={busy}
-                  selectedKey={scope}
-                  variant="secondary"
-                  onSelectionChange={(key) => {
+                  disabled={busy}
+                  options={[
+                    {
+                      value: "inherit",
+                      label: t("inheritScope", {
+                        scope: t(
+                          row.declared === "project"
+                            ? "scopeProject"
+                            : "scopePackage",
+                        ),
+                      }),
+                    },
+                    { value: "package", label: t("scopePackage") },
+                    { value: "project", label: t("scopeProject") },
+                  ]}
+                  value={scope}
+                  onChange={(next) => {
                     if (
-                      (key === "inherit" ||
-                        key === "package" ||
-                        key === "project") &&
-                      key !== scope
-                    )
-                      saveScope(row, key);
+                      (next === "inherit" ||
+                        next === "package" ||
+                        next === "project") &&
+                      next !== scope
+                    ) {
+                      saveScope(row, next);
+                    }
                   }}
-                >
-                  <Select.Trigger>
-                    <Select.Value />
-                    <Select.Indicator />
-                  </Select.Trigger>
-                  <Select.Popover>
-                    <ListBox>
-                      <ListBox.Item id="inherit">
-                        {t("inheritScope", {
-                          scope: t(
-                            row.declared === "project"
-                              ? "scopeProject"
-                              : "scopePackage",
-                          ),
-                        })}
-                      </ListBox.Item>
-                      <ListBox.Item id="package">
-                        {t("scopePackage")}
-                      </ListBox.Item>
-                      <ListBox.Item id="project">
-                        {t("scopeProject")}
-                      </ListBox.Item>
-                    </ListBox>
-                  </Select.Popover>
-                </Select>
+                />
               </div>
             );
           })}
@@ -467,43 +455,47 @@ export function McpPanel({
                   ) : null}
                   {isAdmin ? (
                     <span className="ml-auto flex flex-wrap items-center gap-2">
-                      <button
-                        className={actionBtn}
+                      <Button
                         disabled={busy}
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => setMatchRef(req.refId)}
                       >
                         {enabledBinding ? t("rebind") : t("bind")}
-                      </button>
+                      </Button>
                       {enabledBinding ? (
-                        <button
-                          className={actionBtn}
+                        <Button
                           disabled={busy}
+                          size="sm"
                           type="button"
+                          variant="secondary"
                           onClick={() => setOverlayBinding(enabledBinding)}
                         >
                           {t("configure")}
-                        </button>
+                        </Button>
                       ) : null}
                       {canProbe ? (
-                        <button
-                          className={actionBtn}
+                        <Button
                           disabled={busy}
+                          size="sm"
                           type="button"
+                          variant="secondary"
                           onClick={() => testConnection(req.refId)}
                         >
                           {t("testConnection")}
-                        </button>
+                        </Button>
                       ) : null}
                       {enabledBinding || req.classification === "auto" ? (
-                        <button
-                          className={actionBtn}
+                        <Button
                           disabled={busy}
+                          size="sm"
                           type="button"
+                          variant="secondary"
                           onClick={() => disconnect(req.refId)}
                         >
                           {t("disconnect")}
-                        </button>
+                        </Button>
                       ) : null}
                       {busyRef === `probe:${req.refId}` ? (
                         <span className="font-mono text-[10.5px] text-mute">
@@ -540,45 +532,47 @@ export function McpPanel({
             {t("count", { count: servers.length })}
           </span>
           {isAdmin ? (
-            <button
-              className="rounded-lg border border-amber bg-amber px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2"
+            <Button
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => setCreating(true)}
             >
               {t("add")}
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
 
       {isAdmin && connectable.length > 0 ? (
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <select
+          <SelectField
             aria-label={t("connect")}
-            className="h-8 rounded-[8px] border border-line bg-paper px-2 text-[12px] text-ink outline-none"
-            data-testid="mcp-connect-select"
             disabled={busy}
+            options={[
+              { value: "", label: `${t("connect")}…` },
+              ...connectable.map((candidate) => ({
+                value: candidate.id,
+                label: `${candidate.id} (${candidate.transport})`,
+              })),
+            ]}
+            size="sm"
+            testId="mcp-connect-select"
             value={connectId}
-            onChange={(e) => setConnectId(e.target.value)}
-          >
-            <option value="">{t("connect")}…</option>
-            {connectable.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.id} ({c.transport})
-              </option>
-            ))}
-          </select>
-          <button
-            className={actionBtn}
+            onChange={setConnectId}
+          />
+          <Button
             disabled={busy || connectId === ""}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               if (connectId) connect(connectId);
               setConnectId("");
             }}
           >
             {t("connect")}
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -658,24 +652,26 @@ export function McpPanel({
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-2">
                         {local ? (
-                          <button
-                            className={actionBtn}
+                          <Button
                             disabled={busy}
+                            size="sm"
                             type="button"
+                            variant="secondary"
                             onClick={() => setEditing(local)}
                           >
                             {t("edit")}
-                          </button>
+                          </Button>
                         ) : null}
                         {server.source === "platform" ? (
-                          <button
-                            className={actionBtn}
+                          <Button
                             disabled={busy}
+                            size="sm"
                             type="button"
+                            variant="secondary"
                             onClick={() => disconnect(server.refId)}
                           >
                             {t("disconnect")}
-                          </button>
+                          </Button>
                         ) : null}
                       </div>
                     </td>

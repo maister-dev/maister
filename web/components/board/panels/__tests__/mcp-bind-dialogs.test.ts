@@ -1,6 +1,8 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
+
+import { act, createElement, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useTranslations:
@@ -15,9 +17,33 @@ import {
 } from "@/components/board/panels/mcp-bind-dialogs";
 import { type McpBindingView } from "@/components/board/panels/mcp-panel";
 
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  document.body.innerHTML = "";
+});
+
+function render(element: ReactElement): HTMLElement {
+  const host = document.createElement("div");
+
+  document.body.appendChild(host);
+  const mounted = createRoot(host);
+
+  root = mounted;
+  act(() => mounted.render(element));
+
+  return document.querySelector<HTMLElement>('[role="dialog"]')!;
+}
+
 describe("MatchDialog (W-D, T6.2)", () => {
   it("renders platform + project candidates, warns on untrusted, and offers a bind confirm", () => {
-    const markup = renderToStaticMarkup(
+    const markup = render(
       createElement(MatchDialog, {
         slug: "proj",
         refId: "github",
@@ -35,15 +61,21 @@ describe("MatchDialog (W-D, T6.2)", () => {
       }),
     );
 
-    expect(markup).toContain('data-testid="mcp-match-candidate-platform"');
-    expect(markup).toContain('data-testid="mcp-match-candidate-project"');
-    expect(markup).toContain('data-testid="mcp-match-confirm"');
+    expect(
+      markup.querySelector('[data-testid="mcp-match-candidate-platform"]'),
+    ).not.toBeNull();
+    expect(
+      markup.querySelector('[data-testid="mcp-match-candidate-project"]'),
+    ).not.toBeNull();
+    expect(
+      markup.querySelector('[data-testid="mcp-match-confirm"]'),
+    ).not.toBeNull();
     // An untrusted platform candidate is offered but flagged (trusted-or-warned).
-    expect(markup).toContain("matchUntrustedWarn");
+    expect(markup.textContent).toContain("matchUntrustedWarn");
   });
 
   it("shows the no-candidates message when nothing matches", () => {
-    const markup = renderToStaticMarkup(
+    const markup = render(
       createElement(MatchDialog, {
         slug: "proj",
         refId: "github",
@@ -53,7 +85,7 @@ describe("MatchDialog (W-D, T6.2)", () => {
       }),
     );
 
-    expect(markup).toContain("matchNoCandidates");
+    expect(markup.textContent).toContain("matchNoCandidates");
   });
 });
 
@@ -67,7 +99,7 @@ describe("OverlayDialog (W-C, T6.2)", () => {
       configOverlay: { envRemap: { GITHUB_TOKEN: "env:PROJ_A_TOKEN" } },
       recommendedHint: null,
     };
-    const markup = renderToStaticMarkup(
+    const markup = render(
       createElement(OverlayDialog, {
         slug: "proj",
         binding,
@@ -77,10 +109,15 @@ describe("OverlayDialog (W-C, T6.2)", () => {
       }),
     );
 
-    expect(markup).toContain("overlayEnvRemap");
-    expect(markup).toContain("GITHUB_TOKEN");
-    // The overlay carries an env:NAME reference, never a raw secret value.
-    expect(markup).toContain("env:PROJ_A_TOKEN");
-    expect(markup).toContain('data-testid="mcp-overlay-save"');
+    expect(markup.textContent).toContain("overlayEnvRemap");
+    const values = [...markup.querySelectorAll("input")].map(
+      (input) => input.value,
+    );
+
+    expect(values).toContain("GITHUB_TOKEN");
+    expect(values).toContain("env:PROJ_A_TOKEN");
+    expect(
+      markup.querySelector('[data-testid="mcp-overlay-save"]'),
+    ).not.toBeNull();
   });
 });

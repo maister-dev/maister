@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 import { withE2EDb } from "./_seed/db";
 
@@ -475,7 +476,11 @@ test("attach the fork beside its upstream: rename explainer → rename + re-cut 
 
   // Picking the name-colliding cut surfaces the explainer and blocks Attach.
   await page.goto(`/projects/${fx.projectSlug}?tab=packages`);
-  await page.getByLabel("Attach").selectOption({ value: cut1InstallId });
+  await chooseSelectOption(
+    page,
+    { testId: "attach-package-select" },
+    { value: cut1InstallId },
+  );
   await expect(
     page.getByText("fork shares its upstream's package name", {
       exact: false,
@@ -505,7 +510,11 @@ test("attach the fork beside its upstream: rename explainer → rename + re-cut 
   );
 
   await page.goto(`/projects/${fx.projectSlug}?tab=packages`);
-  await page.getByLabel("Attach").selectOption({ value: renamedCut.id });
+  await chooseSelectOption(
+    page,
+    { testId: "attach-package-select" },
+    { value: renamedCut.id },
+  );
   await expect(
     page.getByRole("button", { name: "Attach", exact: true }),
   ).toBeEnabled();

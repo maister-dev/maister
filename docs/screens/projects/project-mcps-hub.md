@@ -75,6 +75,8 @@ additionally offers a bearer-token-env override. The overlay replaces the VALUE
 and keeps the KEY, and the PATCH body stays sparse — only touched keys are
 sent.
 
+Project MCP options use shared selects. Create, edit, match, and overlay review use a shared modal with a scrollable body. The match list keeps native radio controls for its mutually exclusive choices.
+
 ## States
 
 Per requirement classification:

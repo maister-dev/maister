@@ -5,6 +5,9 @@ import type { ReactElement, ReactNode } from "react";
 import Link from "next/link";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Tabs } from "@/components/navigation/tabs";
 
@@ -342,70 +345,61 @@ export function AutomationsPanel(props: {
               void saveEdit();
             }}
           >
-            <label className="flex flex-col gap-1">
-              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-mute">
-                {props.labels.scheduledLocalTime}
-              </span>
-              <input
-                className="rounded border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink"
-                type="datetime-local"
-                value={editing.scheduledLocalTime}
-                onChange={(event) =>
-                  setEditing({
-                    ...editing,
-                    scheduledLocalTime: event.target.value,
-                  })
-                }
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-mute">
-                {props.labels.timezone}
-              </span>
-              <input
-                className="rounded border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink"
-                value={editing.timezone}
-                onChange={(event) =>
-                  setEditing({ ...editing, timezone: event.target.value })
-                }
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-mute">
-                {props.labels.disambiguation}
-              </span>
-              <select
-                className="rounded border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink"
-                value={editing.disambiguation ?? "later"}
-                onChange={(event) =>
-                  setEditing({
-                    ...editing,
-                    disambiguation: event.target.value as "earlier" | "later",
-                  })
-                }
-              >
-                <option value="earlier">{props.labels.earlier}</option>
-                <option value="later">{props.labels.later}</option>
-              </select>
-            </label>
+            <TextField
+              label={props.labels.scheduledLocalTime}
+              size="sm"
+              type="datetime-local"
+              value={editing.scheduledLocalTime}
+              onChange={(nextValue) =>
+                setEditing({
+                  ...editing,
+                  scheduledLocalTime: nextValue,
+                })
+              }
+            />
+            <TextField
+              label={props.labels.timezone}
+              size="sm"
+              value={editing.timezone}
+              onChange={(nextValue) =>
+                setEditing({ ...editing, timezone: nextValue })
+              }
+            />
+            <SelectField
+              label={props.labels.disambiguation}
+              options={[
+                { value: "earlier", label: props.labels.earlier },
+                { value: "later", label: props.labels.later },
+              ]}
+              size="sm"
+              value={editing.disambiguation ?? "later"}
+              onChange={(nextValue) =>
+                setEditing({
+                  ...editing,
+                  disambiguation: nextValue as "earlier" | "later",
+                })
+              }
+            />
             <div className="flex items-end justify-end gap-2">
-              <button
-                className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-amber"
+              <Button
                 disabled={busyId === editing.id}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => setEditing(null)}
               >
                 {props.labels.cancelEdit}
-              </button>
-              <button
-                className="rounded border border-amber bg-amber px-2 py-1 font-mono text-[10px] font-bold uppercase text-on-amber hover:bg-amber-2"
+              </Button>
+              <Button
                 disabled={busyId === editing.id}
+                size="sm"
                 type="submit"
+                variant="primary"
               >
                 {busyId === editing.id
                   ? props.labels.saving
                   : props.labels.save}
-              </button>
+              </Button>
             </div>
           </form>
         ) : null}
@@ -452,33 +446,36 @@ export function AutomationsPanel(props: {
                 <div className="flex items-center gap-2">
                   {isMutableOneTimeLaunch(row) && props.canManage ? (
                     <>
-                      <button
-                        className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-amber"
+                      <Button
                         disabled={busyId === row.id}
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => void mutate(row, "run-now")}
                       >
                         {props.labels.runNow}
-                      </button>
-                      <button
-                        className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-amber"
+                      </Button>
+                      <Button
                         disabled={busyId === row.id}
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => void beginEdit(row)}
                       >
                         {props.labels.edit}
-                      </button>
-                      <button
-                        className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-danger"
+                      </Button>
+                      <Button
                         disabled={busyId === row.id}
+                        size="sm"
                         type="button"
+                        variant="danger-soft"
                         onClick={() => {
                           setError(null);
                           setCancelling(row);
                         }}
                       >
                         {props.labels.cancel}
-                      </button>
+                      </Button>
                     </>
                   ) : null}
                   {row.type === "agent_cron" || row.type === "agent_event" ? (
@@ -504,14 +501,15 @@ export function AutomationsPanel(props: {
         )}
         {nextCursor ? (
           <div className="mt-4 flex justify-end">
-            <button
-              className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-amber"
+            <Button
               disabled={isLoadingMore}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => void loadMore()}
             >
               {isLoadingMore ? props.labels.loadingMore : props.labels.loadMore}
-            </button>
+            </Button>
           </div>
         ) : null}
       </div>
@@ -535,23 +533,25 @@ export function AutomationsPanel(props: {
             </p>
           ) : null}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-amber"
+            <Button
               disabled={busyId === cancelling.id}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={closeCancellation}
             >
               {props.labels.cancelEdit}
-            </button>
-            <button
-              className="rounded border border-danger px-2 py-1 font-mono text-[10px] font-bold uppercase text-danger hover:bg-danger-soft"
+            </Button>
+            <Button
               data-testid="automation-cancel-confirm-submit"
               disabled={busyId === cancelling.id}
+              size="sm"
               type="button"
+              variant="danger-soft"
               onClick={() => void confirmCancellation()}
             >
               {props.labels.cancel}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

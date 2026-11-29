@@ -12,6 +12,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import { AgentRetryBatchControl } from "@/components/agents/agent-retry-batch-control";
 import {
   AttachEditModal,
@@ -266,22 +268,20 @@ export function AgentsAttachPanel({
         <h2 className="m-0 text-[15px] font-semibold text-ink">{t("title")}</h2>
         {canManage && available.length > 0 ? (
           <div className="flex items-center gap-2">
-            <select
+            <SelectField
               aria-label={t("attachPicker")}
-              className="h-9 rounded-[8px] border border-line bg-paper px-2 text-[12px] text-ink outline-none"
+              options={available.map((agent) => ({
+                value: agent.id,
+                label: `${agent.name} (${agent.packageName})`,
+              }))}
               value={attachId}
-              onChange={(event) => setAttachId(event.target.value)}
-            >
-              {available.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name} ({agent.packageName})
-                </option>
-              ))}
-            </select>
-            <button
-              className="h-9 rounded-[8px] border border-amber bg-amber px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+              onChange={setAttachId}
+            />
+            <Button
               disabled={pending !== null || attachId === ""}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => {
                 const agent = available.find((a) => a.id === attachId);
 
@@ -289,7 +289,7 @@ export function AgentsAttachPanel({
               }}
             >
               {t("attach")}
-            </button>
+            </Button>
           </div>
         ) : null}
       </div>
@@ -433,13 +433,14 @@ export function AgentsAttachPanel({
                 {canManage ? (
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-2">
-                      <button
-                        className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink"
+                      <Button
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => setEditing(row)}
                       >
                         {t("edit")}
-                      </button>
+                      </Button>
                       {/* Icon-only, per the UI affordance convention — the row's
                           action cluster is scanned by glyph. The accessible name
                           comes from aria-label. */}
@@ -457,10 +458,11 @@ export function AgentsAttachPanel({
                       >
                         <DocumentTextIcon aria-hidden className="h-4 w-4" />
                       </Link>
-                      <button
-                        className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
+                      <Button
                         disabled={pending !== null}
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() =>
                           void act(row.linkId, () =>
                             sendJson(
@@ -471,7 +473,7 @@ export function AgentsAttachPanel({
                         }
                       >
                         {t("detach")}
-                      </button>
+                      </Button>
                     </div>
                   </td>
                 ) : null}

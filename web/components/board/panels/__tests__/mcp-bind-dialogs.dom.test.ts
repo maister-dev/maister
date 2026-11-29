@@ -179,7 +179,7 @@ describe("OverlayDialog.save (ADR-129 W-C — behavioral)", () => {
       }),
     );
 
-    const bearer = findByTestId("mcp-overlay-bearer") as HTMLInputElement;
+    const bearer = findByTestId("mcp-overlay-bearer").querySelector("input")!;
     const setter = Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
       "value",

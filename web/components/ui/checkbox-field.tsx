@@ -7,6 +7,7 @@ import { useState } from "react";
 
 export interface CheckboxFieldProps {
   children?: ReactNode;
+  "aria-describedby"?: string;
   "aria-label"?: string;
   name?: string;
   value?: string;
@@ -24,6 +25,7 @@ export interface CheckboxFieldProps {
 }
 
 export function CheckboxField({
+  "aria-describedby": describedBy,
   "aria-label": ariaLabel,
   children,
   className,
@@ -59,6 +61,7 @@ export function CheckboxField({
 
   return (
     <Checkbox
+      aria-describedby={describedBy}
       aria-label={children ? undefined : ariaLabel}
       className={className}
       data-testid={testId}
