@@ -2,12 +2,14 @@
 
 import type { ReactElement, ReactNode } from "react";
 
-import { useEffect, useId, useState } from "react";
+import { PlusIcon } from "@heroicons/react/24/outline";
+import clsx from "clsx";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
+import { useEffect, useId, useState } from "react";
 
 import { ScratchLauncher } from "@/components/scratch/scratch-launcher";
+import { ModalSurface } from "@/components/ui/modal";
 
 export interface ScratchLaunchPopoverProps {
   label: string;
@@ -26,30 +28,18 @@ export interface ScratchLaunchPopoverProps {
 }
 
 export function ScratchLaunchPopover({
-  label,
-  title,
-  projectId,
-  variant,
-  hint,
   disabled = false,
+  hint,
+  label,
+  projectId,
   shortcut,
+  title,
+  variant,
 }: ScratchLaunchPopoverProps): ReactElement {
   const t = useTranslations("scratch");
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const titleId = useId();
-
-  useEffect(() => {
-    if (!open) return;
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") setOpen(false);
-    }
-
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open]);
 
   // Global Cmd/Ctrl+K opens the primary (portfolio) launcher. K is reliably
   // overridable where L often is not (FF binds Ctrl/Cmd+L to the address bar).
@@ -90,12 +80,12 @@ export function ScratchLaunchPopover({
 
   const buttonClass =
     variant === "primary"
-      ? "flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] bg-amber px-3 py-[11px] pl-3.5 font-sans text-[13.5px] font-semibold tracking-[-0.005em] text-white shadow-[0_8px_24px_-10px_var(--amber),0_1px_0_rgba(255,255,255,0.18)_inset] transition-[transform,box-shadow,background] hover:-translate-y-px hover:bg-amber-2"
+      ? "flex w-full items-center gap-2.5 rounded-[10px] bg-amber px-3 py-[11px] pl-3.5 font-sans text-[13.5px] font-semibold tracking-[-0.005em] text-on-amber shadow-[0_8px_24px_-10px_var(--amber),0_1px_0_rgba(255,255,255,0.18)_inset] transition-[transform,box-shadow,background] hover:-translate-y-px hover:bg-amber-2"
       : variant === "composer"
-        ? "flex w-full cursor-pointer items-center gap-3 rounded-[14px] border border-line bg-paper px-4 py-3.5 text-left font-sans text-[13.5px] text-mute shadow-[var(--shadow-sm)] transition-[border-color,box-shadow] hover:border-amber-line hover:text-ink"
+        ? "flex w-full items-center gap-3 rounded-[14px] border border-line bg-paper px-4 py-3.5 text-left font-sans text-[13.5px] text-mute shadow-[var(--shadow-sm)] transition-[border-color,box-shadow] hover:border-amber-line hover:text-ink"
         : variant === "rail"
-          ? "inline-flex h-9 w-9 items-center justify-center rounded-[10px] bg-amber font-mono text-[18px] font-bold leading-none text-white shadow-[0_8px_24px_-12px_var(--amber),0_1px_0_rgba(255,255,255,0.18)_inset] transition-[transform,box-shadow,background] hover:-translate-y-px hover:bg-amber-2"
-          : "inline-flex h-5 w-5 items-center justify-center rounded-md text-[13px] font-semibold text-mute hover:bg-ivory hover:text-amber";
+          ? "inline-flex h-9 w-9 items-center justify-center rounded-[10px] bg-amber text-on-amber shadow-[0_8px_24px_-12px_var(--amber),0_1px_0_rgba(255,255,255,0.18)_inset] transition-[transform,box-shadow,background] hover:-translate-y-px hover:bg-amber-2"
+          : "inline-flex h-5 w-5 items-center justify-center rounded-md text-mute hover:bg-ivory hover:text-amber";
 
   return (
     <>
@@ -112,78 +102,56 @@ export function ScratchLaunchPopover({
       >
         {variant === "primary" ? (
           <>
-            <span className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[7px] bg-white/20 font-mono text-[14px] font-bold leading-none">
-              +
+            <span className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[7px] bg-white/20">
+              <PlusIcon
+                aria-hidden="true"
+                className="h-3.5 w-3.5 stroke-[2.2]"
+              />
             </span>
             <span className="flex-1 text-left">{label}</span>
             {shortcut}
           </>
         ) : variant === "composer" ? (
           <>
-            <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[9px] bg-amber font-mono text-[15px] font-bold leading-none text-white">
-              +
+            <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[9px] bg-amber text-on-amber">
+              <PlusIcon aria-hidden="true" className="h-4 w-4 stroke-[2.2]" />
             </span>
             <span className="flex-1">{label}</span>
           </>
+        ) : variant === "rail" ? (
+          <PlusIcon aria-hidden="true" className="h-5 w-5 stroke-[2.2]" />
         ) : (
-          "+"
+          <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 stroke-[2]" />
         )}
       </button>
 
       {open ? (
-        <div
-          aria-labelledby={titleId}
-          aria-modal="true"
-          className="fixed inset-0 z-[1000]"
-          role="dialog"
+        <ModalSurface
+          disableTransform
+          isOpen
+          backdropClassName="z-[1000] bg-paper-warm/80 px-3 pt-[72px] backdrop-blur-[1px] sm:pt-[72px]"
+          bodyClassName="max-h-[calc(100vh-153px)] overflow-y-auto p-3"
+          closeLabel={t("close")}
+          dialogClassName="max-h-[calc(100vh-96px)] w-full max-w-[900px] overflow-hidden rounded-[20px] bg-paper-warm"
+          headerClassName="bg-[color-mix(in_oklab,var(--paper)_82%,var(--ivory)_18%)] px-4 py-3"
+          placement="top"
+          subtitle={hint}
+          title={title}
+          titleId={titleId}
+          onClose={() => setOpen(false)}
         >
-          <button
-            aria-label={t("close")}
-            className="absolute inset-0 cursor-default bg-paper-warm/80 backdrop-blur-[1px]"
-            type="button"
-            onClick={() => setOpen(false)}
+          <ScratchLauncher
+            embedded
+            initialProjectId={projectId ?? null}
+            onLaunched={(response) => {
+              setOpen(false);
+              router.push(
+                response.dialogUrl ?? `/scratch-runs/${response.runId}`,
+              );
+              router.refresh();
+            }}
           />
-          {/* Center via left/right:0 + mx-auto, NOT a transform: a transformed
-              ancestor becomes the containing block for the composer's
-              position:fixed slash-command popover, mis-anchoring it away from
-              the caret. */}
-          <section className="absolute left-3 right-3 top-[72px] max-h-[calc(100vh-96px)] overflow-hidden rounded-[20px] border border-line bg-paper-warm shadow-[var(--shadow-lg)] md:left-0 md:right-0 md:mx-auto md:w-[min(900px,calc(100vw-48px))]">
-            <header className="flex items-center justify-between gap-3 border-b border-line bg-[color-mix(in_oklab,var(--paper)_82%,var(--ivory)_18%)] px-4 py-3">
-              <div className="min-w-0 space-y-0.5">
-                <h2
-                  className="m-0 truncate text-[14px] font-semibold text-ink"
-                  id={titleId}
-                >
-                  {title}
-                </h2>
-                {hint ? (
-                  <p className="m-0 truncate text-[11.5px] text-mute">{hint}</p>
-                ) : null}
-              </div>
-              <button
-                aria-label={t("close")}
-                className="font-mono text-[14px] text-mute hover:text-ink"
-                type="button"
-                onClick={() => setOpen(false)}
-              >
-                ✕
-              </button>
-            </header>
-            <div className="max-h-[calc(100vh-153px)] overflow-y-auto p-3">
-              <ScratchLauncher
-                embedded
-                initialProjectId={projectId ?? null}
-                onLaunched={(response) => {
-                  setOpen(false);
-                  router.push(
-                    response.dialogUrl ?? `/scratch-runs/${response.runId}`,
-                  );
-                  router.refresh();
-                }}
-              />
-            </div>
-          </section>
-        </div>
+        </ModalSurface>
       ) : null}
     </>
   );

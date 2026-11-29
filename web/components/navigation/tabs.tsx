@@ -1,27 +1,25 @@
-import type { ReactElement, ReactNode } from "react";
+import type { AriaRole, KeyboardEvent, ReactElement, ReactNode } from "react";
 
 import Link from "next/link";
-import clsx from "clsx";
 
-// Shared segmented-control tab bar (the canonical "style A" used across the
-// project board, run workbench, Flow Studio package viewer, run inspector and
-// the portfolio density toggle). Intentionally NOT a client component: it uses
-// no hooks, so it adopts its importer's environment — rendering `<Link>` tabs in
-// Server Components (href mode) and `<button>` tabs in Client Components
+import { tabsRecipe } from "@/components/ui/primitives";
+
+// Shared segmented-control bar (style A). Intentionally NOT a client component:
+// it uses no hooks, so it adopts its importer's environment — rendering <Link>
+// items in Server Components (href mode) and <button> items in Client Components
 // (onSelect mode). See docs/screens/components.md for usage guidance.
+
+export type TabsMode = "tabs" | "nav" | "radio" | "group";
+export type TabsSize = "sm" | "md";
+export type TabsTone = "mono" | "sans";
 
 export interface TabItem {
   key: string;
   label: ReactNode;
-  // URL-driven nav: present → the tab renders as a <Link>. Absent → it renders
-  // as a <button> that calls onSelect(key) (state-driven nav).
   href?: string;
-  // Forwarded to Next.js Link. Set false for tab bars that should keep their
-  // current viewport position while switching URL-driven panels.
   scroll?: boolean;
-  // Optional trailing count badge (e.g. board card count, package element count).
+  prefetch?: boolean;
   count?: number;
-  // Optional leading icon (e.g. the density toggle's grid/list glyphs).
   icon?: ReactNode;
   testId?: string;
 }
@@ -29,79 +27,137 @@ export interface TabItem {
 export interface TabsProps {
   items: TabItem[];
   activeKey: string;
-  // Required for href-less (button) items; ignored for <Link> items.
   onSelect?: (key: string) => void;
-  // `inline` (default) = auto-width track; `fill` = full-width with equal columns.
   layout?: "inline" | "fill";
+  mode?: TabsMode;
+  size?: TabsSize;
+  tone?: TabsTone;
   ariaLabel?: string;
   className?: string;
+  testId?: string;
 }
 
-const TRACK_BASE =
-  "gap-0.5 rounded-full border border-line bg-ivory p-[3px] align-middle";
-
-const TAB_BASE =
-  "inline-flex items-center justify-center gap-1.5 rounded-full px-3.5 py-[7px] font-mono text-[11px] font-semibold uppercase leading-none tracking-[0.06em] transition-colors";
-
-function tabClass(isActive: boolean, fill: boolean): string {
-  return clsx(
-    TAB_BASE,
-    fill && "flex-1",
-    isActive
-      ? "bg-paper text-ink shadow-[var(--shadow-sm)]"
-      : "text-mute hover:text-ink",
-  );
+interface ModeAdapter {
+  containerTag: "div" | "nav";
+  containerRole?: AriaRole;
+  rovingKeyboard: boolean;
+  itemProps: (isActive: boolean) => {
+    "aria-checked"?: boolean;
+    "aria-current"?: "page";
+    "aria-pressed"?: boolean;
+    "aria-selected"?: boolean;
+    role?: AriaRole;
+  };
 }
 
-function CountBadge({
-  count,
-  isActive,
-}: {
-  count: number;
-  isActive: boolean;
-}): ReactElement {
-  return (
-    <span
-      className={clsx(
-        "rounded-full border px-1.5 py-px font-mono text-[9.5px] font-bold leading-none",
-        isActive
-          ? "border-amber-line bg-amber-soft text-amber"
-          : "border-line bg-paper text-mute",
-      )}
-    >
-      {count}
-    </span>
-  );
+const ARIA_MODE_ADAPTERS = {
+  tabs: {
+    containerTag: "div",
+    containerRole: "tablist",
+    rovingKeyboard: true,
+    itemProps: (isActive) => ({
+      "aria-selected": isActive,
+      role: "tab",
+    }),
+  },
+  nav: {
+    containerRole: undefined,
+    containerTag: "nav",
+    rovingKeyboard: false,
+    itemProps: (isActive) => ({
+      "aria-current": isActive ? "page" : undefined,
+    }),
+  },
+  radio: {
+    containerTag: "div",
+    containerRole: "radiogroup",
+    rovingKeyboard: true,
+    itemProps: (isActive) => ({
+      "aria-checked": isActive,
+      role: "radio",
+    }),
+  },
+  group: {
+    containerTag: "div",
+    containerRole: "group",
+    rovingKeyboard: false,
+    itemProps: (isActive) => ({
+      "aria-pressed": isActive,
+    }),
+  },
+} satisfies Record<TabsMode, ModeAdapter>;
+
+function handleRovingKeyDown(
+  event: KeyboardEvent<HTMLButtonElement>,
+  index: number,
+  items: readonly TabItem[],
+  onSelect: (key: string) => void,
+): void {
+  if (items.length === 0) return;
+  let nextIndex: number | null = null;
+
+  if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+    nextIndex = (index + 1) % items.length;
+  } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+    nextIndex = (index - 1 + items.length) % items.length;
+  } else if (event.key === "Home") {
+    nextIndex = 0;
+  } else if (event.key === "End") {
+    nextIndex = items.length - 1;
+  }
+
+  if (nextIndex === null) return;
+
+  event.preventDefault();
+  const nextItem = items[nextIndex];
+
+  if (!nextItem) return;
+
+  const buttons =
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+      "button",
+    );
+
+  buttons?.[nextIndex]?.focus();
+  onSelect(nextItem.key);
 }
 
 export function Tabs({
-  items,
   activeKey,
-  onSelect,
-  layout = "inline",
   ariaLabel,
   className,
+  items,
+  layout = "inline",
+  mode = "tabs",
+  onSelect,
+  size = "md",
+  testId,
+  tone = "mono",
 }: TabsProps): ReactElement {
-  const fill = layout === "fill";
+  const adapter = ARIA_MODE_ADAPTERS[mode];
+  const Container = adapter.containerTag;
+  const trackSlots = tabsRecipe({ layout, size, tone });
+  const activeSlots = tabsRecipe({ active: true, layout, size, tone });
+  const inactiveSlots = tabsRecipe({ active: false, layout, size, tone });
+  const hasActiveMatch = items.some((item) => item.key === activeKey);
 
   return (
-    <div
+    <Container
       aria-label={ariaLabel}
-      className={clsx(
-        fill ? "flex w-full" : "inline-flex",
-        TRACK_BASE,
-        className,
-      )}
-      role="tablist"
+      className={trackSlots.track({ className })}
+      data-testid={testId}
+      role={adapter.containerRole}
     >
-      {items.map((item) => {
+      {items.map((item, index) => {
         const isActive = item.key === activeKey;
+        const itemAria = adapter.itemProps(isActive);
+        const itemSlots = isActive ? activeSlots : inactiveSlots;
         const inner = (
           <>
             {item.icon}
             {item.label}
             {item.count !== undefined ? (
-              <CountBadge count={item.count} isActive={isActive} />
+              <span className={itemSlots.count()}>{item.count}</span>
             ) : null}
           </>
         );
@@ -110,11 +166,11 @@ export function Tabs({
           return (
             <Link
               key={item.key}
-              aria-selected={isActive}
-              className={tabClass(isActive, fill)}
+              {...itemAria}
+              className={itemSlots.tab()}
               data-testid={item.testId}
               href={item.href}
-              role="tab"
+              prefetch={item.prefetch}
               scroll={item.scroll}
             >
               {inner}
@@ -122,20 +178,32 @@ export function Tabs({
           );
         }
 
+        const useRoving = Boolean(adapter.rovingKeyboard && onSelect);
+        const rovingTabIndex = useRoving
+          ? isActive || (!hasActiveMatch && index === 0)
+            ? 0
+            : -1
+          : undefined;
+
         return (
           <button
             key={item.key}
-            aria-selected={isActive}
-            className={tabClass(isActive, fill)}
+            {...itemAria}
+            className={itemSlots.tab()}
             data-testid={item.testId}
-            role="tab"
+            tabIndex={rovingTabIndex}
             type="button"
             onClick={onSelect ? () => onSelect(item.key) : undefined}
+            onKeyDown={
+              useRoving && onSelect
+                ? (event) => handleRovingKeyDown(event, index, items, onSelect)
+                : undefined
+            }
           >
             {inner}
           </button>
         );
       })}
-    </div>
+    </Container>
   );
 }

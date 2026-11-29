@@ -2,8 +2,10 @@ import type {
   StudySummary,
   TaskOption,
 } from "@/components/evaluations/study-list";
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
+import { getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
 
 import { ProjectTabs } from "@/components/board/project-tabs";
@@ -21,6 +23,12 @@ interface PageProps {
 
 function canManage(role: string): boolean {
   return role === "owner" || role === "admin" || role === "member";
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("nav");
+
+  return { title: t("evaluations") };
 }
 
 export default async function ProjectEvaluationsPage({

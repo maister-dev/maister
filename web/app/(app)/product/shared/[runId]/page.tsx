@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -11,6 +12,12 @@ import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure"
 import { isMaisterError } from "@/lib/errors";
 import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("productWorkspace");
+
+  return { title: t("sharedConversation") };
+}
 
 export default async function SharedProductRun({
   params,

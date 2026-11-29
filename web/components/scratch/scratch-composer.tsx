@@ -273,7 +273,7 @@ export function ScratchComposer({
   );
   const stopButton = (
     <button
-      className="inline-flex items-center gap-1.5 rounded-full border border-[#d9534f]/40 bg-[#d9534f]/10 px-4 py-2 text-[13px] font-semibold text-[#d9534f] transition hover:bg-[#d9534f] hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+      className="inline-flex items-center gap-1.5 rounded-full border border-danger/40 bg-danger-soft px-4 py-2 text-[13px] font-semibold text-danger transition hover:bg-danger hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
       data-testid="scratch-composer-stop"
       disabled={interrupting}
       title={t("interruptTitle")}

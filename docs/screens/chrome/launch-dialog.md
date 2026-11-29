@@ -59,7 +59,7 @@ shortcut respects that same disabled state.
 
 The global scratch launcher uses a trigger button (the primary one carries the
 OS-aware
-[`LaunchHotkeyHint`](launch-dialog.md) `⌘K` / `Ctrl K` label), then a modal:
+[`LaunchHotkeyHint`](launch-dialog.md) `⌘K` / `Ctrl K` label and Heroicon `PlusIcon`), then a modal (backed by shared HeroUI `ModalSurface` with `aria-modal="true"`, focus trap, scroll lock, focus restoration, `XMarkIcon` close trigger, and `disableTransform` so no CSS transform creates a containing block for the composer's `position: fixed` slash-command popover):
 a dimmed `bg-paper-warm` backdrop and a panel with a header (title, hint, close)
 over the `ScratchLauncher` composer. After WI-4 the composer's field card is
 `bg-paper-warm` (flush with the backdrop, no `shadow-inner`) and the control-bar

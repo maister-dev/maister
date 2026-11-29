@@ -56,7 +56,7 @@ export function ChangePasswordForm(): ReactElement {
       <p className="text-[11.5px] leading-[1.5] text-mute">{t("hint")}</p>
 
       {errorKey ? (
-        <p className="text-[12.5px] text-[#d9534f]">{t(errorKey)}</p>
+        <p className="text-[12.5px] text-danger">{t(errorKey)}</p>
       ) : null}
 
       <button

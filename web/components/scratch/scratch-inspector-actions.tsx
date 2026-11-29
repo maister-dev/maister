@@ -121,7 +121,7 @@ export function ScratchInspectorActions({
         </button>
       </div>
       {error ? (
-        <p className="font-mono text-[10.5px] text-[#d9534f]" role="alert">
+        <p className="font-mono text-[10.5px] text-danger" role="alert">
           {error}
         </p>
       ) : null}

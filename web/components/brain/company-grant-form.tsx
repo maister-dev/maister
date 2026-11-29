@@ -24,6 +24,7 @@ import {
   companyGrantSchema,
 } from "@/lib/company/grant-types";
 import { useFeedback } from "@/components/feedback/feedback-provider";
+import { fieldRecipe } from "@/components/ui/primitives";
 
 const grantReceipt = z
   .object({
@@ -32,8 +33,11 @@ const grantReceipt = z
     nextCursor: z.null(),
   })
   .strict();
-const fieldClass =
-  "block w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink";
+const fieldClass = fieldRecipe({
+  className: "block",
+  font: "sans",
+  size: "md",
+});
 
 export function CompanyGrantForm({
   principals,

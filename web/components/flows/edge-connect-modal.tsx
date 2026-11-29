@@ -5,6 +5,7 @@ import type { ReactElement } from "react";
 import { useEffect, useRef, useState } from "react";
 
 import { useLatestRef } from "@/lib/use-latest-ref";
+import { fieldRecipe } from "@/components/ui/primitives";
 
 // T3.4 — typed-edge connect modal (spec §4.7, D7). Collects the `outcome` for a
 // new connection; the parent writes it through `setTransition` → `applyManifest`
@@ -50,8 +51,7 @@ export interface EdgeConnectModalProps {
   onCancel: () => void;
 }
 
-const FIELD_CLS =
-  "min-h-[34px] w-full rounded-md border border-line bg-paper px-2.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const FIELD_CLS = fieldRecipe({ size: "sm" });
 const LABEL_CLS =
   "font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-mute";
 

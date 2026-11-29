@@ -13,6 +13,7 @@ import { useState } from "react";
 
 import { HitlDecisionControls } from "@/components/board/hitl-decision-controls";
 import { CodeEditor } from "@/components/flows/code-editor";
+import { fieldRecipe } from "@/components/ui/primitives";
 import {
   FORM_FIELD_TYPES,
   applyFieldEdit,
@@ -51,8 +52,7 @@ const NOOP = (): void => {};
 const NOOP_STR = (_v: string): void => {};
 const NOOP_FIELD = (_n: string, _v: string): void => {};
 
-const INPUT_CLS =
-  "rounded-[7px] border border-line bg-paper px-2 py-1.5 text-[12.5px] text-ink outline-none focus:border-amber disabled:opacity-60";
+const INPUT_CLS = fieldRecipe({ font: "sans", size: "sm" });
 const LABEL_CLS =
   "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
 const BTN_CLS =

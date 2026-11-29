@@ -5,6 +5,7 @@ import type { ReactElement } from "react";
 import { getLocale, getTranslations } from "next-intl/server";
 
 import { ActivityFeed } from "@/components/activity/activity-feed";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   ACTIVITY_ACTOR_TYPES,
   ACTIVITY_FEED_DEFAULT_LIMIT,
@@ -99,21 +100,11 @@ export default async function ActivityPage({
 
   return (
     <div className="flex w-full flex-col gap-6">
-      <header className="flex flex-col gap-2">
-        <div className="flex items-center gap-3">
-          <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute">
-            {t("eyebrow")}
-          </div>
-        </div>
-        <div>
-          <h1 className="m-0 text-[30px] font-semibold tracking-[-0.03em] text-ink">
-            {t("title")}
-          </h1>
-          <p className="mt-2 max-w-[720px] text-[13.5px] leading-[1.55] text-mute">
-            {t("sub")}
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        eyebrow={t("eyebrow")}
+        subtitle={t("sub")}
+        title={t("title")}
+      />
 
       <ActivityFeed
         actorOptions={ACTIVITY_ACTOR_TYPES.map((actorType) => ({

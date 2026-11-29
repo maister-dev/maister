@@ -1,5 +1,7 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 
@@ -10,15 +12,22 @@ import { DecisionsSummary } from "@/components/portfolio/decisions-summary";
 import { NewProjectTile } from "@/components/portfolio/new-project-tile";
 import { OnboardingChecklist } from "@/components/portfolio/onboarding-checklist";
 import { ProjectCard } from "@/components/portfolio/project-card";
-import { requireSession } from "@/lib/authz";
+import { PageHeader } from "@/components/ui/page-header";
+import { requireActiveSession } from "@/lib/authz";
 import { getDecisionsCount } from "@/lib/queries/decisions";
 import {
   getCrossProjectHitlInbox,
   getPortfolio,
 } from "@/lib/queries/portfolio";
 
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("portfolio");
+
+  return { title: t("heading") };
+}
+
 export default async function PortfolioPage(): Promise<ReactElement> {
-  const user = await requireSession();
+  const user = await requireActiveSession();
   const t = await getTranslations("portfolio");
   const tInbox = await getTranslations("inbox");
 
@@ -33,39 +42,35 @@ export default async function PortfolioPage(): Promise<ReactElement> {
 
   return (
     <>
-      <header className="mb-7 flex flex-wrap items-end justify-between gap-6">
-        <div>
-          <div className="mb-2.5 inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute before:h-px before:w-[18px] before:bg-amber before:content-['']">
-            {t("eyebrow", { projects: portfolio.projects.length })}
-          </div>
-          <h1 className="m-0 text-[32px] font-semibold leading-[1.1] tracking-[-0.022em] text-ink">
-            {t("heading")}
-          </h1>
-          <div className="mt-1.5 max-w-[56ch] text-[13.5px] leading-[1.5] text-mute">
-            {t("subheading", {
-              projects: portfolio.projects.length,
-              workspaces: portfolio.totalActiveWorkspaces,
-              needs: decisions,
-            })}
-          </div>
-        </div>
-        {!isEmpty ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              className="inline-flex items-center gap-2 rounded-full bg-amber px-4 h-[34px] text-[13px] font-semibold text-white shadow-[0_8px_24px_-10px_var(--amber)] transition-[transform,background] hover:-translate-y-px hover:bg-amber-2"
-              href="/scratch-runs/new"
-            >
-              <span className="font-mono text-[16px] leading-none">+</span>
-              {t("launchScratch")}
-            </Link>
-            <DensityToggle
-              comfyLabel={t("densityComfy")}
-              compactLabel={t("densityCompact")}
-              listLabel={t("densityList")}
-            />
-          </div>
-        ) : null}
-      </header>
+      <PageHeader
+        actions={
+          !isEmpty ? (
+            <>
+              <Link
+                className="inline-flex h-[34px] items-center gap-2 rounded-full bg-amber px-4 text-[13px] font-semibold text-on-amber shadow-[0_8px_24px_-10px_var(--amber)] transition-[transform,background] hover:-translate-y-px hover:bg-amber-2"
+                href="/scratch-runs/new"
+              >
+                <PlusIcon aria-hidden="true" className="h-4 w-4" />
+                {t("launchScratch")}
+              </Link>
+              <DensityToggle
+                comfyLabel={t("densityComfy")}
+                compactLabel={t("densityCompact")}
+                label={t("densityLabel")}
+                listLabel={t("densityList")}
+              />
+            </>
+          ) : undefined
+        }
+        className="mb-7"
+        eyebrow={t("eyebrow", { projects: portfolio.projects.length })}
+        subtitle={t("subheading", {
+          projects: portfolio.projects.length,
+          workspaces: portfolio.totalActiveWorkspaces,
+          needs: decisions,
+        })}
+        title={t("heading")}
+      />
 
       {isEmpty ? (
         <EmptyState canCreate={user.role === "admin"} />

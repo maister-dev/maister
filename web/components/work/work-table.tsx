@@ -11,6 +11,7 @@ import { BookmarkIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 
+import { SelectField } from "@/components/ui/select-field";
 import { WorkRowsTable } from "@/components/work/work-rows-table";
 import { useIsClient } from "@/lib/use-is-client";
 import { WORK_STAGES } from "@/lib/work/stage";
@@ -133,41 +134,39 @@ export function WorkTable({
         action="/work"
         className="grid gap-3 rounded-[14px] border border-line bg-paper px-4 py-4 shadow-[var(--shadow-sm)] @min-[640px]:grid-cols-[minmax(160px,1.1fr)_minmax(150px,0.9fr)_minmax(150px,0.9fr)_auto]"
       >
-        <FilterSelect
+        <SelectField
+          defaultValue={filters.projectSlug ?? ""}
           label={labels.filters.project}
           name="project"
-          value={filters.projectSlug ?? ""}
-        >
-          <option value="">{labels.filters.allProjects}</option>
-          {projectOptions.map((project) => (
-            <option key={project.slug} value={project.slug}>
-              {project.name}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { value: "", label: labels.filters.allProjects },
+            ...projectOptions.map((project) => ({
+              value: project.slug,
+              label: project.name,
+            })),
+          ]}
+        />
+        <SelectField
+          defaultValue={filters.stage ?? ""}
           label={labels.filters.stage}
           name="stage"
-          value={filters.stage ?? ""}
-        >
-          <option value="">{labels.filters.allStages}</option>
-          {WORK_STAGES.map((stage) => (
-            <option key={stage} value={stage}>
-              {labels.stage[stage]}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { value: "", label: labels.filters.allStages },
+            ...WORK_STAGES.map((stage) => ({
+              value: stage,
+              label: labels.stage[stage],
+            })),
+          ]}
+        />
+        <SelectField
+          defaultValue={filters.groupBy}
           label={labels.filters.group}
           name="group"
-          value={filters.groupBy}
-        >
-          {WORK_GROUP_BYS.map((groupBy) => (
-            <option key={groupBy} value={groupBy}>
-              {labels.group[groupBy]}
-            </option>
-          ))}
-        </FilterSelect>
+          options={WORK_GROUP_BYS.map((groupBy) => ({
+            value: groupBy,
+            label: labels.group[groupBy],
+          }))}
+        />
         <div className="flex items-end">
           <button
             className="h-9 rounded-[10px] border border-line bg-ivory px-4 text-[12.5px] font-semibold text-ink"
@@ -253,32 +252,5 @@ export function WorkTable({
         />
       )}
     </div>
-  );
-}
-
-function FilterSelect({
-  label,
-  name,
-  value,
-  children,
-}: {
-  label: string;
-  name: string;
-  value: string;
-  children: React.ReactNode;
-}): ReactElement {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.12em] text-mute">
-        {label}
-      </span>
-      <select
-        className="h-9 rounded-[10px] border border-line bg-paper px-2 text-[12.5px] text-ink"
-        defaultValue={value}
-        name={name}
-      >
-        {children}
-      </select>
-    </label>
   );
 }

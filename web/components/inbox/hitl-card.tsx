@@ -18,10 +18,11 @@ import { useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
-import { flowQuestionAgent } from "@/lib/hitl-response-contract";
-import { Chip, HitlPanel } from "@/components/inbox/hitl-panel";
-import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
+import { HitlPanel } from "@/components/inbox/hitl-panel";
+import { StatusChip } from "@/components/ui/status-chip";
 import { WorkStageChip } from "@/components/work/work-stage-chip";
+import { flowQuestionAgent } from "@/lib/hitl-response-contract";
+import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
 
 // A request whose run session carries no recorded adapter keeps its card and
 // renders a muted avatar (queries/runner-agent.ts).
@@ -47,7 +48,7 @@ function avatarInitials(agent: HitlItem["agent"]): string {
 
 const CRITICALITY_PILL: Record<string, string> = {
   critical:
-    "border-[color-mix(in_oklab,var(--status-red)_35%,var(--line))] bg-[color-mix(in_oklab,var(--status-red)_12%,var(--paper))] text-[var(--status-red)]",
+    "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_12%,var(--paper))] text-danger",
   high: "border-amber-line bg-amber-soft text-amber",
   medium:
     "border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent-2)_10%,var(--paper))] text-accent-2",
@@ -57,7 +58,7 @@ const CRITICALITY_PILL: Record<string, string> = {
 // Per-card criticality accent (left border): critical red, high amber, medium
 // info, low/none neutral. Replaces the prior block-level amber alarm chrome.
 const CRITICALITY_ACCENT: Record<string, string> = {
-  critical: "border-l-[var(--status-red)]",
+  critical: "border-l-danger",
   high: "border-l-amber",
   medium: "border-l-accent-2",
   low: "border-l-line",
@@ -157,17 +158,34 @@ export function HitlCard({
               promotedKind={null}
               stage="WaitingOnHuman"
             />
-            <Chip className="border-line bg-ivory text-ink-2">
-              {StageIcon ? <StageIcon className="h-3 w-3" /> : null}
+            <StatusChip
+              casing="normal"
+              className="px-1.5 text-[10.5px] tracking-[0.02em] text-ink-2"
+              shape="tag"
+              tone="muted"
+            >
+              {StageIcon ? (
+                <StageIcon aria-hidden="true" className="h-3 w-3" />
+              ) : null}
               {item.stage.label}
-            </Chip>
-            <Chip className="border-line bg-paper text-ink-2">
+            </StatusChip>
+            <StatusChip
+              casing="normal"
+              className="px-1.5 text-[10.5px] tracking-[0.02em]"
+              shape="tag"
+              tone="neutral"
+            >
               {item.branch}
-            </Chip>
+            </StatusChip>
             {isAgentQuestion ? (
-              <Chip className="border-amber-line bg-amber-soft text-amber">
+              <StatusChip
+                casing="normal"
+                className="px-1.5 text-[10.5px] tracking-[0.02em]"
+                shape="tag"
+                tone="attention"
+              >
                 {flowQuestionAgent(item.schema) ?? t("agentQuestion")}
-              </Chip>
+              </StatusChip>
             ) : null}
             <span className="font-mono text-[10.5px] font-bold text-amber">
               {item.time}
@@ -183,9 +201,9 @@ export function HitlCard({
 
         <span className="flex-none pt-0.5 text-mute">
           {expanded ? (
-            <ChevronUpIcon className="h-4 w-4" />
+            <ChevronUpIcon aria-hidden="true" className="h-4 w-4" />
           ) : (
-            <ChevronDownIcon className="h-4 w-4" />
+            <ChevronDownIcon aria-hidden="true" className="h-4 w-4" />
           )}
         </span>
       </button>

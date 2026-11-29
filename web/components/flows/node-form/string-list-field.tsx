@@ -4,6 +4,8 @@ import type { ReactElement } from "react";
 
 import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 
+import { fieldRecipe } from "@/components/ui/primitives";
+
 export type StringListFieldLabels = {
   add: string;
   remove: string;
@@ -12,8 +14,7 @@ export type StringListFieldLabels = {
 
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
-const FIELD_CLS =
-  "min-w-0 flex-1 rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const FIELD_CLS = fieldRecipe({ className: "min-w-0 flex-1", size: "sm" });
 
 // One text input per item with a per-row danger trash button; an add-button
 // appends an empty row (the add-first affordance when the list is empty). Writes

@@ -16,10 +16,10 @@ import {
   normalizeSchedulerTargetDraft,
   type SchedulerCommandKind,
 } from "@/lib/scheduler/job-targets";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";

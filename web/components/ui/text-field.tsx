@@ -1,0 +1,338 @@
+"use client";
+
+import type { FieldRecipeProps } from "@/components/ui/primitives";
+import type {
+  FocusEventHandler,
+  KeyboardEventHandler,
+  ReactElement,
+} from "react";
+
+import {
+  Description,
+  FieldError,
+  Input,
+  Label,
+  SearchField as HeroUISearchField,
+  TextArea,
+  TextField as HeroUITextField,
+} from "@heroui/react";
+
+import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
+
+const ERROR_CLASS = "font-mono text-[10.5px] text-danger";
+const DESCRIPTION_CLASS = "font-mono text-[10.5px] leading-4 text-mute";
+
+interface SharedFieldProps {
+  id?: string;
+  label?: string;
+  description?: string | null;
+  "aria-label"?: string;
+  name?: string;
+  value?: string;
+  defaultValue?: string;
+  onChange?: (value: string) => void;
+  onBlur?: FocusEventHandler<HTMLElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLElement>;
+  placeholder?: string;
+  invalid?: boolean;
+  isInvalid?: boolean;
+  errorMessage?: string | null;
+  disabled?: boolean;
+  isDisabled?: boolean;
+  required?: boolean;
+  isRequired?: boolean;
+  readOnly?: boolean;
+  autoComplete?: string;
+  spellCheck?: boolean;
+  size?: NonNullable<FieldRecipeProps["size"]>;
+  surface?: NonNullable<FieldRecipeProps["surface"]>;
+  font?: NonNullable<FieldRecipeProps["font"]>;
+  className?: string;
+  inputClassName?: string;
+  testId?: string;
+}
+
+export interface TextFieldProps extends SharedFieldProps {
+  type?: "text" | "email" | "password" | "url" | "number" | "search";
+  list?: string;
+  minLength?: number;
+  maxLength?: number;
+}
+
+export function TextField({
+  "aria-label": ariaLabel,
+  autoComplete,
+  className,
+  defaultValue,
+  description,
+  disabled,
+  errorMessage,
+  font = "mono",
+  id,
+  inputClassName,
+  invalid,
+  isDisabled,
+  isInvalid,
+  isRequired,
+  label,
+  list,
+  maxLength,
+  minLength,
+  name,
+  onBlur,
+  onChange,
+  onKeyDown,
+  placeholder,
+  readOnly,
+  required,
+  size = "md",
+  spellCheck,
+  surface = "paper",
+  testId,
+  type = "text",
+  value,
+}: TextFieldProps): ReactElement {
+  const effectiveInvalid = Boolean(invalid || isInvalid || errorMessage);
+  const effectiveDisabled = Boolean(disabled || isDisabled);
+  const effectiveRequired = Boolean(required || isRequired);
+
+  return (
+    <HeroUITextField
+      aria-label={label ? undefined : ariaLabel}
+      className={
+        className
+          ? `flex min-w-0 flex-col gap-1 ${className}`
+          : "flex min-w-0 flex-col gap-1"
+      }
+      data-testid={testId}
+      defaultValue={defaultValue}
+      isDisabled={effectiveDisabled}
+      isInvalid={effectiveInvalid}
+      isReadOnly={readOnly}
+      isRequired={effectiveRequired}
+      name={name}
+      type={type}
+      value={value}
+      onBlur={onBlur}
+      onChange={onChange}
+      onKeyDown={onKeyDown}
+    >
+      {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
+      <Input
+        aria-label={label ? undefined : ariaLabel}
+        autoComplete={autoComplete}
+        className={fieldRecipe({
+          className: inputClassName,
+          font,
+          size,
+          surface,
+          tone: effectiveInvalid ? "invalid" : "default",
+        })}
+        id={id}
+        list={list}
+        maxLength={maxLength}
+        minLength={minLength}
+        placeholder={placeholder}
+        spellCheck={spellCheck}
+      />
+      {description ? (
+        <Description className={DESCRIPTION_CLASS}>{description}</Description>
+      ) : null}
+      {errorMessage ? (
+        <FieldError className={ERROR_CLASS}>{errorMessage}</FieldError>
+      ) : null}
+    </HeroUITextField>
+  );
+}
+
+export interface SearchFieldProps extends SharedFieldProps {
+  clearLabel?: string;
+  onClear?: () => void;
+  onSubmit?: (value: string) => void;
+}
+
+export function SearchField({
+  "aria-label": ariaLabel,
+  autoComplete,
+  className,
+  clearLabel,
+  defaultValue,
+  description,
+  disabled,
+  errorMessage,
+  font = "sans",
+  id,
+  inputClassName,
+  invalid,
+  isDisabled,
+  isInvalid,
+  isRequired,
+  label,
+  name,
+  onBlur,
+  onChange,
+  onClear,
+  onKeyDown,
+  onSubmit,
+  placeholder,
+  readOnly,
+  required,
+  size = "md",
+  spellCheck,
+  surface = "paper",
+  testId,
+  value,
+}: SearchFieldProps): ReactElement {
+  const effectiveInvalid = Boolean(invalid || isInvalid || errorMessage);
+  const effectiveDisabled = Boolean(disabled || isDisabled);
+  const effectiveRequired = Boolean(required || isRequired);
+
+  return (
+    <HeroUISearchField
+      aria-label={label ? undefined : ariaLabel}
+      className={
+        className
+          ? `flex min-w-0 flex-col gap-1 ${className}`
+          : "flex min-w-0 flex-col gap-1"
+      }
+      data-testid={testId}
+      defaultValue={defaultValue}
+      isDisabled={effectiveDisabled}
+      isInvalid={effectiveInvalid}
+      isReadOnly={readOnly}
+      isRequired={effectiveRequired}
+      name={name}
+      value={value}
+      onBlur={onBlur}
+      onChange={onChange}
+      onClear={onClear}
+      onKeyDown={onKeyDown}
+      onSubmit={onSubmit}
+    >
+      {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
+      <HeroUISearchField.Group
+        className={fieldRecipe({
+          className: effectiveInvalid
+            ? "flex items-center gap-1.5 px-2.5 focus-within:border-danger focus-within:shadow-[0_0_0_3px_var(--danger-soft)]"
+            : "flex items-center gap-1.5 px-2.5 focus-within:border-amber focus-within:shadow-[0_0_0_3px_var(--amber-soft)]",
+          font,
+          size,
+          surface,
+          tone: effectiveInvalid ? "invalid" : "default",
+        })}
+      >
+        <HeroUISearchField.SearchIcon className="ms-0 h-3.5 w-3.5 shrink-0 text-mute" />
+        <HeroUISearchField.Input
+          aria-label={label ? undefined : ariaLabel}
+          autoComplete={autoComplete}
+          className={
+            inputClassName
+              ? `min-w-0 flex-1 bg-transparent p-0 ps-0 pe-0 text-[inherit] text-ink outline-none placeholder:text-mute ${inputClassName}`
+              : "min-w-0 flex-1 bg-transparent p-0 ps-0 pe-0 text-[inherit] text-ink outline-none placeholder:text-mute"
+          }
+          id={id}
+          placeholder={placeholder}
+          spellCheck={spellCheck}
+        />
+        <HeroUISearchField.ClearButton
+          aria-label={clearLabel ?? "Clear"}
+          className="me-0 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-mute hover:bg-ivory hover:text-ink"
+        />
+      </HeroUISearchField.Group>
+      {description ? (
+        <Description className={DESCRIPTION_CLASS}>{description}</Description>
+      ) : null}
+      {errorMessage ? (
+        <FieldError className={ERROR_CLASS}>{errorMessage}</FieldError>
+      ) : null}
+    </HeroUISearchField>
+  );
+}
+
+export interface TextareaFieldProps extends SharedFieldProps {
+  rows?: number;
+  maxLength?: number;
+}
+
+export function TextareaField({
+  "aria-label": ariaLabel,
+  autoComplete,
+  className,
+  defaultValue,
+  description,
+  disabled,
+  errorMessage,
+  font = "mono",
+  id,
+  inputClassName,
+  invalid,
+  isDisabled,
+  isInvalid,
+  isRequired,
+  label,
+  maxLength,
+  name,
+  onBlur,
+  onChange,
+  onKeyDown,
+  placeholder,
+  readOnly,
+  required,
+  rows = 3,
+  size = "md",
+  spellCheck,
+  surface = "paper",
+  testId,
+  value,
+}: TextareaFieldProps): ReactElement {
+  const effectiveInvalid = Boolean(invalid || isInvalid || errorMessage);
+  const effectiveDisabled = Boolean(disabled || isDisabled);
+  const effectiveRequired = Boolean(required || isRequired);
+
+  return (
+    <HeroUITextField
+      aria-label={label ? undefined : ariaLabel}
+      className={
+        className
+          ? `flex min-w-0 flex-col gap-1 ${className}`
+          : "flex min-w-0 flex-col gap-1"
+      }
+      data-testid={testId}
+      defaultValue={defaultValue}
+      isDisabled={effectiveDisabled}
+      isInvalid={effectiveInvalid}
+      isReadOnly={readOnly}
+      isRequired={effectiveRequired}
+      name={name}
+      value={value}
+      onBlur={onBlur}
+      onChange={onChange}
+      onKeyDown={onKeyDown}
+    >
+      {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
+      <TextArea
+        aria-label={label ? undefined : ariaLabel}
+        autoComplete={autoComplete}
+        className={fieldRecipe({
+          className: inputClassName,
+          font,
+          multiline: true,
+          size,
+          surface,
+          tone: effectiveInvalid ? "invalid" : "default",
+        })}
+        id={id}
+        maxLength={maxLength}
+        placeholder={placeholder}
+        rows={rows}
+        spellCheck={spellCheck}
+      />
+      {description ? (
+        <Description className={DESCRIPTION_CLASS}>{description}</Description>
+      ) : null}
+      {errorMessage ? (
+        <FieldError className={ERROR_CLASS}>{errorMessage}</FieldError>
+      ) : null}
+    </HeroUITextField>
+  );
+}

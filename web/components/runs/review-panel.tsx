@@ -439,7 +439,7 @@ export function ReviewPanel({
       {!busy && (error ?? branchDeliveryError) ? (
         <p
           aria-live="polite"
-          className="font-mono text-[10.5px] text-[#d9534f]"
+          className="font-mono text-[10.5px] text-danger"
           role="alert"
         >
           {error ?? branchDeliveryError}
@@ -591,11 +591,11 @@ export function ReviewPanel({
 
       {conflictState ? (
         <div
-          className="mb-4 rounded-[10px] border border-[#d9534f]/40 bg-[#d9534f]/10 p-4"
+          className="mb-4 rounded-[10px] border border-danger/40 bg-danger-soft p-4"
           data-testid="review-conflict"
           role="alert"
         >
-          <p className="mb-2 font-mono text-[11px] font-bold text-[#d9534f]">
+          <p className="mb-2 font-mono text-[11px] font-bold text-danger">
             {t(
               conflictState.kind === "rebase"
                 ? "rebaseConflictTitle"

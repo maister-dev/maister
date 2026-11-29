@@ -239,7 +239,7 @@ export function JudgePanelModal({
                 />
                 <button
                   aria-label={t("panelRoleRemove")}
-                  className="grid h-9 w-9 place-items-center rounded-[8px] border border-[#b5332b]/40 text-[#b5332b] disabled:opacity-40"
+                  className="grid h-9 w-9 place-items-center rounded-[8px] border border-danger/40 text-danger disabled:opacity-40"
                   disabled={roles.length === 1}
                   type="button"
                   onClick={() =>

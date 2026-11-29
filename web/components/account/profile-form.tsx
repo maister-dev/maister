@@ -70,7 +70,7 @@ function StatusMessage({
   successText?: string;
 }): ReactElement | null {
   if (errorText) {
-    return <p className="text-[12.5px] text-[#d9534f]">{errorText}</p>;
+    return <p className="text-[12.5px] text-danger">{errorText}</p>;
   }
 
   if (successText) {

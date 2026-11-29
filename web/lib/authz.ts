@@ -266,6 +266,14 @@ export async function getProjectRole(
   return rows[0]?.role ?? null;
 }
 
+/**
+ * Per-render memoized project-role lookup. Shared between `generateMetadata`
+ * and the page body so `project_members` is queried at most once per RSC
+ * render while route handlers / server actions outside a render hit Postgres
+ * directly.
+ */
+export const getProjectRoleCached = cache(getProjectRole);
+
 export interface ProjectAccess {
   user: SessionUser;
   role: ProjectRole;

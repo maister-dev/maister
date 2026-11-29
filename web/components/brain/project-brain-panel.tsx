@@ -12,11 +12,12 @@ import type {
 
 import Link from "next/link";
 
+import { BrainMemorySearch } from "@/components/brain/brain-memory-search";
 import {
   BrainSourceReindexAction,
   BrainSourceReindexAllAction,
 } from "@/components/brain/project-brain-actions";
-import { BrainMemorySearch } from "@/components/brain/brain-memory-search";
+import { StatusChip } from "@/components/ui/status-chip";
 
 export interface ProjectBrainPanelLabels {
   title: string;
@@ -102,8 +103,6 @@ const headingClass = "m-0 text-[14px] font-bold tracking-[-0.01em] text-ink";
 const tableHeadClass =
   "border-b border-line bg-ivory px-3 py-2 text-left font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-mute";
 const tableCellClass = "border-b border-line px-3 py-3 align-top text-[12px]";
-const badgeClass =
-  "inline-flex rounded-full border border-line bg-canvas px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2";
 
 function formatPercent(value: number): string {
   return `${Math.round(Math.max(0, Math.min(value, 1)) * 100)}%`;
@@ -208,7 +207,7 @@ function SourceIndexedFilesCell({
 
   return (
     <details className="group">
-      <summary className="cursor-pointer font-mono text-[12px] font-semibold text-ink underline-offset-2 hover:underline">
+      <summary className="font-mono text-[12px] font-semibold text-ink underline-offset-2 hover:underline">
         {source.indexedFileCount}
       </summary>
       <div className="mt-2 max-h-[180px] overflow-auto rounded-md border border-line bg-canvas p-2">
@@ -259,11 +258,11 @@ function MemorySection({
           {memory.map((item) => (
             <article key={item.id} className="grid gap-2 px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
-                <span className={badgeClass}>
+                <StatusChip tone="neutral">
                   {item.tier === "owned"
                     ? labels.tierOwned
                     : labels.tierIndexed}
-                </span>
+                </StatusChip>
                 <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
                   {item.kind}
                 </span>
@@ -317,24 +316,21 @@ function IndexStatusSection({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
         <h2 className={headingClass}>{labels.indexStatusTitle}</h2>
         <div className="flex flex-wrap gap-2">
-          <span className={badgeClass}>
+          <StatusChip tone="neutral">
             {labels.indexQueued} {indexStatus.queued}
-          </span>
-          <span className={badgeClass}>
+          </StatusChip>
+          <StatusChip tone="info">
             {labels.indexRunning} {indexStatus.running}
-          </span>
-          <span className={badgeClass}>
+          </StatusChip>
+          <StatusChip tone={indexStatus.failed > 0 ? "danger" : "neutral"}>
             {labels.indexFailed} {indexStatus.failed}
-          </span>
-          <span className={badgeClass}>
+          </StatusChip>
+          <StatusChip tone="good">
             {labels.indexCompleted} {indexStatus.completed}
-          </span>
-          <Link
-            className={`${badgeClass} text-accent underline-offset-2 hover:underline`}
-            href={settingsHref}
-          >
+          </StatusChip>
+          <StatusChip href={settingsHref} tone="neutral">
             {labels.indexConfigureProfile}
-          </Link>
+          </StatusChip>
         </div>
       </div>
       <div className="grid gap-3 px-4 py-3">
@@ -393,12 +389,12 @@ function IndexStatusSection({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 md:justify-end">
-                    <span className={badgeClass}>
+                    <StatusChip tone="neutral">
                       {labels.indexJobStatus[job.status]}
-                    </span>
-                    <span className={badgeClass}>
+                    </StatusChip>
+                    <StatusChip tone="muted">
                       {labels.indexJobReason[job.reason]}
-                    </span>
+                    </StatusChip>
                     <span className="font-mono text-[10.5px] text-mute">
                       {labels.indexProgress} {job.progress}
                     </span>
@@ -557,9 +553,9 @@ export function ProjectBrainPanel({
       />
       <section className={`${sectionClass} grid gap-3 p-4`}>
         <h3 className={headingClass}>{labels.proposalsTitle}</h3>
-        <span className={badgeClass}>
+        <StatusChip className="w-fit" tone="neutral">
           {labels.pendingBadge} {pendingReviews}
-        </span>
+        </StatusChip>
         <nav className="flex flex-wrap gap-3 text-sm">
           <Link className="underline" href={`/knowledge/reviews?${reviewUrl}`}>
             {labels.reviewInInbox ?? labels.proposalsTitle}

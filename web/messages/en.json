@@ -266,7 +266,13 @@
     "deferred": "Planned for a later milestone",
     "viewAll": "view all",
     "openInbox": "Open inbox",
-    "history": "history"
+    "history": "history",
+    "clearFilters": "Clear filters",
+    "firstPage": "First page",
+    "previousPage": "Previous",
+    "nextPage": "Next",
+    "pageExpired": "This page link is no longer valid.",
+    "filtering": "Updating results…"
   },
   "errorBoundary": {
     "eyebrow": "Recovery",
@@ -1311,6 +1317,7 @@
     "emptyTitleEm": "Let's connect one.",
     "emptyBody": "MAIster manages repos, runs, and agents for you. Point us at a git remote or a folder — we'll do the rest.",
     "connectRepo": "Connect a repo",
+    "densityLabel": "Layout density",
     "densityComfy": "Comfy",
     "densityCompact": "Compact",
     "densityList": "List",

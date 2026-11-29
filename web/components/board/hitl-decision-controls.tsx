@@ -1,8 +1,4 @@
 import type { HitlOption } from "@/lib/queries/hitl";
-import { isAcpContextFailureReason } from "../../../runtime/acp-context-failure";
-
-import { ContextLimitMessage } from "@/components/runs/context-limit-message";
-
 import type { NodeInterruptControlsProps } from "@/components/runs/node-interrupt-controls";
 import type { FormSchemaFieldType } from "@/lib/flows/editor/form-schema-edit";
 import type { ReactElement } from "react";
@@ -31,6 +27,9 @@ import {
 } from "@heroicons/react/24/outline";
 import clsx from "clsx";
 
+import { isAcpContextFailureReason } from "../../../runtime/acp-context-failure";
+
+import { ContextLimitMessage } from "@/components/runs/context-limit-message";
 import {
   parseNoProgressDiagnostics,
   type NoProgressDiagnostics,
@@ -773,8 +772,8 @@ const CRITICALITY_PILL: Record<"low" | "medium" | "high" | "critical", string> =
   {
     low: "border-line text-mute bg-ivory",
     medium: "border-amber-line bg-amber-soft text-amber",
-    high: "border-[color-mix(in_oklab,var(--amber)_60%,var(--red-500))] bg-[color-mix(in_oklab,var(--amber-soft)_70%,transparent)] text-[color-mix(in_oklab,var(--amber)_70%,var(--red-500))]",
-    critical: "border-red-500/40 bg-red-500/10 text-red-500",
+    high: "border-[color-mix(in_oklab,var(--attention)_50%,var(--danger))] bg-attention-soft text-attention",
+    critical: "border-danger/40 bg-danger-soft text-danger",
   };
 
 function CriticalityBadge({
@@ -2162,7 +2161,7 @@ export function HitlDecisionControls({
       {error ? (
         <p
           aria-live="assertive"
-          className="font-mono text-[12px] text-[#d9534f]"
+          className="font-mono text-[12px] text-danger"
           role="alert"
         >
           {error}

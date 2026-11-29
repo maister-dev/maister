@@ -30,6 +30,7 @@ import { adapterSetupHint } from "@/lib/acp-runners/setup-hints";
 import { ModelAutocomplete } from "@/components/settings/model-autocomplete";
 import { useModelSuggestions } from "@/components/settings/use-model-suggestions";
 import { useLatestRef } from "@/lib/use-latest-ref";
+import { fieldRecipe } from "@/components/ui/primitives";
 
 type Provider = {
   kind: string;
@@ -73,8 +74,7 @@ export interface AcpRunnerModalProps {
   onSaved: () => void;
 }
 
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
@@ -465,7 +465,7 @@ export function AcpRunnerModal({
               <code className="font-mono text-[12px] text-ink">{draft.id}</code>
             )}
             {errorFor("id") ? (
-              <span className="font-mono text-[10.5px] text-[#b5332b]">
+              <span className="font-mono text-[10.5px] text-danger">
                 {errorFor("id")}
               </span>
             ) : null}
@@ -510,7 +510,7 @@ export function AcpRunnerModal({
               onValueChange={(model) => patchDraft({ model })}
             />
             {errorFor("model") ? (
-              <span className="font-mono text-[10.5px] text-[#b5332b]">
+              <span className="font-mono text-[10.5px] text-danger">
                 {errorFor("model")}
               </span>
             ) : null}
@@ -533,7 +533,7 @@ export function AcpRunnerModal({
               ))}
             </select>
             {errorFor("providerKind") ? (
-              <span className="font-mono text-[10.5px] text-[#b5332b]">
+              <span className="font-mono text-[10.5px] text-danger">
                 {errorFor("providerKind")}
               </span>
             ) : null}
@@ -555,7 +555,7 @@ export function AcpRunnerModal({
                   }
                 />
                 {errorFor("baseUrl") ? (
-                  <span className="font-mono text-[10.5px] text-[#b5332b]">
+                  <span className="font-mono text-[10.5px] text-danger">
                     {errorFor("baseUrl")}
                   </span>
                 ) : null}
@@ -574,7 +574,7 @@ export function AcpRunnerModal({
                   }
                 />
                 {errorFor("authToken") ? (
-                  <span className="font-mono text-[10.5px] text-[#b5332b]">
+                  <span className="font-mono text-[10.5px] text-danger">
                     {errorFor("authToken")}
                   </span>
                 ) : null}
@@ -598,7 +598,7 @@ export function AcpRunnerModal({
                   }
                 />
                 {errorFor("baseUrl") ? (
-                  <span className="font-mono text-[10.5px] text-[#b5332b]">
+                  <span className="font-mono text-[10.5px] text-danger">
                     {errorFor("baseUrl")}
                   </span>
                 ) : null}
@@ -617,7 +617,7 @@ export function AcpRunnerModal({
                   }
                 />
                 {errorFor("apiKey") ? (
-                  <span className="font-mono text-[10.5px] text-[#b5332b]">
+                  <span className="font-mono text-[10.5px] text-danger">
                     {errorFor("apiKey")}
                   </span>
                 ) : null}
@@ -649,7 +649,7 @@ export function AcpRunnerModal({
                 }
               />
               {errorFor("baseUrl") ? (
-                <span className="font-mono text-[10.5px] text-[#b5332b]">
+                <span className="font-mono text-[10.5px] text-danger">
                   {errorFor("baseUrl")}
                 </span>
               ) : null}
@@ -706,7 +706,7 @@ export function AcpRunnerModal({
                 }
               />
               {errorFor("apiKey") ? (
-                <span className="font-mono text-[10.5px] text-[#b5332b]">
+                <span className="font-mono text-[10.5px] text-danger">
                   {errorFor("apiKey")}
                 </span>
               ) : null}
@@ -749,7 +749,7 @@ export function AcpRunnerModal({
               ))}
             </select>
             {errorFor("permissionPolicy") ? (
-              <span className="font-mono text-[10.5px] text-[#b5332b]">
+              <span className="font-mono text-[10.5px] text-danger">
                 {errorFor("permissionPolicy")}
               </span>
             ) : null}
@@ -786,7 +786,7 @@ export function AcpRunnerModal({
           <div>
             {mode === "edit" ? (
               <button
-                className="touch-manipulation rounded-lg border border-[#b5332b]/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-[#b5332b] hover:border-[#b5332b] hover:bg-[#b5332b]/5"
+                className="touch-manipulation rounded-lg border border-danger/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-danger hover:border-danger hover:bg-danger-soft"
                 disabled={busy}
                 title={confirmingDelete ? t("deleteConfirm") : undefined}
                 type="button"

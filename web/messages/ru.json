@@ -266,7 +266,13 @@
     "deferred": "Запланировано на следующий этап",
     "viewAll": "все",
     "openInbox": "Открыть инбокс",
-    "history": "история"
+    "history": "история",
+    "clearFilters": "Сбросить фильтры",
+    "firstPage": "Первая страница",
+    "previousPage": "Назад",
+    "nextPage": "Далее",
+    "pageExpired": "Ссылка на эту страницу больше недействительна.",
+    "filtering": "Обновление результатов…"
   },
   "errorBoundary": {
     "eyebrow": "Восстановление",
@@ -1311,6 +1317,7 @@
     "emptyTitleEm": "Давайте подключим.",
     "emptyBody": "MAIster управляет репозиториями, запусками и агентами. Укажите git-remote или папку — остальное за нами.",
     "connectRepo": "Подключить репозиторий",
+    "densityLabel": "Плотность списка",
     "densityComfy": "Просторно",
     "densityCompact": "Компактно",
     "densityList": "Список",

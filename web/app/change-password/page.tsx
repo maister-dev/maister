@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
@@ -8,6 +9,12 @@ import { ThemeSwitch } from "@/components/chrome/theme-switch";
 import { ChangePasswordForm } from "@/components/auth/change-password-form";
 import { Logo } from "@/components/logo";
 import { getSessionUser } from "@/lib/authz";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("changePassword");
+
+  return { title: t("title") };
+}
 
 export default async function ChangePasswordPage(): Promise<ReactElement> {
   const user = await getSessionUser();

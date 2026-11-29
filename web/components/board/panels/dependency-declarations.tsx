@@ -15,11 +15,12 @@ import {
 } from "@heroicons/react/24/outline";
 
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { readApiErrorBody } from "@/lib/api-error";
 
 const buttonClass =
   "inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1 font-semibold disabled:opacity-50";
-const fieldClass = "block w-full rounded-lg border border-line p-2 font-mono";
+const fieldClass = fieldRecipe({ className: "block", size: "md" });
 
 type DialogKind = "edit" | "recover-setup";
 const coordinateFields = ["source", "version", "path"] as const;

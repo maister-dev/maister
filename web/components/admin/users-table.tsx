@@ -11,6 +11,7 @@ import clsx from "clsx";
 import { UserCreateModal } from "@/components/admin/user-create-modal";
 import { UserEditModal } from "@/components/admin/user-edit-modal";
 import { NumberedPagination } from "@/components/navigation/numbered-pagination";
+import { fieldRecipe } from "@/components/ui/primitives";
 
 export interface AdminUserProjectRow {
   id: string;
@@ -54,8 +55,7 @@ export interface AdminUsersTableProps {
   users: AdminUserRow[];
 }
 
-const inputClass =
-  "min-h-[34px] rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ className: "w-auto", size: "sm" });
 
 const badgeBase =
   "rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em]";

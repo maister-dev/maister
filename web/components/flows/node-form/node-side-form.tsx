@@ -35,6 +35,7 @@ import { ReferenceCombobox } from "@/components/flows/node-form/reference-combob
 import { SchemaRefField } from "@/components/flows/node-form/schema-ref-field";
 import { StringListField } from "@/components/flows/node-form/string-list-field";
 import { WaitFields } from "@/components/flows/node-form/wait-fields";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { blankDecide } from "@/lib/flows/editor/node-form";
 import {
   resolveFreeTextSourceKind,
@@ -176,8 +177,17 @@ export type ConsensusFormLabels = {
   onNoConsensus: string;
 };
 
-const FIELD_CLS =
-  "rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const FIELD_CLS = fieldRecipe({ size: "sm" });
+const COMPOSER_FIELD_CLS = fieldRecipe({
+  className: "min-h-[90px] overflow-y-auto",
+  multiline: true,
+  size: "sm",
+});
+const TEXTAREA_FIELD_CLS = fieldRecipe({
+  className: "min-h-[90px] resize-y",
+  multiline: true,
+  size: "sm",
+});
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 // ADR-165: the four budget keys, table-driven so the form and the loader's
@@ -765,7 +775,7 @@ export function NodeSideForm({
               agent={promptAdapter ?? "claude"}
               ariaLabel={labels.prompt}
               catalog={promptCatalog}
-              className={`${FIELD_CLS} min-h-[90px] overflow-y-auto`}
+              className={COMPOSER_FIELD_CLS}
               disabled={readOnly}
               labels={{
                 placeholder: labels.promptComposer.placeholder,
@@ -786,7 +796,7 @@ export function NodeSideForm({
           <label className="grid gap-1">
             <span className={LABEL_CLS}>{labels.prompt}</span>
             <textarea
-              className={`${FIELD_CLS} min-h-[90px] resize-y`}
+              className={TEXTAREA_FIELD_CLS}
               data-testid="node-action-prompt"
               readOnly={readOnly}
               spellCheck={false}
@@ -799,7 +809,7 @@ export function NodeSideForm({
           <label className="grid gap-1">
             <span className={LABEL_CLS}>{labels.prompt}</span>
             <textarea
-              className={`${FIELD_CLS} min-h-[90px] resize-y`}
+              className={TEXTAREA_FIELD_CLS}
               data-testid="node-consensus-prompt"
               readOnly={readOnly}
               spellCheck={false}

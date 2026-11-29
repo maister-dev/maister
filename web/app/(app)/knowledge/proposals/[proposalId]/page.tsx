@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -17,6 +18,12 @@ import { getDb } from "@/lib/db/client";
 import { inspectKnowledgeProposal } from "@/lib/brain/knowledge-proposal-read";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { knowledgeReferenceView } from "@/lib/brain/knowledge-ui";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge");
+
+  return { title: t("proposals") };
+}
 
 export default async function KnowledgeProposalPage({
   params,

@@ -7,7 +7,8 @@ import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
-import { useModalFocusTrap } from "@/components/board/panels/use-modal-focus-trap";
+import { useModalFocusTrap } from "@/components/feedback/use-modal-focus-trap";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { secretShapedKey } from "@/lib/mcp/value-grammar";
 
 // ADR-129 (W-D, T6.2): the write dialogs over the bindings/overlay routes.
@@ -52,8 +53,7 @@ async function sendJson(
   };
 }
 
-const inputClass =
-  "min-h-[34px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 
@@ -382,7 +382,7 @@ export function OverlayDialog({
         <div key={index} className="flex items-center gap-2">
           <input
             aria-label={t("overlaySlotPlaceholder")}
-            className={`${inputClass} flex-1`}
+            className={`${inputClass} min-w-0 flex-1`}
             disabled={busy}
             list={slotHints.length > 0 ? listId : undefined}
             placeholder={t("overlaySlotPlaceholder")}
@@ -396,10 +396,10 @@ export function OverlayDialog({
               )
             }
           />
-          <div className="flex flex-1 flex-col gap-1">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
             <input
               aria-label={t("overlayValuePlaceholder")}
-              className={`${inputClass} w-full`}
+              className={inputClass}
               disabled={busy}
               placeholder={t("overlayValuePlaceholder")}
               spellCheck={false}

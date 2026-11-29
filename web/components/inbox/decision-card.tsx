@@ -50,9 +50,7 @@ export function DecisionCard({
     <article
       className={clsx(
         "flex flex-col gap-2.5 rounded-[14px] border border-l-2 border-line bg-paper px-4 py-3.5",
-        item.kind === "crashed"
-          ? "border-l-[var(--status-red)]"
-          : "border-l-line",
+        item.kind === "crashed" ? "border-l-danger" : "border-l-line",
       )}
       data-decision-kind={item.kind}
       data-testid="decision-card"

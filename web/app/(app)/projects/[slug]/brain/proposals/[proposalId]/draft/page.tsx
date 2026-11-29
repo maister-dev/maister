@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -22,6 +23,7 @@ async function readProposalDraft(slug: string, proposalId: string) {
     const db = getDb();
 
     if (!(await isBrainSchemaApplied(db))) notFound();
+
     return await db.transaction(async (tx) => {
       const proposal = await getBrainProposal(tx, project.id, proposalId, {
         type: "user",
@@ -62,6 +64,12 @@ async function readProposalDraft(slug: string, proposalId: string) {
       notFound();
     throw error;
   }
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("brain");
+
+  return { title: t("title") };
 }
 
 export default async function ProposalDraftPage({

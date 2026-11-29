@@ -3,6 +3,7 @@ import type {
   ParticipantView,
   VerdictView,
 } from "@/components/evaluations/study-lab";
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { ArrowLeftIcon } from "@heroicons/react/24/outline";
@@ -41,6 +42,12 @@ function canManage(role: string): boolean {
 // map to "owner" on this page; project admins are "admin".
 function canStandardize(role: string): boolean {
   return role === "owner" || role === "admin";
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("nav");
+
+  return { title: t("evaluations") };
 }
 
 export default async function StudyDetailPage({

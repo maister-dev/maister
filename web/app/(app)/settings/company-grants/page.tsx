@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
@@ -19,6 +20,12 @@ import {
 } from "@/lib/brain/knowledge-page-query";
 import { requireKnowledgeQueryKeys } from "@/lib/brain/knowledge-url";
 import { MaisterError } from "@/lib/errors";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge");
+
+  return { title: t("grantTitle") };
+}
 
 export default async function CompanyGrantsPage({
   searchParams,

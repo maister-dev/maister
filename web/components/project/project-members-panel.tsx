@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { fieldRecipe } from "@/components/ui/primitives";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
 export interface ProjectMemberSerialised {
@@ -27,8 +28,7 @@ export interface ProjectMembersPanelProps {
   slug: string;
 }
 
-const inputClass =
-  "min-h-[34px] rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "sm" });
 
 const badgeBase =
   "rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em]";
@@ -227,7 +227,7 @@ function RemoveDialog({
           </button>
           <button
             className={clsx(
-              "touch-manipulation rounded-lg border border-[#b5332b]/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-[#b5332b] hover:border-[#b5332b] hover:bg-[#b5332b]/5",
+              "touch-manipulation rounded-lg border border-danger/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-danger hover:border-danger hover:bg-danger-soft",
               busy && "opacity-60",
             )}
             disabled={busy}
@@ -763,7 +763,7 @@ export function ProjectMembersPanel({
                         </button>
                         <button
                           aria-label={`${t("remove")} · ${m.name ?? m.email}`}
-                          className="touch-manipulation rounded-md border border-line bg-paper px-3 py-1.5 font-mono text-[10.5px] font-semibold tracking-[0.03em] text-[#b5332b] transition-colors hover:border-[#b5332b]/40"
+                          className="touch-manipulation rounded-md border border-line bg-paper px-3 py-1.5 font-mono text-[10.5px] font-semibold tracking-[0.03em] text-danger transition-colors hover:border-danger/40"
                           type="button"
                           onClick={() => setRemoving(m)}
                         >

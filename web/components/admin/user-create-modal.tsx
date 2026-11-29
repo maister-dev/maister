@@ -8,10 +8,10 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { fieldRecipe } from "@/components/ui/primitives";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
@@ -316,7 +316,7 @@ export function UserCreateModal({
                 onChange={(e) => setPassword(e.target.value)}
               />
               {passwordTooShort ? (
-                <span className="font-mono text-[10.5px] text-[#b5332b]">
+                <span className="font-mono text-[10.5px] text-danger">
                   {t("passwordHint")}
                 </span>
               ) : (

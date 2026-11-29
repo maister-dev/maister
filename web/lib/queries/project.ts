@@ -17,6 +17,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { cache } from "react";
 
 import {
   getActiveAgentExecutions,
@@ -200,6 +201,12 @@ export async function getProjectBySlug(slug: string): Promise<Project | null> {
 
   return rows[0] ?? null;
 }
+
+/**
+ * Request-scoped deduplicated lookup so `generateMetadata` and `page.tsx`
+ * execute a single DB query per render without altering API route callers.
+ */
+export const getProjectBySlugCached = cache(getProjectBySlug);
 
 function flowMetadataProjection(
   manifest: unknown,

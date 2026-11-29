@@ -14,13 +14,14 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { claudeContextWindow } from "../../../runtime/acp-context";
+
 import {
   AcpRunnerModal,
   type PresetRow as ModalPresetRow,
   type RunnerRow,
 } from "@/components/settings/acp-runner-modal";
 import { AddButton } from "@/components/settings/add-button";
-import { claudeContextWindow } from "../../../runtime/acp-context";
 
 export type { RunnerRow };
 
@@ -320,7 +321,7 @@ export function AcpRunnersPanel({
                       <>
                         <button
                           aria-label={t("deleteConfirm")}
-                          className="grid h-8 w-8 place-items-center rounded-[8px] border border-[#b5332b] bg-[#b5332b] text-white disabled:opacity-50"
+                          className="grid h-8 w-8 place-items-center rounded-[8px] border border-danger bg-danger text-white disabled:opacity-50"
                           disabled={pending !== null}
                           title={t("deleteConfirm")}
                           type="button"
@@ -380,7 +381,7 @@ export function AcpRunnersPanel({
                         </button>
                         <button
                           aria-label={t("deleteRunner")}
-                          className="grid h-8 w-8 place-items-center rounded-[8px] border border-[#b5332b]/40 text-[#b5332b] hover:border-[#b5332b] hover:bg-[#b5332b]/5 disabled:opacity-50"
+                          className="grid h-8 w-8 place-items-center rounded-[8px] border border-danger/40 text-danger hover:border-danger hover:bg-danger-soft disabled:opacity-50"
                           disabled={pending !== null}
                           title={t("deleteRunner")}
                           type="button"

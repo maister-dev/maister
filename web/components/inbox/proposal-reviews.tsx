@@ -20,7 +20,9 @@ import {
   useAttentionReviewWatch,
   useWatchedReview,
 } from "@/components/attention/attention-review-watch";
+import { ClearFiltersButton } from "@/components/filters/clear-filters-button";
 import { ProposalReviewDetails } from "@/components/inbox/proposal-review-details";
+import { Tabs } from "@/components/navigation/tabs";
 
 type Page = Awaited<ReturnType<typeof listProposalReviews>>;
 type VisibleFilters = Omit<ReviewFilter, "limit">;
@@ -577,8 +579,14 @@ export function ProposalReviews({
     ...(filters.companyId && { companyId: filters.companyId }),
     ...(filters.view === "history" && { view: "history" }),
   };
-  const href = (params: Record<string, string>) =>
-    `${workspace ? "/knowledge/reviews" : "/inbox"}?${new URLSearchParams(params)}#knowledge-memory`;
+  const href = (params: Record<string, string>) => {
+    const base = workspace ? "/knowledge/reviews" : "/inbox";
+    const qs = new URLSearchParams(params).toString();
+
+    return qs ? `${base}?${qs}#knowledge-memory` : `${base}#knowledge-memory`;
+  };
+  const hasActiveFilters =
+    Object.keys(scoped).length > 0 || Boolean(filters.kind);
   const selection = {
     ...scoped,
     ...(filters.kind && { kind: filters.kind }),
@@ -691,48 +699,57 @@ export function ProposalReviews({
       >
         {t("title")}
       </h2>
-      <nav
-        aria-label={t("reviewState")}
-        className="flex flex-wrap items-center gap-3 text-sm"
-      >
-        <Link
-          aria-current={filters.view !== "history" ? "page" : undefined}
-          href={href({ ...scoped, view: "pending" })}
-        >
-          {t("pending")}
-        </Link>
-        <Link
-          aria-current={filters.view === "history" ? "page" : undefined}
-          href={href({ ...scoped, view: "history" })}
-        >
-          {t("history")}
-        </Link>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <Tabs
+          activeKey={filters.view === "history" ? "history" : "pending"}
+          ariaLabel={t("reviewState")}
+          items={[
+            {
+              href: href({ ...scoped, view: "pending" }),
+              key: "pending",
+              label: t("pending"),
+            },
+            {
+              href: href({ ...scoped, view: "history" }),
+              key: "history",
+              label: t("history"),
+            },
+          ]}
+          mode="nav"
+          size="sm"
+        />
         {historyProblem ? null : (
           <span aria-live="polite" className="text-mute">
             {t("reviewCount", { count: page.total })}
           </span>
         )}
-      </nav>
-      <nav aria-label={t("filter")} className="flex flex-wrap gap-3 text-sm">
-        <Link
-          aria-current={filters.kind === undefined ? "page" : undefined}
-          href={href(scoped)}
-        >
-          {t("all")}
-        </Link>
-        {kinds.map((kind) => (
-          <Link
-            key={kind}
-            aria-current={filters.kind === kind ? "page" : undefined}
-            href={href({ ...scoped, kind })}
-          >
-            {t(`kind.${kind}`)}
-          </Link>
-        ))}
-        {Object.keys(scoped).length ? (
-          <Link href={href({})}>{t("clear")}</Link>
-        ) : null}
-      </nav>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <Tabs
+          activeKey={filters.kind ?? "all"}
+          ariaLabel={t("filter")}
+          items={[
+            {
+              href: href(scoped),
+              key: "all",
+              label: t("all"),
+            },
+            ...kinds.map((kind) => ({
+              href: href({ ...scoped, kind }),
+              key: kind,
+              label: t(`kind.${kind}`),
+            })),
+          ]}
+          mode="nav"
+          size="sm"
+        />
+        <ClearFiltersButton
+          active={hasActiveFilters}
+          href={href({})}
+          label={t("clear")}
+          size="sm"
+        />
+      </div>
       {historyProblem ? (
         <div className="flex flex-wrap items-center gap-2" role="alert">
           {t(

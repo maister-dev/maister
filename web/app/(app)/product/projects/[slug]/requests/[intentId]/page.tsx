@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { notFound, redirect } from "next/navigation";
@@ -11,6 +12,12 @@ import { getVisibleProjects } from "@/lib/queries/visible-projects";
 import { taskLaunchForUser } from "@/lib/tasks/launch-access";
 import { ProductLaunchRequestStatus } from "@/components/product-workspace/launch-request";
 import { readTaskLaunchReceipt } from "@/lib/tasks/launch-receipt";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("productWorkspace");
+
+  return { title: t("request") };
+}
 
 export default async function ProductLaunchRequest({
   params,

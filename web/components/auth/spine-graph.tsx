@@ -35,12 +35,12 @@ const LOG: ReadonlyArray<TermLine> = [
 const TERM_LINE_BASE = "block overflow-hidden whitespace-nowrap";
 
 const TONE: Record<Tone, string> = {
-  "is-prompt": "text-[color-mix(in_oklab,var(--amber)_80%,var(--paper))]",
-  "is-note": "text-[color-mix(in_oklab,var(--paper)_55%,transparent)]",
-  "is-hot": "text-[color-mix(in_oklab,var(--amber)_80%,var(--paper))]",
-  "is-ok": "text-[color-mix(in_oklab,var(--accent-4)_70%,var(--paper))]",
-  "is-reject": "text-[#e8746f]",
-  "is-tagline": "italic text-amber",
+  "is-prompt": "text-[color-mix(in_oklab,var(--amber)_75%,white)]",
+  "is-note": "text-white/60",
+  "is-hot": "text-[color-mix(in_oklab,var(--amber)_75%,white)]",
+  "is-ok": "text-[color-mix(in_oklab,var(--accent-4)_70%,white)]",
+  "is-reject": "text-[color-mix(in_oklab,var(--danger)_75%,white)]",
+  "is-tagline": "italic text-[color-mix(in_oklab,var(--amber)_80%,white)]",
 };
 
 const NS = "http://www.w3.org/2000/svg";
@@ -297,7 +297,7 @@ export function SpineGraph(): ReactElement {
               timers.push(
                 setTimeout(() => {
                   spawnParticle("#g-review-back", {
-                    color: "#d9534f",
+                    color: "var(--danger)",
                     cls: "is-reject",
                     duration: 2400,
                     pingVariant: "is-reject",
@@ -642,7 +642,7 @@ export function SpineGraph(): ReactElement {
         ))}
         <span ref={activeLineRef} className={TERM_LINE_BASE}>
           <span ref={activeTextRef} />
-          <span className="ml-0.5 inline-block h-[13px] w-[7px] translate-y-[2px] bg-[color-mix(in_oklab,var(--paper)_80%,transparent)] animate-[term-blink_1.05s_steps(1)_infinite]" />
+          <span className="ml-0.5 inline-block h-[13px] w-[7px] translate-y-[2px] bg-white/80 animate-[term-blink_1.05s_steps(1)_infinite]" />
         </span>
       </div>
     </div>

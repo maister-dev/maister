@@ -16,12 +16,16 @@ import { ProposalReviews } from "@/components/inbox/proposal-reviews";
 const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
 const translate = (key: string, values?: { count?: number }): string =>
   key === "reviewCount" ? `${key}:${values?.count}` : key;
+// next-intl and Next return stable objects across renders; fresh ones every
+// call would re-fire effects that depend on them.
+const formatter = { dateTime: (date: Date) => date.toISOString() };
+const router = { refresh, replace: vi.fn() };
 
 vi.mock("next-intl", () => ({
   useTranslations: () => translate,
-  useFormatter: () => ({ dateTime: (date: Date) => date.toISOString() }),
+  useFormatter: () => formatter,
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
 
 const first = {
   kind: "vault",
@@ -490,4 +494,78 @@ it("replays the same batch after partial settlement removes a selected row and t
     "First proposal · outcome.appliedSecond proposal · outcome.applied",
   );
   expect(refresh).toHaveBeenCalledOnce();
+});
+
+it("UIA-11 highlights active view/kind segments, shows Clear for kind-only filter (C5), and omits stray '?'", () => {
+  const renderWith = (
+    filters: ComponentProps<typeof ProposalReviews>["filters"],
+    workspace: boolean,
+  ) =>
+    act(() => {
+      root.render(
+        createElement(ProposalReviews, {
+          page: { items: [first], nextCursor: null, total: 1 },
+          filters,
+          workspace,
+        }),
+      );
+    });
+  const active = () =>
+    [
+      ...container.querySelectorAll<HTMLAnchorElement>(
+        'a[aria-current="page"]',
+      ),
+    ].map((link) => [link.textContent, link.getAttribute("href")]);
+  const clearLink = () =>
+    [...container.querySelectorAll<HTMLAnchorElement>("a")].find(
+      (a) => a.textContent === "clear",
+    );
+
+  // Unfiltered: no Clear affordance, and the "all" link carries no bare "?".
+  renderWith({}, false);
+  expect(active()).toEqual([
+    ["pending", "/inbox?view=pending#knowledge-memory"],
+    ["all", "/inbox#knowledge-memory"],
+  ]);
+  expect(clearLink()).toBeUndefined();
+
+  // Kind-only filter (C5) is still a filter.
+  renderWith({ kind: "knowledge" }, false);
+  expect(active()).toEqual([
+    ["pending", "/inbox?view=pending#knowledge-memory"],
+    ["kind.knowledge", "/inbox?kind=knowledge#knowledge-memory"],
+  ]);
+  expect(clearLink()?.getAttribute("href")).toBe("/inbox#knowledge-memory");
+
+  renderWith({ kind: "knowledge" }, true);
+  expect(clearLink()?.getAttribute("href")).toBe(
+    "/knowledge/reviews#knowledge-memory",
+  );
+});
+
+it("UIA-11 History view keeps its scope in the kind links and highlights History", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ items: [], total: 0, nextCursor: null })),
+  );
+  await act(async () => {
+    root.render(
+      createElement(ProposalReviews, {
+        page: { items: [], nextCursor: null, total: 0 },
+        filters: { view: "history" },
+        workspace: false,
+      }),
+    );
+  });
+
+  expect(
+    [
+      ...container.querySelectorAll<HTMLAnchorElement>(
+        'a[aria-current="page"]',
+      ),
+    ].map((link) => [link.textContent, link.getAttribute("href")]),
+  ).toEqual([
+    ["history", "/inbox?view=history#knowledge-memory"],
+    ["all", "/inbox?view=history#knowledge-memory"],
+  ]);
 });

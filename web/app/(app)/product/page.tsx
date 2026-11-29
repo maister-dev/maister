@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
@@ -5,6 +6,12 @@ import Link from "next/link";
 
 import { requireActiveSession } from "@/lib/authz";
 import { getVisibleProjects } from "@/lib/queries/visible-projects";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("productWorkspace");
+
+  return { title: t("product") };
+}
 
 export default async function ProductHome(): Promise<ReactElement> {
   const user = await requireActiveSession();

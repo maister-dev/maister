@@ -2,6 +2,36 @@ import type { ReactElement } from "react";
 
 import clsx from "clsx";
 
+export interface LogoMarkProps {
+  size?: number;
+  className?: string;
+}
+
+export function LogoMark({ size, className }: LogoMarkProps): ReactElement {
+  return (
+    <svg
+      aria-hidden="true"
+      className={clsx("shrink-0 text-amber", className)}
+      fill="none"
+      height={size}
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="1.8"
+      style={size !== undefined ? { flex: `0 0 ${size}px` } : undefined}
+      viewBox="0 0 28 24"
+      width={size}
+    >
+      <path d="M22 12 a8 8 0 1 1 -2.34 -5.66" />
+      <polyline points="22 5 22 9 18 9" />
+      <line x1="14" x2="14" y1="2" y2="4.5" />
+      <circle cx="14" cy="1.6" fill="currentColor" r="1" stroke="none" />
+      <circle cx="11" cy="12" fill="currentColor" r="1.2" stroke="none" />
+      <circle cx="16" cy="12" fill="currentColor" r="1.2" stroke="none" />
+    </svg>
+  );
+}
+
 export interface LogoProps {
   size?: number;
   className?: string;
@@ -23,26 +53,7 @@ export function Logo({
         className,
       )}
     >
-      <svg
-        aria-hidden="true"
-        className="shrink-0 text-amber"
-        fill="none"
-        height={size}
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth="1.8"
-        style={{ flex: `0 0 ${size}px` }}
-        viewBox="0 0 28 24"
-        width={size}
-      >
-        <path d="M22 12 a8 8 0 1 1 -2.34 -5.66" />
-        <polyline points="22 5 22 9 18 9" />
-        <line x1="14" x2="14" y1="2" y2="4.5" />
-        <circle cx="14" cy="1.6" fill="currentColor" r="1" stroke="none" />
-        <circle cx="11" cy="12" fill="currentColor" r="1.2" stroke="none" />
-        <circle cx="16" cy="12" fill="currentColor" r="1.2" stroke="none" />
-      </svg>
+      <LogoMark size={size} />
       <span
         className={clsx(
           "font-sans font-semibold tracking-[-0.02em]",

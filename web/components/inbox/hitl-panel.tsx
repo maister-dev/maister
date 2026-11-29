@@ -32,8 +32,8 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { AssignmentActions } from "@/components/board/assignment-actions";
 import { RunHitlResponse } from "@/components/board/run-hitl-response";
 import { runReviewHref } from "@/lib/runs/run-query-state";
@@ -50,43 +50,24 @@ const GATE_TONE: Record<string, GateTone> = {
   overridden: "muted",
 };
 
-const GATE_TONE_CLASS: Record<GateTone, string> = {
-  ok: "border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent-2)_10%,var(--paper))] text-accent-2",
-  warn: "border-amber-line bg-amber-soft text-amber",
-  bad: "border-[color-mix(in_oklab,var(--status-red)_35%,var(--line))] bg-[color-mix(in_oklab,var(--status-red)_12%,var(--paper))] text-[var(--status-red)]",
-  muted: "border-line bg-ivory text-mute",
+const GATE_CHIP_TONE: Record<GateTone, StatusChipTone> = {
+  ok: "info",
+  warn: "attention",
+  bad: "danger",
+  muted: "muted",
 };
 
 function GateIcon({ tone }: { tone: GateTone }): ReactElement {
   const cls = "h-3 w-3";
 
-  if (tone === "ok") return <CheckIcon className={cls} />;
-  if (tone === "bad") return <XMarkIcon className={cls} />;
-  if (tone === "warn") return <ClockIcon className={cls} />;
+  if (tone === "ok") return <CheckIcon aria-hidden="true" className={cls} />;
+  if (tone === "bad") return <XMarkIcon aria-hidden="true" className={cls} />;
+  if (tone === "warn") return <ClockIcon aria-hidden="true" className={cls} />;
 
-  return <MinusIcon className={cls} />;
+  return <MinusIcon aria-hidden="true" className={cls} />;
 }
 
 const MAX_GATE_CHIPS = 5;
-
-export function Chip({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}): ReactElement {
-  return (
-    <span
-      className={clsx(
-        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] tracking-[0.02em]",
-        className,
-      )}
-    >
-      {children}
-    </span>
-  );
-}
 
 export function staleCount(summary: Record<string, unknown> | null): number {
   if (summary === null) return 0;
@@ -185,11 +166,14 @@ export function HitlPanel({
       <div className="flex flex-wrap items-center gap-2 px-4 pb-3.5 pt-2.5">
         {isReview && item.answerState === "open" ? (
           <a
-            className="inline-flex items-center gap-1.5 rounded-md border border-amber bg-amber px-2.5 py-1 font-mono text-[11px] font-semibold text-white transition-colors hover:bg-amber-2"
+            className="inline-flex items-center gap-1.5 rounded-md border border-amber bg-amber px-2.5 py-1 font-mono text-[11px] font-semibold text-on-amber transition-colors hover:bg-amber-2"
             href={reviewHref}
           >
             {t("reviewCode")}
-            <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+            <ArrowTopRightOnSquareIcon
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+            />
           </a>
         ) : (isPermission && canAct) ||
           (item.answerState === "answer_stored" &&
@@ -246,7 +230,10 @@ export function HitlPanel({
           href={isReview ? reviewHref : `/runs/${item.runId}`}
         >
           {t("viewRun")}
-          <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+          <ArrowTopRightOnSquareIcon
+            aria-hidden="true"
+            className="h-3.5 w-3.5"
+          />
         </a>
       </div>
 
@@ -261,7 +248,7 @@ export function HitlPanel({
             </div>
           ) : error ? (
             <div
-              className="flex items-center gap-3 font-mono text-[11px] text-[var(--status-red)]"
+              className="flex items-center gap-3 font-mono text-[11px] text-danger"
               role="alert"
             >
               {t("contextError")}
@@ -355,22 +342,41 @@ function ExpandedContext({
               const tone = GATE_TONE[gate.status] ?? "muted";
 
               return (
-                <Chip key={gate.gateId} className={GATE_TONE_CLASS[tone]}>
+                <StatusChip
+                  key={gate.gateId}
+                  casing="normal"
+                  className="px-1.5 text-[10.5px] tracking-[0.02em]"
+                  shape="tag"
+                  tone={GATE_CHIP_TONE[tone]}
+                >
                   <GateIcon tone={tone} />
                   {gate.gateId}
-                </Chip>
+                </StatusChip>
               );
             })}
             {overflow > 0 ? (
-              <Chip className="border-line bg-ivory text-mute">
+              <StatusChip
+                casing="normal"
+                className="px-1.5 text-[10.5px] tracking-[0.02em]"
+                shape="tag"
+                tone="muted"
+              >
                 {t("moreGates", { count: overflow })}
-              </Chip>
+              </StatusChip>
             ) : null}
             {stale > 0 ? (
-              <Chip className="border-line bg-ivory text-mute">
-                <ExclamationTriangleIcon className="h-3 w-3" />
+              <StatusChip
+                casing="normal"
+                className="px-1.5 text-[10.5px] tracking-[0.02em]"
+                shape="tag"
+                tone="muted"
+              >
+                <ExclamationTriangleIcon
+                  aria-hidden="true"
+                  className="h-3 w-3"
+                />
                 {t("staleEvidence", { count: stale })}
-              </Chip>
+              </StatusChip>
             ) : null}
           </div>
         </Section>

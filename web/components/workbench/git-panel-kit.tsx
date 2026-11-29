@@ -8,6 +8,8 @@ import type { ReactElement, ReactNode } from "react";
 
 import { ClipboardDocumentIcon } from "@heroicons/react/24/outline";
 
+import { fieldRecipe } from "@/components/ui/primitives";
+
 // ADR-181 D16: what every section of the run git panel shares — the git-state
 // shape, the typed refusal, the one mutation and action-button seams the panel
 // hands down, and the section chrome.
@@ -123,8 +125,12 @@ export const neutral =
 export const primary = "border-amber bg-amber text-white hover:bg-amber-2";
 export const danger =
   "border-amber-line bg-amber-soft text-amber hover:bg-ivory";
-export const inputClass =
-  "min-h-[34px] rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] text-ink outline-none focus:border-amber";
+export const inputClass = fieldRecipe({ size: "sm" });
+export const textareaClass = fieldRecipe({
+  className: "min-h-[72px]",
+  multiline: true,
+  size: "sm",
+});
 export const fieldLabel =
   "font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-mute";
 

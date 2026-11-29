@@ -3,13 +3,14 @@
 import type { ActivityFeedRow } from "@/lib/queries/activity-feed";
 import type { ActivityFilters } from "@/lib/activity/activity-view";
 import type { ActivityRowLabels } from "@/components/activity/activity-row-list";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 
 import { CheckCircleIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { ActivityRowList } from "@/components/activity/activity-row-list";
+import { SelectField } from "@/components/ui/select-field";
 
 export interface ActivityProjectOption {
   slug: string;
@@ -66,33 +67,6 @@ export interface ActivityFeedProps {
   now: Date;
 }
 
-function FilterSelect({
-  children,
-  label,
-  name,
-  value,
-}: {
-  children: ReactNode;
-  label: string;
-  name: string;
-  value: string;
-}): ReactElement {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.12em] text-mute">
-        {label}
-      </span>
-      <select
-        className="h-9 rounded-[10px] border border-line bg-paper px-2 text-[12.5px] text-ink"
-        defaultValue={value}
-        name={name}
-      >
-        {children}
-      </select>
-    </label>
-  );
-}
-
 export function ActivityFeed({
   unread,
   seen,
@@ -146,42 +120,36 @@ export function ActivityFeed({
         action="/activity"
         className="grid gap-3 rounded-[14px] border border-line bg-paper px-4 py-4 shadow-[var(--shadow-sm)] md:grid-cols-[minmax(160px,1.1fr)_minmax(140px,0.8fr)_minmax(170px,1fr)_auto_auto]"
       >
-        <FilterSelect
+        <SelectField
+          defaultValue={filters.projectSlug ?? ""}
           label={labels.filters.project}
           name="project"
-          value={filters.projectSlug ?? ""}
-        >
-          <option value="">{labels.filters.allProjects}</option>
-          {projectOptions.map((project) => (
-            <option key={project.slug} value={project.slug}>
-              {project.name}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { value: "", label: labels.filters.allProjects },
+            ...projectOptions.map((project) => ({
+              value: project.slug,
+              label: project.name,
+            })),
+          ]}
+        />
+        <SelectField
+          defaultValue={filters.actorType ?? ""}
           label={labels.filters.actor}
           name="actor"
-          value={filters.actorType ?? ""}
-        >
-          <option value="">{labels.filters.allActors}</option>
-          {actorOptions.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { value: "", label: labels.filters.allActors },
+            ...actorOptions,
+          ]}
+        />
+        <SelectField
+          defaultValue={filters.kind ?? ""}
           label={labels.filters.kind}
           name="kind"
-          value={filters.kind ?? ""}
-        >
-          <option value="">{labels.filters.allKinds}</option>
-          {kindOptions.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </FilterSelect>
+          options={[
+            { value: "", label: labels.filters.allKinds },
+            ...kindOptions,
+          ]}
+        />
         <label className="flex items-end gap-2 pb-2 text-[12.5px] text-ink">
           <input
             defaultChecked={filters.mine}

@@ -1,3 +1,6 @@
+import type { Metadata } from "next";
+
+import { getTranslations } from "next-intl/server";
 import { permanentRedirect } from "next/navigation";
 
 import { resolveLegacyExperimentStudyId } from "@/lib/evaluations/legacy-redirect";
@@ -5,6 +8,12 @@ import { getProjectBySlug } from "@/lib/queries/project";
 
 interface PageProps {
   params: Promise<{ slug: string; experimentId: string }>;
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("nav");
+
+  return { title: t("evaluations") };
 }
 
 // ADR-150: a legacy experiment deep-link resolves to its backfilled Study; an

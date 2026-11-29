@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { fieldRecipe } from "@/components/ui/primitives";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
 async function patchUser(
@@ -59,8 +60,7 @@ async function deleteUser(
   return { ok: true };
 }
 
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
@@ -359,7 +359,7 @@ export function UserEditModal({
               onChange={(e) => setPassword(e.target.value)}
             />
             {passwordTooShort ? (
-              <span className="font-mono text-[10.5px] text-[#b5332b]">
+              <span className="font-mono text-[10.5px] text-danger">
                 {t("passwordHint")}
               </span>
             ) : null}
@@ -426,7 +426,7 @@ export function UserEditModal({
           <div>
             {canDelete ? (
               <button
-                className="touch-manipulation rounded-lg border border-[#b5332b]/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-[#b5332b] hover:border-[#b5332b] hover:bg-[#b5332b]/5"
+                className="touch-manipulation rounded-lg border border-danger/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-danger hover:border-danger hover:bg-danger-soft"
                 disabled={busy}
                 type="button"
                 onClick={() => void handleDelete()}

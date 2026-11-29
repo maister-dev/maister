@@ -27,6 +27,7 @@ import {
   type KeyValueRow,
 } from "@/components/settings/key-value-rows";
 import { useLatestRef } from "@/lib/use-latest-ref";
+import { fieldRecipe } from "@/components/ui/primitives";
 
 export interface McpServerRow {
   id: string;
@@ -67,8 +68,7 @@ type FormState = {
   enabled: boolean;
 };
 
-const inputClass =
-  "min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber";
+const inputClass = fieldRecipe({ size: "md" });
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
@@ -589,7 +589,7 @@ export function McpServerModal({
           </label>
 
           {!validation.ok && validation.errors.length > 0 ? (
-            <ul className="m-0 list-none p-0 font-mono text-[10.5px] text-[#b5332b]">
+            <ul className="m-0 list-none p-0 font-mono text-[10.5px] text-danger">
               {validation.errors.map((err) => (
                 <li key={`${err.field}:${err.message}`}>{err.message}</li>
               ))}
@@ -617,7 +617,7 @@ export function McpServerModal({
           <div>
             {mode === "edit" ? (
               <button
-                className="touch-manipulation rounded-lg border border-[#b5332b]/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-[#b5332b] hover:border-[#b5332b] hover:bg-[#b5332b]/5"
+                className="touch-manipulation rounded-lg border border-danger/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-danger hover:border-danger hover:bg-danger-soft"
                 disabled={busy}
                 type="button"
                 onClick={() => void remove()}

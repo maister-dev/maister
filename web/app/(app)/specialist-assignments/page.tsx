@@ -1,13 +1,16 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { SpecialistAssignmentStatus } from "@/lib/specialist-assignments/types";
 
-import { ChevronRightIcon, FunnelIcon } from "@heroicons/react/24/outline";
+import { FunnelIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getFormatter, getTranslations } from "next-intl/server";
 
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SpecialistAssignmentForm } from "@/components/specialist-assignments/assignment-form";
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
+import { PageHeader } from "@/components/ui/page-header";
 import { getProjectRole, requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
@@ -56,6 +59,12 @@ function isStatus(
     value !== undefined &&
     (SPECIALIST_ASSIGNMENT_STATUSES as readonly string[]).includes(value)
   );
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("specialistAssignments");
+
+  return { title: t("title") };
 }
 
 export default async function SpecialistAssignmentsPage({
@@ -127,18 +136,18 @@ export default async function SpecialistAssignmentsPage({
 
   return (
     <section className="flex w-full flex-col gap-6">
-      <header className="flex flex-wrap items-baseline justify-between gap-4">
-        <h1 className="text-2xl font-semibold">{t("title")}</h1>
-        {slug ? (
-          <Link className="text-sm underline" href="/specialist-assignments">
-            {t("companyAssignments")}
-          </Link>
-        ) : null}
-      </header>
+      <PageHeader
+        actions={
+          slug ? (
+            <Link className="text-sm underline" href="/specialist-assignments">
+              {t("companyAssignments")}
+            </Link>
+          ) : undefined
+        }
+        title={t("title")}
+      />
       <details className="max-w-[760px] rounded-xl border border-line bg-paper p-5">
-        <summary className="cursor-pointer font-semibold">
-          {t("newAssignment")}
-        </summary>
+        <summary className="font-semibold">{t("newAssignment")}</summary>
         <div className="mt-4">
           {choices.length ? (
             <SpecialistAssignmentForm choices={choices} targets={targets} />
@@ -207,12 +216,15 @@ export default async function SpecialistAssignmentsPage({
         ) : null}
       </form>
       {page === null ? (
-        <p className="text-sm text-mute" role="status">
-          {t("pageExpired")}{" "}
-          <Link className="underline" href={filterHref()}>
-            {t("firstPage")}
-          </Link>
-        </p>
+        <CursorPager
+          pageExpired
+          firstHref={filterHref()}
+          labels={{
+            ariaLabel: t("pagination"),
+            first: t("firstPage"),
+            pageExpired: t("pageExpired"),
+          }}
+        />
       ) : page.items.length === 0 ? (
         <p className="rounded-xl border border-line bg-paper p-5 text-sm text-mute">
           {t(page.nextCursor ? "noVisibleOnPage" : "emptyAssignments")}
@@ -267,28 +279,16 @@ export default async function SpecialistAssignmentsPage({
           </table>
         </div>
       )}
-      {page && (query.cursor || page.nextCursor) ? (
-        <nav
-          aria-label={t("pagination")}
-          className="flex items-center justify-between text-sm"
-        >
-          {query.cursor ? (
-            <Link className="underline" href={filterHref()}>
-              {t("firstPage")}
-            </Link>
-          ) : (
-            <span />
-          )}
-          {page.nextCursor ? (
-            <Link
-              className="inline-flex items-center gap-1 underline"
-              href={filterHref(page.nextCursor)}
-            >
-              {t("nextPage")}
-              <ChevronRightIcon aria-hidden="true" className="size-4" />
-            </Link>
-          ) : null}
-        </nav>
+      {page ? (
+        <CursorPager
+          firstHref={query.cursor ? filterHref() : undefined}
+          labels={{
+            ariaLabel: t("pagination"),
+            first: t("firstPage"),
+            next: t("nextPage"),
+          }}
+          nextHref={page.nextCursor ? filterHref(page.nextCursor) : undefined}
+        />
       ) : null}
     </section>
   );

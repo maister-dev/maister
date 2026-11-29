@@ -934,7 +934,7 @@ export function RunHitlResponse({
             </p>
           ) : null}
           {error ? (
-            <p className="text-sm text-[var(--status-red)]" role="alert">
+            <p className="text-sm text-danger" role="alert">
               {error}
             </p>
           ) : null}

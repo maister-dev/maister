@@ -164,7 +164,7 @@ export function RunContinuationActions({
           </p>
         ) : null}
         {error ? (
-          <p className="font-mono text-[12px] text-[#d9534f]">{error}</p>
+          <p className="font-mono text-[12px] text-danger">{error}</p>
         ) : null}
       </div>
     );
@@ -242,7 +242,7 @@ export function RunContinuationActions({
             }
           >
             {copied ? (
-              <CheckIcon aria-hidden className="size-3.5 text-[#2f9e44]" />
+              <CheckIcon aria-hidden className="size-3.5 text-good" />
             ) : (
               <ClipboardDocumentIcon aria-hidden className="size-3.5" />
             )}
@@ -252,7 +252,7 @@ export function RunContinuationActions({
       ) : null}
 
       {error ? (
-        <p className="font-mono text-[12px] text-[#d9534f]">{error}</p>
+        <p className="font-mono text-[12px] text-danger">{error}</p>
       ) : null}
     </div>
   );

@@ -1187,7 +1187,7 @@ export function LocalPackageEditor({
                     <span
                       className={`rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.06em] ${
                         aiHeader.status === "Crashed"
-                          ? "border-[#d9534f]/40 bg-[#d9534f]/10 text-[#d9534f]"
+                          ? "border-danger/40 bg-danger-soft text-danger"
                           : ["Done", "Review", "WaitingForUser"].includes(
                                 aiHeader.status,
                               )

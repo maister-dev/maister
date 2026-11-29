@@ -16,8 +16,10 @@ type Theme = "light" | "dark";
 type ThemeChoice = Theme | "system";
 type ThemeCookieStore = {
   set: (input: {
+    expires?: number;
     name: string;
-    sameSite: "strict";
+    path?: string;
+    sameSite: "lax" | "strict";
     value: string;
   }) => Promise<void>;
 };
@@ -27,7 +29,7 @@ type ThemeWindow = Window &
   };
 
 export type ThemeProviderProps = {
-  children: ReactNode;
+  children?: ReactNode;
   initialTheme: Theme;
 };
 
@@ -38,11 +40,13 @@ type ThemeContextValue = {
 };
 
 export const THEME_STORAGE_KEY = "theme";
+const DEFAULT_THEME: Theme = "light";
+const THEME_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 const THEME_CLASS_NAMES = ["light", "dark"] as const;
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function systemTheme(): Theme {
-  if (typeof window === "undefined") return "dark";
+  if (typeof window === "undefined") return DEFAULT_THEME;
 
   return window.matchMedia("(prefers-color-scheme: dark)").matches
     ? "dark"
@@ -56,6 +60,30 @@ function applyTheme(theme: Theme): void {
   root.classList.add(theme);
 
   root.style.colorScheme = theme;
+}
+
+async function persistThemeCookie(nextTheme: ThemeChoice): Promise<void> {
+  const store = (window as ThemeWindow).cookieStore;
+
+  if (store) {
+    try {
+      await store.set({
+        expires: Date.now() + THEME_COOKIE_MAX_AGE_SECONDS * 1000,
+        name: THEME_STORAGE_KEY,
+        path: "/",
+        sameSite: "lax",
+        value: nextTheme,
+      });
+
+      return;
+    } catch {
+      // Fall through to document.cookie on non-secure origins or blocked store.
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    document.cookie = `${THEME_STORAGE_KEY}=${encodeURIComponent(nextTheme)}; path=/; max-age=${THEME_COOKIE_MAX_AGE_SECONDS}; samesite=lax`;
+  }
 }
 
 export function ThemeProvider({
@@ -91,16 +119,7 @@ export function ThemeProvider({
     setThemeState(nextTheme);
     setResolvedTheme(resolved);
     applyTheme(resolved);
-
-    try {
-      await (window as ThemeWindow).cookieStore?.set({
-        sameSite: "strict",
-        name: THEME_STORAGE_KEY,
-        value: nextTheme,
-      });
-    } catch {
-      return;
-    }
+    await persistThemeCookie(nextTheme);
   }, []);
 
   const value = useMemo(
@@ -118,9 +137,9 @@ export function useTheme(): ThemeContextValue {
 
   if (!value) {
     return {
-      resolvedTheme: "dark",
+      resolvedTheme: DEFAULT_THEME,
       setTheme: () => {},
-      theme: "dark",
+      theme: DEFAULT_THEME,
     };
   }
 

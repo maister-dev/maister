@@ -88,7 +88,7 @@ function statusClass(status: ScratchDialogStatus): string {
     case "Done":
       return "border-[color-mix(in_oklab,var(--accent-4)_35%,var(--line))] bg-accent-4-soft text-accent-4";
     case "Crashed":
-      return "border-[#d9534f]/40 bg-[#d9534f]/10 text-[#d9534f]";
+      return "border-danger/40 bg-danger-soft text-danger";
     case "Abandoned":
       return "border-line bg-ivory text-mute";
   }
@@ -764,7 +764,7 @@ export function ScratchConversation({
 
   if (!detail) {
     return (
-      <div className="rounded-lg border border-[#d9534f]/40 bg-[#d9534f]/10 px-3 py-2 text-[12px] leading-[1.5] text-[#d9534f]">
+      <div className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] leading-[1.5] text-danger">
         {error ?? t("runUnavailable")}
       </div>
     );
@@ -881,7 +881,7 @@ export function ScratchConversation({
 
       {visibleHitlError || error ? (
         <div
-          className="mx-4 mt-3 min-w-0 rounded-lg border border-[#d9534f]/40 bg-[#d9534f]/10 px-3 py-2 text-[12px] leading-[1.5] text-[#d9534f]"
+          className="mx-4 mt-3 min-w-0 rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] leading-[1.5] text-danger"
           role="alert"
         >
           {visibleHitlError
@@ -919,7 +919,7 @@ export function ScratchConversation({
       {status === "WaitingForUser" &&
       detail?.scratch.errorMetadata?.reason === "prompt_terminal_conflict" ? (
         <div
-          className="mx-4 mt-3 rounded-lg border border-[#d9534f]/40 bg-[#d9534f]/10 px-3 py-2 text-[12px] leading-[1.5] text-[#d9534f]"
+          className="mx-4 mt-3 rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] leading-[1.5] text-danger"
           data-testid="scratch-turn-quarantined"
           role="alert"
         >

@@ -1,6 +1,7 @@
 import type { ObservatoryLabels } from "@/components/observatory/types";
 import type { ObservatoryProject } from "@/lib/queries/observatory";
 import type { ObservatorySearchParams } from "@/lib/observatory/filters";
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getLocale, getTranslations } from "next-intl/server";
@@ -46,6 +47,12 @@ import { getProjectBySlug } from "@/lib/queries/project";
 interface PageProps {
   params: Promise<{ slug: string }>;
   searchParams: Promise<ObservatorySearchParams>;
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("observatory");
+
+  return { title: t("title") };
 }
 
 export default async function ProjectObservatoryPage({

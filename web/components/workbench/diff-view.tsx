@@ -317,14 +317,14 @@ function ChangedFileTree({
               <span className="min-w-0 grow truncate">{node.name}</span>
               <span
                 aria-label={labels.added}
-                className="shrink-0 font-semibold text-[#1a7f37] dark:text-[#3fb950]"
+                className="shrink-0 font-semibold text-good"
                 data-testid="changed-file-additions"
               >
                 +{node.file.additions ?? 0}
               </span>
               <span
                 aria-label={labels.removed}
-                className="shrink-0 font-semibold text-[#cf222e] dark:text-[#f85149]"
+                className="shrink-0 font-semibold text-danger"
                 data-testid="changed-file-deletions"
               >
                 −{node.file.deletions ?? 0}

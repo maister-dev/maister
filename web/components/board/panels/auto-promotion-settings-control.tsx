@@ -7,15 +7,16 @@ import type {
 } from "@/lib/auto-promotion/config";
 import type { ReactElement } from "react";
 
-import { Button, Switch } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { CheckIcon, LockClosedIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
-import { laneClassSchema } from "@/lib/auto-promotion/config";
-import { HARD_DENY_GLOBS } from "@/lib/auto-promotion/classify";
 import { AutoPromotionLaneModal } from "@/components/board/panels/auto-promotion-lane-modal";
+import { SwitchField } from "@/components/ui/checkbox-field";
+import { HARD_DENY_GLOBS } from "@/lib/auto-promotion/classify";
+import { laneClassSchema } from "@/lib/auto-promotion/config";
 
 // ADR-126 / T18: project auto-promotion settings. Master Switch + a view-only
 // lanes table (admin view-table + popup-edit convention) with a per-lane edit
@@ -164,29 +165,23 @@ export function AutoPromotionSettingsControl({
         {showSaved && !changed ? (
           <span
             aria-label={t("saved")}
-            className="flex items-center text-emerald-600"
+            className="flex items-center text-good"
             role="status"
             title={t("saved")}
           >
-            <CheckIcon className="h-5 w-5" />
+            <CheckIcon aria-hidden="true" className="h-5 w-5" />
           </span>
         ) : null}
       </div>
 
       <div className="mb-4">
-        <Switch
-          className="inline-flex items-center gap-2.5 font-mono text-[11.5px] font-semibold text-ink"
-          data-testid="auto-promotion-master"
+        <SwitchField
           isSelected={enabled}
+          testId="auto-promotion-master"
           onChange={(next) => onEdit(() => setEnabled(next))}
         >
-          <Switch.Control className="inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full border border-line bg-ivory p-[2px] transition-colors data-[selected=true]:border-good data-[selected=true]:bg-good-soft">
-            <Switch.Thumb className="h-[12px] w-[12px] rounded-full bg-mute transition-transform data-[selected=true]:translate-x-[14px] data-[selected=true]:bg-good" />
-          </Switch.Control>
-          <span>
-            {t("master")} · {enabled ? t("masterOn") : t("masterOff")}
-          </span>
-        </Switch>
+          {t("master")} · {enabled ? t("masterOn") : t("masterOff")}
+        </SwitchField>
       </div>
 
       <div className="overflow-x-auto">
@@ -312,7 +307,7 @@ export function AutoPromotionSettingsControl({
 
       {error ? (
         <p
-          className="m-0 mt-2 text-[12px] leading-[1.45] text-red-700"
+          className="m-0 mt-2 text-[12px] leading-[1.45] text-danger"
           role="alert"
         >
           {error}

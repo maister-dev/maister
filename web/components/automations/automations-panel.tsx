@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
+import { Tabs } from "@/components/navigation/tabs";
 
 type AutomationType =
   | "one_time_task_launch"
@@ -306,34 +307,28 @@ export function AutomationsPanel(props: {
             {props.labels.title}
           </h2>
         </div>
-        <div
-          aria-label={props.labels.title}
-          className="mb-4 flex flex-wrap gap-2"
-          role="group"
-        >
-          {(
-            [
-              ["all", props.labels.all],
-              ["one_time_task_launch", props.labels.oneTime],
-              ["recurring_task_schedule", props.labels.recurring],
-              ["agent", props.labels.agent],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              aria-pressed={filter === value}
-              className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-amber aria-pressed:border-amber aria-pressed:text-amber"
-              type="button"
-              onClick={() => setFilter(value)}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="mb-4">
+          <Tabs
+            activeKey={filter}
+            ariaLabel={props.labels.title}
+            items={[
+              { key: "all", label: props.labels.all },
+              { key: "one_time_task_launch", label: props.labels.oneTime },
+              {
+                key: "recurring_task_schedule",
+                label: props.labels.recurring,
+              },
+              { key: "agent", label: props.labels.agent },
+            ]}
+            mode="group"
+            size="sm"
+            onSelect={(key) => setFilter(key as AutomationFilter)}
+          />
         </div>
         {error && !cancelling ? (
           <p
             aria-live="polite"
-            className="mb-3 rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+            className="mb-3 rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
             role="alert"
           >
             {error}
@@ -403,7 +398,7 @@ export function AutomationsPanel(props: {
                 {props.labels.cancelEdit}
               </button>
               <button
-                className="rounded border border-amber bg-amber px-2 py-1 font-mono text-[10px] font-bold uppercase text-white hover:bg-amber-2"
+                className="rounded border border-amber bg-amber px-2 py-1 font-mono text-[10px] font-bold uppercase text-on-amber hover:bg-amber-2"
                 disabled={busyId === editing.id}
                 type="submit"
               >
@@ -474,7 +469,7 @@ export function AutomationsPanel(props: {
                         {props.labels.edit}
                       </button>
                       <button
-                        className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-red-500"
+                        className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-danger"
                         disabled={busyId === row.id}
                         type="button"
                         onClick={() => {
@@ -533,7 +528,7 @@ export function AutomationsPanel(props: {
           {error ? (
             <p
               aria-live="assertive"
-              className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+              className="rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
               role="alert"
             >
               {error}
@@ -549,7 +544,7 @@ export function AutomationsPanel(props: {
               {props.labels.cancelEdit}
             </button>
             <button
-              className="rounded border border-red-500 px-2 py-1 font-mono text-[10px] font-bold uppercase text-red-700 hover:bg-red-50"
+              className="rounded border border-danger px-2 py-1 font-mono text-[10px] font-bold uppercase text-danger hover:bg-danger-soft"
               data-testid="automation-cancel-confirm-submit"
               disabled={busyId === cancelling.id}
               type="button"

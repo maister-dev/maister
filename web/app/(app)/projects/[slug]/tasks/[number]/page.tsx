@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement, ReactNode } from "react";
 import type {
   RunStatus,
@@ -110,6 +111,12 @@ const EXECUTION_PROMOTION_LABEL: Record<PromotionTrigger, string> = {
 type PageProps = {
   params: Promise<{ slug: string; number: string }>;
 };
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("nav");
+
+  return { title: t("board") };
+}
 
 type LaunchConfigItem = {
   label: string;

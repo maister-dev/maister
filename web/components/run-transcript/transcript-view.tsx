@@ -148,7 +148,7 @@ function statusDot(status: ScratchToolStatus): string {
     case "in_progress":
       return "bg-amber";
     case "failed":
-      return "bg-[#d9534f]";
+      return "bg-danger";
     case "pending":
       return "bg-mute";
   }

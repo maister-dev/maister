@@ -167,7 +167,7 @@ mAIster/
     │   ├── navbar.tsx              # HeroUI Navbar + project switcher + Needs-you badge
     │   ├── theme-switch.tsx        # next-themes toggle
     │   ├── icons.tsx               # Inline SVG icons
-    │   ├── primitives.ts           # tailwind-variants title()/subtitle()
+    │   ├── ui/primitives.ts        # tailwind-variants recipes: button/field/chip/tabs/pageHeader/modal + forest tokens
     │   ├── portfolio-card.tsx      # Workspace card on portfolio home
     │   ├── board-column.tsx        # Board column (Backlog / In Flight)
     │   ├── task-card.tsx           # Task card on board (carries Launch button when in Backlog)

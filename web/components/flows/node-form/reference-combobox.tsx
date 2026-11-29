@@ -6,6 +6,8 @@ import type {
 } from "@/lib/flows/editor/reference-sources";
 import type { ReactElement } from "react";
 
+import { fieldRecipe } from "@/components/ui/primitives";
+
 type UnknownSourceKind = Exclude<ReferenceSourceKind, "schema">;
 
 export type ReferenceComboboxProps = {
@@ -24,8 +26,7 @@ export type ReferenceComboboxProps = {
   onUnknownKindChange: (kind: UnknownSourceKind) => void;
 };
 
-const FIELD_CLS =
-  "rounded-md border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-amber disabled:opacity-70";
+const FIELD_CLS = fieldRecipe({ size: "sm" });
 const LABEL_CLS =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 const GROUP_CLS =

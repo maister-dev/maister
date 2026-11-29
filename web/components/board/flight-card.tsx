@@ -123,7 +123,7 @@ const DELIVERED_PR_GIT_ACTIONS: readonly WorkbenchLifecycleActionId[] = [
 const ACTIVE_SEGMENT: Record<ActiveNodeState, string> = {
   running: "bg-accent-4 shadow-[0_0_0_0_var(--accent-4)]",
   needs: "bg-amber shadow-[0_0_0_0_var(--amber)]",
-  failed: "bg-red-500 shadow-[0_0_0_0_rgb(239_68_68)]",
+  failed: "bg-danger shadow-[0_0_0_0_var(--danger)]",
   waiting: "bg-accent-2 shadow-[0_0_0_0_var(--accent-2)]",
 };
 
@@ -132,7 +132,7 @@ const ACTIVE_NODE_BADGE: Record<ActiveNodeState, string> = {
     "border-[color-mix(in_oklab,var(--accent-4)_35%,var(--line))] bg-accent-4-soft text-accent-4",
   needs: "border-amber-line bg-amber-soft text-amber",
   failed:
-    "border-[color-mix(in_oklab,rgb(239_68_68)_45%,var(--line))] bg-[color-mix(in_oklab,rgb(239_68_68)_14%,var(--paper))] text-red-500",
+    "border-[color-mix(in_oklab,var(--danger)_45%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_14%,var(--paper))] text-danger",
   waiting: "border-line bg-paper text-accent-2",
 };
 

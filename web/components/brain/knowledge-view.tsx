@@ -9,9 +9,15 @@ import type { Owner } from "@/lib/company/types";
 import Link from "next/link";
 import { getTranslations, getFormatter } from "next-intl/server";
 
+import { PageHeader } from "@/components/ui/page-header";
+import { fieldRecipe } from "@/components/ui/primitives";
+
 export const knowledgePanelClass = "rounded-xl border border-line bg-paper p-5";
-export const knowledgeFieldClass =
-  "block w-full rounded-lg border border-line bg-paper px-3 py-2 text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-amber";
+export const knowledgeFieldClass = fieldRecipe({
+  className: "block",
+  font: "sans",
+  size: "md",
+});
 
 export async function KnowledgeHeader({
   title,
@@ -23,26 +29,23 @@ export async function KnowledgeHeader({
   const t = await getTranslations("knowledge");
 
   return (
-    <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
-      <div className="min-w-0 flex-1">
-        <p className="mb-2 font-mono text-[11px] uppercase tracking-[0.12em] text-mute">
-          {t("eyebrow")}
-        </p>
-        <h1 className="break-words text-[28px] font-semibold tracking-[-0.025em] text-ink">
-          {title ?? t("title")}
-        </h1>
-        <p className="mt-2 max-w-[70ch] text-sm text-mute">{t("subtitle")}</p>
-      </div>
-      <nav
-        aria-label={t("navigation")}
-        className="flex flex-wrap gap-4 text-sm text-ink"
-      >
-        <Link href="/knowledge">{t("records")}</Link>
-        <Link href="/knowledge/reviews">{t("reviewWorkspace")}</Link>
-        <Link href="/knowledge/memory">{t("agentMemory")}</Link>
-        {children}
-      </nav>
-    </header>
+    <PageHeader
+      actions={
+        <nav
+          aria-label={t("navigation")}
+          className="flex flex-wrap gap-4 text-sm text-ink"
+        >
+          <Link href="/knowledge">{t("records")}</Link>
+          <Link href="/knowledge/reviews">{t("reviewWorkspace")}</Link>
+          <Link href="/knowledge/memory">{t("agentMemory")}</Link>
+          {children}
+        </nav>
+      }
+      className="mb-6"
+      eyebrow={t("eyebrow")}
+      subtitle={t("subtitle")}
+      title={title ?? t("title")}
+    />
   );
 }
 

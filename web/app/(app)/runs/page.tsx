@@ -1,6 +1,6 @@
 import type { RunsListFilters, RunsListRow } from "@/lib/queries/runs-list";
 import type { Metadata } from "next";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 import type { RunTiming } from "@/lib/runs/run-timing";
 
 import { FunnelIcon } from "@heroicons/react/24/outline";
@@ -10,6 +10,9 @@ import clsx from "clsx";
 
 import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 import { LocalTime } from "@/components/ui/local-time";
+import { PageHeader } from "@/components/ui/page-header";
+import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
+import { SelectField } from "@/components/ui/select-field";
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { requireActiveSession } from "@/lib/authz";
 import {
@@ -100,96 +103,94 @@ export default async function RunsPage({
 
   return (
     <div className="flex w-full flex-col gap-6">
-      <header className="flex flex-col gap-2">
-        <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute">
-          {t("eyebrow")}
-        </div>
-        <div>
-          <h1 className="m-0 text-[30px] font-semibold tracking-[-0.03em] text-ink">
-            {t("title")}
-          </h1>
-          <p className="mt-2 max-w-[720px] text-[13.5px] leading-[1.55] text-mute">
-            {t("sub")}
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        eyebrow={t("eyebrow")}
+        subtitle={t("sub")}
+        title={t("title")}
+      />
 
       <form
         action="/runs"
         className="grid gap-3 rounded-[14px] border border-line bg-paper px-4 py-4 shadow-[var(--shadow-sm)] sm:grid-cols-2 lg:grid-cols-4"
       >
-        <FilterSelect
+        <SelectField
+          defaultValue={filters.projectSlug ?? ""}
           label={t("filters.project")}
           name="project"
-          value={filters.projectSlug ?? ""}
-        >
-          <option value="">{t("filters.allProjects")}</option>
-          {page.projectOptions.map((project) => (
-            <option key={project.id} value={project.slug}>
-              {project.name}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { label: t("filters.allProjects"), value: "" },
+            ...page.projectOptions.map((project) => ({
+              label: project.name,
+              value: project.slug,
+            })),
+          ]}
+          surface="ivory"
+        />
+        <SelectField
+          defaultValue={filters.status ?? ""}
           label={t("filters.state")}
           name="status"
-          value={filters.status ?? ""}
-        >
-          <option value="">{t("filters.allStates")}</option>
-          {RUNS_LIST_STATUSES.map((status) => (
-            <option key={status} value={status}>
-              {t(`status.${status}`)}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { label: t("filters.allStates"), value: "" },
+            ...RUNS_LIST_STATUSES.map((status) => ({
+              label: t(`status.${status}`),
+              value: status,
+            })),
+          ]}
+          surface="ivory"
+        />
+        <SelectField
+          defaultValue={filters.source ?? ""}
           label={t("filters.source")}
           name="source"
-          value={filters.source ?? ""}
-        >
-          <option value="">{t("filters.allSources")}</option>
-          {RUNS_LIST_SOURCES.map((source) => (
-            <option key={source} value={source}>
-              {t(`source.${source}`)}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { label: t("filters.allSources"), value: "" },
+            ...RUNS_LIST_SOURCES.map((source) => ({
+              label: t(`source.${source}`),
+              value: source,
+            })),
+          ]}
+          surface="ivory"
+        />
+        <SelectField
+          defaultValue={filters.agent ?? ""}
           label={t("filters.runner")}
           name="agent"
-          value={filters.agent ?? ""}
-        >
-          <option value="">{t("filters.allRunners")}</option>
-          {ADAPTER_IDS.map((adapter) => (
-            <option key={adapter} value={adapter}>
-              {adapter}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { label: t("filters.allRunners"), value: "" },
+            ...ADAPTER_IDS.map((adapter) => ({
+              label: adapter,
+              value: adapter,
+            })),
+          ]}
+          surface="ivory"
+        />
+        <SelectField
+          defaultValue={filters.kind ?? ""}
           label={t("filters.kind")}
           name="kind"
-          value={filters.kind ?? ""}
-        >
-          <option value="">{t("filters.allKinds")}</option>
-          {RUNS_LIST_KINDS.map((kind) => (
-            <option key={kind} value={kind}>
-              {tKind(kind)}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
+          options={[
+            { label: t("filters.allKinds"), value: "" },
+            ...RUNS_LIST_KINDS.map((kind) => ({
+              label: tKind(kind),
+              value: kind,
+            })),
+          ]}
+          surface="ivory"
+        />
+        <SelectField
+          defaultValue={filters.bucket ?? ""}
           label={t("filters.bucket")}
           name="bucket"
-          value={filters.bucket ?? ""}
-        >
-          <option value="">{t("filters.allBuckets")}</option>
-          {RUN_OUTCOME_BUCKETS.map((bucket) => (
-            <option key={bucket} value={bucket}>
-              {tBucket(bucket)}
-            </option>
-          ))}
-        </FilterSelect>
+          options={[
+            { label: t("filters.allBuckets"), value: "" },
+            ...RUN_OUTCOME_BUCKETS.map((bucket) => ({
+              label: tBucket(bucket),
+              value: bucket,
+            })),
+          ]}
+          surface="ivory"
+        />
         <FilterInput
           label={t("filters.from")}
           name="from"
@@ -204,14 +205,14 @@ export default async function RunsPage({
         />
         <div className="flex flex-wrap items-end gap-2 sm:col-span-2 lg:col-span-4">
           <button
-            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-amber-line bg-amber-soft px-3 font-mono text-[11px] font-semibold text-amber transition-colors hover:border-amber hover:bg-paper"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-line bg-amber-soft px-3 font-mono text-[11px] font-semibold text-amber transition-colors hover:border-amber hover:bg-paper"
             type="submit"
           >
             <FunnelIcon aria-hidden="true" className="h-3.5 w-3.5" />
             {t("filters.apply")}
           </button>
           <Link
-            className="inline-flex h-10 items-center rounded-lg border border-line bg-paper px-3 font-mono text-[11px] font-semibold text-mute transition-colors hover:border-mute hover:text-ink"
+            className="inline-flex h-9 items-center rounded-lg border border-line bg-paper px-3 font-mono text-[11px] font-semibold text-mute transition-colors hover:border-mute hover:text-ink"
             href="/runs"
           >
             {t("filters.reset")}
@@ -292,33 +293,6 @@ export default async function RunsPage({
   );
 }
 
-function FilterSelect({
-  children,
-  label,
-  name,
-  value,
-}: {
-  children: ReactNode;
-  label: string;
-  name: string;
-  value: string;
-}): ReactElement {
-  return (
-    <label className="flex min-w-0 flex-col gap-1.5">
-      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-        {label}
-      </span>
-      <select
-        className="h-10 min-w-0 rounded-lg border border-line bg-ivory px-3 font-mono text-[11.5px] text-ink outline-none transition-colors focus:border-amber"
-        defaultValue={value}
-        name={name}
-      >
-        {children}
-      </select>
-    </label>
-  );
-}
-
 function FilterInput({
   label,
   name,
@@ -331,12 +305,15 @@ function FilterInput({
   value: string;
 }): ReactElement {
   return (
-    <label className="flex min-w-0 flex-col gap-1.5">
-      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-        {label}
-      </span>
+    <label className="flex min-w-0 flex-col gap-1">
+      <span className={FIELD_LABEL_CLASS}>{label}</span>
       <input
-        className="h-10 min-w-0 rounded-lg border border-line bg-ivory px-3 font-mono text-[11.5px] text-ink outline-none transition-colors focus:border-amber"
+        key={value}
+        className={fieldRecipe({
+          className: "min-w-0",
+          size: "md",
+          surface: "ivory",
+        })}
         defaultValue={value}
         name={name}
         type={type}

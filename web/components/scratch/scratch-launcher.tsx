@@ -460,7 +460,6 @@ export function ScratchLauncher({
       previews.set(file.name, URL.createObjectURL(file));
     }
 
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setFilePreviews(previews);
 
     return () => {
@@ -1182,7 +1181,7 @@ export function ScratchLauncher({
       ) : null}
 
       {error ? (
-        <div className="rounded-lg border border-[#d9534f]/40 bg-[#d9534f]/10 px-3 py-2 text-[12px] leading-[1.5] text-[#d9534f]">
+        <div className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] leading-[1.5] text-danger">
           {error}
         </div>
       ) : null}

@@ -17,6 +17,7 @@ import {
   normalizeScheduledRequest,
   SCHEDULED_REQUEST_MAX_CODE_POINTS,
 } from "@/lib/agents/scheduled-request";
+import { fieldRecipe } from "@/components/ui/primitives";
 import { MaisterError } from "@/lib/errors-core";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
@@ -364,8 +365,8 @@ export function AttachEditModal({
     }
   }
 
-  const inputClass =
-    "min-h-[34px] rounded-lg border border-line bg-paper px-2.5 font-mono text-[12px] text-ink outline-none focus:border-amber";
+  const inputClass = fieldRecipe({ size: "md" });
+  const textareaClass = fieldRecipe({ multiline: true, size: "md" });
   const fieldLabel =
     "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 
@@ -792,7 +793,7 @@ export function AttachEditModal({
                       aria-describedby={`schedule-request-help-${index}`}
                       aria-invalid={requestErrors[index] !== null}
                       aria-label={t("requestAtLaunch")}
-                      className={inputClass}
+                      className={textareaClass}
                       rows={4}
                       value={schedule.requestAtLaunch}
                       onChange={(event) =>
@@ -814,7 +815,7 @@ export function AttachEditModal({
                       {SCHEDULED_REQUEST_MAX_CODE_POINTS}
                     </span>
                     {requestErrors[index] ? (
-                      <span className="text-xs text-red-700" role="alert">
+                      <span className="text-xs text-danger" role="alert">
                         {t(
                           requestErrors[index] === "length"
                             ? "requestTooLong"
@@ -851,7 +852,7 @@ export function AttachEditModal({
           {error ? (
             <p
               aria-live="polite"
-              className="m-0 text-[12px] leading-[1.45] text-red-700"
+              className="m-0 text-[12px] leading-[1.45] text-danger"
               role="alert"
             >
               {error}

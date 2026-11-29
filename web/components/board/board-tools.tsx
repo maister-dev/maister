@@ -5,6 +5,8 @@ import type { ReactElement, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 
+import { Tabs } from "@/components/navigation/tabs";
+
 type Layout = "board" | "swimlanes" | "list";
 
 export interface BoardToolsLabels {
@@ -104,24 +106,14 @@ export function BoardTools({
           <span className="font-semibold uppercase tracking-[0.12em]">
             {labels.layout}
           </span>
-          <span className="inline-flex gap-1 rounded-full border border-line bg-ivory p-[3px]">
-            {layouts.map((l) => (
-              <button
-                key={l.id}
-                aria-pressed={layout === l.id}
-                className={clsx(
-                  "rounded-full px-2.5 py-1 font-mono text-[10px] font-semibold tracking-[0.04em]",
-                  layout === l.id
-                    ? "bg-paper text-ink shadow-[var(--shadow-sm)]"
-                    : "text-mute hover:text-ink",
-                )}
-                type="button"
-                onClick={() => setLayout(l.id)}
-              >
-                {l.label}
-              </button>
-            ))}
-          </span>
+          <Tabs
+            activeKey={layout}
+            ariaLabel={labels.layout}
+            items={layouts.map((l) => ({ key: l.id, label: l.label }))}
+            mode="group"
+            size="sm"
+            onSelect={(key) => setLayout(key as Layout)}
+          />
         </div>
       </div>
       {children}

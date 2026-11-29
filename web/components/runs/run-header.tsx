@@ -14,11 +14,10 @@ import {
   type PrState,
   type PrStateChipLabels,
 } from "@/components/pr-state-chip";
-import { MarkdownBody } from "@/components/social/markdown-body";
 import { RunHeaderPromotionAction } from "@/components/runs/run-header-promotion-action";
+import { MarkdownBody } from "@/components/social/markdown-body";
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 
-const keyRefChipClass =
-  "rounded border border-line bg-ivory px-1.5 py-px font-mono text-[11px] font-bold tracking-[0.04em] text-ink-2";
 const headerLinkClass =
   "inline-flex items-center gap-1.5 rounded-[6px] border border-line bg-paper px-2.5 py-1.5 font-mono text-[11px] font-semibold text-ink-2 hover:bg-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-4";
 
@@ -109,16 +108,14 @@ export function formatRunChangeSummary(
   return `${summary.fileCount} ${labels.changedFiles} | +${summary.additions} -${summary.deletions}`;
 }
 
-function statusTone(status: string): string {
-  if (status === "Done") return "border-emerald-200 text-emerald-700";
-  if (status === "Crashed" || status === "Failed") {
-    return "border-red-200 text-red-700";
-  }
+function runStatusTone(status: string): StatusChipTone {
+  if (status === "Done") return "good";
+  if (status === "Crashed" || status === "Failed") return "danger";
   if (status === "NeedsInput" || status === "NeedsInputIdle") {
-    return "border-amber-200 text-amber-700";
+    return "attention";
   }
 
-  return "border-line text-ink-2";
+  return "neutral";
 }
 
 export function RunHeader({
@@ -246,49 +243,41 @@ export function RunHeader({
           </p>
         ) : null}
         <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap">
-          <span
-            className={clsx(
-              "inline-flex rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold",
-              statusTone(status),
-            )}
+          <StatusChip
+            casing="normal"
             data-testid="run-header-status"
+            size="md"
+            tone={runStatusTone(status)}
           >
             {labels.runStatus}: {status}
-          </span>
+          </StatusChip>
           {policyBadge}
           {status === "Pending" && labels.queueReason ? (
-            <span
-              className="inline-flex items-center gap-1 rounded-full border border-amber-line bg-amber-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-amber"
+            <StatusChip
+              casing="normal"
               data-testid="run-header-queue-reason"
+              size="md"
+              tone="attention"
             >
               <span aria-hidden>▲</span>
               {labels.queueReason}
-            </span>
+            </StatusChip>
           ) : null}
           {keyRef ? (
-            taskHref ? (
-              <Link
-                className={clsx(
-                  keyRefChipClass,
-                  "transition-colors hover:border-amber hover:text-amber",
-                )}
-                data-testid="run-header-keyref"
-                href={taskHref}
-              >
-                {keyRef}
-              </Link>
-            ) : (
-              <span className={keyRefChipClass} data-testid="run-header-keyref">
-                {keyRef}
-              </span>
-            )
+            <StatusChip
+              className="px-1.5 font-bold tracking-[0.04em] text-ink-2"
+              data-testid="run-header-keyref"
+              href={taskHref ?? undefined}
+              shape="tag"
+              size="md"
+              tone="muted"
+            >
+              {keyRef}
+            </StatusChip>
           ) : null}
           {branch ? (
             <details className="relative min-w-0 max-w-full font-mono text-[11px] text-mute">
-              <summary
-                className="cursor-pointer truncate"
-                data-testid="run-header-branch"
-              >
+              <summary className="truncate" data-testid="run-header-branch">
                 {labels.branch}: {branch}
                 {targetBranch ? ` -> ${targetBranch}` : ""}
               </summary>
@@ -299,13 +288,15 @@ export function RunHeader({
             </details>
           ) : null}
           {budgetBadge ? (
-            <span
-              className="inline-flex items-center gap-1 rounded-full border border-amber-line bg-amber-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-amber"
+            <StatusChip
+              casing="normal"
               data-testid="run-header-budget-warn"
+              size="md"
+              tone="attention"
             >
               <CurrencyDollarIcon aria-hidden="true" className="h-3.5 w-3.5" />
               {budgetBadge}
-            </span>
+            </StatusChip>
           ) : null}
           {labels.prChip ? (
             <PrStateChip
@@ -340,7 +331,7 @@ export function RunHeader({
             className="group mt-2 max-w-[760px]"
             data-testid="run-header-task"
           >
-            <summary className="inline-flex cursor-pointer select-none items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-mute hover:text-ink">
+            <summary className="inline-flex select-none items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-mute hover:text-ink">
               <span className="transition-transform group-open:rotate-90">
                 ›
               </span>

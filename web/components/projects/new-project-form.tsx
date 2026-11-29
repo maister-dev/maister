@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
 
+import { Tabs } from "@/components/navigation/tabs";
 import { deriveRepoNameSafe } from "@/lib/repo-name";
 import { deriveTaskKey, TASK_KEY_REGEX } from "@/lib/social/task-key";
 
@@ -49,13 +50,6 @@ const submitBtn = clsx(
   "shadow-[0_8px_24px_-8px_var(--amber),0_2px_6px_-2px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.15)_inset]",
   "hover:-translate-y-px hover:bg-amber-2 disabled:cursor-not-allowed disabled:opacity-70",
 );
-const modeBtn = (active: boolean) =>
-  clsx(
-    "flex-1 rounded-md px-3 py-2 font-sans text-[12px] font-semibold transition-all",
-    active
-      ? "bg-amber text-white shadow-[0_2px_6px_-2px_var(--amber)]"
-      : "bg-transparent text-mute hover:text-ink",
-  );
 
 // Mirror the server's task-key derivation (deriveTaskKey) for the live preview,
 // emitting "" for empty input so we never prefill a key with nothing to derive.
@@ -103,7 +97,7 @@ export function CloneErrorBlock({
       role="alert"
       tabIndex={-1}
     >
-      <p className="text-[11.5px] leading-[1.5] text-[#d9534f]">
+      <p className="text-[11.5px] leading-[1.5] text-danger">
         {errorCode === "PRECONDITION" && cloneReason
           ? t(REASON_KEY[cloneReason] ?? "errorClone")
           : t(ERROR_KEY[errorCode])}
@@ -117,7 +111,7 @@ export function CloneErrorBlock({
       ) : null}
       {cloneDetail ? (
         <details className="text-[11.5px] leading-[1.5] text-mute">
-          <summary className="cursor-pointer">{t("errorCloneDetail")}</summary>
+          <summary>{t("errorCloneDetail")}</summary>
           <pre className="mt-1 overflow-x-auto whitespace-pre-wrap rounded-md border border-line bg-paper p-2 font-mono text-[10.5px] text-ink-2">
             {cloneDetail}
           </pre>
@@ -127,9 +121,7 @@ export function CloneErrorBlock({
         // A bare-code refusal (CONFIG spans manifest, slug, body and runner
         // references) states its actual reason only in the server message.
         <details className="text-[11.5px] leading-[1.5] text-mute">
-          <summary className="cursor-pointer">
-            {t("errorServerResponse")}
-          </summary>
+          <summary>{t("errorServerResponse")}</summary>
           <pre className="mt-1 overflow-x-auto whitespace-pre-wrap rounded-md border border-line bg-paper p-2 font-mono text-[10.5px] text-ink-2">
             {serverMessage}
           </pre>
@@ -225,30 +217,19 @@ export function NewProjectForm(): ReactElement {
 
   return (
     <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
-      <div
-        aria-label={t("modeLabel")}
-        className="flex gap-1 rounded-lg border border-line bg-paper p-1"
-        role="radiogroup"
-      >
-        {(["clone", "existing", "new"] as const).map((m) => (
-          <button
-            key={m}
-            aria-checked={mode === m}
-            className={modeBtn(mode === m)}
-            role="radio"
-            type="button"
-            onClick={() => setMode(m)}
-          >
-            {t(
-              m === "clone"
-                ? "modeClone"
-                : m === "existing"
-                  ? "modeExisting"
-                  : "modeNew",
-            )}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        activeKey={mode}
+        ariaLabel={t("modeLabel")}
+        items={[
+          { key: "clone", label: t("modeClone") },
+          { key: "existing", label: t("modeExisting") },
+          { key: "new", label: t("modeNew") },
+        ]}
+        layout="fill"
+        mode="radio"
+        tone="sans"
+        onSelect={(key) => setMode(key as "clone" | "existing" | "new")}
+      />
 
       {mode === "clone" ? (
         <div className="flex flex-col gap-1.5">

@@ -66,7 +66,10 @@ test.describe("M23 Observatory", () => {
 
     await expect(page).toHaveURL(/\/runs\?.*bucket=Delivered/);
     await expect(page).toHaveURL(/from=\d{4}-\d{2}-\d{2}/);
-    await expect(page.getByLabel("Outcome")).toHaveValue("Delivered");
+    await expect(page.locator('input[name="bucket"]')).toHaveValue("Delivered");
+    await expect(page.getByRole("button", { name: /Outcome/ })).toContainText(
+      "Delivered",
+    );
     // AC4: the cell's count IS the list it opened.
     await expect(page.getByRole("main").locator("tbody tr")).toHaveCount(count);
   });

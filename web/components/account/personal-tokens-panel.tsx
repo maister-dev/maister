@@ -543,7 +543,7 @@ export function PersonalTokensPanel({
                   {busy ? t("actions.saving") : t("actions.create")}
                 </button>
                 {error ? (
-                  <p className="m-0 text-[12px] text-[#d9534f]">{error}</p>
+                  <p className="m-0 text-[12px] text-danger">{error}</p>
                 ) : null}
               </>
             )}
@@ -648,7 +648,7 @@ export function PersonalTokensPanel({
               {busy ? t("actions.saving") : t("actions.save")}
             </button>
             {error ? (
-              <p className="m-0 text-[12px] text-[#d9534f]">{error}</p>
+              <p className="m-0 text-[12px] text-danger">{error}</p>
             ) : null}
           </form>
         </div>

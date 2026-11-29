@@ -30,6 +30,7 @@
   --amber-2: #466645;
   --amber-soft: #dae0d0;
   --amber-line: #b9cfb9;
+  --on-amber: #ffffff;
 
   --accent-2: #3a5a40;
   --accent-2-soft: #d3e3d6;
@@ -42,9 +43,11 @@
   --good-soft: #e6f1ea;
   --danger: #b94a48;
   --danger-soft: #f4dddd;
+  --on-danger: #ffffff;
   /* warm amber — the only warm accent besides --danger; encodes
      human-attention run states (NeedsInput / NeedsInputIdle). */
   --attention: #b7791f;
+  --attention-soft: #f9f0de;
 
   /* Flow-canvas type palette — brand-neutral accents so node types / gate kinds
      read distinctly on the graph (not part of the forest brand chrome). */
@@ -109,6 +112,7 @@
   --amber-2: #b9cfb9;
   --amber-soft: #233323;
   --amber-line: #344c34;
+  --on-amber: #0c120d;
 
   --accent-2: #7aaa83;
   --accent-2-soft: #172419;
@@ -121,7 +125,9 @@
   --good-soft: #14241a;
   --danger: #f07f7a;
   --danger-soft: #2b1717;
+  --on-danger: #0c120d;
   --attention: #e0a458;
+  --attention-soft: #2b2112;
 
   --cv-green: #8fd6a3;
   --cv-green-soft: #1c3a2a;
@@ -166,6 +172,7 @@
   --color-amber-2: var(--amber-2);
   --color-amber-soft: var(--amber-soft);
   --color-amber-line: var(--amber-line);
+  --color-on-amber: var(--on-amber);
 
   --color-accent-2: var(--accent-2);
   --color-accent-2-soft: var(--accent-2-soft);
@@ -178,7 +185,9 @@
   --color-good-soft: var(--good-soft);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
+  --color-on-danger: var(--on-danger);
   --color-attention: var(--attention);
+  --color-attention-soft: var(--attention-soft);
 
   --font-sans: var(--sans);
   --font-mono: var(--mono);
@@ -437,7 +446,7 @@ input:-webkit-autofill:active {
     opacity 0.35s ease;
 }
 .spine-graph-svg .g-review-back.is-active {
-  stroke: #d9534f;
+  stroke: var(--danger);
   opacity: 0.95;
 }
 .spine-graph-svg .g-human .g-human-head {
@@ -476,14 +485,14 @@ input:-webkit-autofill:active {
   opacity: 0.85;
 }
 .spine-graph-svg .g-human.is-reject .g-human-head {
-  fill: #d9534f;
-  stroke: #d9534f;
+  fill: var(--danger);
+  stroke: var(--danger);
 }
 .spine-graph-svg .g-human.is-reject .g-human-body {
-  stroke: #d9534f;
+  stroke: var(--danger);
 }
 .spine-graph-svg .g-human.is-reject .g-human-link {
-  stroke: #d9534f;
+  stroke: var(--danger);
   opacity: 0.9;
 }
 .spine-graph-svg .g-node {
@@ -503,8 +512,8 @@ input:-webkit-autofill:active {
   stroke: var(--amber);
 }
 .spine-graph-svg .g-node.is-reject {
-  fill: #d9534f;
-  stroke: #d9534f;
+  fill: var(--danger);
+  stroke: var(--danger);
 }
 .spine-graph-svg .g-particle {
   filter: drop-shadow(0 0 4px color-mix(in oklab, var(--amber) 60%, transparent));
@@ -513,7 +522,7 @@ input:-webkit-autofill:active {
   filter: drop-shadow(0 0 4px color-mix(in oklab, var(--accent-3) 70%, transparent));
 }
 .spine-graph-svg .g-particle.is-reject {
-  filter: drop-shadow(0 0 5px rgba(217, 83, 79, 0.7));
+  filter: drop-shadow(0 0 5px color-mix(in oklab, var(--danger) 70%, transparent));
 }
 .spine-graph-svg .g-node-ping {
   fill: none;
@@ -528,7 +537,7 @@ input:-webkit-autofill:active {
   stroke: var(--accent-4);
 }
 .spine-graph-svg .g-node-ping.is-reject {
-  stroke: #d9534f;
+  stroke: var(--danger);
 }
 
 @keyframes node-ping {

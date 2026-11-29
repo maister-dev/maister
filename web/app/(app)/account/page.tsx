@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -10,6 +11,12 @@ import { countPushEndpoints } from "@/lib/notifications/subscriptions";
 import { publicVapidKey } from "@/lib/notifications/vapid";
 import { requireActiveSession } from "@/lib/authz";
 import { listOwnerTokens } from "@/lib/tokens/list";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("account");
+
+  return { title: t("title") };
+}
 
 export default async function AccountPage(): Promise<ReactElement> {
   const user = await requireActiveSession();

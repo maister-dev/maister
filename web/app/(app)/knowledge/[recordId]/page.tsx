@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
@@ -26,6 +27,12 @@ import {
 } from "@/lib/brain/knowledge-url";
 import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
 import { knowledgeReferenceView } from "@/lib/brain/knowledge-ui";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge");
+
+  return { title: t("title") };
+}
 
 export default async function KnowledgeRecordPage({
   params,

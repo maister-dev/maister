@@ -5,7 +5,7 @@ import Link from "next/link";
 import clsx from "clsx";
 
 const CRITICALITY_DOT: Record<string, string> = {
-  critical: "bg-[var(--status-red)]",
+  critical: "bg-danger",
   high: "bg-amber",
   medium: "bg-accent-2",
   low: "bg-mute-2",

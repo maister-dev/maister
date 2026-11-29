@@ -7,8 +7,9 @@ import { DecisionSections } from "@/components/inbox/decision-sections";
 import { HitlInboxList } from "@/components/inbox/hitl-inbox-list";
 import { ProposalReviews } from "@/components/inbox/proposal-reviews";
 import { InboxPanel } from "@/components/portfolio/inbox-panel";
+import { PageHeader } from "@/components/ui/page-header";
 import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
-import { requireSession } from "@/lib/authz";
+import { requireActiveSession } from "@/lib/authz";
 import {
   decisionQueueReadsRepoFiles,
   getDecisionsQueue,
@@ -33,7 +34,7 @@ export default async function InboxPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }): Promise<ReactElement> {
-  const user = await requireSession();
+  const user = await requireActiveSession();
   const t = await getTranslations("inbox");
   const tp = await getTranslations("portfolio");
   const tStage = await getTranslations("workStage");
@@ -71,17 +72,12 @@ export default async function InboxPage({
 
   return (
     <div className="w-full">
-      <header className="mb-7">
-        <div className="mb-2.5 inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute before:h-px before:w-[18px] before:bg-amber before:content-['']">
-          {t("eyebrow")}
-        </div>
-        <h1 className="m-0 text-[32px] font-semibold leading-[1.1] tracking-[-0.022em] text-ink">
-          {t("title")}
-        </h1>
-        <p className="mt-1.5 max-w-[56ch] text-[13.5px] leading-[1.5] text-mute">
-          {t("subtitle", { count: decisions })}
-        </p>
-      </header>
+      <PageHeader
+        className="mb-7"
+        eyebrow={t("eyebrow")}
+        subtitle={t("subtitle", { count: decisions })}
+        title={t("title")}
+      />
 
       <div className="mb-8">
         <ProposalReviews
