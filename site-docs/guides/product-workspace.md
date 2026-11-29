@@ -31,11 +31,14 @@ Select a named result or open **Preview** and choose a version. Use
 opens that version.
 
 Select an element in the preview or use the **Element** list. In a writable
-scratch conversation, enter a comment and choose **Send feedback**. If the
-result comes from a task, start an editable follow-up conversation in the
-project. The follow-up keeps a link to the source version.
+scratch conversation, enter a comment and choose **Send feedback**. From a
+task Run or an ended conversation, select an element and choose **Start a
+follow-up conversation**. The agent receives the selected version as a
+reference, and the conversation links back to it.
 
 Use **Share** in the conversation or beside the preview to copy a link.
 Recipients need current access to the project and the Run's source.
 **Send to task** lets you choose discussion, a pinned artifact, or both.
-You can create a task or attach the selected material to an existing task.
+Create a task or find an existing one by name or number. If the selected
+messages change, choose **Refresh discussion selection** and send again.
+Your destination and draft stay in the form.

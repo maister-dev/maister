@@ -560,7 +560,8 @@ sequenceDiagram
     Note over Web,Catalog: Retry or system sweep reconciles accepted host evidence
 ```
 
-On reassignment, the current authorized producer reconciles any matching
+When the assignment, epoch or producing turn changes, the current authorized
+producer reconciles any matching
 canonical receipt for the pending head under the Run lock. Without usable
 evidence, it retires the reservation permanently. A new intent extends the
 last sealed revision, with a fresh ordinal after the retired reservation.
@@ -576,4 +577,4 @@ receipts to advance. The sweep sends no commands to the execution host.
 
 A sealed revision is readable while its source and retained object remain available. The recipient may lose access while reading. Use the native disclosure guard before returning and during streamed delivery. Return a neutral refusal and discard data already staged by the preview client on authorization loss. Missing (404), gone (410), integrity failure (422) and temporarily offline (503) have separate recovery.
 
-The viewer sanitizes a static document and renders it under an opaque origin with an application-controlled pointer bridge and keyboard target mapping. Feedback pins the source Run, revision and target. An authorized linked scratch may produce a separately owned result referencing the original revision.
+The viewer sanitizes a static document and renders it under an opaque origin with an application-controlled pointer bridge and keyboard target mapping. Feedback pins the source Run, revision and target. An authorized linked Scratch sends the exact sealed HTML as a separate untrusted ACP text block and may publish a separately owned result. The human message stores only the user's input. Native command replay uses the frozen blocks. If the initial user message is requeued or the first turn is resumed, the host bytes are re-read and verified against the same pin before freezing another command. The transport checks current source authority before sending any linked Scratch prompt. A terminal Scratch offers a linked follow-up where project launch is allowed. Host-managed workspace preparation does not yet support first dispatch of a linked Scratch, so selection of that mode returns a precondition refusal before reservation.

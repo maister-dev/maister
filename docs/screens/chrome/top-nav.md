@@ -33,20 +33,18 @@ account actions (change password, sign out); admin destinations live in the
 
 ## Layout & regions
 
-Left: logo + a **Desk | Projects** switch + a breadcrumb (`~/projects` and the
-active crumb). The switch (Implemented — `web/components/chrome/home-switch.tsx`)
-is the explicit control for the two meanings `/` used to carry: **Desk** targets
-`/`, **Projects** targets `/projects` (ADR-172 D3). The logo itself means "home"
-and keeps targeting `/`. The switch is hidden below `md`, where the mobile rail
-drawer already reaches every destination; the breadcrumb is hidden below `lg`,
-where the rail (present from `md`) already marks the active section and the
-header has no room for it.
+Left: logo, **Engineering | Product** switch, and the active breadcrumb.
+The logo links to `/`. The switch saves the account preference and opens the
+corresponding home or presentation of the same project. Native Run and shared
+surfaces keep their URL. An explicit project route controls the selected view
+and both project rails, including when visiting a deep link or using Back.
+Only an explicit switch action changes the saved preference. If the save is
+refused, the current location and view stay visible with a retry message.
 
-The switch marks its active option from `railSectionForPathname`, the same
-classifier the rail highlights from — a second "am I on the portfolio" check is
-how the header and the rail start disagreeing. The crumb
-(`web/components/chrome/nav-crumb.tsx`) reads it too; it named "portfolio"
-unconditionally before, which was false on the Desk.
+On desktop the switch is in the header. Below `md` the same switch is in
+the mobile rail drawer. The crumb stays hidden below `lg`.
+[Product workspace](../../system-analytics/product-workspace.md) defines the
+route and authority rules.
 Below `md`, the logo group also contains the mobile rail trigger. Right: language
 switch, theme switch, and the user menu. The theme switch uses packaged
 Heroicons: a sun for light mode and a moon for dark mode. After WI-3 the

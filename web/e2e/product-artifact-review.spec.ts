@@ -268,6 +268,29 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
       await share
         .getByRole("textbox", { name: "Description (optional)" })
         .fill(taskDescription);
+      await share.getByRole("checkbox", { name: /Recent discussion/ }).check();
+      await withE2EDb((pool) =>
+        pool.query("UPDATE run_messages SET content=$2 WHERE id=$1", [
+          replyId,
+          "Review the latest labels.",
+        ]),
+      );
+      await share
+        .getByRole("button", { name: "Send to task", exact: true })
+        .click();
+      await expect(share.getByRole("alert")).toContainText(
+        "The selected messages changed",
+      );
+      await share
+        .getByRole("button", { name: "Refresh discussion selection" })
+        .click();
+      await expect(share.getByRole("alert")).toHaveCount(0);
+      await expect(
+        share.getByRole("textbox", { name: "Task title" }),
+      ).toHaveValue(taskTitle);
+      await expect(
+        share.getByRole("textbox", { name: "Description (optional)" }),
+      ).toHaveValue(taskDescription);
       const receipt = page.waitForResponse(
         (response) =>
           response.url().endsWith("/task-material") &&
@@ -302,6 +325,29 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
       } finally {
         await withE2EDb((pool) =>
           pool.query("DELETE FROM tasks WHERE id=$1", [taskId]),
+        );
+      }
+      await withE2EDb((pool) =>
+        pool.query("UPDATE projects SET archived_at=now() WHERE id=$1", [
+          projectId,
+        ]),
+      );
+      try {
+        await page.goto(`/runs/${runId}?artifact=${id}`);
+        await expect(
+          page.getByRole("main").getByTestId("product-run-transcript"),
+        ).toBeVisible();
+        await expect(
+          frame.getByRole("heading", { name: "Pricing review" }),
+        ).toBeVisible();
+        await expect(
+          page.getByText("Send to task", { exact: true }),
+        ).toHaveCount(0);
+      } finally {
+        await withE2EDb((pool) =>
+          pool.query("UPDATE projects SET archived_at=NULL WHERE id=$1", [
+            projectId,
+          ]),
         );
       }
     } finally {
@@ -373,6 +419,40 @@ test("PW-09 preserves an annotation while changing preview targets and after a r
       page.getByText("Could not send feedback. Your comment is still here."),
     ).toBeVisible();
     await expect(comment).toHaveValue(draft);
+    const previous = await withE2EDb(async (pool) => {
+      const { rows } = await pool.query<{ dialog_status: string }>(
+        "SELECT dialog_status FROM scratch_runs WHERE run_id=$1",
+        [runId],
+      );
+
+      await pool.query(
+        "UPDATE scratch_runs SET dialog_status='Done' WHERE run_id=$1",
+        [runId],
+      );
+
+      return rows[0].dialog_status;
+    });
+
+    try {
+      await page.reload();
+      await frame.getByRole("button", { name: "Apply change" }).click();
+      await expect(
+        page.getByRole("textbox", { name: /Apply change/ }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("link", { name: "Start a follow-up conversation" }),
+      ).toHaveAttribute(
+        "href",
+        new RegExp(`/new\\?basedOn=${id}&target=\\d+$`),
+      );
+    } finally {
+      await withE2EDb((pool) =>
+        pool.query("UPDATE scratch_runs SET dialog_status=$2 WHERE run_id=$1", [
+          runId,
+          previous,
+        ]),
+      );
+    }
   } finally {
     try {
       await mode

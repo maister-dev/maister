@@ -20,9 +20,11 @@ import { StatusBar } from "@/components/chrome/status-bar";
 import { TopNav } from "@/components/chrome/top-nav";
 import { ProductDesktopRail } from "@/components/product-workspace/product-desktop-rail";
 import { ProjectRail } from "@/components/product-workspace/project-rail";
+import { WorkspaceRail } from "@/components/product-workspace/workspace-rail";
 import { summarizeAdapterReadiness } from "@/lib/acp-runners/readiness-summary";
 import { loadRunnerReadinessRows } from "@/lib/acp-runners/runner-readiness-rows";
 import { getSessionUser } from "@/lib/authz";
+import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { readLibrarianIndicator } from "@/lib/librarian/view";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
@@ -57,7 +59,7 @@ export default async function AppLayout({
   // ADR-171 D7: the render's cursor, taken before any read. Everything this
   // render shows was read at or after it, so the attention stream's scan from
   // here misses nothing the page could be stale about.
-  const renderedAt = Date.now();
+  const renderedAt = readServerClockMs();
   const sessionUser = await getSessionUser();
 
   if (sessionUser && sessionUser.accountStatus !== "active") {
@@ -69,13 +71,12 @@ export default async function AppLayout({
     redirect("/change-password");
   }
   const mode = sessionUser ? await getWorkspaceMode(sessionUser.id) : undefined;
-  const [visibleProjects, actionableProjectIds] =
-    mode === "product" && sessionUser
-      ? await Promise.all([
-          getVisibleProjects(sessionUser.id, sessionUser.role),
-          getActionableProjectIds(sessionUser.id, sessionUser.role),
-        ])
-      : [[], []];
+  const [visibleProjects, actionableProjectIds] = sessionUser
+    ? await Promise.all([
+        getVisibleProjects(sessionUser.id, sessionUser.role),
+        getActionableProjectIds(sessionUser.id, sessionUser.role),
+      ])
+    : [[], []];
   const railProjects = visibleProjects
     .map((project) => ({
       ...project,
@@ -102,9 +103,7 @@ export default async function AppLayout({
           (projectIds) => getActiveAgentExecutions(getDb(), projectIds),
         )
       : [],
-    sessionUser && mode !== "product"
-      ? getRailWorkspaceGroups(sessionUser.id, sessionUser.role)
-      : [],
+    sessionUser ? getRailWorkspaceGroups(sessionUser.id, sessionUser.role) : [],
     getPlatformStatus(),
     getPlatformDiagnostics(),
     loadRunnerReadinessRows(),
@@ -145,14 +144,6 @@ export default async function AppLayout({
     (key) => tNav(key),
     sessionUser?.role,
   );
-  const sections =
-    mode === "product"
-      ? [...railSections].sort(
-          (a, b) =>
-            (a.id === "inbox" ? 0 : a.id === "activity" ? 1 : 2) -
-            (b.id === "inbox" ? 0 : b.id === "activity" ? 1 : 2),
-        )
-      : railSections;
   const railBadges: RailBadges = {
     inbox: {
       value: decisions,
@@ -194,11 +185,11 @@ export default async function AppLayout({
         librarianEntry={sessionUser ? <LibrarianTrigger /> : undefined}
         mode={mode}
         projectNavigation={
-          mode === "product" ? (
-            <ProjectRail projects={railProjects} mobile />
+          sessionUser ? (
+            <ProjectRail mobile projects={railProjects} />
           ) : undefined
         }
-        sections={sections}
+        sections={railSections}
         user={navUser}
       />
 
@@ -207,24 +198,30 @@ export default async function AppLayout({
         className="grid flex-1 grid-cols-1 md:grid-cols-[auto_1fr] xl:grid-cols-[auto_1fr_auto]"
         data-density="comfy"
       >
-        {mode === "product" ? (
-          <ProductDesktopRail
-            projects={railProjects}
-            sections={sections}
-            badges={railBadges}
-          />
-        ) : (
-          <LeftRail
-            agentExecutionCount={activeExecutions.length}
-            agentExecutions={<ActiveAgentExecutions items={activeExecutions} />}
-            badges={railBadges}
-            platformStatus={platformStatus}
-            runnersReadiness={runnersReadiness}
-            sections={railSections}
-            userRole={sessionUser?.role}
-            workspaceGroups={railWorkspaceGroups}
-          />
-        )}
+        <WorkspaceRail
+          engineering={
+            <LeftRail
+              agentExecutionCount={activeExecutions.length}
+              agentExecutions={
+                <ActiveAgentExecutions items={activeExecutions} />
+              }
+              badges={railBadges}
+              platformStatus={platformStatus}
+              runnersReadiness={runnersReadiness}
+              sections={railSections}
+              userRole={sessionUser?.role}
+              workspaceGroups={railWorkspaceGroups}
+            />
+          }
+          preference={mode}
+          product={
+            <ProductDesktopRail
+              badges={railBadges}
+              projects={railProjects}
+              sections={railSections}
+            />
+          }
+        />
         <main className="min-w-0 px-4 pb-12 pt-7 md:px-9">{children}</main>
         {sessionUser ? <LibrarianPanel /> : null}
       </div>

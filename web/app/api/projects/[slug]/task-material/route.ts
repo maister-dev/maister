@@ -77,8 +77,17 @@ export async function POST(
                 ? 422
                 : 500;
 
+    const reason = isMaisterError(error) ? error.details?.reason : undefined;
+
     return NextResponse.json(
-      { code, message: "Task material unavailable" },
+      {
+        code,
+        message: "Task material unavailable",
+        ...(reason === "discussion_selection_changed" ||
+        reason === "run_write_busy"
+          ? { reason }
+          : {}),
+      },
       { status, headers: { "Cache-Control": "private, no-store" } },
     );
   }

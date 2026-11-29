@@ -28,6 +28,7 @@ import {
   releaseAssignmentForRun,
 } from "@/lib/execution-host";
 import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
+import { assertProductScratchSourceAccess } from "@/lib/product-workspace/scratch-source";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
@@ -383,6 +384,7 @@ export async function respawnScratchSession(args: {
   };
 
   try {
+    await assertProductScratchSourceAccess(db as unknown as ExecutionDb, runId);
     if (packageId && !pkg?.lockedBySession)
       throw new MaisterError(
         "CONFLICT",
@@ -413,6 +415,7 @@ export async function respawnScratchSession(args: {
               execution.client,
             )
           : null;
+
         return {
           ...(facade ? { mcpServers: [facade] } : {}),
           ...(packageId ? { readOnlySession: true } : {}),

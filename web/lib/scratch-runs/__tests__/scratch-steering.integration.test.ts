@@ -12,7 +12,7 @@ import type { RealSupervisor } from "@/test-support/real-supervisor";
 import type { ScratchLaunchInput } from "@/lib/scratch-runs/types";
 import type { SupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -561,6 +561,7 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
     const { productScratchFacade } =
       await import("@/lib/product-workspace/scratch-publication-capability");
     const { verifyToken } = await import("@/lib/tokens/verify");
+
     await db
       .insert(schema.projectMembers)
       .values({ id: randomUUID(), projectId, userId: USER_ID, role: "member" });
@@ -568,12 +569,14 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       "Build an accessible pricing sketch",
       { launchKey: randomUUID() },
     );
+
     await runningTurn(runId);
     const executionDb = db as unknown as Db;
     const { client } = await createExecutionHosts({
       db: executionDb,
     }).executionFor(runId);
     const server = await productScratchFacade(executionDb, client);
+
     if (!server?.env?.MAISTER_PROJECT_TOKEN)
       throw new Error("The scratch facade did not issue publication authority");
     const actor = await verifyToken(
@@ -593,6 +596,7 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       server.env.MAISTER_PROJECT_TOKEN,
       { runId, ...toolInput },
     );
+
     await expect
       .poll(
         async () =>
@@ -606,9 +610,25 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       initial,
       v1.intentKey,
     );
+
     if (first?.state !== "sealed")
       throw new Error("First result wasn't sealed");
     expect(toolReply).toMatchObject({ intentId: first.intentId });
+    const [firstRevision] = await db
+      .select()
+      .from(schema.productArtifactRevisions)
+      .where(eq(schema.productArtifactRevisions.id, first.revisionId));
+    const abandonedId = randomUUID();
+
+    await db.insert(schema.productArtifactRevisions).values({
+      ...firstRevision,
+      id: abandonedId,
+      revision: 2,
+      predecessorId: firstRevision.id,
+      intentKey: randomUUID(),
+      objectId: randomUUID(),
+      artifactId: null,
+    });
     await releasePrompt(runId, 1);
     await done;
     await awaitDialog(runId, "WaitingForUser");
@@ -619,11 +639,13 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       targetId: "1",
       comment: "Call this Continue",
     };
+
     await expect(
       sendProductFeedback(runId, { ...feedback, targetId: "99" }),
     ).rejects.toMatchObject({ code: "CONFIG" });
 
     const sending = sendProductFeedback(runId, feedback);
+
     await expect
       .poll(async () => (await adapterCalls(runId, "session/prompt")).length, {
         timeout: 20_000,
@@ -631,7 +653,11 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       .toBe(2);
     const replay = await sendProductFeedback(runId, feedback);
     const second = await authorizeProductPublisher(executionDb, actor, runId);
+
     expect(second.turnId).toBe(replay.messageId);
+    expect(second.turnId).not.toBe(initial.turnId);
+    expect(second.assignmentId).toBe(initial.assignmentId);
+    expect(second.assignmentEpoch).toBe(initial.assignmentEpoch);
     await expect(
       publishProductArtifact(executionDb, second, {
         ...v1,
@@ -645,6 +671,7 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       expectedRevisionId: first.revisionId,
       html: "<button>Continue</button>",
     };
+
     await publishProductArtifact(executionDb, second, v2);
     await expect
       .poll(
@@ -654,6 +681,26 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
         { timeout: 15_000 },
       )
       .toBe("sealed");
+    const [retired, successor] = await db
+      .select()
+      .from(schema.productArtifactRevisions)
+      .where(
+        eq(schema.productArtifactRevisions.resultId, firstRevision.resultId),
+      )
+      .orderBy(asc(schema.productArtifactRevisions.revision))
+      .then((rows) => rows.slice(1));
+
+    expect(retired).toMatchObject({
+      id: abandonedId,
+      revision: 2,
+      abandonedAt: expect.any(Date),
+      artifactId: null,
+    });
+    expect(successor).toMatchObject({
+      revision: 3,
+      predecessorId: firstRevision.id,
+      artifactId: expect.any(String),
+    });
     await releasePrompt(runId, 2);
     expect((await sending).messageId).toBe(replay.messageId);
     expect(
@@ -671,11 +718,18 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       launchKey: randomUUID(),
       productSource: { revisionId: first.revisionId, targetId: "1" },
     });
+
     await runningTurn(followup.runId);
+    expect(await adapterCalls(followup.runId, "session/prompt")).toMatchObject([
+      {
+        lastTextBlockSha256: createHash("sha256").update(v1.html).digest("hex"),
+      },
+    ]);
     const [related] = await db
       .select({ source: schema.scratchRuns.productSource })
       .from(schema.scratchRuns)
       .where(eq(schema.scratchRuns.runId, followup.runId));
+
     expect(related.source).toEqual({
       runId,
       revisionId: first.revisionId,
@@ -683,8 +737,9 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       targetId: "1",
       targetLabel: "Buy",
     });
-    const { assertRunKnowledgeDisclosure } =
+    const { assertRunKnowledgeDisclosure, protectRunKnowledgeStream } =
       await import("@/lib/brain/knowledge-run-disclosure");
+
     await assertRunKnowledgeDisclosure(
       executionDb,
       { kind: "user", userId: USER_ID },
@@ -692,6 +747,43 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
     );
     await releasePrompt(followup.runId, 1);
     await followup.done;
+    const reader = (
+      await protectRunKnowledgeStream(
+        executionDb,
+        { kind: "user", userId: USER_ID },
+        followup.runId,
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(Uint8Array.of(1));
+            controller.enqueue(Uint8Array.of(2));
+            controller.close();
+          },
+        }),
+      )
+    ).getReader();
+
+    expect(await reader.read()).toEqual({
+      value: Uint8Array.of(1),
+      done: false,
+    });
+    const revokedBeforeDispatch = service.launchScratchRunStaged({
+      userId: USER_ID,
+      body: {
+        ...launchBody("Keep this draft"),
+        launchKey: randomUUID(),
+        productSource: { revisionId: first.revisionId, targetId: "1" },
+      },
+    });
+    let ready = await revokedBeforeDispatch.next();
+
+    while (!ready.done && ready.value.stage !== "session_ready")
+      ready = await revokedBeforeDispatch.next();
+    if (ready.done || !ready.value.runId)
+      throw new Error("Follow-up did not reach the native prompt boundary");
+    const refusedRunId = ready.value.runId;
+    const refusedAcpSession = await acpSessionOf(refusedRunId);
+
+    launched.add(refusedRunId);
     await db
       .update(schema.productArtifactRevisions)
       .set({ artifactId: null })
@@ -706,6 +798,23 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       code: "PRECONDITION",
       details: { reason: "knowledge_reference_unavailable" },
     });
+    await expect(reader.read()).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "knowledge_reference_unavailable" },
+    });
+    await expect(revokedBeforeDispatch.next()).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "knowledge_reference_unavailable" },
+    });
+    expect(
+      (await invocations()).filter(
+        ({ method, sessionId }) =>
+          method === "session/prompt" && sessionId === refusedAcpSession,
+      ),
+    ).toHaveLength(0);
+    expect(await userRows(refusedRunId)).toContainEqual(
+      expect.objectContaining({ content: "Keep this draft" }),
+    );
   }, 120_000);
 
   it("S4a: steers into the running turn; the dialog stays Running; the reply follows the steered row", async () => {

@@ -4,14 +4,12 @@ import { eq } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
+import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { scratchRuns } from "@/lib/db/schema";
 import { readPinnedProductArtifact } from "@/lib/product-workspace/artifact-read";
-import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
-import {
-  productDiscussionSelection,
-  listProductHandoffTasks,
-} from "@/lib/product-workspace/task-material";
+import { ScratchResultWorkspace } from "@/components/product-workspace/scratch-result-workspace";
+import { loadProductTaskHandoff } from "@/lib/product-workspace/task-material";
 import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
@@ -24,7 +22,6 @@ import {
 import { RunOutcome } from "@/components/runs/run-outcome";
 import { RunShell, type RunShellLabels } from "@/components/runs/run-shell";
 import { RunStreamProvider } from "@/components/runs/run-stream-provider";
-import { ScratchConversation } from "@/components/scratch/scratch-conversation";
 import { ScratchInspectorActions } from "@/components/scratch/scratch-inspector-actions";
 import FileTree, {
   type FileTreeLabels,
@@ -125,12 +122,7 @@ export default async function ScratchRunDetailLayout({
     : [];
   const handoff =
     productPresentation && detail.projectId
-      ? {
-          projectSlug: detail.projectSlug,
-          runId: detail.runId,
-          discussion: await productDiscussionSelection(detail.runId),
-          tasks: await listProductHandoffTasks(detail.projectId),
-        }
+      ? await loadProductTaskHandoff(detail.projectSlug, detail.runId)
       : undefined;
   const [followup] = productPresentation
     ? await getDb()
@@ -220,7 +212,7 @@ export default async function ScratchRunDetailLayout({
   );
   const wallDurationMs = detail.endedAt
     ? Math.max(0, detail.endedAt.getTime() - detail.startedAt.getTime())
-    : Math.max(0, Date.now() - detail.startedAt.getTime());
+    : Math.max(0, readServerClockMs() - detail.startedAt.getTime());
   const costLabels = {
     tokenTotal: t("tokenTotal"),
     inputTokens: t("inputTokens"),
@@ -321,12 +313,13 @@ export default async function ScratchRunDetailLayout({
         title={session?.name ?? detail.branch}
       >
         <div className="grid min-w-0 max-w-full gap-5">
-          <ResultWorkspace
-            canAnnotate={productPresentation}
-            canShare={productPresentation}
+          <ScratchResultWorkspace
+            canAct={role === "owner" || role === "admin" || role === "member"}
             handoff={handoff}
             links={artifactLinks}
+            productPresentation={productPresentation}
             runId={detail.runId}
+            runnerLabel={runnerLabel}
           >
             {productText && basedOn && followup?.source ? (
               <a
@@ -339,17 +332,7 @@ export default async function ScratchRunDetailLayout({
                 })}
               </a>
             ) : null}
-            <div id="scratch-conversation" tabIndex={-1}>
-              <ScratchConversation
-                canAct={
-                  role === "owner" || role === "admin" || role === "member"
-                }
-                productPresentation={productPresentation}
-                runId={detail.runId}
-                runnerLabel={runnerLabel}
-              />
-            </div>
-          </ResultWorkspace>
+          </ScratchResultWorkspace>
 
           {productPresentation ? null : (
             <section className="min-w-0 max-w-full" data-testid="run-workbench">

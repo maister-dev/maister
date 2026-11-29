@@ -13,6 +13,7 @@ import { loadFixtures } from "./_seed/fixtures";
 
 async function holdBoardResponse(page: Page, pathname: string) {
   const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
   const sent = Promise.withResolvers<void>();
 
   await page.route(
@@ -20,6 +21,7 @@ async function holdBoardResponse(page: Page, pathname: string) {
       url.pathname === pathname && url.searchParams.get("board") === "open",
     async (route) => {
       try {
+        started.resolve();
         const response = await route.fetch();
 
         await release.promise;
@@ -31,7 +33,11 @@ async function holdBoardResponse(page: Page, pathname: string) {
     { times: 1 },
   );
 
-  return { release: release.resolve, sent: sent.promise };
+  return {
+    release: release.resolve,
+    sent: sent.promise,
+    started: started.promise,
+  };
 }
 
 test("PW-01 switches the project presentation and retains the account choice after reload @product-browser", async ({
@@ -41,6 +47,17 @@ test("PW-01 switches the project presentation and retains the account choice aft
 
   await page.goto(`/projects/${projectSlug}`);
   const mode = page.getByTestId("workspace-mode-desktop");
+
+  await page.goto(`/product/projects/${projectSlug}`);
+  await expect(
+    mode.getByRole("button", { name: "Product", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#product-project-rail")).toBeVisible();
+  await page.goBack();
+  await expect(
+    mode.getByRole("button", { name: "Engineering", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#product-project-rail")).toHaveCount(0);
   let refuse = true;
 
   await page.route(`**/projects/${projectSlug}`, async (route) => {
@@ -385,6 +402,30 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
     page.locator("#product-board-panel").getByTestId("flight-card").first(),
   ).toBeVisible();
   expect((await readCount()) - beforeReopen).toBeLessThanOrEqual(1);
+
+  await page.goto(projectPath);
+  const delayed = await holdBoardResponse(page, projectPath);
+  const readsBeforeRapidReopen = await readCount();
+  const requestsBeforeRapidReopen = requestedBoards.length;
+
+  try {
+    await disclosure.click();
+    await delayed.started;
+    await disclosure.press("Enter");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await disclosure.press("Enter");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    delayed.release();
+  }
+  await delayed.sent;
+  await expect(
+    page.locator("#product-board-panel").getByTestId("flight-card").first(),
+  ).toBeVisible();
+  expect(
+    requestedBoards.length - requestsBeforeRapidReopen,
+  ).toBeLessThanOrEqual(2);
+  expect((await readCount()) - readsBeforeRapidReopen).toBeLessThanOrEqual(2);
 
   await page.goto(projectPath);
   const failedRead = path.join(

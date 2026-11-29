@@ -5,15 +5,6 @@ import type { ReactElement, ReactNode } from "react";
 import type { NativeInputInspection } from "@/lib/orchestrator/native-input-read";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 
-import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
-import {
-  productDiscussionSelection,
-  listProductHandoffTasks,
-} from "@/lib/product-workspace/task-material";
-import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
-import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
-import { loadActiveRunSession } from "@/lib/runs/active-run-session";
-import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
@@ -21,6 +12,12 @@ import { notFound, redirect } from "next/navigation";
 import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 import pino from "pino";
 
+import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
+import { loadProductTaskHandoff } from "@/lib/product-workspace/task-material";
+import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
+import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
+import { loadActiveRunSession } from "@/lib/runs/active-run-session";
+import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
 import { loadTaskLaunchIntegrityLimit } from "@/lib/tasks/launch-events";
 import { RunFindingsPanel } from "@/components/runs/run-findings-panel";
 import { NativeInputInspectionPanel } from "@/components/runs/native-input-inspection";
@@ -36,6 +33,7 @@ import {
   CRASH_RECOVER_DECISION,
   TURN_LOST_DECISION,
 } from "@/lib/flows/graph/attempt-decisions";
+import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { loadRunTimings } from "@/lib/queries/run-timing";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
@@ -277,6 +275,7 @@ async function buildAddressedReviewPanelData(
     .select()
     .from(workspaces)
     .where(eq(workspaces.runId, detail.runId));
+
   if (
     !workspace ||
     workspace.executionWorkspaceId !== detail.addressedCheckout?.handle
@@ -306,6 +305,7 @@ async function buildAddressedReviewPanelData(
     db,
     workspace,
   );
+
   if (!before.observedCommit || before.observedCommit !== after.observedCommit)
     throw new MaisterError(
       "CONFLICT",
@@ -609,12 +609,7 @@ export default async function RunDetailLayout({
     : [];
   const handoff =
     productPresentation && canAct && detail.projectId
-      ? {
-          projectSlug: detail.projectSlug,
-          runId: detail.runId,
-          discussion: await productDiscussionSelection(detail.runId),
-          tasks: await listProductHandoffTasks(detail.projectId),
-        }
+      ? await loadProductTaskHandoff(detail.projectSlug, detail.runId)
       : undefined;
   const scheduledRequest = canReadRepoFiles
     ? await loadRunScheduledRequest(getDb(), runId, detail.projectId)
@@ -1233,6 +1228,7 @@ export default async function RunDetailLayout({
     getTranslations("runTiming"),
   ]);
 
+  const nowMs = readServerClockMs();
   const flowResultDto = buildFlowRunResultReadModel({
     run: {
       runId: detail.runId,
@@ -1294,14 +1290,14 @@ export default async function RunDetailLayout({
     capabilityNodes,
     resolvedCapabilitySet: resolvedSet,
     degradations: flowResultDegradations,
-    nowMs: Date.now(),
+    nowMs,
   });
   const showAgentCenter =
     isOperational || shouldRenderAgentRunCenter(flowResultDto);
 
   const wallDurationMs = detail.endedAt
     ? Math.max(0, detail.endedAt.getTime() - detail.startedAt.getTime())
-    : Math.max(0, Date.now() - detail.startedAt.getTime());
+    : Math.max(0, nowMs - detail.startedAt.getTime());
   const policy = detail.deliveryPolicySnapshot;
   const displayWorktreePath = formatRunWorktreePath(
     detail.worktreePath,
@@ -2130,7 +2126,9 @@ export default async function RunDetailLayout({
         policyBadge={projectFlow ? policyBadge : null}
         prHasConflicts={detail.prHasConflicts}
         projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
-        projectLabel={productText ? productText("projectWork") : t("backToBoard")}
+        projectLabel={
+          productText ? productText("projectWork") : t("backToBoard")
+        }
         promotionOperation={headerPromotionOperation}
         prState={detail.prState}
         reviewHref={
@@ -2162,28 +2160,28 @@ export default async function RunDetailLayout({
                   {productRunner.id} · {productRunner.model}
                 </p>
               ) : null}
-              {canAct && detail.taskNumber != null ? (
+              {handoff && detail.taskNumber != null ? (
                 <Link
-                  prefetch={false}
                   className="mb-2 inline-block text-xs font-semibold text-ink underline"
                   href={`/product/projects/${detail.projectSlug}/new?task=${detail.taskNumber}`}
+                  prefetch={false}
                 >
                   {productText("discussTask")}
                 </Link>
               ) : null}
               <ResultWorkspace
-                runId={detail.runId}
-                links={artifactLinks}
-                handoff={handoff}
                 canShare={productPresentation}
-                followupProjectSlug={canAct ? detail.projectSlug : undefined}
+                followupProjectSlug={handoff?.projectSlug}
+                handoff={handoff}
+                links={artifactLinks}
+                runId={detail.runId}
               >
                 <RunTranscriptHistory
                   compactTools
-                  scope="run"
+                  nodeId={null}
                   readerId={user.id}
                   runId={detail.runId}
-                  nodeId={null}
+                  scope="run"
                 />
               </ResultWorkspace>
             </section>
@@ -2738,12 +2736,12 @@ export default async function RunDetailLayout({
 
           {showReview && reviewData ? (
             <ReviewPanel
+              addressedReviewUnavailable={reviewData.addressedReviewUnavailable}
               aheadBehind={syncPanel?.aheadBehind ?? null}
               baseBranch={reviewData.baseBranch}
               baseCommit={reviewData.baseCommit}
               branchDeliveryAttempted={detail.branchDelivery?.attempted}
               branchDeliveryError={detail.branchDelivery?.error}
-              addressedReviewUnavailable={reviewData.addressedReviewUnavailable}
               canPromote={
                 canAct &&
                 (!detail.addressedCheckout ||

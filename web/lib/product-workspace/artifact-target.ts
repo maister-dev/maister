@@ -53,13 +53,15 @@ export async function readProductArtifactTarget(args: {
       revision.contentDigest
   )
     throw new MaisterError("PRECONDITION", "Artifact integrity check failed");
-  const { targets } = parseStaticPreview(
-    new TextDecoder("utf-8", { fatal: true }).decode(content.bytes),
-  );
+  const html = new TextDecoder("utf-8", {
+    fatal: true,
+    ignoreBOM: true,
+  }).decode(content.bytes);
+  const { targets } = parseStaticPreview(html);
   const target = targets.find((item) => item.id === args.targetId);
 
   if (!target)
     throw new MaisterError("CONFIG", "Preview target is unavailable");
 
-  return { revision, target };
+  return { revision, target, html };
 }

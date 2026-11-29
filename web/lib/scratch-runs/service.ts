@@ -31,9 +31,7 @@ import path from "node:path";
 
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
-import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
-import { readProductArtifactTarget } from "@/lib/product-workspace/artifact-target";
-import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
+
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import {
@@ -42,6 +40,13 @@ import {
   ScratchCreateHandoffPending,
 } from "./create-continuation";
 
+import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { readProductArtifactTarget } from "@/lib/product-workspace/artifact-target";
+import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
+import {
+  productScratchPrompt,
+  readProductScratchInitialSource,
+} from "@/lib/product-workspace/scratch-source";
 import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
@@ -1064,6 +1069,18 @@ export async function* launchScratchRunStaged(
   const worktreePath = path.join(worktreesRoot(), project.slug, runId);
   const rawPrompt = args.body.prompt.trim();
   const hasInitialPrompt = rawPrompt.length > 0;
+
+  if (productSource && !hasInitialPrompt)
+    throw new MaisterError(
+      "CONFIG",
+      "Describe what to change in the pinned preview",
+    );
+  if (productSource && hostPreparesWorkspace)
+    throw new MaisterError(
+      "PRECONDITION",
+      "The selected supervisor cannot start a conversation from a pinned preview",
+      { details: { reason: "workspace_protocol_unsupported" } },
+    );
   const prompt = hasInitialPrompt
     ? decoratePromptForPlanMode({
         planMode: policy.planMode,
@@ -1108,7 +1125,6 @@ export async function* launchScratchRunStaged(
     if (productSource) {
       if (!(await lockProjectWriteGrant(tx, project.id, args.userId, ["launchRun", "readRepoFiles"])))
         throw new MaisterError("UNAUTHORIZED", "Follow-up source access changed");
-      await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: args.userId }, [productSource.revision.runId]);
     }
     await assertScratchCapacityAvailableInTransaction(tx);
 
@@ -1161,6 +1177,12 @@ export async function* launchScratchRunStaged(
       lastUserMessageAt: hasInitialPrompt ? now : null,
       updatedAt: now,
     });
+    if (productSource)
+      await authorizeRunsKnowledgeDisclosure(
+        tx,
+        { kind: "user", userId: args.userId },
+        [runId],
+      );
     const placement = await mintPlacement(tx, {
       runId,
       reason: "launch",
@@ -1455,18 +1477,16 @@ export async function* launchScratchRunStaged(
       instructionsPath: materialized.instructionsPath,
     });
     const launchPrompt = appendPackageSkillsPrompt(
-      normalizeScratchPrompt(productSource
-        ? `Based on artifact revision ${productSource.revision.id} from Run ${productSource.revision.runId}, element ${productSource.target.id}: ${productSource.target.label}. Publish any new result as a new result series in this conversation.\n\n${prompt}`
-        : prompt, executor.agent, { runId }),
+      normalizeScratchPrompt(prompt, executor.agent, { runId }),
       await workspacePackageSkillsPrompt(worktreePath, runId),
     );
+    const launchBlocks = scratchPromptContentBlocks(launchPrompt, [
+      ...validatedAttachments.map(metadataAttachmentRow),
+      ...uploadedAttachments,
+    ]);
     const launchPayload = {
       stepId: scratchStepId(),
-      prompt: launchPrompt,
-      contentBlocks: scratchPromptContentBlocks(launchPrompt, [
-        ...validatedAttachments.map(metadataAttachmentRow),
-        ...uploadedAttachments,
-      ]),
+      ...productScratchPrompt(launchPrompt, launchBlocks, productSource),
     };
 
     const createOwner: ScratchCreateOwner = {
@@ -1484,20 +1504,23 @@ export async function* launchScratchRunStaged(
     const session = await client.createOwnedSession(
       createOwner,
       async () => {
-        const facade = launchKey ? await productScratchFacade(db, client) : null;
+        const facade = launchKey
+          ? await productScratchFacade(db, client)
+          : null;
+
         return {
-        stepId: scratchStepId(),
-        executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
-        runner: runnerSupervisorInput({
-          snapshot: runnerResolution.runnerSnapshot,
-        }),
-        capabilityProfileObjectId: capabilityBundle.profileObjectId,
-        capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
-        adapterLaunch: mergeRunnerAdapterLaunch(
-          runnerResolution.runnerSnapshot,
-          adapterLaunch,
-        ),
-        mcpServers: [...gated.mcpServers, ...(facade ? [facade] : [])],
+          stepId: scratchStepId(),
+          executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
+          runner: runnerSupervisorInput({
+            snapshot: runnerResolution.runnerSnapshot,
+          }),
+          capabilityProfileObjectId: capabilityBundle.profileObjectId,
+          capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
+          adapterLaunch: mergeRunnerAdapterLaunch(
+            runnerResolution.runnerSnapshot,
+            adapterLaunch,
+          ),
+          mcpServers: [...gated.mcpServers, ...(facade ? [facade] : [])],
         };
       },
       {
@@ -2740,13 +2763,18 @@ export async function dispatchQueuedScratchMessages(
     .where(
       and(eq(runMessages.runId, runId), eq(runMessages.delivery, "queued")),
     )
+    .orderBy(asc(runMessages.sequence))
     .limit(1);
 
   if (!queued) return { dispatched: false, skipped: "nothing_queued" };
+  let initialSource: Awaited<
+    ReturnType<typeof readProductScratchInitialSource>
+  >;
   let execution: ScratchExecution;
 
   try {
     execution = await scratchExecution(db, runId, executionHosts);
+    initialSource = await readProductScratchInitialSource(db, runId, queued.id);
   } catch (err) {
     // Binding precedes the claim: a refusal cannot strand a prompted row.
     // Preserve the visible retry diagnostic only while this queue still waits.
@@ -2872,10 +2900,15 @@ export async function dispatchQueuedScratchMessages(
       sourceMessageId: oldest.id,
       payload: {
         stepId: scratchStepId(),
-        prompt,
-        contentBlocks: scratchPromptContentBlocks(
+        ...productScratchPrompt(
           prompt,
-          promptAttachmentOrder(attachments),
+          scratchPromptContentBlocks(
+            prompt,
+            promptAttachmentOrder(attachments),
+          ),
+          initialSource && initialSource.messageId === oldest.id
+            ? initialSource.preview
+            : null,
         ),
       },
     });

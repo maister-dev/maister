@@ -81,6 +81,7 @@ export async function TopNav({
                   <WorkspaceSwitch mode={mode} {...switchLabels} mobile />
                 ) : undefined
               }
+              workspacePreference={mode}
             />
           ) : null}
           {/* The logo means HOME and keeps targeting `/` (ADR-172 D3). */}

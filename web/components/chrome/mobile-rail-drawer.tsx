@@ -5,6 +5,7 @@ import type {
   RailBadges,
 } from "@/components/chrome/left-rail-nav";
 import type { ReactElement, ReactNode } from "react";
+import type { ProductWorkspaceMode } from "@/lib/product-workspace/preferences";
 
 import { Bars3Icon, XMarkIcon } from "@heroicons/react/24/outline";
 import { useTranslations } from "next-intl";
@@ -13,6 +14,7 @@ import { usePathname } from "next/navigation";
 
 import { useModalFocusTrap } from "@/components/feedback/use-modal-focus-trap";
 import { LeftRailNav } from "@/components/chrome/left-rail-nav";
+import { workspacePresentation } from "@/lib/product-workspace/navigation";
 
 export function MobileRailDrawer({
   ariaLabel,
@@ -23,10 +25,12 @@ export function MobileRailDrawer({
   sections,
   activity,
   workspaceMode,
+  workspacePreference,
   projectNavigation,
 }: {
   activity?: ReactNode;
   workspaceMode?: ReactNode;
+  workspacePreference?: ProductWorkspaceMode;
   projectNavigation?: ReactNode;
   ariaLabel: string;
   closeLabel: string;
@@ -38,6 +42,10 @@ export function MobileRailDrawer({
   const t = useTranslations("productWorkspace");
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
+  const showProjects =
+    workspacePreference &&
+    workspacePresentation(pathname, workspacePreference) === "product" &&
+    projectNavigation;
   const drawerRef = useRef<HTMLDivElement>(null);
 
   useModalFocusTrap(drawerRef, () => setOpen(false), open);
@@ -97,7 +105,7 @@ export function MobileRailDrawer({
               badges={badges}
               comingSoon={comingSoon}
               sections={
-                projectNavigation
+                showProjects
                   ? sections.filter(
                       ({ id }) => id === "inbox" || id === "activity",
                     )
@@ -106,8 +114,8 @@ export function MobileRailDrawer({
               variant="expanded"
             />
             <div className="mt-4 min-h-0 flex-1 overflow-y-auto border-t border-line pt-4">
-              {projectNavigation}
-              {projectNavigation ? (
+              {showProjects}
+              {showProjects ? (
                 <LeftRailNav
                   ariaLabel={t("otherSections")}
                   badges={badges}

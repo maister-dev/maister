@@ -1,8 +1,21 @@
 import "server-only";
 
-import { createHash, randomUUID } from "node:crypto";
+import type { Db } from "@/lib/execution-host/db";
 
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -19,6 +32,7 @@ import {
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import {
   productTaskMaterials,
   productTaskMaterialReceipts,
@@ -30,6 +44,12 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import {
+  escapeLike,
+  parseTaskRef,
+  TASK_SEARCH_PAGE_SIZE,
+  TASK_SEARCH_QUERY_MAX,
+} from "@/lib/queries/task-search";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { createTaskInTransaction } from "@/lib/services/tasks";
 
@@ -187,7 +207,7 @@ export async function attachProductTaskMaterial(
 
   if (!project) throw new MaisterError("PRECONDITION", "Project unavailable");
 
-  const result = await db.transaction(async (tx) => {
+  const write = async (tx: Db) => {
     if (input.destination.kind === "create") {
       // Acquire the native task number allocator lock before taking a shared
       // project authorization lock. Two concurrent creates must not upgrade
@@ -220,13 +240,16 @@ export async function attachProductTaskMaterial(
           isNull(runs.localPackageId),
         ),
       )
-      .for("share");
+      // Publication and feedback fence the Run before checking project
+      // membership. Release the project locks on contention before retrying.
+      .for("share", { noWait: true });
 
     if (!run) throw new MaisterError("PRECONDITION", "Run unavailable");
     await authorizeRunsKnowledgeDisclosure(
       tx,
       { kind: "user", userId: viewer.id },
       [run.id],
+      { noWait: true },
     );
 
     const key = JSON.stringify([viewer.id, project.id, input.intentKey]);
@@ -323,6 +346,7 @@ export async function attachProductTaskMaterial(
         throw new MaisterError(
           "CONFLICT",
           "Selected discussion changed. Select it again",
+          { details: { reason: "discussion_selection_changed" } },
         );
       }
       materials.push({
@@ -410,7 +434,26 @@ export async function attachProductTaskMaterial(
       created: input.destination.kind === "create",
       replayed: false,
     };
-  });
+  };
+  let result: Awaited<ReturnType<typeof write>>;
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      result = await db.transaction(write);
+      break;
+    } catch (error) {
+      if (pgErrorOf(error)?.code !== "55P03") throw error;
+      audienceLog.warn(
+        { projectId: project.id, runId: input.runId, attempt },
+        "[FIX] task material waiting for execution write",
+      );
+      if (attempt === 5)
+        throw new MaisterError("CONFLICT", "Execution is busy. Try again", {
+          details: { reason: "run_write_busy" },
+        });
+      await delay(attempt * 50);
+    }
+  }
   const fields = {
     projectId: project.id,
     taskId: result.taskId,
@@ -515,22 +558,67 @@ export async function readProductTaskMaterials(
   });
 }
 
-export async function listProductHandoffTasks(projectId: string) {
+export async function listProductHandoffTasks(projectSlug: string, query = "") {
   const viewer = await requireActiveSession();
+
+  if (
+    typeof projectSlug !== "string" ||
+    typeof query !== "string" ||
+    query.length > TASK_SEARCH_QUERY_MAX
+  )
+    throw new MaisterError("CONFIG", "Invalid task search");
   const db = getDb();
 
   return db.transaction(async (tx) => {
+    const [project] = await tx
+      .select({ id: projects.id, key: projects.taskKey })
+      .from(projects)
+      .where(eq(projects.slug, projectSlug));
+
     if (
-      !(await lockProjectWriteGrant(tx, projectId, viewer.id, ["editTask"]))
+      !project ||
+      !(await lockProjectWriteGrant(tx, project.id, viewer.id, ["editTask"]))
     ) {
-      throw new MaisterError("UNAUTHORIZED", "Tasks unavailable");
+      return null;
     }
+    const term = query.trim();
+    const reference = parseTaskRef(term);
 
     return tx
       .select({ id: tasks.id, number: tasks.number, title: tasks.title })
       .from(tasks)
-      .where(eq(tasks.projectId, projectId))
+      .where(
+        and(
+          eq(tasks.projectId, project.id),
+          term
+            ? or(
+                ilike(tasks.title, `%${escapeLike(term)}%`),
+                reference &&
+                  (!reference.key ||
+                    reference.key === project.key?.toUpperCase())
+                  ? eq(tasks.number, reference.number)
+                  : undefined,
+              )
+            : undefined,
+        ),
+      )
       .orderBy(desc(tasks.number))
-      .limit(25);
+      .limit(TASK_SEARCH_PAGE_SIZE);
   });
+}
+
+export async function loadProductTaskHandoff(
+  projectSlug: string,
+  runId: string,
+) {
+  const tasks = await listProductHandoffTasks(projectSlug);
+
+  if (!tasks) return undefined;
+
+  return {
+    projectSlug,
+    runId,
+    tasks,
+    discussion: await productDiscussionSelection(runId),
+  };
 }

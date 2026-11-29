@@ -9452,7 +9452,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ProductArtifactPublication" }
-            example: { version: 1, intentKey: "preview-1", turnId: "turn-1", title: "Project summary", html: "<p>Ready</p>" }
+            example: { version: 1, intentKey: "preview-1", turnId: "current", title: "Project summary", html: "<p>Ready</p>" }
       responses:
         "200":
           description: Sealed receipt replay

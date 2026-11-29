@@ -163,7 +163,8 @@ export async function getProductWorkOverview(projectId: string) {
         AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id})
     ))`),
     readCategory(eq(runs.status, "Pending")),
-    readCategory(eq(runs.status, "Running")),
+    readCategory(sql`${runs.status} = 'Running' AND
+      (${runs.runKind} <> 'scratch' OR ${scratchRuns.dialogStatus} = 'Running')`),
     assertTaskLaunchReadAuthority(db, projectId, viewer.id).then(() =>
       db
         .select({

@@ -26387,7 +26387,9 @@ paths:
         "401": { description: Active session required }
         "403": { description: Task or source authority refused }
         "404": { description: "Project, task or source unavailable" }
-        "409": { description: Changed source or intent input }
+        "409":
+          description: Changed source or intent input, or a concurrent execution update. Refresh the selected message snapshot for discussion_selection_changed. Repeat the same intent for run_write_busy.
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialConflict" } } }
         "422": { description: Invalid selection or request shape }
 
 components:
@@ -26751,6 +26753,14 @@ components:
             properties:
               ok: { type: boolean, enum: [true] }
   schemas:
+    ProductTaskMaterialConflict:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [CONFLICT] }
+        message: { type: string }
+        reason: { type: string, enum: [discussion_selection_changed, run_write_busy] }
     ProductTaskMaterialRequest:
       type: object
       additionalProperties: false
@@ -35059,7 +35069,7 @@ components:
           type: object
           additionalProperties: false
           required: [revisionId, targetId]
-          description: Optional follow-up to a readable pinned revision in the same project. Requires launchKey. The server verifies the target from the exact sealed bytes and derives the Run and digest.
+          description: Optional follow-up to a readable pinned revision in the same project. Requires launchKey and a nonblank initial prompt. The server verifies the target from the exact sealed bytes, derives the Run and digest, and delivers the HTML as a separate untrusted ACP text block. Host-managed initial preparation refuses this combination before reservation.
           properties:
             revisionId: { type: string, format: uuid }
             targetId: { type: string, pattern: '^[1-9][0-9]{0,2}$' }

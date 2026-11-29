@@ -16,6 +16,11 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useRef, useState, useTransition } from "react";
 
+import {
+  refreshHandoffDiscussion,
+  searchHandoffTasks,
+} from "@/app/(app)/product/task-handoff-actions";
+
 export interface HandoffContext {
   projectSlug: string;
   runId: string;
@@ -37,31 +42,74 @@ export function TaskHandoff({
 }): ReactElement {
   const t = useTranslations("productWorkspace");
   const router = useRouter();
-  const [existing, setExisting] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [selection, setSelection] = useState(context.discussion);
+  const [query, setQuery] = useState("");
+  const [matches, setMatches] = useState(context.tasks);
+  const [selectedTask, setSelectedTask] =
+    useState<HandoffContext["tasks"][number]>();
+  const existing = selectedTask?.id ?? "";
   const [discussion, setDiscussion] = useState(
     Boolean(context.discussion) && !selected,
   );
   const [artifact, setArtifact] = useState(true);
   const [busy, startTransition] = useTransition();
-  const [error, setError] = useState(false);
+  const [searching, startSearch] = useTransition();
+  const [searchError, setSearchError] = useState(false);
+  const [error, setError] = useState<"failed" | "busy" | "changed" | null>(
+    null,
+  );
   const intent = useRef<{ key: string; payload: string } | null>(null);
   const canSend =
-    Boolean((discussion && context.discussion) || (artifact && selected)) &&
+    error !== "changed" &&
+    Boolean((discussion && selection) || (artifact && selected)) &&
     Boolean(existing || title.trim());
+  const destinations =
+    selectedTask && !matches.some(({ id }) => id === selectedTask.id)
+      ? [selectedTask, ...matches]
+      : matches;
+
+  function search(): void {
+    startSearch(async () => {
+      setSearchError(false);
+      try {
+        const result = await searchHandoffTasks(context.projectSlug, query);
+
+        if (result.ok) setMatches(result.tasks);
+        else setSearchError(true);
+      } catch {
+        setSearchError(true);
+      }
+    });
+  }
+
+  function refreshDiscussion(): void {
+    startTransition(async () => {
+      try {
+        const result = await refreshHandoffDiscussion(context.runId);
+
+        if (!result.ok) return;
+        setSelection(result.discussion);
+        setDiscussion(Boolean(result.discussion));
+        setError(null);
+      } catch {
+        setError("changed");
+      }
+    });
+  }
 
   function submit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (!canSend || busy) return;
-    setError(false);
+    setError(null);
     const data = {
       runId: context.runId,
-      ...(discussion && context.discussion
+      ...(discussion && selection
         ? {
             discussion: {
-              messageIds: context.discussion.messageIds,
-              digest: context.discussion.digest,
+              messageIds: selection.messageIds,
+              digest: selection.digest,
             },
           }
         : {}),
@@ -92,20 +140,28 @@ export function TaskHandoff({
         );
 
         if (!response.ok) {
-          setError(true);
+          const failure: { reason?: unknown } = await response.json();
+
+          setError(
+            failure.reason === "discussion_selection_changed"
+              ? "changed"
+              : failure.reason === "run_write_busy"
+                ? "busy"
+                : "failed",
+          );
 
           return;
         }
         const result: { number?: number } = await response.json();
 
         if (!Number.isSafeInteger(result.number)) {
-          setError(true);
+          setError("failed");
 
           return;
         }
         router.push(`/projects/${context.projectSlug}/tasks/${result.number}`);
       } catch {
-        setError(true);
+        setError("failed");
       }
     });
   }
@@ -116,13 +172,39 @@ export function TaskHandoff({
         {t("sendToTask")}
       </summary>
       <form className="mt-2 grid gap-2" onSubmit={submit}>
+        <label className="grid gap-1">
+          {t("findDestination")}
+          <Input
+            maxLength={200}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              if (!searching) search();
+            }}
+          />
+        </label>
+        <Button
+          isDisabled={searching}
+          size="sm"
+          type="button"
+          variant="ghost"
+          onClick={search}
+        >
+          {t(searching ? "findingDestinations" : "findTasks")}
+        </Button>
+        {searchError ? <p role="alert">{t("taskSearchFailed")}</p> : null}
+        {!searchError && !searching && matches.length === 0 ? (
+          <p role="status">{t("noMatchingTasks")}</p>
+        ) : null}
         <Select
           className="min-w-0"
           selectedKey={existing || "new"}
           variant="secondary"
-          onSelectionChange={(key) =>
-            setExisting(typeof key === "string" && key !== "new" ? key : "")
-          }
+          onSelectionChange={(key) => {
+            setSelectedTask(destinations.find(({ id }) => id === key));
+          }}
         >
           <Label>{t("destination")}</Label>
           <Select.Trigger className="min-w-0">
@@ -134,7 +216,7 @@ export function TaskHandoff({
               <ListBox.Item id="new" textValue={t("newTask")}>
                 {t("newTask")}
               </ListBox.Item>
-              {context.tasks.map(({ id, number, title }) => (
+              {destinations.map(({ id, number, title }) => (
                 <ListBox.Item
                   key={id}
                   id={id}
@@ -167,17 +249,21 @@ export function TaskHandoff({
             </label>
           </>
         ) : null}
-        {context.discussion ? (
-          <Checkbox isSelected={discussion} onChange={setDiscussion}>
+        {selection ? (
+          <Checkbox
+            isSelected={discussion}
+            onChange={(value) => {
+              setDiscussion(value);
+              if (!value && error === "changed") setError(null);
+            }}
+          >
             <Checkbox.Control>
               <Checkbox.Indicator />
             </Checkbox.Control>
             <Checkbox.Content>
               {t(
-                context.discussion.excerpt
-                  ? "discussionExcerpt"
-                  : "discussionSelection",
-                { count: context.discussion.count },
+                selection.excerpt ? "discussionExcerpt" : "discussionSelection",
+                { count: selection.count },
               )}
             </Checkbox.Content>
           </Checkbox>
@@ -192,7 +278,28 @@ export function TaskHandoff({
             </Checkbox.Content>
           </Checkbox>
         ) : null}
-        {error ? <p role="alert">{t("handoffFailed")}</p> : null}
+        {error ? (
+          <p role="alert">
+            {t(
+              error === "changed"
+                ? "discussionChanged"
+                : error === "busy"
+                  ? "handoffBusy"
+                  : "handoffFailed",
+            )}
+          </p>
+        ) : null}
+        {error === "changed" ? (
+          <Button
+            isDisabled={busy}
+            size="sm"
+            type="button"
+            variant="ghost"
+            onClick={refreshDiscussion}
+          >
+            {t("refreshDiscussion")}
+          </Button>
+        ) : null}
         <Button
           className="w-fit rounded bg-ivory px-2 py-1 font-semibold disabled:opacity-50"
           isDisabled={!canSend || busy}

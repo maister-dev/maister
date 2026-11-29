@@ -272,11 +272,12 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
     [projectId, member, viewer, randomUUID(), randomUUID()],
   );
   const working = await seedRun(database.db, { projectId, status: "Running" });
+  const idle = await seedRun(database.db, { projectId, status: "Running" });
   const pending = await seedRun(database.db, { projectId, status: "Pending" });
 
   await database.pool.query(
-    "INSERT INTO scratch_runs (run_id,project_id,created_by_user_id,name,initial_prompt,base_branch,base_commit,dialog_status) VALUES ($1,$2,$3,'Review payment schedule','Review','main',$4,'Running')",
-    [working, projectId, member, "0".repeat(40)],
+    "INSERT INTO scratch_runs (run_id,project_id,created_by_user_id,name,initial_prompt,base_branch,base_commit,dialog_status) VALUES ($1,$2,$3,'Review payment schedule','Review','main',$4,'Running'),($5,$2,$3,'Waiting for feedback','Review','main',$4,'WaitingForUser')",
+    [working, projectId, member, "0".repeat(40), idle],
   );
   await seedRun(database.db, {
     projectId: await seedProject(database.db),
@@ -333,7 +334,7 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
   expect(byRun.get(crashed)?.status).toBe("Crashed");
   await database.pool.query(
     `INSERT INTO runs (id,project_id,run_kind,status,flow_version,flow_revision,started_at)
-     SELECT gen_random_uuid(),$1,'scratch','Running','scratch','manual',now() + make_interval(secs => i)
+     SELECT gen_random_uuid(),$1,'flow','Running','scratch','manual',now() + make_interval(secs => i)
      FROM generate_series(1,101) AS s(i)`,
     [projectId],
   );
@@ -356,8 +357,11 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
 it("PW-11 commits one native task and pinned discussion per intent, then rechecks source access", async () => {
   const { POST } =
     await import("@/app/api/projects/[slug]/task-material/route");
-  const { productDiscussionSelection, readProductTaskMaterials } =
-    await import("../task-material");
+  const {
+    listProductHandoffTasks,
+    productDiscussionSelection,
+    readProductTaskMaterials,
+  } = await import("../task-material");
   const projectId = await seedProject(database.db);
   const [{ slug }] = (
     await database.pool.query<{ slug: string }>(
@@ -404,6 +408,31 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
       { params: Promise.resolve({ slug }) },
     );
   }
+  const publisher = await database.pool.connect();
+  let waiting: Promise<Response> | undefined;
+
+  try {
+    await publisher.query("BEGIN");
+    await publisher.query("SELECT id FROM runs WHERE id=$1 FOR UPDATE", [
+      runId,
+    ]);
+    let refused: Response | undefined;
+
+    waiting = write(body).then((response) => {
+      refused = response;
+
+      return response;
+    });
+    await expect.poll(() => refused?.status, { timeout: 3_000 }).toBe(409);
+    expect(await refused?.json()).toMatchObject({ reason: "run_write_busy" });
+    await publisher.query("SELECT id FROM projects WHERE id=$1 FOR SHARE", [
+      projectId,
+    ]);
+  } finally {
+    await publisher.query("ROLLBACK");
+    publisher.release();
+    await waiting;
+  }
   const responses = await Promise.all([write(body), write(body)]);
 
   expect(responses.map((response) => response.status).sort()).toEqual([
@@ -425,6 +454,17 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     "UPDATE run_messages SET content='Later edit' WHERE id=$1",
     [messageId],
   );
+  const stale = await write({
+    ...body,
+    intentKey: randomUUID(),
+    destination: { kind: "attach", taskId: first.taskId },
+  });
+
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({
+    code: "CONFLICT",
+    reason: "discussion_selection_changed",
+  });
   expect(
     await readProductTaskMaterials(first.taskId, projectId, actor),
   ).toEqual([
@@ -563,6 +603,24 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     );
   }
   expect((await write(rollback)).status).toBe(201);
+
+  await database.pool.query(
+    `INSERT INTO tasks (id,project_id,number,title,prompt)
+     SELECT gen_random_uuid(),$1,1000+i,'Newer task ' || i,'Review'
+     FROM generate_series(1,26) AS items(i)`,
+    [projectId],
+  );
+  expect(await listProductHandoffTasks(slug)).not.toContainEqual(
+    expect.objectContaining({ id: first.taskId }),
+  );
+  expect(
+    await listProductHandoffTasks(slug, `${first.taskKey}-${first.number}`),
+  ).toEqual([
+    { id: first.taskId, number: first.number, title: body.destination.title },
+  ]);
+  session.id = taskOnly;
+  expect(await listProductHandoffTasks(slug, "Review this result")).toBeNull();
+  session.id = actor;
 
   await database.pool.query(
     "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",

@@ -9,7 +9,6 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 
 import { assertNativeWorkspaceMode } from "./knowledge-workspace-policy";
-import { usesNativeKnowledgeTransport } from "./knowledge-execution-access";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
 import {
   lockKnowledgeReadConsumer,
@@ -84,6 +83,7 @@ export async function authorizeRunsKnowledgeDisclosure(
   tx: SqlTransaction,
   recipient: KnowledgePrincipal | undefined,
   runIds: readonly string[],
+  runLocks?: { noWait: true },
 ): Promise<void> {
   if (recipient?.kind === "execution")
     throw new MaisterError(
@@ -153,7 +153,7 @@ export async function authorizeRunsKnowledgeDisclosure(
             sql`SELECT knowledge_access,workspace_mode FROM runs WHERE id IN (${sql.join(
               governed.map((id) => sql`${id}`),
               sql`, `,
-            )}) ORDER BY id FOR SHARE`,
+            )}) ORDER BY id FOR SHARE${runLocks ? sql` NOWAIT` : sql.empty()}`,
           )
         ).rows;
 
@@ -371,21 +371,26 @@ export async function protectRunKnowledgeStream(
   runId: string,
   body: ReadableStream<Uint8Array>,
 ): Promise<ReadableStream<Uint8Array>> {
-  let enrolled: boolean;
+  let governed: boolean;
 
   try {
-    enrolled =
-      (await usesNativeKnowledgeTransport(db, runId)) ||
-      (
-        await db.execute(
-          sql`SELECT 1 WHERE ${runHasPrivateMemorySql(sql`${runId}`)}`,
-        )
-      ).rows.length > 0;
-    if (enrolled) await assertRunKnowledgeDisclosure(db, recipient, runId);
+    const [run] = (
+      await db.execute(sql`
+        SELECT ${runDisclosureGovernedSql({
+          id: sql`runs.id`,
+          knowledgeAccess: sql`runs.knowledge_access`,
+          resultContract: sql`runs.result_contract`,
+        })} AS governed FROM runs WHERE id=${runId}
+      `)
+    ).rows;
+
+    if (!run) throw unavailableKnowledgeReference();
+    governed = run.governed === true;
+    if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
   } catch (error) {
     return cancelUnservedContent(body, error);
   }
-  if (!enrolled) return body;
+  if (!governed) return body;
   const reader = body.getReader();
   let cancelled = false;
 

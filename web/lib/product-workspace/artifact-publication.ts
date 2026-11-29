@@ -181,7 +181,8 @@ async function reserve(
     if (latest && !latest.artifactId && !latest.abandonedAt) {
       if (
         latest.assignmentId === publisher.assignmentId &&
-        latest.assignmentEpoch === publisher.assignmentEpoch
+        latest.assignmentEpoch === publisher.assignmentEpoch &&
+        latest.turnId === publisher.turnId
       ) {
         throw new MaisterError(
           "CONFLICT",
@@ -212,7 +213,12 @@ async function reserve(
           .set({ abandonedAt: new Date() })
           .where(eq(productArtifactRevisions.id, latest.id));
         log.info(
-          { runId: latest.runId, revisionId: latest.id },
+          {
+            runId: latest.runId,
+            revisionId: latest.id,
+            previousTurnId: latest.turnId,
+            currentTurnId: publisher.turnId,
+          },
           "[FIX] fenced pending publication retired",
         );
       }
