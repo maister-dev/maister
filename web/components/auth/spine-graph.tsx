@@ -39,7 +39,7 @@ const TONE: Record<Tone, string> = {
   "is-note": "text-[color-mix(in_oklab,var(--paper)_55%,transparent)]",
   "is-hot": "text-[color-mix(in_oklab,var(--amber)_80%,var(--paper))]",
   "is-ok": "text-[color-mix(in_oklab,var(--accent-4)_70%,var(--paper))]",
-  "is-reject": "text-[#e8746f]",
+  "is-reject": "text-[color-mix(in_oklab,var(--danger)_80%,var(--paper))]",
   "is-tagline": "italic text-amber",
 };
 
@@ -297,7 +297,7 @@ export function SpineGraph(): ReactElement {
               timers.push(
                 setTimeout(() => {
                   spawnParticle("#g-review-back", {
-                    color: "#d9534f",
+                    color: "var(--danger)",
                     cls: "is-reject",
                     duration: 2400,
                     pingVariant: "is-reject",

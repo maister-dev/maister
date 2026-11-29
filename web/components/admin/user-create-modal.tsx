@@ -316,7 +316,7 @@ export function UserCreateModal({
                 onChange={(e) => setPassword(e.target.value)}
               />
               {passwordTooShort ? (
-                <span className="font-mono text-[10.5px] text-[#b5332b]">
+                <span className="font-mono text-[10.5px] text-danger">
                   {t("passwordHint")}
                 </span>
               ) : (

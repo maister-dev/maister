@@ -190,7 +190,7 @@ export function KeyValueRows({
                   </button>
                 </div>
                 {rowError ? (
-                  <span className="font-mono text-[10.5px] text-[#b5332b]">
+                  <span className="font-mono text-[10.5px] text-danger">
                     {rowError}
                   </span>
                 ) : null}
@@ -208,7 +208,7 @@ export function KeyValueRows({
         </div>
       ) : null}
       {error ? (
-        <span className="font-mono text-[10.5px] text-[#b5332b]">{error}</span>
+        <span className="font-mono text-[10.5px] text-danger">{error}</span>
       ) : null}
     </div>
   );

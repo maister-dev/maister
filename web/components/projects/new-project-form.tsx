@@ -103,7 +103,7 @@ export function CloneErrorBlock({
       role="alert"
       tabIndex={-1}
     >
-      <p className="text-[11.5px] leading-[1.5] text-[#d9534f]">
+      <p className="text-[11.5px] leading-[1.5] text-danger">
         {errorCode === "PRECONDITION" && cloneReason
           ? t(REASON_KEY[cloneReason] ?? "errorClone")
           : t(ERROR_KEY[errorCode])}

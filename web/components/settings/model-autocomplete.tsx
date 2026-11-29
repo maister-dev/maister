@@ -96,7 +96,7 @@ export function ModelAutocomplete({
       ) : null}
 
       {error ? (
-        <span className="font-mono text-[10.5px] text-[#b5332b]">
+        <span className="font-mono text-[10.5px] text-danger">
           {t("modelSuggestions.error")}
         </span>
       ) : null}

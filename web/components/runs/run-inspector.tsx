@@ -193,7 +193,7 @@ function InspectorActionItem({
     <li
       className={clsx(
         "flex items-start gap-2 rounded-[6px] border bg-paper p-2",
-        danger ? "border-[#d9534f]/40" : "border-line",
+        danger ? "border-danger/40" : "border-line",
       )}
       data-disabled={action.disabled ? "true" : "false"}
       data-testid="run-inspector-action"
@@ -201,7 +201,7 @@ function InspectorActionItem({
       {createElement(actionIcon(action.id), {
         className: clsx(
           "mt-0.5 h-3.5 w-3.5 shrink-0",
-          danger ? "text-[#d9534f]" : "text-mute",
+          danger ? "text-danger" : "text-mute",
         ),
       })}
       <div className="min-w-0">
@@ -211,7 +211,7 @@ function InspectorActionItem({
           aria-describedby={action.disabled ? reasonId : undefined}
           className={clsx(
             "text-[13px] font-semibold hover:underline",
-            danger ? "text-[#d9534f]" : "text-ink",
+            danger ? "text-danger" : "text-ink",
             action.disabled && "opacity-70",
           )}
           href={action.href ?? undefined}

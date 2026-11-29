@@ -47,7 +47,7 @@ function avatarInitials(agent: HitlItem["agent"]): string {
 
 const CRITICALITY_PILL: Record<string, string> = {
   critical:
-    "border-[color-mix(in_oklab,var(--status-red)_35%,var(--line))] bg-[color-mix(in_oklab,var(--status-red)_12%,var(--paper))] text-[var(--status-red)]",
+    "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_12%,var(--paper))] text-danger",
   high: "border-amber-line bg-amber-soft text-amber",
   medium:
     "border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent-2)_10%,var(--paper))] text-accent-2",
@@ -57,7 +57,7 @@ const CRITICALITY_PILL: Record<string, string> = {
 // Per-card criticality accent (left border): critical red, high amber, medium
 // info, low/none neutral. Replaces the prior block-level amber alarm chrome.
 const CRITICALITY_ACCENT: Record<string, string> = {
-  critical: "border-l-[var(--status-red)]",
+  critical: "border-l-danger",
   high: "border-l-amber",
   medium: "border-l-accent-2",
   low: "border-l-line",

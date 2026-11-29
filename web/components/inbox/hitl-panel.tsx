@@ -53,7 +53,7 @@ const GATE_TONE: Record<string, GateTone> = {
 const GATE_TONE_CLASS: Record<GateTone, string> = {
   ok: "border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent-2)_10%,var(--paper))] text-accent-2",
   warn: "border-amber-line bg-amber-soft text-amber",
-  bad: "border-[color-mix(in_oklab,var(--status-red)_35%,var(--line))] bg-[color-mix(in_oklab,var(--status-red)_12%,var(--paper))] text-[var(--status-red)]",
+  bad: "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_12%,var(--paper))] text-danger",
   muted: "border-line bg-ivory text-mute",
 };
 
@@ -261,7 +261,7 @@ export function HitlPanel({
             </div>
           ) : error ? (
             <div
-              className="flex items-center gap-3 font-mono text-[11px] text-[var(--status-red)]"
+              className="flex items-center gap-3 font-mono text-[11px] text-danger"
               role="alert"
             >
               {t("contextError")}

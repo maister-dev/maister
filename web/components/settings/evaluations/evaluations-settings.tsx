@@ -351,7 +351,7 @@ export function EvaluationsSettings({
                           </button>
                           <button
                             aria-label={t("delete")}
-                            className="grid h-8 w-8 place-items-center rounded-[8px] border border-[#b5332b]/40 text-[#b5332b] hover:bg-[#b5332b]/5 disabled:opacity-50"
+                            className="grid h-8 w-8 place-items-center rounded-[8px] border border-danger/40 text-danger hover:bg-danger-soft disabled:opacity-50"
                             disabled={pending !== null}
                             title={t("delete")}
                             type="button"
@@ -447,7 +447,7 @@ export function EvaluationsSettings({
                           </button>
                           <button
                             aria-label={t("delete")}
-                            className="grid h-8 w-8 place-items-center rounded-[8px] border border-[#b5332b]/40 text-[#b5332b] hover:bg-[#b5332b]/5 disabled:opacity-50"
+                            className="grid h-8 w-8 place-items-center rounded-[8px] border border-danger/40 text-danger hover:bg-danger-soft disabled:opacity-50"
                             disabled={pending !== null}
                             title={t("delete")}
                             type="button"
@@ -511,7 +511,7 @@ export function EvaluationsSettings({
               {t("cancel")}
             </button>
             <button
-              className="h-8 rounded-[8px] border border-[#b5332b] bg-[#b5332b] px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+              className="h-8 rounded-[8px] border border-danger bg-danger px-3 text-[12px] font-semibold text-white disabled:opacity-50"
               data-testid="evaluations-delete-confirm-submit"
               disabled={pending === pendingDelete.id}
               type="button"

@@ -264,7 +264,7 @@ export function NodeInterruptControls({
         ))}
 
       {error ? (
-        <p className="font-mono text-[12px] text-[#d9534f]">{error}</p>
+        <p className="font-mono text-[12px] text-danger">{error}</p>
       ) : null}
 
       {pendingConfirm ? (

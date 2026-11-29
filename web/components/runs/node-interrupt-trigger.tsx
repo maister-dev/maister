@@ -100,7 +100,7 @@ export function NodeInterruptTrigger({
       </Popover>
       {error ? (
         <p
-          className="basis-full font-mono text-[12px] text-[#d9534f]"
+          className="basis-full font-mono text-[12px] text-danger"
           role="alert"
         >
           {error}

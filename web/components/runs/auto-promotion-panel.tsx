@@ -312,7 +312,7 @@ export function AutoPromotionPanel({
       {error ? (
         <p
           aria-live="polite"
-          className="m-0 mt-2 font-mono text-[10.5px] text-[#d9534f]"
+          className="m-0 mt-2 font-mono text-[10.5px] text-danger"
           role="alert"
         >
           {t("panel.error")}

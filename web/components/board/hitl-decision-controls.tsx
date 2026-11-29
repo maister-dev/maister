@@ -1,8 +1,4 @@
 import type { HitlOption } from "@/lib/queries/hitl";
-import { isAcpContextFailureReason } from "../../../runtime/acp-context-failure";
-
-import { ContextLimitMessage } from "@/components/runs/context-limit-message";
-
 import type { NodeInterruptControlsProps } from "@/components/runs/node-interrupt-controls";
 import type { FormSchemaFieldType } from "@/lib/flows/editor/form-schema-edit";
 import type { ReactElement } from "react";
@@ -31,6 +27,9 @@ import {
 } from "@heroicons/react/24/outline";
 import clsx from "clsx";
 
+import { isAcpContextFailureReason } from "../../../runtime/acp-context-failure";
+
+import { ContextLimitMessage } from "@/components/runs/context-limit-message";
 import {
   parseNoProgressDiagnostics,
   type NoProgressDiagnostics,
@@ -2162,7 +2161,7 @@ export function HitlDecisionControls({
       {error ? (
         <p
           aria-live="assertive"
-          className="font-mono text-[12px] text-[#d9534f]"
+          className="font-mono text-[12px] text-danger"
           role="alert"
         >
           {error}

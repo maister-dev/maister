@@ -131,7 +131,7 @@ CHECKPOINT`). UI branches on `code`, never on string matching.
 | Language          | TypeScript end-to-end, strict mode                                |
 | UI library        | HeroUI v3 (`@heroui/react`), no other component lib               |
 | Styling           | Tailwind CSS 4 via `@tailwindcss/postcss`, `tailwind-variants`    |
-| Theming           | `next-themes` (default `dark`)                                    |
+| Theming           | Local script-free `@/lib/theme` provider (default `light`)        |
 | i18n              | EN + RU from day one (REQUIRED)                                   |
 | Database          | Postgres 16 only (docker, named volume)                           |
 | ORM               | Drizzle (SQL-flavored, JOOQ-like). Not Prisma.                    |

@@ -30,7 +30,7 @@ is template demo material to be **replaced** as we implement MAIster routes.
 | UI library  | `@heroui/react` `3.2.6` + `@heroui/styles`        |
 | Styling     | Tailwind CSS `4.3.3` via `@tailwindcss/postcss`   |
 | Variants    | `tailwind-variants` `3.3.1`                       |
-| Theming     | Local script-free theme provider (default `dark`) |
+| Theming     | Local script-free theme provider (default `light`) |
 | Lint        | ESLint `10` flat config + Prettier                 |
 | Pkg manager | pnpm                                              |
 | Node        | 24 (per root CLAUDE.md container target)          |
@@ -1052,7 +1052,7 @@ keeps long human reviews from being penalized for thinking time.
 
 - Default to **Server Components**. Add `"use client"` only when a component uses state, effects, browser APIs, or HeroUI components that require client context (most do — `<Button>`, themed inputs, modals). Match the template: `providers.tsx`, `counter.tsx`, `theme-switch.tsx` are explicit `"use client"`.
 - Route handlers and server actions live in `app/`. Keep secret-touching logic server-side; **never** ship API keys to client.
-- Default theme is `dark` (`<Providers themeProps={{ attribute: "class", defaultTheme: "dark" }}>` in `app/layout.tsx`). Use `@/lib/theme` `useTheme()` to toggle.
+- Default theme is `light` (`cookieStore.get("theme")?.value === "dark" ? "dark" : "light"` in `app/layout.tsx`, matched by `lib/theme.tsx` fallbacks). Use `@/lib/theme` `useTheme()` to toggle.
 
 ### Styling
 

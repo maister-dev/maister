@@ -83,7 +83,7 @@ export function RunTakeoverActions({
           {t("takeOver")}
         </button>
         {error ? (
-          <p className="font-mono text-[12px] text-[#d9534f]">{error}</p>
+          <p className="font-mono text-[12px] text-danger">{error}</p>
         ) : null}
       </div>
     );
@@ -100,9 +100,9 @@ export function RunTakeoverActions({
             {t("takeoverWorkspaceHandle")}
             <input
               readOnly
+              className="min-w-0 rounded-md border border-line-soft bg-paper px-2 py-1 font-mono text-xs text-ink"
               value={addressedCheckout.handle}
               onFocus={(event) => event.currentTarget.select()}
-              className="min-w-0 rounded-md border border-line-soft bg-paper px-2 py-1 font-mono text-xs text-ink"
             />
           </label>
           <p className="text-xs text-mute">{t("takeoverCommitOnSupervisor")}</p>
@@ -131,7 +131,7 @@ export function RunTakeoverActions({
         <p className="font-mono text-[11px] text-mute">{t("returnNotOwner")}</p>
       )}
       {error ? (
-        <p className="font-mono text-[12px] text-[#d9534f]" role="alert">
+        <p className="font-mono text-[12px] text-danger" role="alert">
           {error}
         </p>
       ) : null}

@@ -12,7 +12,7 @@
 - Use the shared feedback provider for completed mutations and the shared portaled confirmation for destructive actions. UI action errors must resolve to EN/RU copy; never render a raw code, status, or server message. A busy confirmation disables Escape, backdrop, cancel, and repeat submit, then restores trigger focus after closure.
 - Use the shared skeleton (`aria-busy`) and text-plus-color, `aria-live` liveness presentation for async routes and EventSource consumers. Liveness is presentation-only and never changes persisted run state. An error boundary may show only a recognized code in its localized diagnostic field.
 - Style with Tailwind 4 utility classes. For variant-based class composition use `tailwind-variants` (`tv(...)`) mirroring `web/components/primitives.ts`. Use `clsx` only for ad-hoc class merging.
-- Default theme is `dark` (`<Providers themeProps={{ attribute: "class", defaultTheme: "dark" }}>` in `app/layout.tsx`). Toggle via `next-themes` `useTheme()`.
+- Default theme is `light` (`cookieStore.get("theme")?.value === "dark" ? "dark" : "light"` in `web/app/layout.tsx`, mirrored in `web/lib/theme.tsx`). Toggle via `@/lib/theme` `useTheme()`.
 - React component files: `kebab-case.tsx`. Named exports preferred for new components.
 - Import server-only modules (`@/lib/*`, `@/lib/db/*`) from Server Components, Server Actions, or Route Handlers only. Never from a file with `"use client"`.
 - Use the `@/...` path alias for cross-directory imports rooted at `web/`. No deep relative paths (`../../..`).

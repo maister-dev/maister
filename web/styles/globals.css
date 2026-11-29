@@ -437,7 +437,7 @@ input:-webkit-autofill:active {
     opacity 0.35s ease;
 }
 .spine-graph-svg .g-review-back.is-active {
-  stroke: #d9534f;
+  stroke: var(--danger);
   opacity: 0.95;
 }
 .spine-graph-svg .g-human .g-human-head {
@@ -476,14 +476,14 @@ input:-webkit-autofill:active {
   opacity: 0.85;
 }
 .spine-graph-svg .g-human.is-reject .g-human-head {
-  fill: #d9534f;
-  stroke: #d9534f;
+  fill: var(--danger);
+  stroke: var(--danger);
 }
 .spine-graph-svg .g-human.is-reject .g-human-body {
-  stroke: #d9534f;
+  stroke: var(--danger);
 }
 .spine-graph-svg .g-human.is-reject .g-human-link {
-  stroke: #d9534f;
+  stroke: var(--danger);
   opacity: 0.9;
 }
 .spine-graph-svg .g-node {
@@ -503,8 +503,8 @@ input:-webkit-autofill:active {
   stroke: var(--amber);
 }
 .spine-graph-svg .g-node.is-reject {
-  fill: #d9534f;
-  stroke: #d9534f;
+  fill: var(--danger);
+  stroke: var(--danger);
 }
 .spine-graph-svg .g-particle {
   filter: drop-shadow(0 0 4px color-mix(in oklab, var(--amber) 60%, transparent));
@@ -513,7 +513,7 @@ input:-webkit-autofill:active {
   filter: drop-shadow(0 0 4px color-mix(in oklab, var(--accent-3) 70%, transparent));
 }
 .spine-graph-svg .g-particle.is-reject {
-  filter: drop-shadow(0 0 5px rgba(217, 83, 79, 0.7));
+  filter: drop-shadow(0 0 5px color-mix(in oklab, var(--danger) 70%, transparent));
 }
 .spine-graph-svg .g-node-ping {
   fill: none;
@@ -528,7 +528,7 @@ input:-webkit-autofill:active {
   stroke: var(--accent-4);
 }
 .spine-graph-svg .g-node-ping.is-reject {
-  stroke: #d9534f;
+  stroke: var(--danger);
 }
 
 @keyframes node-ping {

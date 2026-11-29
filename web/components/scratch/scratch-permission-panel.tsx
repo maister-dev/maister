@@ -190,7 +190,7 @@ export function ScratchPermissionPanel({
             onKeyDown={handleJsonKeyDown}
           />
           {parseError ? (
-            <p className="font-mono text-[10.5px] text-[#d9534f]" role="alert">
+            <p className="font-mono text-[10.5px] text-danger" role="alert">
               {parseError}
             </p>
           ) : null}

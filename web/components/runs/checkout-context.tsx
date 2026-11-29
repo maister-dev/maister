@@ -77,7 +77,7 @@ export function CheckoutContext({
               onClick={() => void copy()}
             >
               {copied ? (
-                <CheckIcon aria-hidden className="size-4 text-[#2f9e44]" />
+                <CheckIcon aria-hidden className="size-4 text-good" />
               ) : (
                 <ClipboardDocumentIcon aria-hidden className="size-4" />
               )}

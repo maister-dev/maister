@@ -58,7 +58,7 @@ export function AccountPasswordForm(): ReactElement {
       </p>
 
       {errorKey ? (
-        <p className="text-[12.5px] text-[#d9534f]">{t(errorKey)}</p>
+        <p className="text-[12.5px] text-danger">{t(errorKey)}</p>
       ) : null}
 
       {state?.status === "saved" ? (

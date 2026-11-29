@@ -29,7 +29,7 @@ function strengthOf(v: string): number {
 
 const STRENGTH_TONE = [
   "bg-line",
-  "bg-[#d9534f]",
+  "bg-danger",
   "bg-amber",
   "bg-accent-4",
   "bg-good",
@@ -315,7 +315,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
           </label>
 
           {loginState?.error ? (
-            <p className="text-[11.5px] leading-[1.5] text-[#d9534f]">
+            <p className="text-[11.5px] leading-[1.5] text-danger">
               {errorKey(loginState.error)}
             </p>
           ) : null}
@@ -448,7 +448,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
                 strength >= 3
                   ? "text-good"
                   : strength === 1
-                    ? "text-[#d9534f]"
+                    ? "text-danger"
                     : "text-mute",
               )}
             >
@@ -463,7 +463,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
           </label>
 
           {regError ? (
-            <p className="text-[11.5px] leading-[1.5] text-[#d9534f]">
+            <p className="text-[11.5px] leading-[1.5] text-danger">
               {errorKey(regError)}
             </p>
           ) : null}

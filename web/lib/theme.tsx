@@ -38,11 +38,12 @@ type ThemeContextValue = {
 };
 
 export const THEME_STORAGE_KEY = "theme";
+const DEFAULT_THEME: Theme = "light";
 const THEME_CLASS_NAMES = ["light", "dark"] as const;
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function systemTheme(): Theme {
-  if (typeof window === "undefined") return "dark";
+  if (typeof window === "undefined") return DEFAULT_THEME;
 
   return window.matchMedia("(prefers-color-scheme: dark)").matches
     ? "dark"
@@ -118,9 +119,9 @@ export function useTheme(): ThemeContextValue {
 
   if (!value) {
     return {
-      resolvedTheme: "dark",
+      resolvedTheme: DEFAULT_THEME,
       setTheme: () => {},
-      theme: "dark",
+      theme: DEFAULT_THEME,
     };
   }
 

@@ -354,7 +354,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
 
 ### Phase 1: Confirmed Color Token & Theme Default Fixes (A12, A15)
 
-- [ ] **Task 1: Fix `--status-red` and replace hardcoded hex colors with forest tokens (A12)**
+- [x] **Task 1: Fix `--status-red` and replace hardcoded hex colors with forest tokens (A12)**
   - **Requirements:** `UIA-01`
   - **Depends on:** Task 0b
   - **Files:** `web/styles/__tests__/color-tokens.test.ts`, `web/styles/globals.css`, the 5 `--status-red` files (`hitl-card.tsx`, `hitl-panel.tsx`, `decision-card.tsx`, `decisions-summary.tsx`, `run-hitl-response.tsx`), and the 37 listed hex/raw-red `.tsx` files.
@@ -365,7 +365,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `color-tokens.test.ts` passes (both synthetic mutation proofs and full repo scan = 0 violations); `hitl-panel.test.ts` & `hitl-card.test.ts` stay green.
   - **Logging & Observability:** Zero `console.*`; guard reports exact `file:line` and matched token on any future regression.
 
-- [ ] **Task 2: Align canonical `light` default theme across runtime fallbacks and docs (A15)**
+- [x] **Task 2: Align canonical `light` default theme across runtime fallbacks and docs (A15)**
   - **Requirements:** `UIA-02`
   - **Depends on:** Task 0b
   - **Files:** `web/lib/__tests__/theme-default.test.ts`, `web/lib/theme.tsx`, `web/CLAUDE.md`, `.ai-factory/rules/frontend.md`, `.ai-factory/rules/base.md`, `.ai-factory/DESCRIPTION.md`.
