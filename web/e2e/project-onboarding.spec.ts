@@ -606,6 +606,12 @@ test("E2E-CPC-04: board save retains its receipt and push review across status r
     await held;
     await route.fulfill({ response: await route.fetch() });
   });
+  const pushed = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/push") &&
+      response.request().method() === "POST",
+  );
+
   try {
     await dialog.getByTestId("config-push-confirm").click();
     await entered;
@@ -625,6 +631,7 @@ test("E2E-CPC-04: board save retains its receipt and push review across status r
   } finally {
     releasePush();
   }
+  expect((await pushed).ok()).toBe(true);
   await expect(dialog.getByTestId("config-push-state")).toContainText(
     "Reviewed commit published successfully.",
   );

@@ -11,7 +11,10 @@ vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 
-import { CloneErrorBlock } from "@/components/projects/new-project-form";
+import {
+  CloneErrorBlock,
+  NewProjectForm,
+} from "@/components/projects/new-project-form";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -47,4 +50,48 @@ describe("CloneErrorBlock focus contract", () => {
 
     await act(async () => root.unmount());
   });
+});
+
+it("announces embedded credentials without echoing them and links invalid task key feedback", async () => {
+  const container = document.createElement("div");
+
+  document.body.append(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => root.render(createElement(NewProjectForm)));
+    const url = container.querySelector<HTMLInputElement>(
+      'input[name="repoUrl"]',
+    )!;
+    const key = container.querySelector<HTMLInputElement>(
+      'input[name="taskKey"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    await act(async () => {
+      setter.call(url, "https://user:fixture-secret@example.test/repo.git");
+      url.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      setter.call(key, "A");
+      key.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "warnUrlCreds",
+    );
+    expect(container.textContent).not.toContain("fixture-secret");
+    expect(url.hasAttribute("aria-invalid")).toBe(false);
+    expect(key.getAttribute("aria-invalid")).toBe("true");
+    const description = (key.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+
+    expect(description).toContain("taskKeyFormatHint");
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

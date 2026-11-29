@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 
@@ -12,8 +13,8 @@ export async function NewProjectTile({
 
   const content = (
     <>
-      <span className="mb-3.5 inline-flex h-11 w-11 items-center justify-center rounded-full border-[1.5px] border-dashed border-amber-line bg-paper font-mono text-[22px] font-normal leading-none text-amber transition-transform group-hover:rotate-90 group-hover:border-solid group-hover:bg-amber group-hover:text-white">
-        +
+      <span className="mb-3.5 inline-flex h-11 w-11 items-center justify-center rounded-full border-[1.5px] border-dashed border-amber-line bg-paper text-amber transition-transform group-hover:rotate-90 group-hover:border-solid group-hover:bg-amber group-hover:text-on-amber">
+        <PlusIcon aria-hidden="true" className="h-5 w-5" />
       </span>
       <h3 className="mb-1 text-[15px] font-semibold tracking-[-0.01em] text-ink">
         {t("newProject")}

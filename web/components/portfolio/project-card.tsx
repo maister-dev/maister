@@ -1,3 +1,4 @@
+import type { StatusChipTone } from "@/components/ui/status-chip";
 import type { PortfolioProject } from "@/lib/queries/portfolio";
 import type { VisibleSpaceRef } from "@/lib/queries/visible-projects";
 import type { CSSProperties, ReactElement } from "react";
@@ -6,6 +7,7 @@ import {
   ArrowRightIcon,
   BoltIcon,
   CheckIcon,
+  ExclamationTriangleIcon,
   StarIcon,
 } from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
@@ -14,6 +16,7 @@ import clsx from "clsx";
 
 import { ActiveAgentExecutions } from "@/components/agents/active-agent-executions";
 import { READINESS_BADGE } from "@/components/readiness-badge";
+import { StatusChip } from "@/components/ui/status-chip";
 import { WorkbenchLifecycleActions } from "@/components/workbench/lifecycle-actions";
 
 export interface ProjectCardProps {
@@ -57,11 +60,10 @@ const wsDotByStatus: Record<string, string> = {
   done: "bg-accent-4 opacity-[0.55]",
 };
 
-const wsAgentChip: Record<string, string> = {
-  claude: "text-amber bg-amber-soft border-amber-line",
-  codex:
-    "text-accent-3 bg-accent-3-soft border-[color-mix(in_oklab,var(--accent-3)_30%,var(--line))]",
-  dev: "text-accent-4 bg-accent-4-soft border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))]",
+const AGENT_TONE: Record<string, StatusChipTone> = {
+  claude: "attention",
+  codex: "info",
+  dev: "good",
 };
 
 export async function ProjectCard({
@@ -119,13 +121,9 @@ export async function ProjectCard({
           ) : null}
         </div>
         <div className="flex flex-none flex-col items-end gap-1">
-          <span
-            className={clsx(
-              "inline-flex items-center gap-1.5 rounded-full px-2 py-1 font-mono text-[10.5px] font-semibold tracking-[0.04em]",
-              project.status === "running"
-                ? "border border-[color-mix(in_oklab,var(--p-accent)_25%,var(--line))] bg-[var(--p-soft)] text-[var(--p-accent)]"
-                : "border border-line bg-ivory text-mute",
-            )}
+          <StatusChip
+            casing="normal"
+            tone={project.status === "running" ? "good" : "muted"}
           >
             <span
               className={clsx(
@@ -136,7 +134,7 @@ export async function ProjectCard({
               )}
             />
             {project.status === "running" ? "running" : "idle"}
-          </span>
+          </StatusChip>
         </div>
       </header>
 
@@ -155,7 +153,7 @@ export async function ProjectCard({
               {member.isAdmin ? (
                 <span
                   aria-label="admin"
-                  className="absolute -right-0.5 -top-0.5 inline-flex h-2.5 w-2.5 items-center justify-center rounded-full border border-paper bg-amber text-white"
+                  className="absolute -right-0.5 -top-0.5 inline-flex h-2.5 w-2.5 items-center justify-center rounded-full border border-paper bg-amber text-on-amber"
                   title="admin"
                 >
                   <StarIcon aria-hidden="true" className="h-2 w-2" />
@@ -167,12 +165,12 @@ export async function ProjectCard({
             <span
               key={`${agent}-${idx}`}
               className={clsx(
-                "-ml-1.5 inline-flex h-[22px] w-[22px] items-center justify-center rounded-full border-2 border-paper font-mono text-[8.5px] font-bold tracking-[0.02em] text-white",
+                "-ml-1.5 inline-flex h-[22px] w-[22px] items-center justify-center rounded-full border-2 border-paper font-mono text-[8.5px] font-bold tracking-[0.02em]",
                 agent === "claude"
-                  ? "bg-amber"
+                  ? "bg-amber text-on-amber"
                   : agent === "codex"
-                    ? "bg-accent-3"
-                    : "bg-accent-4",
+                    ? "bg-accent-3 text-white"
+                    : "bg-accent-4 text-white",
               )}
               title={agent}
             >
@@ -227,9 +225,10 @@ export async function ProjectCard({
           href={`/projects/${project.slug}`}
           prefetch={false}
         >
-          <span className="inline-flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-[var(--p-accent)] font-mono text-[11px] font-extrabold text-white">
-            !
-          </span>
+          <ExclamationTriangleIcon
+            aria-hidden="true"
+            className="h-[22px] w-[22px] flex-none text-[var(--p-accent)]"
+          />
           <span className="flex-1 text-[12.5px] font-medium leading-[1.35] text-ink">
             <b>{project.need.agent}</b> in{" "}
             <code className="rounded-[3px] border border-line bg-paper px-[5px] py-px font-mono text-[10.5px] text-ink-2">
@@ -275,59 +274,59 @@ export async function ProjectCard({
                       {ws.branch}
                     </span>
                     {ws.autoPromotedLane ? (
-                      <span
+                      <StatusChip
                         aria-label={t("autoPromoted", {
                           lane: ws.autoPromotedLane,
                         })}
-                        className="inline-flex shrink-0 items-center gap-0.5 rounded-[3px] border border-good bg-good-soft px-1 py-px text-[9px] font-bold uppercase tracking-[0.04em] text-good"
+                        className="shrink-0"
                         data-testid="workspace-auto-promoted"
+                        shape="tag"
                         title={t("autoPromoted", { lane: ws.autoPromotedLane })}
+                        tone="good"
                       >
                         <BoltIcon
                           aria-hidden="true"
                           className="h-2.5 w-2.5 shrink-0"
                         />
                         auto
-                      </span>
+                      </StatusChip>
                     ) : null}
                   </span>
                   {ws.runKind === "scratch" &&
                   ws.scratchAction &&
                   ws.scratchAction !== "none" ? (
-                    <span className="rounded-[3px] border border-amber-line bg-amber-soft px-1.5 py-px text-[9.5px] tracking-[0.02em] text-amber">
+                    <StatusChip casing="normal" shape="tag" tone="attention">
                       {t(`workspaceAction.${ws.scratchAction}`)}
-                    </span>
+                    </StatusChip>
                   ) : null}
                   {ws.runKind === "agent" && ws.triggerSource ? (
-                    <span className="rounded-[3px] border border-line bg-ivory px-1.5 py-px text-[9.5px] tracking-[0.02em] text-mute">
+                    <StatusChip casing="normal" shape="tag" tone="muted">
                       {ws.triggerSource}
-                    </span>
+                    </StatusChip>
                   ) : null}
-                  <span
-                    className={clsx(
-                      "rounded-[3px] border px-1.5 py-px text-[10px] tracking-[0.02em]",
-                      (ws.agent ? wsAgentChip[ws.agent] : null) ??
-                        "border-line bg-ivory text-mute",
-                    )}
+                  <StatusChip
+                    casing="normal"
+                    shape="tag"
+                    tone={
+                      (ws.agent ? AGENT_TONE[ws.agent] : undefined) ?? "muted"
+                    }
                   >
                     {ws.runKind === "scratch"
                       ? "scratch"
                       : ws.runKind === "agent"
                         ? "agent"
                         : (ws.agent ?? "—")}
-                  </span>
+                  </StatusChip>
                   {ws.readiness !== "ready" ? (
-                    <span
+                    <StatusChip
                       aria-label={tReadiness(ws.readiness)}
-                      className={clsx(
-                        "rounded-full border px-1.5 py-px text-[9px] font-bold uppercase tracking-[0.04em]",
-                        READINESS_BADGE[ws.readiness],
-                      )}
-                      data-readiness={ws.readiness}
+                      className={READINESS_BADGE[ws.readiness]}
                       title={tReadiness(ws.readiness)}
                     >
-                      {tReadiness(ws.readiness)}
-                    </span>
+                      <span data-readiness={ws.readiness}>
+                        {tReadiness(ws.readiness)}
+                      </span>
+                    </StatusChip>
                   ) : null}
                   <span
                     className={clsx(
@@ -390,9 +389,9 @@ export async function ProjectCard({
       <footer className="mt-3.5 flex items-center justify-between gap-2.5 border-t border-line-soft pt-3">
         <div className="inline-flex flex-wrap gap-1.5">
           {project.pendingHitlCount > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-line bg-amber-soft px-2 py-0.5 font-mono text-[10px] font-semibold tracking-[0.04em] text-amber">
+            <StatusChip casing="normal" tone="attention">
               {t("pendingChip", { count: project.pendingHitlCount })}
-            </span>
+            </StatusChip>
           ) : null}
         </div>
         <Link

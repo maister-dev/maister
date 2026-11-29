@@ -71,6 +71,8 @@ flowchart TD
   `github.com` surfaces the `gh` / token / SSH fork) plus a collapsible "git
   output" block showing the redacted `detail`.
 
+Registration fields use the shared labeled controls. A Git URL with embedded credentials raises a non-blocking alert. The task key field associates the format error with its input, and clone failures still move focus to the remediation alert.
+
 ## States
 
 ```mermaid

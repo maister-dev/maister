@@ -337,7 +337,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** RED reproduced the legacy retry control and raw batch checkbox. The final Phase 2 focused run passed 357 tests in 37 files, including the Inbox receipt replay, reason field focus and Escape restoration. Typecheck, touched-file lint and docs links passed. All 28 Desk, Inbox, hybrid HITL and plan-decision cases passed across the production fixture run and the focused rerun of the narrow-header accessible name case.
 <!-- Commit checkpoint: PR #4 (B3 Desk / Inbox) -->
 
-- [ ] **Task 5 (`B4` / `UIB-09`): Migrate Projects Portfolio (`/projects`) & New Project (`/projects/new`)** (depends on 0c)
+- [x] **Task 5 (`B4` / `UIB-09`): Migrate Projects Portfolio (`/projects`) & New Project (`/projects/new`)** (depends on 0c)
   - **RED → GREEN:**
     - **RED:** Add B4 files to `MIGRATED_B_SCOPE_FILES`; extend `new-project-form.test.ts` / `clone-error-focus.dom.test.ts` to assert credential-in-URL and task-key format validation render via `TextField` `errorMessage` / `role="alert"`.
     - **GREEN:**
@@ -349,6 +349,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** `web/components/projects/new-project-form.tsx`, `web/components/portfolio/{new-project-tile,project-card,empty-state,decisions-summary}.tsx`, `web/app/(app)/projects/page.tsx`, tests & `docs/screens/projects/add-project.md`, `b-scope-compliance.test.ts`.
   - **Logging & Diagnostics:** Zero `console.*`; never echo pasted credentials in validation messages or logs.
   - **Verification:** `vitest` (`components/portfolio`, `components/projects`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{portfolio-board,project-registration,project-onboarding}.spec.ts`.
+  - **Evidence:** Compliance and clone-error focus tests failed before migration and passed after it. Focused Web tests, ESLint, TypeScript, and documentation links passed. All eleven targeted Chromium checks passed across the portfolio, onboarding, and project registration, including the actual Git push receipt in CPC-04.
 <!-- Commit checkpoint: PR #5 (B4 Projects & Portfolio) -->
 
 - [x] **Task 6 (`B16` / `UIB-10`): Migrate Account screens (`/account`, `/account/password`)** (depends on 0c, 0d)
