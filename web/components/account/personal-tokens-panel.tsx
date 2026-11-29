@@ -6,7 +6,7 @@ import type { ReactElement } from "react";
 import { CheckIcon, PencilSquareIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useRef, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 
 import { EXACT_ONLY_TOKEN_SCOPES, TOKEN_SCOPE_ALL } from "@/types/token-scopes";
 import {
@@ -14,7 +14,10 @@ import {
   USER_TOKEN_SCOPE_VALUES,
 } from "@/components/board/token-actions";
 import { isManagedTokenRow } from "@/lib/tokens/managed-row";
-import { useModalA11y } from "@/components/use-modal-a11y";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField } from "@/components/ui/text-field";
 
 type PersonalTokenDto = {
   id: string;
@@ -138,13 +141,6 @@ export function PersonalTokensPanel({
   const [editHumanHitl, setEditHumanHitl] = useState(false);
   const [editExpiresAt, setEditExpiresAt] = useState("");
   const [savedId, setSavedId] = useState<string | null>(null);
-  const createDialogRef = useRef<HTMLDivElement>(null);
-  const editDialogRef = useRef<HTMLDivElement>(null);
-
-  // Both dialogs carried aria-modal="true" and nothing else, so the row's
-  // destructive Revoke button stayed in the tab order behind them.
-  useModalA11y(createDialogRef, closeCreate, createOpen);
-  useModalA11y(editDialogRef, closeEdit, editing !== null);
 
   async function createToken(): Promise<void> {
     setBusy(true);
@@ -169,12 +165,12 @@ export function PersonalTokensPanel({
         return;
       }
 
-      const created = (await res.json()) as PersonalTokenDto & {
+      const { token, ...created } = (await res.json()) as PersonalTokenDto & {
         token: string;
       };
 
       setItems((current) => [created, ...current]);
-      setSecret(created.token);
+      setSecret(token);
       setName("");
       setExpiresAt("");
       setScopes(["hitl:inbox:read"]);
@@ -309,13 +305,14 @@ export function PersonalTokensPanel({
             {t("sub")}
           </p>
         </div>
-        <button
-          className="w-max rounded-full bg-amber px-4 py-2.5 text-[13px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-all hover:-translate-y-px hover:bg-amber-2"
+        <Button
+          className="w-max"
           type="button"
+          variant="primary"
           onClick={() => setCreateOpen(true)}
         >
           {t("actions.new")}
-        </button>
+        </Button>
       </div>
 
       <div className="overflow-x-auto rounded-[10px] border border-line">
@@ -387,35 +384,38 @@ export function PersonalTokensPanel({
                         {savedId === item.id ? (
                           <span
                             aria-label={t("actions.saved")}
-                            className="grid h-8 w-8 place-items-center text-emerald-600"
+                            className="grid h-8 w-8 place-items-center text-good"
                             role="status"
                             title={t("actions.saved")}
                           >
                             <CheckIcon aria-hidden="true" className="h-4 w-4" />
                           </span>
                         ) : !revoked && isManagedTokenRow(item) ? (
-                          <button
+                          <Button
+                            isIconOnly
                             aria-label={t("actions.edit")}
-                            className="grid h-8 w-8 place-items-center rounded-full border border-line text-ink transition-colors hover:border-mute disabled:opacity-50"
                             disabled={busy}
+                            size="sm"
                             title={t("actions.edit")}
                             type="button"
+                            variant="secondary"
                             onClick={() => openEdit(item)}
                           >
                             <PencilSquareIcon
                               aria-hidden="true"
                               className="h-4 w-4"
                             />
-                          </button>
+                          </Button>
                         ) : null}
-                        <button
-                          className="rounded-full border border-line px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute transition-colors hover:border-mute hover:text-ink disabled:opacity-50"
+                        <Button
                           disabled={busy || revoked}
+                          size="sm"
                           type="button"
+                          variant="secondary"
                           onClick={() => void revokeToken(item.id)}
                         >
                           {t("actions.revoke")}
-                        </button>
+                        </Button>
                       </span>
                     </td>
                   </tr>
@@ -426,233 +426,204 @@ export function PersonalTokensPanel({
         </table>
       </div>
 
-      {createOpen ? (
-        <div
-          ref={createDialogRef}
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-          role="dialog"
-        >
-          <form
-            className="flex max-h-[90vh] w-full max-w-[520px] flex-col gap-3 overflow-y-auto rounded-[14px] border border-line bg-ivory p-5 shadow-[0_24px_80px_-30px_rgba(25,20,14,0.55)]"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void createToken();
-            }}
-          >
-            <div className="flex items-start justify-between gap-4">
-              <h3 className="m-0 text-[16px] font-semibold text-ink">
-                {t("create.title")}
-              </h3>
-              <button
-                className="rounded-full border border-line px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink"
-                type="button"
-                onClick={closeCreate}
-              >
-                {t("actions.close")}
-              </button>
-            </div>
-            {secret ? (
-              <div className="flex flex-col gap-2 rounded-lg border border-amber-line bg-paper p-3">
-                <p className="m-0 text-[12px] font-semibold text-amber">
-                  {t("secret.warning")}
-                </p>
-                <code className="break-all rounded-md bg-ivory px-2 py-1.5 font-mono text-[12px] text-ink">
-                  {secret}
-                </code>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    className="w-max rounded-full border border-line px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink"
-                    type="button"
-                    onClick={() => void copySecret()}
-                  >
-                    {copied ? t("actions.copied") : t("actions.copy")}
-                  </button>
-                  <button
-                    className="w-max rounded-full bg-amber px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-white hover:bg-amber-2"
-                    type="button"
-                    onClick={closeCreate}
-                  >
-                    {t("actions.done")}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <label className="flex flex-col gap-1.5">
-                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-                    {t("create.name")}
-                  </span>
-                  <input
-                    className="rounded-[10px] border border-line bg-paper px-3 py-2 text-sm text-ink outline-none focus:border-amber"
-                    maxLength={120}
-                    placeholder={t("create.namePlaceholder")}
-                    type="text"
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                  />
-                </label>
-                <label className="flex flex-col gap-1.5">
-                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-                    {t("create.expires")}
-                  </span>
-                  <input
-                    className="rounded-[10px] border border-line bg-paper px-3 py-2 text-sm text-ink outline-none focus:border-amber"
-                    type="datetime-local"
-                    value={expiresAt}
-                    onChange={(event) => setExpiresAt(event.target.value)}
-                  />
-                </label>
-                <fieldset className="flex flex-col gap-2">
-                  <legend className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-                    {t("create.scopes")}
-                  </legend>
-                  <div className="grid max-h-[260px] gap-2 overflow-y-auto pr-1">
-                    {SCOPE_OPTIONS.map((option) => (
-                      <label
-                        key={option.value}
-                        className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-[12px] text-ink-2"
-                      >
-                        <input
-                          checked={scopes.includes(option.value)}
-                          type="checkbox"
-                          onChange={() =>
-                            setScopes((current) =>
-                              toggleScope(current, option.value),
-                            )
-                          }
-                        />
-                        <span>{t(option.labelKey)}</span>
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-                <label className="flex items-center gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-ink-2">
-                  <input
-                    checked={humanHitl}
-                    type="checkbox"
-                    onChange={(event) => setHumanHitl(event.target.checked)}
-                  />
-                  <span>{t("create.humanHitl")}</span>
-                </label>
-                <button
-                  className="rounded-full bg-amber px-4 py-2.5 text-[13px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-all hover:-translate-y-px hover:bg-amber-2 disabled:opacity-60"
-                  disabled={busy}
-                  type="submit"
-                >
-                  {busy ? t("actions.saving") : t("actions.create")}
-                </button>
-                {error ? (
-                  <p className="m-0 text-[12px] text-danger">{error}</p>
-                ) : null}
-              </>
-            )}
-          </form>
-        </div>
+      {!createOpen && editing === null && error ? (
+        <p className="mt-3 text-[12px] text-danger" role="alert">
+          {error}
+        </p>
       ) : null}
 
-      {editing !== null ? (
-        <div
-          ref={editDialogRef}
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-          role="dialog"
+      <ModalSurface
+        busy={busy}
+        closeLabel={t("actions.close")}
+        isOpen={createOpen}
+        size="md"
+        title={t("create.title")}
+        onClose={closeCreate}
+      >
+        <form
+          aria-busy={busy}
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void createToken();
+          }}
         >
-          <form
-            className="flex max-h-[90vh] w-full max-w-[520px] flex-col gap-3 overflow-y-auto rounded-[14px] border border-line bg-ivory p-5 shadow-[0_24px_80px_-30px_rgba(25,20,14,0.55)]"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void saveEdit();
-            }}
-          >
-            <div className="flex items-start justify-between gap-4">
-              <h3 className="m-0 text-[16px] font-semibold text-ink">
-                {t("edit.title")}
-              </h3>
-              <button
-                className="rounded-full border border-line px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink"
-                type="button"
-                onClick={closeEdit}
+          {secret ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-amber-line bg-paper p-3">
+              <p
+                className="m-0 text-[12px] font-semibold text-amber"
+                role="alert"
               >
-                {t("actions.close")}
-              </button>
+                {t("secret.warning")}
+              </p>
+              <code className="break-all rounded-md bg-ivory px-2 py-1.5 font-mono text-[12px] text-ink">
+                {secret}
+              </code>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                  onClick={() => void copySecret()}
+                >
+                  {copied ? t("actions.copied") : t("actions.copy")}
+                </Button>
+                <Button
+                  className="w-max"
+                  type="button"
+                  variant="primary"
+                  onClick={closeCreate}
+                >
+                  {t("actions.done")}
+                </Button>
+              </div>
             </div>
-            <label className="flex flex-col gap-1.5">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-                {t("create.name")}
-              </span>
-              <input
-                className="rounded-[10px] border border-line bg-paper px-3 py-2 text-sm text-ink outline-none focus:border-amber"
+          ) : (
+            <>
+              <TextField
+                // eslint-disable-next-line jsx-a11y-x/no-autofocus -- User-opened dialogs send focus to their first field.
+                autoFocus
+                disabled={busy}
+                label={t("create.name")}
                 maxLength={120}
                 placeholder={t("create.namePlaceholder")}
                 type="text"
-                value={editName}
-                onChange={(event) => setEditName(event.target.value)}
+                value={name}
+                onChange={setName}
               />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-                {t("create.expires")}
-              </span>
-              <input
-                className="rounded-[10px] border border-line bg-paper px-3 py-2 text-sm text-ink outline-none focus:border-amber"
+              <TextField
+                disabled={busy}
+                label={t("create.expires")}
                 type="datetime-local"
-                value={editExpiresAt}
-                onChange={(event) => setEditExpiresAt(event.target.value)}
+                value={expiresAt}
+                onChange={setExpiresAt}
               />
-            </label>
-            <fieldset className="flex flex-col gap-2">
-              <legend className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-                {t("create.scopes")}
-              </legend>
-              <div className="grid max-h-[260px] gap-2 overflow-y-auto pr-1">
-                {SCOPE_OPTIONS.map((option) => (
-                  <label
-                    key={option.value}
-                    className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-[12px] text-ink-2"
-                  >
-                    <input
-                      checked={editScopes.includes(option.value)}
-                      type="checkbox"
+              <fieldset className="flex flex-col gap-2">
+                <legend className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+                  {t("create.scopes")}
+                </legend>
+                <div className="grid max-h-[260px] gap-2 overflow-y-auto pr-1">
+                  {SCOPE_OPTIONS.map((option) => (
+                    <CheckboxField
+                      key={option.value}
+                      className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-[12px] text-ink-2"
+                      disabled={busy}
+                      isSelected={scopes.includes(option.value)}
                       onChange={() =>
-                        setEditScopes((current) =>
-                          toggleScopeForEdit(current, option.value),
+                        setScopes((current) =>
+                          toggleScope(current, option.value),
                         )
                       }
-                    />
-                    <span>{t(option.labelKey)}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            {editScopes.length === 0 ? (
-              <p aria-live="polite" className="m-0 text-[12px] text-amber">
-                {t("edit.scopesRequired")}
-              </p>
-            ) : null}
-            <label className="flex items-center gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-ink-2">
-              <input
-                checked={editHumanHitl}
-                type="checkbox"
-                onChange={(event) => setEditHumanHitl(event.target.checked)}
-              />
-              <span>{t("create.humanHitl")}</span>
-            </label>
-            <button
-              className="rounded-full bg-amber px-4 py-2.5 text-[13px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-all hover:-translate-y-px hover:bg-amber-2 disabled:opacity-60"
-              disabled={
-                busy || editName.trim() === "" || editScopes.length === 0
-              }
-              type="submit"
-            >
-              {busy ? t("actions.saving") : t("actions.save")}
-            </button>
-            {error ? (
-              <p className="m-0 text-[12px] text-danger">{error}</p>
-            ) : null}
-          </form>
-        </div>
-      ) : null}
+                    >
+                      {t(option.labelKey)}
+                    </CheckboxField>
+                  ))}
+                </div>
+              </fieldset>
+              <CheckboxField
+                className="flex items-center gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-ink-2"
+                disabled={busy}
+                isSelected={humanHitl}
+                onChange={setHumanHitl}
+              >
+                {t("create.humanHitl")}
+              </CheckboxField>
+              <Button disabled={busy} type="submit" variant="primary">
+                {busy ? t("actions.saving") : t("actions.create")}
+              </Button>
+            </>
+          )}
+          {error ? (
+            <p className="m-0 text-[12px] text-danger" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </form>
+      </ModalSurface>
+
+      <ModalSurface
+        busy={busy}
+        closeLabel={t("actions.close")}
+        isOpen={editing !== null}
+        size="md"
+        title={t("edit.title")}
+        onClose={closeEdit}
+      >
+        <form
+          aria-busy={busy}
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveEdit();
+          }}
+        >
+          <TextField
+            // eslint-disable-next-line jsx-a11y-x/no-autofocus -- User-opened dialogs send focus to their first field.
+            autoFocus
+            disabled={busy}
+            label={t("create.name")}
+            maxLength={120}
+            placeholder={t("create.namePlaceholder")}
+            type="text"
+            value={editName}
+            onChange={setEditName}
+          />
+          <TextField
+            disabled={busy}
+            label={t("create.expires")}
+            type="datetime-local"
+            value={editExpiresAt}
+            onChange={setEditExpiresAt}
+          />
+          <fieldset className="flex flex-col gap-2">
+            <legend className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+              {t("create.scopes")}
+            </legend>
+            <div className="grid max-h-[260px] gap-2 overflow-y-auto pr-1">
+              {SCOPE_OPTIONS.map((option) => (
+                <CheckboxField
+                  key={option.value}
+                  className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-[12px] text-ink-2"
+                  disabled={busy}
+                  isSelected={editScopes.includes(option.value)}
+                  onChange={() =>
+                    setEditScopes((current) =>
+                      toggleScopeForEdit(current, option.value),
+                    )
+                  }
+                >
+                  {t(option.labelKey)}
+                </CheckboxField>
+              ))}
+            </div>
+          </fieldset>
+          {editScopes.length === 0 ? (
+            <p aria-live="polite" className="m-0 text-[12px] text-amber">
+              {t("edit.scopesRequired")}
+            </p>
+          ) : null}
+          <CheckboxField
+            className="flex items-center gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-ink-2"
+            disabled={busy}
+            isSelected={editHumanHitl}
+            onChange={setEditHumanHitl}
+          >
+            {t("create.humanHitl")}
+          </CheckboxField>
+          <Button
+            disabled={busy || editName.trim() === "" || editScopes.length === 0}
+            type="submit"
+            variant="primary"
+          >
+            {busy ? t("actions.saving") : t("actions.save")}
+          </Button>
+          {error ? (
+            <p className="m-0 text-[12px] text-danger" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </form>
+      </ModalSurface>
     </section>
   );
 }

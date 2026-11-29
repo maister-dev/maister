@@ -351,7 +351,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Verification:** `vitest` (`components/portfolio`, `components/projects`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{portfolio-board,project-registration,project-onboarding}.spec.ts`.
 <!-- Commit checkpoint: PR #5 (B4 Projects & Portfolio) -->
 
-- [ ] **Task 6 (`B16` / `UIB-10`): Migrate Account screens (`/account`, `/account/password`)** (depends on 0c, 0d)
+- [x] **Task 6 (`B16` / `UIB-10`): Migrate Account screens (`/account`, `/account/password`)** (depends on 0c, 0d)
   - **RED → GREEN:**
     - **RED:** Add B16 files to `MIGRATED_B_SCOPE_FILES`; create `web/components/account/__tests__/{profile-form,password-form}.dom.test.ts` and extend `personal-tokens-panel.dom.test.ts` for `ModalSurface` Escape/focus-restore from inner control, `datetime-local` expiry submission, and `role="alert"` / `role="status"` feedback.
     - **GREEN:**
@@ -362,6 +362,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** `web/components/account/{personal-tokens-panel,profile-form,password-form,notifications-panel}.tsx`, `web/app/(app)/account/{page,password/page}.tsx`, tests & `docs/screens/account.md`, `b-scope-compliance.test.ts`.
   - **Logging & Diagnostics:** Zero `console.*`; token secrets appear only once inside the create modal's copy affordance and are never logged.
   - **Verification:** `vitest` (`components/account`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/push-notifications.spec.ts e2e/auth-lifecycle.spec.ts`.
+  - **Evidence:** The RED guard found 24 Account violations and four DOM cases reproduced missing alerts or dialog semantics. The 357-test Phase 2 run passed, including preserved profile and password payloads, ISO expiry serialization, initial focus and both token modal Escape paths. Touched-file lint and Web typecheck passed. All six notification and token dialog cases and four auth lifecycle cases passed in Chromium.
 <!-- Commit checkpoint: PR #6 (B16 Account) -->
 
 - [ ] **Task 7 (`B17` / `UIB-11`): Migrate Work & Activity non-filter controls (`/work`, `/activity`)** (depends on 0c, 0d)

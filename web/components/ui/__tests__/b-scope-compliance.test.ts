@@ -5,6 +5,12 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const MIGRATED_B_SCOPE_FILES: readonly string[] = [
+  "app/(app)/account/page.tsx",
+  "app/(app)/account/password/page.tsx",
+  "components/account/notifications-panel.tsx",
+  "components/account/password-form.tsx",
+  "components/account/personal-tokens-panel.tsx",
+  "components/account/profile-form.tsx",
   "components/admin/scheduler-brain-index-queue.tsx",
   "components/admin/scheduler-job-edit-modal.tsx",
   "components/admin/scheduler-jobs-table.tsx",

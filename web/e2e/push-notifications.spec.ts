@@ -244,3 +244,21 @@ test("E2E-NTF a member sees their own panel and no one else's subscriptions", as
     await page.context().close();
   }
 });
+
+test("the personal token dialog takes keyboard focus and restores the opener", async ({
+  page,
+}) => {
+  await page.goto("/account");
+  const opener = page.getByRole("button", { name: "New token" });
+
+  await opener.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Create personal token" });
+
+  await expect(dialog).toBeVisible();
+  await expect(
+    dialog.getByRole("textbox", { name: "Name", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+});

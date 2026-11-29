@@ -21,6 +21,8 @@ import { useEffect, useState } from "react";
  * `pushManager.getSubscription()` on mount.
  */
 
+import { Button } from "@/components/ui/button";
+
 export interface NotificationsPanelLabels {
   title: string;
   sub: string;
@@ -189,9 +191,13 @@ export function NotificationsPanel({
 
       {message ? (
         <p
-          className="mt-4 text-[12.5px] text-ink-2"
+          className={
+            state === "failed"
+              ? "mt-4 text-[12.5px] text-danger"
+              : "mt-4 text-[12.5px] text-ink-2"
+          }
           data-testid="notifications-state"
-          role="status"
+          role={state === "failed" ? "alert" : "status"}
         >
           {message}
         </p>
@@ -200,11 +206,10 @@ export function NotificationsPanel({
       {publicKey !== null && state !== "unsupported" && state !== "denied" ? (
         <div className="mt-4 flex flex-wrap items-center gap-3">
           {state === "on" ? (
-            <button
-              className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-danger/40 bg-ivory px-4 text-[12.5px] font-semibold text-danger disabled:opacity-60"
+            <Button
               data-testid="notifications-disable"
-              disabled={state !== "on"}
               type="button"
+              variant="danger-soft"
               onClick={() => void disable()}
             >
               {/* Turning notifications off is the destructive half of this
@@ -212,13 +217,13 @@ export function NotificationsPanel({
                   rather than reading as the same weight as opting in. */}
               <BellSlashIcon aria-hidden="true" className="h-3.5 w-3.5" />
               {labels.disable}
-            </button>
+            </Button>
           ) : (
-            <button
-              className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-amber px-4 text-[12.5px] font-semibold text-white disabled:opacity-60"
+            <Button
               data-testid="notifications-enable"
               disabled={state === "busy" || state === "loading"}
               type="button"
+              variant="primary"
               onClick={() => void enable()}
             >
               {state === "busy" ? (
@@ -230,7 +235,7 @@ export function NotificationsPanel({
                 <BellAlertIcon aria-hidden="true" className="h-3.5 w-3.5" />
               )}
               {state === "busy" ? labels.enabling : labels.enable}
-            </button>
+            </Button>
           )}
           {registeredEndpoints > 1 ? (
             <span className="font-mono text-[11px] text-mute">

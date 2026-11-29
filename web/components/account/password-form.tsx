@@ -6,6 +6,8 @@ import { useActionState } from "react";
 import { useTranslations } from "next-intl";
 
 import { updateAccountPassword } from "@/app/(app)/account/actions";
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 
 export function AccountPasswordForm(): ReactElement {
   const t = useTranslations("account");
@@ -24,54 +26,55 @@ export function AccountPasswordForm(): ReactElement {
           : null;
 
   return (
-    <form action={formAction} className="flex flex-col gap-3.5">
-      <label className="flex flex-col gap-1.5">
-        <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-          {t("newPassword")}
-        </span>
-        <input
-          required
-          autoComplete="new-password"
-          className="rounded-[10px] border border-line bg-paper px-4 py-3 text-sm text-ink outline-none focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)]"
-          minLength={12}
-          name="password"
-          type="password"
-        />
-      </label>
+    <form
+      action={formAction}
+      aria-busy={pending}
+      className="flex flex-col gap-3.5"
+    >
+      <TextField
+        required
+        autoComplete="new-password"
+        font="sans"
+        label={t("newPassword")}
+        minLength={12}
+        name="password"
+        type="password"
+      />
 
-      <label className="flex flex-col gap-1.5">
-        <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-          {t("confirmPassword")}
-        </span>
-        <input
-          required
-          autoComplete="new-password"
-          className="rounded-[10px] border border-line bg-paper px-4 py-3 text-sm text-ink outline-none focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)]"
-          minLength={12}
-          name="confirm"
-          type="password"
-        />
-      </label>
+      <TextField
+        required
+        autoComplete="new-password"
+        font="sans"
+        label={t("confirmPassword")}
+        minLength={12}
+        name="confirm"
+        type="password"
+      />
 
       <p className="text-[11.5px] leading-[1.5] text-mute">
         {t("passwordHint")}
       </p>
 
       {errorKey ? (
-        <p className="text-[12.5px] text-danger">{t(errorKey)}</p>
+        <p className="text-[12.5px] text-danger" role="alert">
+          {t(errorKey)}
+        </p>
       ) : null}
 
       {state?.status === "saved" ? (
-        <p className="text-[12.5px] text-good">{t("passwordSaved")}</p>
+        <p className="text-[12.5px] text-good" role="status">
+          {t("passwordSaved")}
+        </p>
       ) : null}
 
-      <button
-        className="mt-1 w-max rounded-full bg-amber px-5 py-2.5 text-[13px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-all hover:-translate-y-px hover:bg-amber-2 disabled:opacity-60"
+      <Button
+        className="w-max"
         disabled={pending}
         type="submit"
+        variant="primary"
       >
         {pending ? t("saving") : t("changePassword")}
-      </button>
+      </Button>
     </form>
   );
 }
