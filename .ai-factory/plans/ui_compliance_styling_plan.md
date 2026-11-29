@@ -452,7 +452,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Verification:** `vitest` (`components/agents`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/platform-agents-{activity,operational,quarantine,memory}.spec.ts`.
 <!-- Commit checkpoint: PR #11 (B7 Project Agent Detail) -->
 
-- [ ] **Task 11 (`B8` / `UIB-16`): Migrate Evaluations & Evaluation Settings (`#13–#16`, `/settings/evaluations`)** (depends on 0c, 0d, 0e)
+- [x] **Task 11 (`B8` / `UIB-16`): Migrate Evaluations & Evaluation Settings (`#13–#16`, `/settings/evaluations`)** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B8 files to `MIGRATED_B_SCOPE_FILES`; create `web/components/evaluations/__tests__/study-list.dom.test.ts` and `web/components/settings/__tests__/{judge-panel-modal,profile-modal}.dom.test.ts` testing `ModalSurface` open, focus-inside-before-Escape restore, numeric input bounds, and submit payloads.
     - **GREEN:**
@@ -467,6 +467,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 8 files above, tests & E2E spec above, `b-scope-compliance.test.ts`, `docs/screens/projects/project-evaluations.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `RunStreamLiveness` accessible live state and `role="alert"` preflight errors.
   - **Verification:** `vitest` (`components/evaluations`, `components/settings/__tests__/{evaluations-settings,judge-panel-modal,profile-modal}*`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/evaluation-lab.spec.ts`.
+  - **Evidence:** The source guard and all three modal checks failed before migration and passed after it. All 70 focused cases passed, covering dialog focus, numeric bounds and exact evaluation payloads. Touched ESLint and TypeScript passed. Production Chromium passed Evaluation Lab and the forked-package loop, including controlled variant pins for distinct upstream and local cuts.
 <!-- Commit checkpoint: PR #12 (B8 Evaluations) -->
 
 ---

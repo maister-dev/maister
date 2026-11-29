@@ -13,11 +13,12 @@ import {
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
 import { JudgePanelModal } from "./judge-panel-modal";
 import { ProfileModal } from "./profile-modal";
 
+import { Button } from "@/components/ui/button";
+import { Tabs } from "@/components/navigation/tabs";
 import {
   EvalApiError,
   evalErrorKey,
@@ -181,26 +182,18 @@ export function EvaluationsSettings({
 
   return (
     <div className="w-full">
-      <div className="mb-5 flex flex-wrap items-center gap-1 border-b border-line">
-        {tabs.map((entry) => (
-          <button
-            key={entry.id}
-            className={clsx(
-              "-mb-px border-b-2 px-3 py-2 text-[13px] font-semibold",
-              tab === entry.id
-                ? "border-ink text-ink"
-                : "border-transparent text-mute hover:text-ink-2",
-            )}
-            type="button"
-            onClick={() => switchTab(entry.id)}
-          >
-            {entry.label}{" "}
-            <span className="font-mono text-[11px] text-mute">
-              ({entry.count})
-            </span>
-          </button>
-        ))}
-      </div>
+      <Tabs
+        activeKey={tab}
+        ariaLabel={t("title")}
+        className="mb-5"
+        items={tabs.map(({ id, label, count }) => ({ key: id, label, count }))}
+        mode="tabs"
+        onSelect={(key) => {
+          const entry = tabs.find(({ id }) => id === key);
+
+          if (entry) switchTab(entry.id);
+        }}
+      />
 
       {error ? (
         <p className="mb-3 text-[12px] text-danger" role="alert">
@@ -246,18 +239,19 @@ export function EvaluationsSettings({
                       {m.activation === "enabled" ? "✓" : "—"}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line px-2.5 text-[12px] font-semibold text-ink hover:border-mute disabled:opacity-50"
+                      <Button
                         disabled={
                           pending !== null ||
                           (m.activation === "disabled" && m.health !== "ready")
                         }
+                        size="sm"
                         title={
                           m.activation === "disabled" && m.health !== "ready"
                             ? t("enableBlockedHealth")
                             : undefined
                         }
                         type="button"
+                        variant="secondary"
                         onClick={() =>
                           void setActivation(
                             m,
@@ -279,7 +273,7 @@ export function EvaluationsSettings({
                         {m.activation === "enabled"
                           ? t("disable")
                           : t("enable")}
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -292,14 +286,15 @@ export function EvaluationsSettings({
       {tab === "panels" ? (
         <div>
           <div className="mb-3 flex justify-end">
-            <button
-              className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line bg-ink px-3 text-[13px] font-semibold text-paper"
+            <Button
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => setPanelModal({ mode: "create" })}
             >
               <PlusIcon aria-hidden="true" className="h-4 w-4" />
               {t("addPanel")}
-            </button>
+            </Button>
           </div>
           <div className="overflow-x-auto">
             {panels.length === 0 ? (
@@ -335,11 +330,13 @@ export function EvaluationsSettings({
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button
+                          <Button
+                            isIconOnly
                             aria-label={t("edit")}
-                            className="grid h-8 w-8 place-items-center rounded-[8px] border border-line text-ink hover:border-mute"
+                            size="sm"
                             title={t("edit")}
                             type="button"
+                            variant="secondary"
                             onClick={() =>
                               setPanelModal({ mode: "edit", panel: p })
                             }
@@ -348,13 +345,15 @@ export function EvaluationsSettings({
                               aria-hidden="true"
                               className="h-4 w-4"
                             />
-                          </button>
-                          <button
+                          </Button>
+                          <Button
+                            isIconOnly
                             aria-label={t("delete")}
-                            className="grid h-8 w-8 place-items-center rounded-[8px] border border-danger/40 text-danger hover:bg-danger-soft disabled:opacity-50"
                             disabled={pending !== null}
+                            size="sm"
                             title={t("delete")}
                             type="button"
+                            variant="danger-soft"
                             onClick={() =>
                               setPendingDelete({
                                 kind: "judge-panels",
@@ -365,7 +364,7 @@ export function EvaluationsSettings({
                             }
                           >
                             <TrashIcon aria-hidden="true" className="h-4 w-4" />
-                          </button>
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -380,20 +379,21 @@ export function EvaluationsSettings({
       {tab === "profiles" ? (
         <div>
           <div className="mb-3 flex justify-end">
-            <button
-              className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line bg-ink px-3 text-[13px] font-semibold text-paper disabled:opacity-50"
+            <Button
               disabled={panels.length === 0 || methodologies.length === 0}
+              size="sm"
               title={
                 panels.length === 0 || methodologies.length === 0
                   ? t("profileNeedsDeps")
                   : undefined
               }
               type="button"
+              variant="primary"
               onClick={() => setProfileModal({ mode: "create" })}
             >
               <PlusIcon aria-hidden="true" className="h-4 w-4" />
               {t("addProfile")}
-            </button>
+            </Button>
           </div>
           <div className="overflow-x-auto">
             {profiles.length === 0 ? (
@@ -431,11 +431,13 @@ export function EvaluationsSettings({
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button
+                          <Button
+                            isIconOnly
                             aria-label={t("edit")}
-                            className="grid h-8 w-8 place-items-center rounded-[8px] border border-line text-ink hover:border-mute"
+                            size="sm"
                             title={t("edit")}
                             type="button"
+                            variant="secondary"
                             onClick={() =>
                               setProfileModal({ mode: "edit", profile: p })
                             }
@@ -444,13 +446,15 @@ export function EvaluationsSettings({
                               aria-hidden="true"
                               className="h-4 w-4"
                             />
-                          </button>
-                          <button
+                          </Button>
+                          <Button
+                            isIconOnly
                             aria-label={t("delete")}
-                            className="grid h-8 w-8 place-items-center rounded-[8px] border border-danger/40 text-danger hover:bg-danger-soft disabled:opacity-50"
                             disabled={pending !== null}
+                            size="sm"
                             title={t("delete")}
                             type="button"
+                            variant="danger-soft"
                             onClick={() =>
                               setPendingDelete({
                                 kind: "profiles",
@@ -461,7 +465,7 @@ export function EvaluationsSettings({
                             }
                           >
                             <TrashIcon aria-hidden="true" className="h-4 w-4" />
-                          </button>
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -502,23 +506,25 @@ export function EvaluationsSettings({
           onClose={() => setPendingDelete(null)}
         >
           <div className="flex justify-end gap-2">
-            <button
-              className="h-8 rounded-[8px] border border-line px-3 text-[12px] text-mute hover:bg-ivory disabled:opacity-50"
+            <Button
               disabled={pending === pendingDelete.id}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setPendingDelete(null)}
             >
               {t("cancel")}
-            </button>
-            <button
-              className="h-8 rounded-[8px] border border-danger bg-danger px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+            </Button>
+            <Button
               data-testid="evaluations-delete-confirm-submit"
               disabled={pending === pendingDelete.id}
+              size="sm"
               type="button"
+              variant="danger"
               onClick={() => void confirmRemove(pendingDelete)}
             >
               {t("confirm")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import {
   e2eClaudeRunnerSnapshot,
   seedDefaultRunSession,
@@ -275,12 +276,14 @@ test("evaluation lab: study, observed participant, controlled batch, start affor
   await expect(page.locator("option", { hasText: profileName })).toBeAttached();
 
   // ── Record a human verdict (zero-citation inconclusive, acknowledged) ──────
-  await page.getByLabel("Outcome").selectOption("inconclusive");
-  await page
-    .getByRole("checkbox", {
-      name: "I acknowledge this verdict cites no evaluation evidence.",
-    })
-    .check();
+  await chooseSelectOption(page, /Outcome/u, { value: "inconclusive" });
+  const acknowledgeLabel =
+    "I acknowledge this verdict cites no evaluation evidence.";
+
+  await page.getByText(acknowledgeLabel, { exact: true }).click();
+  await expect(
+    page.getByRole("checkbox", { name: acknowledgeLabel }),
+  ).toBeChecked();
   await page
     .getByPlaceholder("Rationale (optional)")
     .fill(`No evaluations run ${suffix}`);

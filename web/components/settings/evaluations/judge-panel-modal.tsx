@@ -3,15 +3,17 @@
 import type { JudgePanelRow, PanelRoleBinding } from "./types";
 import type { ReactElement } from "react";
 
-import { PlusIcon, TrashIcon, XMarkIcon } from "@heroicons/react/24/outline";
-import { useRef, useState, useTransition } from "react";
-import { createPortal } from "react-dom";
+import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ModalSurface } from "@/components/ui/modal";
 import { evalErrorKey, evalRequest } from "@/components/evaluations/api-error";
 import { useFeedback } from "@/components/feedback/feedback-provider";
-import { useModalFocusTrap } from "@/components/feedback/use-modal-focus-trap";
 
 type Props = {
   mode: "create" | "edit";
@@ -74,13 +76,10 @@ export function JudgePanelModal({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
 
   function requestClose(): void {
     if (!saving) onClose();
   }
-
-  useModalFocusTrap(dialogRef, requestClose);
 
   function setNumeric(field: NumericField, value: string): void {
     setPolicy((p) => ({
@@ -156,197 +155,164 @@ export function JudgePanelModal({
     }
   }
 
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 grid place-items-center p-4">
-      <button
-        aria-label={t("close")}
-        className="absolute inset-0 cursor-default bg-black/40"
-        disabled={saving}
-        tabIndex={-1}
-        type="button"
-        onClick={requestClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby="judge-panel-modal-title"
-        aria-modal="true"
-        className="relative max-h-[90vh] w-full max-w-[620px] overflow-y-auto rounded-[12px] border border-line bg-paper p-6 shadow-xl"
-        role="dialog"
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <h2
-            className="m-0 text-[15px] font-semibold text-ink"
-            id="judge-panel-modal-title"
-          >
-            {mode === "create" ? t("panelCreate") : t("panelEdit")}
-          </h2>
-          <button
-            aria-label={t("close")}
-            className="grid h-8 w-8 place-items-center rounded-[8px] text-mute hover:text-ink disabled:opacity-50"
+  return (
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-4"
+      busy={saving}
+      closeLabel={t("close")}
+      footer={
+        <>
+          <Button
             disabled={saving}
+            size="sm"
             type="button"
-            onClick={requestClose}
-          >
-            <XMarkIcon aria-hidden="true" className="h-5 w-5" />
-          </button>
-        </div>
-
-        <label className="mb-4 flex flex-col gap-1.5">
-          <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-            {t("panelName")}
-          </span>
-          <input
-            className="h-10 rounded-[8px] border border-line bg-paper px-3 text-[13px] text-ink outline-none"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-
-        <fieldset className="mb-4 border-0 p-0">
-          <legend className="mb-2 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-            {t("panelRoles")}
-          </legend>
-          <div className="flex flex-col gap-2">
-            {roles.map((role, index) => (
-              <div key={index} className="flex items-center gap-2">
-                <input
-                  aria-label={t("panelRole")}
-                  className="h-9 w-[34%] rounded-[8px] border border-line bg-paper px-2.5 text-[12px] text-ink outline-none"
-                  placeholder={t("panelRole")}
-                  value={role.role}
-                  onChange={(e) =>
-                    setRoles((rs) =>
-                      rs.map((r, i) =>
-                        i === index ? { ...r, role: e.target.value } : r,
-                      ),
-                    )
-                  }
-                />
-                <input
-                  aria-label={t("panelAgentId")}
-                  className="h-9 flex-1 rounded-[8px] border border-line bg-paper px-2.5 font-mono text-[12px] text-ink outline-none"
-                  placeholder="package:agent"
-                  value={role.agentId}
-                  onChange={(e) =>
-                    setRoles((rs) =>
-                      rs.map((r, i) =>
-                        i === index ? { ...r, agentId: e.target.value } : r,
-                      ),
-                    )
-                  }
-                />
-                <button
-                  aria-label={t("panelRoleRemove")}
-                  className="grid h-9 w-9 place-items-center rounded-[8px] border border-danger/40 text-danger disabled:opacity-40"
-                  disabled={roles.length === 1}
-                  type="button"
-                  onClick={() =>
-                    setRoles((rs) => rs.filter((_, i) => i !== index))
-                  }
-                >
-                  <TrashIcon aria-hidden="true" className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
-            <button
-              className="inline-flex h-9 w-fit items-center gap-1.5 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink hover:border-mute"
-              type="button"
-              onClick={() =>
-                setRoles((rs) => [...rs, { role: "", agentId: "" }])
-              }
-            >
-              <PlusIcon aria-hidden="true" className="h-4 w-4" />
-              {t("panelRoleAdd")}
-            </button>
-          </div>
-        </fieldset>
-
-        <fieldset className="mb-4 border-0 p-0">
-          <legend className="mb-2 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-            {t("panelPolicy")}
-          </legend>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {NUMERIC_FIELDS.map((field) => (
-              <label key={field} className="flex flex-col gap-1">
-                <span className="text-[11px] text-mute">{t(field)}</span>
-                <input
-                  aria-invalid={fieldInvalid(field) || undefined}
-                  className="h-9 rounded-[8px] border border-line bg-paper px-2.5 text-[12px] text-ink outline-none aria-[invalid]:border-danger"
-                  max={NUMERIC_BOUNDS[field].max}
-                  min={NUMERIC_BOUNDS[field].min}
-                  type="number"
-                  value={Number.isFinite(policy[field]) ? policy[field] : ""}
-                  onChange={(e) => setNumeric(field, e.target.value)}
-                />
-              </label>
-            ))}
-          </div>
-          {policyInvalid ? (
-            <p className="mt-2 text-[12px] text-danger" role="alert">
-              {quorumExceedsAttempts ? t("quorumBound") : t("policyBounds")}
-            </p>
-          ) : null}
-          <div className="mt-3 flex flex-wrap gap-4">
-            <label className="flex items-center gap-2 text-[12px] text-ink">
-              <input
-                checked={policy.blindLabels}
-                type="checkbox"
-                onChange={(e) =>
-                  setPolicy((p) => ({ ...p, blindLabels: e.target.checked }))
-                }
-              />
-              {t("blindLabels")}
-            </label>
-            <label className="flex items-center gap-2 text-[12px] text-ink">
-              <input
-                checked={policy.randomizeOrder}
-                type="checkbox"
-                onChange={(e) =>
-                  setPolicy((p) => ({ ...p, randomizeOrder: e.target.checked }))
-                }
-              />
-              {t("randomizeOrder")}
-            </label>
-          </div>
-          <label className="mt-3 flex flex-col gap-1">
-            <span className="text-[11px] text-mute">{t("allowedMcps")}</span>
-            <input
-              className="h-9 rounded-[8px] border border-line bg-paper px-2.5 font-mono text-[12px] text-ink outline-none"
-              placeholder="mcp-a, mcp-b"
-              value={allowedMcps}
-              onChange={(e) => setAllowedMcps(e.target.value)}
-            />
-          </label>
-        </fieldset>
-
-        {error ? (
-          <p className="mb-3 text-[12px] text-danger" role="alert">
-            {error}
-          </p>
-        ) : null}
-
-        <div className="flex justify-end gap-2">
-          <button
-            className="h-10 rounded-[8px] border border-line px-4 text-[13px] font-semibold text-ink disabled:opacity-50"
-            disabled={saving}
-            type="button"
+            variant="secondary"
             onClick={requestClose}
           >
             {t("cancel")}
-          </button>
-          <button
-            className="h-10 rounded-[8px] border border-line bg-ink px-4 text-[13px] font-semibold text-paper disabled:opacity-50"
+          </Button>
+          <Button
             disabled={saving || name.trim().length === 0 || policyInvalid}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => void save()}
           >
             {t("save")}
-          </button>
+          </Button>
+        </>
+      }
+      size="lg"
+      title={mode === "create" ? t("panelCreate") : t("panelEdit")}
+      titleId="judge-panel-modal-title"
+      onClose={requestClose}
+    >
+      <TextField
+        label={t("panelName")}
+        size="sm"
+        value={name}
+        onChange={(nextValue) => setName(nextValue)}
+      />
+
+      <fieldset className="mb-4 border-0 p-0">
+        <legend className="mb-2 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
+          {t("panelRoles")}
+        </legend>
+        <div className="flex flex-col gap-2">
+          {roles.map((role, index) => (
+            <div key={index} className="flex items-center gap-2">
+              <TextField
+                aria-label={t("panelRole")}
+                placeholder={t("panelRole")}
+                size="sm"
+                value={role.role}
+                onChange={(nextValue) =>
+                  setRoles((rs) =>
+                    rs.map((r, i) =>
+                      i === index ? { ...r, role: nextValue } : r,
+                    ),
+                  )
+                }
+              />
+              <TextField
+                aria-label={t("panelAgentId")}
+                placeholder="package:agent"
+                size="sm"
+                value={role.agentId}
+                onChange={(nextValue) =>
+                  setRoles((rs) =>
+                    rs.map((r, i) =>
+                      i === index ? { ...r, agentId: nextValue } : r,
+                    ),
+                  )
+                }
+              />
+              <Button
+                isIconOnly
+                aria-label={t("panelRoleRemove")}
+                disabled={roles.length === 1}
+                size="sm"
+                type="button"
+                variant="danger-soft"
+                onClick={() =>
+                  setRoles((rs) => rs.filter((_, i) => i !== index))
+                }
+              >
+                <TrashIcon aria-hidden="true" className="h-4 w-4" />
+              </Button>
+            </div>
+          ))}
+          <Button
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() => setRoles((rs) => [...rs, { role: "", agentId: "" }])}
+          >
+            <PlusIcon aria-hidden="true" className="h-4 w-4" />
+            {t("panelRoleAdd")}
+          </Button>
         </div>
-      </div>
-    </div>,
-    document.body,
+      </fieldset>
+
+      <fieldset className="mb-4 border-0 p-0">
+        <legend className="mb-2 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
+          {t("panelPolicy")}
+        </legend>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {NUMERIC_FIELDS.map((field) => (
+            <TextField
+              key={field}
+              invalid={fieldInvalid(field)}
+              label={t(field)}
+              max={NUMERIC_BOUNDS[field].max}
+              min={NUMERIC_BOUNDS[field].min}
+              size="sm"
+              type="number"
+              value={
+                Number.isFinite(policy[field]) ? String(policy[field]) : ""
+              }
+              onChange={(nextValue) => setNumeric(field, nextValue)}
+            />
+          ))}
+        </div>
+        {policyInvalid ? (
+          <p className="mt-2 text-[12px] text-danger" role="alert">
+            {quorumExceedsAttempts ? t("quorumBound") : t("policyBounds")}
+          </p>
+        ) : null}
+        <div className="mt-3 flex flex-wrap gap-4">
+          <CheckboxField
+            isSelected={policy.blindLabels}
+            onChange={(nextValue) =>
+              setPolicy((p) => ({ ...p, blindLabels: nextValue }))
+            }
+          >
+            {t("blindLabels")}
+          </CheckboxField>
+          <CheckboxField
+            isSelected={policy.randomizeOrder}
+            onChange={(nextValue) =>
+              setPolicy((p) => ({ ...p, randomizeOrder: nextValue }))
+            }
+          >
+            {t("randomizeOrder")}
+          </CheckboxField>
+        </div>
+        <TextField
+          label={t("allowedMcps")}
+          placeholder="mcp-a, mcp-b"
+          size="sm"
+          value={allowedMcps}
+          onChange={(nextValue) => setAllowedMcps(nextValue)}
+        />
+      </fieldset>
+
+      {error ? (
+        <p className="mb-3 text-[12px] text-danger" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </ModalSurface>
   );
 }

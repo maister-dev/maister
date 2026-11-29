@@ -7,6 +7,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { evalErrorKey, evalRequest } from "@/components/evaluations/api-error";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 
@@ -201,23 +202,25 @@ export function StandardizationPanel({
       ) : null}
 
       <div className="mt-3 flex flex-wrap gap-2">
-        <button
-          className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line bg-ink px-3 text-[12px] font-semibold text-paper disabled:opacity-50"
+        <Button
           disabled={busy || !eligibility?.eligible}
+          size="sm"
           type="button"
+          variant="primary"
           onClick={() => setConfirming("standardize")}
         >
           {t("standardization.standardize")}
-        </button>
+        </Button>
         {current && current.revision >= 2 ? (
-          <button
-            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line bg-paper px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
+          <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => setConfirming("rollback")}
           >
             {t("standardization.rollback")}
-          </button>
+          </Button>
         ) : null}
       </div>
 
@@ -240,23 +243,25 @@ export function StandardizationPanel({
           onClose={() => setConfirming(null)}
         >
           <div className="flex items-center justify-end gap-2">
-            <button
-              className="rounded-[8px] border border-line bg-paper px-3 py-1.5 text-[12px] font-semibold text-mute hover:text-ink disabled:opacity-50"
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setConfirming(null)}
             >
               {t("cancel")}
-            </button>
-            <button
-              className="rounded-[8px] border border-line bg-ink px-3 py-1.5 text-[12px] font-semibold text-paper disabled:opacity-50"
+            </Button>
+            <Button
               data-testid="evaluation-standardization-confirm-submit"
               disabled={busy}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => void run(confirming)}
             >
               {t("standardization.confirm")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

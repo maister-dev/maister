@@ -410,24 +410,22 @@ test("install → fork → edit → cut → evaluation batch shows fork-vs-upstr
   ).toBeVisible();
   await page.getByRole("button", { name: "Launch variants" }).click();
 
-  const launchDialog = page.getByRole("dialog");
+  const launchDialog = page.getByRole("dialog", {
+    name: "Launch controlled variants",
+    exact: true,
+  });
 
   await expect(launchDialog).toBeVisible();
+  const pinSelects = launchDialog.getByRole("button", { name: /Package pin/u });
 
-  // The provenance picker offers the fork beside its upstream (native
-  // <option>s → assert attached, not visible).
-  await expect(
-    launchDialog.locator("option", { hasText: "local cut" }).first(),
-  ).toBeAttached();
-  await expect(
-    launchDialog.locator("option", { hasText: "upstream" }).first(),
-  ).toBeAttached();
-
-  // The dialog opens with two variants; pin one to each side.
-  const pinSelects = launchDialog.getByLabel("Package pin");
-
-  await pinSelects.nth(0).selectOption({ value: upstreamInstallId });
-  await pinSelects.nth(1).selectOption({ value: cut1InstallId });
+  await chooseSelectOption(launchDialog, pinSelects.nth(0), {
+    value: upstreamInstallId,
+  });
+  await chooseSelectOption(launchDialog, pinSelects.nth(1), {
+    value: cut1InstallId,
+  });
+  await expect(pinSelects.nth(0)).toContainText("upstream");
+  await expect(pinSelects.nth(1)).toContainText("local cut");
 
   const batchCreate = page.waitForResponse(
     (response) =>

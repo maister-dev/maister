@@ -8,6 +8,7 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "app/(app)/account/page.tsx",
   "app/(app)/account/password/page.tsx",
   "app/(app)/projects/page.tsx",
+  "app/(app)/settings/evaluations/page.tsx",
   "app/(app)/work/page.tsx",
   "components/account/notifications-panel.tsx",
   "components/account/password-form.tsx",
@@ -57,6 +58,10 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/chrome/theme-switch.tsx",
   "components/chrome/user-menu-popover.tsx",
   "components/chrome/user-menu.tsx",
+  "components/evaluations/controlled-launch.tsx",
+  "components/evaluations/standardization-panel.tsx",
+  "components/evaluations/study-lab.tsx",
+  "components/evaluations/study-list.tsx",
   "components/inbox/decision-card.tsx",
   "components/inbox/hitl-card.tsx",
   "components/inbox/hitl-panel.tsx",
@@ -75,6 +80,9 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/schedules/schedule-edit-modal.tsx",
   "components/schedules/schedules-panel.tsx",
   "components/schedules/schedules-table.tsx",
+  "components/settings/evaluations/evaluations-settings.tsx",
+  "components/settings/evaluations/judge-panel-modal.tsx",
+  "components/settings/evaluations/profile-modal.tsx",
   "components/work/work-table.tsx",
 ];
 
@@ -102,6 +110,7 @@ const NATIVE_CHOICE_TYPES: ReadonlySet<string> = new Set(["checkbox", "radio"]);
 const NATIVE_CONTROLS = new Set(["button", "select", "textarea"]);
 const LEGACY_OVERLAYS = new Set(["useModalFocusTrap", "AutoCloseDetails"]);
 const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
+  "components/evaluations/study-lab.tsx:597:native-control:<input",
   // Native radio choices keep browser keyboard behavior in the MCP match list.
   "components/board/panels/mcp-bind-dialogs.tsx:177:native-control:<input",
   // The complete card is a native keyboard disclosure and contains no actions.

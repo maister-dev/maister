@@ -2,15 +2,17 @@
 
 import type { ReactElement } from "react";
 
-import { BeakerIcon, PlusIcon, XMarkIcon } from "@heroicons/react/24/outline";
-import { useRef, useState, useTransition } from "react";
-import { createPortal } from "react-dom";
+import { BeakerIcon, PlusIcon } from "@heroicons/react/24/outline";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { TextField, TextareaField } from "@/components/ui/text-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { SelectField } from "@/components/ui/select-field";
 import { evalErrorKey, evalRequest } from "@/components/evaluations/api-error";
-import { useModalFocusTrap } from "@/components/feedback/use-modal-focus-trap";
 
 export interface StudySummary {
   id: string;
@@ -57,13 +59,10 @@ export function StudyList({
   const [purpose, setPurpose] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
 
   function requestClose(): void {
     if (!saving) setCreating(false);
   }
-
-  useModalFocusTrap(dialogRef, requestClose, creating);
 
   async function create(): Promise<void> {
     setSaving(true);
@@ -107,16 +106,18 @@ export function StudyList({
           </p>
         </div>
         {canManage ? (
-          <button
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[8px] border border-line bg-ink px-3 text-[13px] font-semibold text-paper disabled:opacity-50"
+          <Button
+            className="shrink-0"
             disabled={tasks.length === 0}
+            size="sm"
             title={tasks.length === 0 ? t("noTasks") : undefined}
             type="button"
+            variant="primary"
             onClick={() => setCreating(true)}
           >
             <PlusIcon aria-hidden="true" className="h-4 w-4" />
             {t("newStudy")}
-          </button>
+          </Button>
         ) : null}
       </div>
 
@@ -156,110 +157,68 @@ export function StudyList({
         </ul>
       )}
 
-      {creating && typeof document !== "undefined"
-        ? createPortal(
-            <div className="fixed inset-0 z-50 grid place-items-center p-4">
-              <button
-                aria-label={t("close")}
-                className="absolute inset-0 cursor-default bg-black/40"
-                disabled={saving}
-                tabIndex={-1}
-                type="button"
-                onClick={requestClose}
-              />
-              <div
-                ref={dialogRef}
-                aria-labelledby="create-study-title"
-                aria-modal="true"
-                className="relative w-full max-w-[520px] rounded-[12px] border border-line bg-paper p-6 shadow-xl"
-                role="dialog"
-              >
-                <div className="mb-4 flex items-center justify-between">
-                  <h2
-                    className="m-0 text-[15px] font-semibold text-ink"
-                    id="create-study-title"
-                  >
-                    {t("newStudy")}
-                  </h2>
-                  <button
-                    aria-label={t("close")}
-                    className="grid h-8 w-8 place-items-center rounded-[8px] text-mute hover:text-ink disabled:opacity-50"
-                    disabled={saving}
-                    type="button"
-                    onClick={requestClose}
-                  >
-                    <XMarkIcon aria-hidden="true" className="h-5 w-5" />
-                  </button>
-                </div>
+      <ModalSurface
+        bodyClassName="space-y-4"
+        busy={saving}
+        closeLabel={t("close")}
+        footer={
+          <>
+            <Button
+              disabled={saving}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={requestClose}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              disabled={saving || title.trim().length === 0 || !taskId}
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={() => void create()}
+            >
+              {t("create")}
+            </Button>
+          </>
+        }
+        isOpen={creating}
+        size="md"
+        title={t("newStudy")}
+        titleId="create-study-title"
+        onClose={requestClose}
+      >
+        <TextField
+          label={t("studyTitle")}
+          size="sm"
+          value={title}
+          onChange={(nextValue) => setTitle(nextValue)}
+        />
 
-                <label className="mb-4 flex flex-col gap-1.5">
-                  <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-                    {t("studyTitle")}
-                  </span>
-                  <input
-                    className="h-10 rounded-[8px] border border-line bg-paper px-3 text-[13px] text-ink outline-none"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                  />
-                </label>
+        <SelectField
+          label={t("studyTask")}
+          options={tasks.map((task) => ({
+            value: task.id,
+            label: `#${task.number} · ${task.title}`,
+          }))}
+          value={taskId}
+          onChange={setTaskId}
+        />
 
-                <label className="mb-4 flex flex-col gap-1.5">
-                  <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-                    {t("studyTask")}
-                  </span>
-                  <select
-                    className="h-10 rounded-[8px] border border-line bg-paper px-3 text-[13px] text-ink outline-none"
-                    value={taskId}
-                    onChange={(e) => setTaskId(e.target.value)}
-                  >
-                    {tasks.map((task) => (
-                      <option key={task.id} value={task.id}>
-                        #{task.number} · {task.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+        <TextareaField
+          label={t("studyPurpose")}
+          size="sm"
+          value={purpose}
+          onChange={(nextValue) => setPurpose(nextValue)}
+        />
 
-                <label className="mb-4 flex flex-col gap-1.5">
-                  <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-                    {t("studyPurpose")}
-                  </span>
-                  <textarea
-                    className="min-h-[64px] rounded-[8px] border border-line bg-paper px-3 py-2 text-[13px] text-ink outline-none"
-                    value={purpose}
-                    onChange={(e) => setPurpose(e.target.value)}
-                  />
-                </label>
-
-                {error ? (
-                  <p className="mb-3 text-[12px] text-danger" role="alert">
-                    {error}
-                  </p>
-                ) : null}
-
-                <div className="flex justify-end gap-2">
-                  <button
-                    className="h-10 rounded-[8px] border border-line px-4 text-[13px] font-semibold text-ink disabled:opacity-50"
-                    disabled={saving}
-                    type="button"
-                    onClick={requestClose}
-                  >
-                    {t("cancel")}
-                  </button>
-                  <button
-                    className="h-10 rounded-[8px] border border-line bg-ink px-4 text-[13px] font-semibold text-paper disabled:opacity-50"
-                    disabled={saving || title.trim().length === 0 || !taskId}
-                    type="button"
-                    onClick={() => void create()}
-                  >
-                    {t("create")}
-                  </button>
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+        {error ? (
+          <p className="mb-3 text-[12px] text-danger" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </ModalSurface>
     </div>
   );
 }
