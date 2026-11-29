@@ -12,7 +12,7 @@ Use the same project, Run and source grants as the native screens. Action contro
 
 ## Navigation
 
-The header and mobile menu switch views. Both the desktop rail and the mobile drawer show only Inbox, Activity, and the project/conversation tree in Product view; engineering and admin sections stay hidden until the user switches back to Engineering (direct authorized URLs remain valid). Projects open their work overview or a scoped conversation draft. Run links use their native path. A task Run can start a separate project conversation with a link to the originating task.
+The header and mobile menu switch views. Product shows Inbox, Activity, and the Conversations tree in both the desktop rail and mobile drawer. Engineering and Admin sections are available in Engineering view, and authorized direct URLs remain valid. The tree groups expandable Spaces, active initiatives, standalone projects, and unbound discussions. A project opens its work overview and keeps its Space return path when reached through a Space. Run links use their native path. A task Run can start a separate project conversation with a link to the originating task. [Multi-project Spaces screen](multi-project-spaces.md)
 
 ## Layout & regions
 
@@ -32,7 +32,12 @@ Use [Product workspace analytics](../../system-analytics/product-workspace.md) f
 
 Deliver English and Russian labels and recovery messages.
 
+## Work across projects
+
+Open a Space from the Conversations rail to see shared conversations and active initiatives. Project rows still open the native Product work view. Standalone projects and conversations without a project share the rail. The Librarian stays in the upper-right panel and follows the active conversation.
+
 ## Linked artifacts
 
 - [Presentation decision](../../decisions/adr-226.md)
 - [Product scope](../../system-analytics/product-workspace.md)
+- [Multi-project Spaces screen](multi-project-spaces.md)

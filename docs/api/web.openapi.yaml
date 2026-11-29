@@ -187,6 +187,15 @@ tags:
       (Designed — ADR-185..189) The signed-in user's personal librarian —
       one durable conversation, its turns and cards, personal memory, reset and
       history deletion, the conversation SSE stream, and the admin enablement.
+  - name: spaces
+    description: >-
+      (Designed — ADR-229..230) Multi-project Spaces, membership, orphan-owner
+      recovery, scoped Product discussions and bind CAS, isolated `space_librarian`
+      turns and SSE stream, proposal revisions and atomic confirmation, outcome
+      review basis/decisions, 2×2 release qualification, and target-scoped release
+      steps. External bearer observer intake lives at
+      `/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations` in
+      `external/operations.openapi.yaml`.
 paths:
   /api/studio/local-packages/{id}/catalog/search:
     get:
@@ -26595,6 +26604,983 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialConflict" } } }
         "422": { description: Invalid selection or request shape }
 
+  /api/spaces:
+    get:
+      tags: [spaces]
+      operationId: listSpaces
+      summary: (Designed — ADR-229) List Spaces visible to the active session user
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: string, enum: [active, retired] }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9_-]{1,256}$" }
+      responses:
+        "200":
+          description: Visible Space summaries
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceListPage" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+    post:
+      tags: [spaces]
+      operationId: createSpace
+      summary: (Designed — ADR-229) Create a Space with the creator as initial owner
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceCreateBody" }
+            example:
+              slug: maister-platform
+              name: MAIster Platform
+              description: Coordinated platform and plugin initiatives.
+              projectIds: []
+      responses:
+        "201":
+          description: Created Space
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}:
+    get:
+      tags: [spaces]
+      operationId: getSpace
+      summary: (Designed — ADR-229) Read Space details and current actor capabilities
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+      responses:
+        "200":
+          description: Guarded Space detail
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+    patch:
+      tags: [spaces]
+      operationId: updateSpace
+      summary: (Designed — ADR-229) Update Space metadata, retire, restore, or execute audited orphan-owner recovery under If-Match CAS
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpacePatchBody" }
+            example:
+              action: rename
+              name: MAIster Platform Core
+              description: Updated platform coordination scope.
+      responses:
+        "200":
+          description: Updated Space detail
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/projects/{projectId}:
+    put:
+      tags: [spaces]
+      operationId: enrollSpaceProject
+      summary: (Designed — ADR-229) Enroll a project (requires Space owner + project manageMembers)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/SpaceIfMatch"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceProjectEnrollBody" }
+      responses:
+        "200":
+          description: Updated Space detail with enrolled project
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+    delete:
+      tags: [spaces]
+      operationId: withdrawSpaceProject
+      summary: (Designed — ADR-229) Withdraw a project from a Space and hold affected pending work
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/SpaceIfMatch"
+      responses:
+        "200":
+          description: Updated Space detail after withdrawal
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/members/{userId}:
+    put:
+      tags: [spaces]
+      operationId: setSpaceMember
+      summary: (Designed — ADR-229) Grant or update an explicit Space role
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/SpaceIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceMemberSetBody" }
+      responses:
+        "200":
+          description: Updated Space membership
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceMemberSummary" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+    delete:
+      tags: [spaces]
+      operationId: removeSpaceMember
+      summary: (Designed — ADR-229) Remove an explicit Space member (refuses last active owner)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/SpaceIfMatch"
+      responses:
+        "200": { $ref: "#/components/responses/OkResult" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+
+  /api/spaces/{spaceId}/references:
+    post:
+      tags: [spaces]
+      operationId: linkSpaceReference
+      summary: (Designed — ADR-229) Link a guarded immutable native reference to a Space
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReferenceLinkBody" }
+      responses:
+        "201":
+          description: Linked Space reference
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReferenceSummary" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/references/{referenceId}:
+    delete:
+      tags: [spaces]
+      operationId: unlinkSpaceReference
+      summary: (Designed — ADR-229) Remove a Space reference link
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: referenceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/SpaceIfMatch"
+      responses:
+        "200": { $ref: "#/components/responses/OkResult" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+
+  /api/spaces/{spaceId}/overviews:
+    get:
+      tags: [spaces]
+      operationId: getSpaceOverview
+      summary: (Designed — ADR-229) Scope-safe Space work overview grouped by initiative or project
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: groupBy
+          in: query
+          required: false
+          schema: { type: string, enum: [initiative, project], default: initiative }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9_-]{1,256}$" }
+      responses:
+        "200":
+          description: Access-filtered Space work overview
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceOverviewResponse" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions:
+    get:
+      tags: [spaces]
+      operationId: listSpaceDiscussions
+      summary: (Designed — ADR-229) List unbound, project, or Space discussions visible to the caller
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - name: scopeKind
+          in: query
+          required: false
+          schema: { type: string, enum: [unbound, project, space] }
+        - name: scopeId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: archived
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9_-]{1,256}$" }
+      responses:
+        "200":
+          description: Authorized discussion list
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionPage" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+    post:
+      tags: [spaces]
+      operationId: createSpaceDiscussion
+      summary: (Designed — ADR-229) Create an unbound, project, or Space discussion with optional first turn
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceDiscussionCreateBody" }
+            example:
+              scopeKind: space
+              spaceId: "8f2c1d4a-0b73-4e29-9c51-6a7e5f0d3b18"
+              title: "Engine 4.2 check for atlas"
+              initialMessage: "How can a user see before launch that a package needs a newer MAIster engine?"
+              selectedProjectIds: ["1c9e0f52-7d4b-4a8e-9f3a-2b6c5d7e8f90"]
+      responses:
+        "201":
+          description: Created discussion (and created message + queued initial turn receipt when initialMessage was supplied)
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionCreateResult" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}:
+    get:
+      tags: [spaces]
+      operationId: getSpaceDiscussion
+      summary: (Designed — ADR-229) Read discussion metadata, scope generation, active turn, and visible proposal pointer
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+      responses:
+        "200":
+          description: Guarded discussion detail
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+
+  /api/space-discussions/{discussionId}/viewer-state:
+    put:
+      tags: [spaces]
+      operationId: updateSpaceDiscussionViewerState
+      summary: (Designed — ADR-229) Update per-viewer archive state or advance monotonic read cursor
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceDiscussionViewerStateBody" }
+      responses:
+        "200":
+          description: Updated viewer state
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionViewerState" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}/binding/preview:
+    post:
+      tags: [spaces]
+      operationId: previewSpaceDiscussionBind
+      summary: (Designed — ADR-229) Preview audience & transferable messages before binding an unbound discussion
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceDiscussionBindPreviewBody" }
+      responses:
+        "200":
+          description: Expiring bind preview token
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionBindPreview" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}/binding/confirm:
+    post:
+      tags: [spaces]
+      operationId: confirmSpaceDiscussionBind
+      summary: (Designed — ADR-229) Bind an unbound discussion to a project or Space retaining IDs
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceDiscussionBindConfirmBody" }
+      responses:
+        "200":
+          description: Bind receipt with retained discussion ID and new scope generation
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionBindReceipt" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}/messages:
+    get:
+      tags: [spaces]
+      operationId: listSpaceDiscussionMessages
+      summary: (Designed — ADR-229) List source-filtered discussion messages by sequence cursor or anchor
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - name: afterSeq
+          in: query
+          required: false
+          schema: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        - name: beforeSeq
+          in: query
+          required: false
+          schema: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        - name: anchorMessageId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200":
+          description: Source-filtered transcript slice and stream watermark
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionMessagePage" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+    post:
+      tags: [spaces]
+      operationId: appendSpaceDiscussionMessage
+      summary: (Designed — ADR-229) Append a message and admit at most one scoped space_librarian turn
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceDiscussionMessageCreateBody" }
+            example:
+              expectedScopeGeneration: 1
+              body: "For atlas the minimum is 4.2. Old runs remain available read-only."
+              selectedProjectIds: ["1c9e0f52-7d4b-4a8e-9f3a-2b6c5d7e8f90"]
+              refProjectIds: []
+              refTaskIds: []
+              invokeLibrarian: true
+      responses:
+        "202":
+          description: Committed message and queued scoped turn (or idempotent replay)
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionTurnResult" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+        "429": { $ref: "#/components/responses/SpaceBudgetExceeded" }
+        "503": { $ref: "#/components/responses/SpaceExecutorUnavailable" }
+
+  /api/space-discussions/{discussionId}/turns/{turnId}/actions:
+    post:
+      tags: [spaces]
+      operationId: actOnSpaceDiscussionTurn
+      summary: (Designed — ADR-229) Retry or cancel a scoped discussion turn
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - name: turnId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceDiscussionTurnActionBody" }
+      responses:
+        "202":
+          description: Queued retry or cancellation receipt
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionTurn" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}/stream:
+    get:
+      tags: [spaces]
+      operationId: streamSpaceDiscussion
+      summary: (Designed — ADR-229) Pointer-only SSE stream for a shared or unbound discussion
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        - name: lastEventId
+          in: query
+          required: false
+          schema: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+      responses:
+        "200":
+          description: SSE stream (`async/space-discussions.asyncapi.yaml`)
+          headers:
+            Content-Type:
+              schema: { type: string, enum: [text/event-stream] }
+            Cache-Control:
+              schema: { type: string, enum: [no-cache] }
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: Pointer-only frames per `async/space-discussions.asyncapi.yaml`.
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}/proposals/{proposalId}:
+    get:
+      tags: [spaces]
+      operationId: getSpaceProposal
+      summary: (Designed — ADR-230) Read current or exact revision of a discussion proposal draft
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - $ref: "#/components/parameters/SpaceProposalId"
+        - name: revision
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Source-filtered proposal revision and diff
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}/proposals/{proposalId}/confirm:
+    post:
+      tags: [spaces]
+      operationId: confirmSpaceProposal
+      summary: (Designed — ADR-230) Atomically materialize a proposal revision into initiative, tasks, and cross-project relations
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - $ref: "#/components/parameters/SpaceProposalId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceProposalConfirmBody" }
+            example:
+              expectedRevision: 3
+              expectedScopeGeneration: 1
+              payloadDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      responses:
+        "201":
+          description: Confirmed initiative, tasks, and confirmation receipt
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalConfirmReceipt" } } }
+        "200":
+          description: Authorized idempotent replay of existing confirmation receipt
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalConfirmReceipt" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/initiatives:
+    get:
+      tags: [spaces]
+      operationId: listSpaceInitiatives
+      summary: (Designed — ADR-230) List Space initiatives filtered by current source grants
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: status
+          in: query
+          required: false
+          schema: { type: string, enum: [active, held, ready_for_review, returned, accepted, retired] }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9_-]{1,256}$" }
+      responses:
+        "200":
+          description: Authorized initiative summaries
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceInitiativePage" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/initiatives/{initiativeId}:
+    get:
+      tags: [spaces]
+      operationId: getSpaceInitiative
+      summary: (Designed — ADR-230) Read guarded initiative detail, progress, linked tasks, and review basis
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceInitiativeId"
+        - name: reviewBasisId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Guarded initiative projection
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceInitiativeDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/initiatives/{initiativeId}/amendments:
+    post:
+      tags: [spaces]
+      operationId: createSpaceInitiativeAmendment
+      summary: (Designed — ADR-230) Confirm a scope amendment retaining prior task IDs and historical decisions
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceInitiativeId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceInitiativeAmendmentBody" }
+      responses:
+        "201":
+          description: Committed amendment receipt
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalConfirmReceipt" } } }
+        "200":
+          description: Idempotent replay of committed amendment receipt
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalConfirmReceipt" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/relations:
+    post:
+      tags: [spaces]
+      operationId: createSpaceTaskRelation
+      summary: (Designed — ADR-230) Create a cycle-guarded cross-project task relation within Space scope
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceTaskRelationCreateBody" }
+      responses:
+        "201":
+          description: Created cross-project task relation
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceTaskRelationReceipt" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/relations/{relationId}:
+    delete:
+      tags: [spaces]
+      operationId: deleteSpaceTaskRelation
+      summary: (Designed — ADR-230) Delete a Space-attributed cross-project task relation
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: relationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { $ref: "#/components/responses/OkResult" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+
+  /api/spaces/{spaceId}/initiatives/{initiativeId}/review-basis:
+    get:
+      tags: [spaces]
+      operationId: getSpaceInitiativeReviewBasis
+      summary: (Designed — ADR-230) Read frozen criterion evidence and review eligibility
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceInitiativeId"
+        - name: reviewBasisId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Frozen review basis and source-guarded evidence items
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReviewBasisDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+
+  /api/spaces/{spaceId}/initiatives/{initiativeId}/review-decisions:
+    post:
+      tags: [spaces]
+      operationId: decideSpaceInitiativeReview
+      summary: (Designed — ADR-230) Accept or return an eligible review basis under current reviewer authority
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceInitiativeId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReviewDecisionBody" }
+            example:
+              reviewBasisId: "4b2a7c1e-9d3f-4e6a-8b5c-0f1e2d3c4b5a"
+              decision: return
+              comment: "Old engine preview still omits the required version text."
+              affectedIds: ["crit-1", "item-atlas-manifest"]
+      responses:
+        "201":
+          description: Committed review decision receipt
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReviewDecisionReceipt" } } }
+        "200":
+          description: Idempotent replay of existing decision receipt
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReviewDecisionReceipt" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/release-targets:
+    get:
+      tags: [spaces]
+      operationId: listSpaceReleaseTargets
+      summary: (Designed — ADR-230) List enrolled release targets for a Space
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - name: projectId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Release target list
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseTargetList" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+    post:
+      tags: [spaces]
+      operationId: createSpaceReleaseTarget
+      summary: (Designed — ADR-230) Register a native package target or external environment target
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReleaseTargetCreateBody" }
+      responses:
+        "201":
+          description: Registered release target
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseTargetSummary" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/initiatives/{initiativeId}/release-sets:
+    get:
+      tags: [spaces]
+      operationId: listSpaceReleaseSets
+      summary: (Designed — ADR-230) List release sets for a release-coupled initiative
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceInitiativeId"
+      responses:
+        "200":
+          description: Release set list
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseSetPage" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+    post:
+      tags: [spaces]
+      operationId: createSpaceReleaseSet
+      summary: (Designed — ADR-230) Pin baseline and candidate commits/digests and initialize 2×2 qualification
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceInitiativeId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReleaseSetCreateBody" }
+      responses:
+        "201":
+          description: Created release set with matrix cells and derived steps
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseSetDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/release-sets/{releaseSetId}:
+    get:
+      tags: [spaces]
+      operationId: getSpaceReleaseSet
+      summary: (Designed — ADR-230) Read pinned release set, 2×2 / dependency matrix, and step ledger
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceReleaseSetId"
+      responses:
+        "200":
+          description: Release set detail
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseSetDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+
+  /api/release-sets/{releaseSetId}/actions:
+    post:
+      tags: [spaces]
+      operationId: actOnSpaceReleaseSet
+      summary: (Designed — ADR-230) Recheck qualification matrix, hold, apply next legal step, reconcile, or recover
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceReleaseSetId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReleaseSetActionBody" }
+      responses:
+        "202":
+          description: Accepted release set action and updated status
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseSetDetail" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/release-sets/{releaseSetId}/steps/{stepId}/claim:
+    post:
+      tags: [spaces]
+      operationId: claimSpaceReleaseStep
+      summary: (Designed — ADR-230) Claim exclusive overlapping-installation lease for a ready step
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceReleaseSetId"
+        - $ref: "#/components/parameters/SpaceReleaseStepId"
+        - $ref: "#/components/parameters/SpaceIfMatch"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReleaseStepClaimBody" }
+      responses:
+        "200":
+          description: Claimed release step with lease epoch
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseStepSummary" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/release-sets/{releaseSetId}/steps/{stepId}/dispatch:
+    post:
+      tags: [spaces]
+      operationId: dispatchSpaceReleaseStep
+      summary: (Designed — ADR-230) Dispatch native package adoption or external wait under active claim lease
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceReleaseSetId"
+        - $ref: "#/components/parameters/SpaceReleaseStepId"
+        - $ref: "#/components/parameters/SpaceIfMatch"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReleaseStepDispatchBody" }
+      responses:
+        "202":
+          description: Step dispatched or held with typed missing observation
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseStepSummary" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/release-sets/{releaseSetId}/steps/{stepId}/recover:
+    post:
+      tags: [spaces]
+      operationId: recoverSpaceReleaseStep
+      summary: (Designed — ADR-230) Reconcile unknown step state via readback or execute authorized restore
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceReleaseSetId"
+        - $ref: "#/components/parameters/SpaceReleaseStepId"
+        - $ref: "#/components/parameters/SpaceIfMatch"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReleaseStepRecoverBody" }
+      responses:
+        "200":
+          description: Reconciled or restored release step
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseStepSummary" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/release-sets/{releaseSetId}/steps/{stepId}/observations:
+    post:
+      tags: [spaces]
+      operationId: submitSpaceReleaseObservation
+      summary: (Designed — ADR-230) Submit an authenticated session observation for a release step
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceReleaseSetId"
+        - $ref: "#/components/parameters/SpaceReleaseStepId"
+        - $ref: "#/components/parameters/SpaceIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceReleaseObservationCreateBody" }
+      responses:
+        "202":
+          description: Recorded observation receipt pending or reconciled with independent readback
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceReleaseObservationReceipt" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
 components:
   securitySchemes:
     cbHelperCredential:
@@ -26706,6 +27692,48 @@ components:
         `CONFLICT` 409 — a concurrent edit is never silently overwritten.
         Enforced by `web/lib/evaluations/route-helpers.ts:requireIfMatchRevision`.
       schema: { type: string }
+    SpaceId:
+      name: spaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SpaceDiscussionId:
+      name: discussionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SpaceProposalId:
+      name: proposalId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SpaceInitiativeId:
+      name: initiativeId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SpaceReleaseSetId:
+      name: releaseSetId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SpaceReleaseStepId:
+      name: stepId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SpaceIfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Required optimistic revision/generation validator (`^[1-9][0-9]{0,9}$` or quoted integer).
+      schema: { type: string, minLength: 1, maxLength: 32, pattern: '^"?[1-9][0-9]{0,9}"?$' }
+    SpaceIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Caller request key scoped by `(principal, operation, resource, canonicalPayloadDigest)`.
+      schema: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
   responses:
     WorkspaceIntegritySettings:
       description: Committed effective settings for the instance.
@@ -26955,6 +27983,54 @@ components:
             required: [ok]
             properties:
               ok: { type: boolean, enum: [true] }
+    SpaceNotFound:
+      description: Existence-safe refusal when Space, discussion, proposal, initiative, release set, or underlying source is missing or invisible to the caller (`PRECONDITION` 404).
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+    SpaceForbidden:
+      description: Insufficient authority on a visible Space resource (`UNAUTHORIZED` 403).
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SpaceErrorBody" }
+    SpaceConflict:
+      description: Typed state, CAS, idempotency, lock, or qualification conflict (`CONFLICT` / `PRECONDITION` 409).
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SpaceConflictBody" }
+    SpaceConfig:
+      description: Malformed Space input, cursor, header, or bounds violation (`CONFIG` 422).
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SpaceErrorBody" }
+    SpaceBudgetExceeded:
+      description: Space Librarian daily turn budget exceeded (`BUDGET_EXCEEDED` 429).
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SpaceErrorBody" }
+    SpaceExecutorUnavailable:
+      description: Scoped `space_librarian` runner disabled or unavailable (`EXECUTOR_UNAVAILABLE` 503).
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
     ProductTaskMaterialConflict:
       type: object
@@ -49425,6 +50501,7 @@ components:
         - schemaVersion
         - assignment
       additionalProperties: false
+
     CBProjectManualAssignmentEnvelope:
       type: object
       properties:
@@ -49704,3 +50781,973 @@ components:
         - schemaVersion
         - assignment
       additionalProperties: false
+
+    SpaceRefusalReason:
+      type: string
+      description: "(Designed — ADR-229..230) Typed details.reason values matching SPC, SDS, and CRL analytics refusal tables 1:1."
+      enum:
+        - space_retired
+        - space_owner_frozen
+        - last_owner_required
+        - space_slug_taken
+        - space_project_limit_exceeded
+        - space_project_already_member
+        - space_project_not_member
+        - project_withdrawn
+        - stale_revision
+        - scope_generation_mismatch
+        - audience_changed
+        - idempotency_payload_mismatch
+        - turn_active
+        - turn_in_progress
+        - stale_scope
+        - source_access_revoked
+        - space_librarian_disabled
+        - space_librarian_daily_cap
+        - proposal_revision_stale
+        - gating_cycle_detected
+        - dependency_graph_too_large
+        - evidence_missing_or_stale
+        - review_basis_stale
+        - no_safe_release_order
+        - target_cell_failed
+        - overlapping_release_in_flight
+        - missing_target_observer
+        - effect_outcome_unknown
+        - lease_fenced
+        - release_ref_mismatch
+        - release_target_disabled
+        - invalid_cursor
+    SpaceErrorBody:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [PRECONDITION, CONFLICT, CONFIG, UNAUTHORIZED, UNAUTHENTICATED, BUDGET_EXCEEDED, EXECUTOR_UNAVAILABLE]
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        details:
+          type: object
+          additionalProperties: true
+          properties:
+            reason: { $ref: "#/components/schemas/SpaceRefusalReason" }
+    SpaceConflictBody:
+      type: object
+      additionalProperties: false
+      required: [code, message, details]
+      properties:
+        code: { type: string, enum: [CONFLICT, PRECONDITION] }
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        details:
+          type: object
+          additionalProperties: true
+          required: [reason]
+          properties:
+            reason: { $ref: "#/components/schemas/SpaceRefusalReason" }
+
+    SpaceRole:
+      type: string
+      enum: [owner, contributor, reader]
+    SpaceStatus:
+      type: string
+      enum: [active, retired]
+    SpaceProjectSummary:
+      type: object
+      additionalProperties: false
+      required: [projectId, slug, name, status, addedInGeneration]
+      properties:
+        projectId: { type: string, format: uuid }
+        slug: { type: string, minLength: 1, maxLength: 120 }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        status: { type: string, enum: [active, withdrawn] }
+        roleLabel: { type: string, nullable: true, maxLength: 64 }
+        addedInGeneration: { type: integer, minimum: 1 }
+    SpaceMemberSummary:
+      type: object
+      additionalProperties: false
+      required: [userId, displayName, role, active]
+      properties:
+        userId: { type: string, format: uuid }
+        displayName: { type: string, minLength: 1, maxLength: 120 }
+        role: { $ref: "#/components/schemas/SpaceRole" }
+        active: { type: boolean }
+    SpaceReferenceSummary:
+      type: object
+      additionalProperties: false
+      required: [referenceId, refKind, targetId, available, createdAt]
+      properties:
+        referenceId: { type: string, format: uuid }
+        refKind: { type: string, enum: [knowledge, artifact, discussion, task, external] }
+        projectId: { type: string, format: uuid, nullable: true }
+        targetId: { type: string, minLength: 1, maxLength: 256 }
+        targetRevision: { type: integer, nullable: true, minimum: 1 }
+        available: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    SpaceDetail:
+      type: object
+      additionalProperties: false
+      required: [id, slug, name, description, status, scopeGeneration, revision, ownerFrozen, projects, members, references, canEdit, canManageMembers]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$" }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 4000 }
+        status: { $ref: "#/components/schemas/SpaceStatus" }
+        scopeGeneration: { type: integer, minimum: 1 }
+        revision: { type: integer, minimum: 1 }
+        ownerFrozen: { type: boolean }
+        retiredAt: { type: string, format: date-time, nullable: true }
+        projects:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/SpaceProjectSummary" }
+        members:
+          type: array
+          maxItems: 200
+          items: { $ref: "#/components/schemas/SpaceMemberSummary" }
+        references:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceReferenceSummary" }
+        canEdit: { type: boolean }
+        canManageMembers: { type: boolean }
+    SpaceListPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceDetail" }
+        nextCursor: { type: string, nullable: true, maxLength: 256 }
+    SpaceCreateBody:
+      type: object
+      additionalProperties: false
+      required: [slug, name]
+      properties:
+        slug: { type: string, minLength: 2, maxLength: 64, pattern: "^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$" }
+        name: { type: string, minLength: 1, maxLength: 120, pattern: "\\S" }
+        description: { type: string, maxLength: 4000 }
+        projectIds:
+          type: array
+          maxItems: 50
+          items: { type: string, format: uuid }
+    SpacePatchRenameBody:
+      type: object
+      additionalProperties: false
+      required: [action, name]
+      properties:
+        action: { type: string, enum: [rename] }
+        name: { type: string, minLength: 1, maxLength: 120, pattern: "\\S" }
+        description: { type: string, maxLength: 4000 }
+    SpacePatchRetireBody:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: { type: string, enum: [retire] }
+    SpacePatchRestoreBody:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: { type: string, enum: [restore] }
+    SpacePatchOrphanOwnerRecoveryBody:
+      type: object
+      additionalProperties: false
+      required: [action, targetUserId, reason]
+      properties:
+        action: { type: string, enum: [orphan_owner_recovery] }
+        targetUserId: { type: string, format: uuid }
+        reason: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S" }
+    SpacePatchBody:
+      oneOf:
+        - { $ref: "#/components/schemas/SpacePatchRenameBody" }
+        - { $ref: "#/components/schemas/SpacePatchRetireBody" }
+        - { $ref: "#/components/schemas/SpacePatchRestoreBody" }
+        - { $ref: "#/components/schemas/SpacePatchOrphanOwnerRecoveryBody" }
+    SpaceProjectEnrollBody:
+      type: object
+      additionalProperties: false
+      properties:
+        roleLabel: { type: string, minLength: 1, maxLength: 64 }
+    SpaceMemberSetBody:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role: { $ref: "#/components/schemas/SpaceRole" }
+    SpaceReferenceLinkBody:
+      type: object
+      additionalProperties: false
+      required: [refKind, targetId]
+      properties:
+        refKind: { type: string, enum: [knowledge, artifact, discussion, task, external] }
+        projectId: { type: string, format: uuid, nullable: true }
+        targetId: { type: string, minLength: 1, maxLength: 256 }
+        targetRevision: { type: integer, nullable: true, minimum: 1 }
+        targetDigest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }
+    SpaceOverviewResponse:
+      type: object
+      additionalProperties: false
+      required: [spaceId, groupBy, scopeGeneration, pendingDecisionCount, initiatives, standaloneProjects, nextCursor]
+      properties:
+        spaceId: { type: string, format: uuid }
+        groupBy: { type: string, enum: [initiative, project] }
+        scopeGeneration: { type: integer, minimum: 1 }
+        pendingDecisionCount: { type: integer, minimum: 0 }
+        initiatives:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceInitiativeSummary" }
+        standaloneProjects:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/SpaceProjectSummary" }
+        nextCursor: { type: string, nullable: true, maxLength: 256 }
+
+    SpaceDiscussionScopeKind:
+      type: string
+      enum: [unbound, project, space]
+    SpaceDiscussionSummary:
+      type: object
+      additionalProperties: false
+      required: [id, scopeKind, title, status, scopeGeneration, contextEpoch, lastEventSeq, archived, readThroughSeq]
+      properties:
+        id: { type: string, format: uuid }
+        scopeKind: { $ref: "#/components/schemas/SpaceDiscussionScopeKind" }
+        spaceId: { type: string, format: uuid, nullable: true }
+        projectId: { type: string, format: uuid, nullable: true }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        status: { type: string, enum: [open, closed] }
+        scopeGeneration: { type: integer, minimum: 1 }
+        contextEpoch: { type: integer, minimum: 1 }
+        lastEventSeq: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        archived: { type: boolean }
+        readThroughSeq: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+    SpaceDiscussionPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceDiscussionSummary" }
+        nextCursor: { type: string, nullable: true, maxLength: 256 }
+    SpaceDiscussionCreateBody:
+      type: object
+      additionalProperties: false
+      required: [scopeKind]
+      properties:
+        scopeKind: { $ref: "#/components/schemas/SpaceDiscussionScopeKind" }
+        spaceId: { type: string, format: uuid, nullable: true }
+        projectId: { type: string, format: uuid, nullable: true }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        initialMessage: { type: string, minLength: 1, maxLength: 20000 }
+        selectedProjectIds:
+          type: array
+          maxItems: 50
+          items: { type: string, format: uuid }
+    SpaceDiscussionDetail:
+      type: object
+      additionalProperties: false
+      required: [discussion, activeTurn, currentProposalId, canSend, canBind]
+      properties:
+        discussion: { $ref: "#/components/schemas/SpaceDiscussionSummary" }
+        activeTurn:
+          oneOf:
+            - { $ref: "#/components/schemas/SpaceDiscussionTurn" }
+            - { type: object, nullable: true, enum: [null] }
+        currentProposalId: { type: string, format: uuid, nullable: true }
+        canSend: { type: boolean }
+        canBind: { type: boolean }
+    SpaceDiscussionCreateResult:
+      type: object
+      additionalProperties: false
+      required: [discussion, activeTurn, currentProposalId, canSend, canBind, message, turn]
+      properties:
+        discussion: { $ref: "#/components/schemas/SpaceDiscussionSummary" }
+        activeTurn:
+          oneOf:
+            - { $ref: "#/components/schemas/SpaceDiscussionTurn" }
+            - { type: object, nullable: true, enum: [null] }
+        currentProposalId: { type: string, format: uuid, nullable: true }
+        canSend: { type: boolean }
+        canBind: { type: boolean }
+        message:
+          oneOf:
+            - { $ref: "#/components/schemas/SpaceDiscussionMessage" }
+            - { type: object, nullable: true, enum: [null] }
+        turn:
+          oneOf:
+            - { $ref: "#/components/schemas/SpaceDiscussionTurn" }
+            - { type: object, nullable: true, enum: [null] }
+    SpaceDiscussionViewerStateBody:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        archived: { type: boolean }
+        readThroughSeq: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+    SpaceDiscussionViewerState:
+      type: object
+      additionalProperties: false
+      required: [discussionId, archived, readThroughSeq, revision]
+      properties:
+        discussionId: { type: string, format: uuid }
+        archived: { type: boolean }
+        readThroughSeq: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        revision: { type: integer, minimum: 1 }
+    SpaceDiscussionBindPreviewBody:
+      type: object
+      additionalProperties: false
+      required: [targetScopeKind, targetScopeId]
+      properties:
+        targetScopeKind: { type: string, enum: [project, space] }
+        targetScopeId: { type: string, format: uuid }
+    SpaceDiscussionBindPreview:
+      type: object
+      additionalProperties: false
+      required: [previewToken, oldScopeGeneration, targetScopeKind, targetScopeId, targetAudienceGeneration, watermarkSeq, newlyAdmittedUserCount, restrictedMessageCount, expiresAt]
+      properties:
+        previewToken: { type: string, minLength: 16, maxLength: 512 }
+        oldScopeGeneration: { type: integer, minimum: 1 }
+        targetScopeKind: { type: string, enum: [project, space] }
+        targetScopeId: { type: string, format: uuid }
+        targetAudienceGeneration: { type: integer, minimum: 1 }
+        watermarkSeq: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        newlyAdmittedUserCount: { type: integer, minimum: 0 }
+        restrictedMessageCount: { type: integer, minimum: 0 }
+        expiresAt: { type: string, format: date-time }
+    SpaceDiscussionBindConfirmBody:
+      type: object
+      additionalProperties: false
+      required: [previewToken, expectedScopeGeneration]
+      properties:
+        previewToken: { type: string, minLength: 16, maxLength: 512 }
+        expectedScopeGeneration: { type: integer, minimum: 1 }
+    SpaceDiscussionBindReceipt:
+      type: object
+      additionalProperties: false
+      required: [discussionId, newScopeKind, newScopeId, newScopeGeneration, restrictedMessageCount]
+      properties:
+        discussionId: { type: string, format: uuid }
+        newScopeKind: { type: string, enum: [project, space] }
+        newScopeId: { type: string, format: uuid }
+        newScopeGeneration: { type: integer, minimum: 1 }
+        restrictedMessageCount: { type: integer, minimum: 0 }
+    SpaceDiscussionCitation:
+      type: object
+      additionalProperties: false
+      required: [sourceKind, sourceId, available]
+      properties:
+        sourceKind: { type: string, enum: [board, repo_file, brain, artifact, discussion, reference] }
+        projectId: { type: string, format: uuid, nullable: true }
+        sourceId: { type: string, minLength: 1, maxLength: 256 }
+        sourceRevision: { type: string, nullable: true, maxLength: 128 }
+        available: { type: boolean }
+    SpaceDiscussionMessage:
+      type: object
+      additionalProperties: false
+      required: [id, discussionId, seq, role, scopeGeneration, contextEpoch, body, restricted, citations, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        discussionId: { type: string, format: uuid }
+        seq: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        role: { type: string, enum: [user, assistant, system] }
+        authorUserId: { type: string, format: uuid, nullable: true }
+        turnId: { type: string, format: uuid, nullable: true }
+        scopeGeneration: { type: integer, minimum: 1 }
+        contextEpoch: { type: integer, minimum: 1 }
+        body: { type: string, maxLength: 60000 }
+        restricted: { type: boolean }
+        citations:
+          type: array
+          maxItems: 40
+          items: { $ref: "#/components/schemas/SpaceDiscussionCitation" }
+        createdAt: { type: string, format: date-time }
+    SpaceDiscussionMessagePage:
+      type: object
+      additionalProperties: false
+      required: [items, streamWatermarkSeq, hasMoreBefore, hasMoreAfter]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceDiscussionMessage" }
+        streamWatermarkSeq: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        hasMoreBefore: { type: boolean }
+        hasMoreAfter: { type: boolean }
+    SpaceDiscussionMessageCreateBody:
+      type: object
+      additionalProperties: false
+      required: [expectedScopeGeneration, body]
+      properties:
+        expectedScopeGeneration: { type: integer, minimum: 1 }
+        body: { type: string, minLength: 1, maxLength: 20000, pattern: "\\S" }
+        clientMessageId: { type: string, minLength: 1, maxLength: 128 }
+        selectedProjectIds:
+          type: array
+          maxItems: 50
+          items: { type: string, format: uuid }
+        refProjectIds:
+          type: array
+          maxItems: 20
+          items: { type: string, format: uuid }
+        refTaskIds:
+          type: array
+          maxItems: 20
+          items: { type: string, format: uuid }
+        invokeLibrarian: { type: boolean, default: true }
+    SpaceDiscussionTurn:
+      type: object
+      additionalProperties: false
+      required: [turnId, discussionId, attemptSeq, status, scopeGeneration, contextEpoch, createdAt]
+      properties:
+        turnId: { type: string, format: uuid }
+        discussionId: { type: string, format: uuid }
+        attemptSeq: { type: integer, minimum: 1 }
+        retriedFromTurnId: { type: string, format: uuid, nullable: true }
+        status: { type: string, enum: [queued, running, completed, failed, cancelled, timed_out, stale_scope] }
+        scopeGeneration: { type: integer, minimum: 1 }
+        contextEpoch: { type: integer, minimum: 1 }
+        errorReason: { type: string, nullable: true, maxLength: 128 }
+        createdAt: { type: string, format: date-time }
+    SpaceDiscussionTurnResult:
+      type: object
+      additionalProperties: false
+      required: [message, turn]
+      properties:
+        message: { $ref: "#/components/schemas/SpaceDiscussionMessage" }
+        turn:
+          oneOf:
+            - { $ref: "#/components/schemas/SpaceDiscussionTurn" }
+            - { type: object, nullable: true, enum: [null] }
+    SpaceDiscussionTurnActionBody:
+      type: object
+      additionalProperties: false
+      required: [action, expectedAttemptId]
+      properties:
+        action: { type: string, enum: [retry, cancel] }
+        expectedAttemptId: { type: string, format: uuid }
+        expectedStatus: { type: string, enum: [queued, running, failed, cancelled, timed_out, stale_scope] }
+
+    SpaceProposalCriterion:
+      type: object
+      additionalProperties: false
+      required: [criterionId, summary]
+      properties:
+        criterionId: { type: string, minLength: 1, maxLength: 64 }
+        summary: { type: string, minLength: 1, maxLength: 1000 }
+    SpaceProposalTaskItem:
+      type: object
+      additionalProperties: false
+      required: [itemId, projectId, title, summary]
+      properties:
+        itemId: { type: string, minLength: 1, maxLength: 64 }
+        projectId: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        summary: { type: string, maxLength: 4000 }
+    SpaceProposalEdge:
+      type: object
+      additionalProperties: false
+      required: [fromItemId, toItemId, kind, reason]
+      properties:
+        fromItemId: { type: string, minLength: 1, maxLength: 64 }
+        toItemId: { type: string, minLength: 1, maxLength: 64 }
+        kind: { type: string, enum: [blocks, depends_on, parent_of, requires, duplicate_of] }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    SpaceProposalDiff:
+      type: object
+      additionalProperties: false
+      required: [previousRevision, addedCriteria, removedCriteria, addedItems, updatedItems, removedItems, addedEdges, removedEdges, summary]
+      properties:
+        previousRevision: { type: integer, minimum: 1 }
+        addedCriteria:
+          type: array
+          maxItems: 32
+          items: { type: string, minLength: 1, maxLength: 64 }
+        removedCriteria:
+          type: array
+          maxItems: 32
+          items: { type: string, minLength: 1, maxLength: 64 }
+        addedItems:
+          type: array
+          maxItems: 100
+          items: { type: string, minLength: 1, maxLength: 64 }
+        updatedItems:
+          type: array
+          maxItems: 100
+          items: { type: string, minLength: 1, maxLength: 64 }
+        removedItems:
+          type: array
+          maxItems: 100
+          items: { type: string, minLength: 1, maxLength: 64 }
+        addedEdges:
+          type: array
+          maxItems: 100
+          items: { type: string, minLength: 1, maxLength: 128 }
+        removedEdges:
+          type: array
+          maxItems: 100
+          items: { type: string, minLength: 1, maxLength: 128 }
+        summary: { type: string, minLength: 1, maxLength: 2000 }
+    SpaceProposalChangeEntry:
+      type: object
+      additionalProperties: false
+      required: [revision, sourceMessageId, changeKind, summary, createdAt]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        sourceMessageId: { type: string, format: uuid }
+        changeKind: { type: string, enum: [initial, clarification, scope_narrowed, criteria_updated, task_graph_updated, coverage_updated] }
+        summary: { type: string, minLength: 1, maxLength: 1000 }
+        createdAt: { type: string, format: date-time }
+    SpaceProposalDetail:
+      type: object
+      additionalProperties: false
+      required: [proposalId, spaceId, discussionId, revision, sourceMessageId, coverageKind, status, title, outcomeSummary, criteria, items, edges, diff, changeLog, payloadDigest]
+      properties:
+        proposalId: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        discussionId: { type: string, format: uuid }
+        revision: { type: integer, minimum: 1 }
+        sourceMessageId: { type: string, format: uuid }
+        coverageKind: { type: string, enum: [deliverable_only, release_coupled] }
+        status: { type: string, enum: [draft, confirmed, superseded] }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        outcomeSummary: { type: string, maxLength: 8000 }
+        criteria:
+          type: array
+          maxItems: 32
+          items: { $ref: "#/components/schemas/SpaceProposalCriterion" }
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceProposalTaskItem" }
+        edges:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceProposalEdge" }
+        diff:
+          oneOf:
+            - { $ref: "#/components/schemas/SpaceProposalDiff" }
+            - { type: object, nullable: true, enum: [null] }
+        changeLog:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/SpaceProposalChangeEntry" }
+        payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+    SpaceProposalConfirmBody:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, expectedScopeGeneration, payloadDigest]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        expectedScopeGeneration: { type: integer, minimum: 1 }
+        payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+    SpaceProposalConfirmReceipt:
+      type: object
+      additionalProperties: false
+      required: [initiativeId, agreementRevision, confirmationId, created, tasks]
+      properties:
+        initiativeId: { type: string, format: uuid }
+        agreementRevision: { type: integer, minimum: 1 }
+        confirmationId: { type: string, format: uuid }
+        created: { type: boolean }
+        tasks:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [itemId, taskId, projectId]
+            properties:
+              itemId: { type: string, minLength: 1, maxLength: 64 }
+              taskId: { type: string, format: uuid }
+              projectId: { type: string, format: uuid }
+    SpaceInitiativeAmendmentBody:
+      type: object
+      additionalProperties: false
+      required: [expectedAgreementRevision, proposalId, expectedProposalRevision, payloadDigest]
+      properties:
+        expectedAgreementRevision: { type: integer, minimum: 1 }
+        proposalId: { type: string, format: uuid }
+        expectedProposalRevision: { type: integer, minimum: 1 }
+        payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+    SpaceInitiativeSummary:
+      type: object
+      additionalProperties: false
+      required: [initiativeId, spaceId, keySeq, title, coverageKind, status, currentAgreementRevision, currentReviewGeneration]
+      properties:
+        initiativeId: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        keySeq: { type: integer, minimum: 1 }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        coverageKind: { type: string, enum: [deliverable_only, release_coupled] }
+        status: { type: string, enum: [active, held, ready_for_review, returned, accepted, retired] }
+        currentAgreementRevision: { type: integer, minimum: 1 }
+        currentReviewGeneration: { type: integer, minimum: 1 }
+    SpaceInitiativePage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceInitiativeSummary" }
+        nextCursor: { type: string, nullable: true, maxLength: 256 }
+    SpaceInitiativeTaskContribution:
+      type: object
+      additionalProperties: false
+      required: [itemId, taskId, projectId, projectSlug, taskKey, title, stage, state, blocked, available]
+      properties:
+        itemId: { type: string, minLength: 1, maxLength: 64 }
+        taskId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        projectSlug: { type: string, minLength: 1, maxLength: 120 }
+        taskKey: { type: string, minLength: 1, maxLength: 64 }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        stage: { type: string, minLength: 1, maxLength: 64 }
+        state: { type: string, enum: [active, retained, superseded] }
+        blocked: { type: boolean }
+        available: { type: boolean }
+    SpaceInitiativeReleaseSummary:
+      type: object
+      additionalProperties: false
+      required: [releaseSetId, status, selectedOrder, verifiedStepCount, totalStepCount, holdReason]
+      properties:
+        releaseSetId: { type: string, format: uuid }
+        status: { type: string, enum: [pending, qualified, target_failed, no_safe_order, held, stale] }
+        selectedOrder:
+          type: array
+          nullable: true
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 128 }
+        verifiedStepCount: { type: integer, minimum: 0 }
+        totalStepCount: { type: integer, minimum: 0 }
+        holdReason: { type: string, nullable: true, maxLength: 128 }
+    SpaceInitiativeDetail:
+      type: object
+      additionalProperties: false
+      required: [initiative, outcomeSummary, participatingProjectIds, tasks, releaseSetId, releaseSummary, reviewBasis]
+      properties:
+        initiative: { $ref: "#/components/schemas/SpaceInitiativeSummary" }
+        outcomeSummary: { type: string, maxLength: 8000 }
+        originDiscussionId: { type: string, format: uuid, nullable: true }
+        originMessageId: { type: string, format: uuid, nullable: true }
+        participatingProjectIds:
+          type: array
+          maxItems: 50
+          items: { type: string, format: uuid }
+        tasks:
+          type: array
+          maxItems: 500
+          items: { $ref: "#/components/schemas/SpaceInitiativeTaskContribution" }
+        releaseSetId: { type: string, format: uuid, nullable: true }
+        releaseSummary:
+          oneOf:
+            - { $ref: "#/components/schemas/SpaceInitiativeReleaseSummary" }
+            - { type: object, nullable: true, enum: [null] }
+        reviewBasis:
+          oneOf:
+            - { $ref: "#/components/schemas/SpaceReviewBasisDetail" }
+            - { type: object, nullable: true, enum: [null] }
+    SpaceTaskRelationCreateBody:
+      type: object
+      additionalProperties: false
+      required: [fromTaskId, toTaskId, kind]
+      properties:
+        fromTaskId: { type: string, format: uuid }
+        toTaskId: { type: string, format: uuid }
+        kind: { type: string, enum: [blocks, depends_on, parent_of, requires, duplicate_of] }
+    SpaceTaskRelationReceipt:
+      type: object
+      additionalProperties: false
+      required: [relationId, spaceId, fromTaskId, toTaskId, kind]
+      properties:
+        relationId: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        fromTaskId: { type: string, format: uuid }
+        toTaskId: { type: string, format: uuid }
+        kind: { type: string, enum: [blocks, depends_on, parent_of, requires, duplicate_of] }
+
+    SpaceCriterionEvidenceItem:
+      type: object
+      additionalProperties: false
+      required: [evidenceId, criterionId, evidenceKind, sourceId, contentDigest, validity]
+      properties:
+        evidenceId: { type: string, format: uuid }
+        criterionId: { type: string, minLength: 1, maxLength: 64 }
+        evidenceKind: { type: string, enum: [artifact_revision, run_result, report_sample, release_observation] }
+        producerProjectId: { type: string, format: uuid, nullable: true }
+        sourceId: { type: string, minLength: 1, maxLength: 256 }
+        sourceRevision: { type: string, nullable: true, maxLength: 128 }
+        contentDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        validity: { type: string, enum: [valid, stale, revoked, unavailable] }
+    SpacePriorReviewDecisionSummary:
+      type: object
+      additionalProperties: false
+      required: [decisionId, reviewBasisId, agreementRevision, reviewGeneration, decision, reviewerUserId, decidedAt]
+      properties:
+        decisionId: { type: string, format: uuid }
+        reviewBasisId: { type: string, format: uuid }
+        agreementRevision: { type: integer, minimum: 1 }
+        reviewGeneration: { type: integer, minimum: 1 }
+        decision: { type: string, enum: [accept, return] }
+        reviewerUserId: { type: string, format: uuid }
+        comment: { type: string, nullable: true, maxLength: 4000 }
+        decidedAt: { type: string, format: date-time }
+    SpaceReviewBasisDetail:
+      type: object
+      additionalProperties: false
+      required: [reviewBasisId, initiativeId, agreementRevision, reviewGeneration, coverageKind, status, eligibleToDecide, evidence, priorDecisions]
+      properties:
+        reviewBasisId: { type: string, format: uuid }
+        initiativeId: { type: string, format: uuid }
+        agreementRevision: { type: integer, minimum: 1 }
+        reviewGeneration: { type: integer, minimum: 1 }
+        coverageKind: { type: string, enum: [deliverable_only, release_coupled] }
+        releaseSetId: { type: string, format: uuid, nullable: true }
+        status: { type: string, enum: [open, accepted, returned, stale] }
+        eligibleToDecide: { type: boolean }
+        evidence:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceCriterionEvidenceItem" }
+        priorDecisions:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpacePriorReviewDecisionSummary" }
+    SpaceReviewDecisionBody:
+      type: object
+      additionalProperties: false
+      required: [reviewBasisId, decision]
+      properties:
+        reviewBasisId: { type: string, format: uuid }
+        decision: { type: string, enum: [accept, return] }
+        comment: { type: string, maxLength: 4000 }
+        affectedIds:
+          type: array
+          maxItems: 100
+          items: { type: string, minLength: 1, maxLength: 128 }
+    SpaceReviewDecisionReceipt:
+      type: object
+      additionalProperties: false
+      required: [decisionId, reviewBasisId, decision, decidedAt, replayed]
+      properties:
+        decisionId: { type: string, format: uuid }
+        reviewBasisId: { type: string, format: uuid }
+        decision: { type: string, enum: [accept, return] }
+        discussionMessageId: { type: string, format: uuid, nullable: true }
+        decidedAt: { type: string, format: date-time }
+        replayed: { type: boolean }
+
+    SpaceReleaseTargetSummary:
+      type: object
+      additionalProperties: false
+      required: [targetId, spaceId, projectId, targetKey, displayName, targetKind, environmentTier, deploymentScopeKey, status, revision]
+      properties:
+        targetId: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        targetKey: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" }
+        displayName: { type: string, minLength: 1, maxLength: 120 }
+        targetKind: { type: string, enum: [native_project_package, external_environment] }
+        environmentTier: { type: string, enum: [dev, staging, canary, production] }
+        packageName: { type: string, nullable: true, maxLength: 128 }
+        canonicalTargetRef: { type: string, nullable: true, minLength: 1, maxLength: 256 }
+        deploymentScopeKey: { type: string, minLength: 1, maxLength: 256 }
+        status: { type: string, enum: [active, disabled] }
+        revision: { type: integer, minimum: 1 }
+    SpaceReleaseTargetList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceReleaseTargetSummary" }
+    SpaceReleaseTargetCreateBody:
+      type: object
+      additionalProperties: false
+      required: [projectId, targetKey, displayName, targetKind, environmentTier]
+      properties:
+        projectId: { type: string, format: uuid }
+        targetKey: { type: string, minLength: 1, maxLength: 64, pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" }
+        displayName: { type: string, minLength: 1, maxLength: 120, pattern: "\\S" }
+        targetKind: { type: string, enum: [native_project_package, external_environment] }
+        environmentTier: { type: string, enum: [dev, staging, canary, production] }
+        packageName: { type: string, nullable: true, maxLength: 128 }
+        canonicalTargetRef: { type: string, nullable: true, minLength: 1, maxLength: 256 }
+    SpaceReleaseMatrixCell:
+      type: object
+      additionalProperties: false
+      required: [cellKey, cellRole, outcome, combinationDigest]
+      properties:
+        cellKey: { type: string, minLength: 1, maxLength: 128 }
+        cellRole: { type: string, enum: [baseline, intermediate, target, graph_transition] }
+        outcome: { type: string, enum: [pending, passed, failed, guarded_refusal, stale] }
+        combinationDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        summary: { type: string, nullable: true, maxLength: 2000 }
+    SpaceReleaseStepSummary:
+      type: object
+      additionalProperties: false
+      required: [stepId, targetId, projectId, stepOrder, stepKind, expectedRef, status, revision]
+      properties:
+        stepId: { type: string, format: uuid }
+        targetId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        stepOrder: { type: integer, minimum: 1, maximum: 50 }
+        stepKind: { type: string, enum: [native_package_adopt, external_deploy, joint_verify, rollback] }
+        expectedRef: { type: string, minLength: 1, maxLength: 256 }
+        expectedDigest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }
+        status: { type: string, enum: [pending, ready, claimed, dispatched, unknown, verified, failed, held, skipped] }
+        failureReason: { type: string, nullable: true, maxLength: 2000 }
+        revision: { type: integer, minimum: 1 }
+    SpaceReleasePinEntry:
+      type: object
+      additionalProperties: false
+      required: [projectId, commitSha]
+      properties:
+        projectId: { type: string, format: uuid }
+        commitSha: { type: string, pattern: "^[a-f0-9]{40}$" }
+        packageName: { type: string, nullable: true, minLength: 1, maxLength: 128 }
+        packageTag: { type: string, nullable: true, minLength: 1, maxLength: 128 }
+        peeledSha: { type: string, nullable: true, pattern: "^[a-f0-9]{40}$" }
+        materialDigest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }
+        engineVersion: { type: string, nullable: true, minLength: 1, maxLength: 64 }
+    SpaceReleaseTuple:
+      type: object
+      additionalProperties: false
+      required: [pins]
+      properties:
+        pins:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: "#/components/schemas/SpaceReleasePinEntry" }
+    SpaceReleaseSetDetail:
+      type: object
+      additionalProperties: false
+      required: [releaseSetId, spaceId, initiativeId, agreementRevision, environmentTier, contractVersion, baselineTuple, candidateTuple, tupleDigest, status, selectedOrder, transitionSafetySummary, matrixCells, steps]
+      properties:
+        releaseSetId: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        initiativeId: { type: string, format: uuid }
+        agreementRevision: { type: integer, minimum: 1 }
+        environmentTier: { type: string, enum: [dev, staging, canary, production] }
+        contractVersion: { type: string, minLength: 1, maxLength: 64 }
+        baselineTuple: { $ref: "#/components/schemas/SpaceReleaseTuple" }
+        candidateTuple: { $ref: "#/components/schemas/SpaceReleaseTuple" }
+        tupleDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        status: { type: string, enum: [pending, qualified, target_failed, no_safe_order, held, stale] }
+        selectedOrder:
+          type: array
+          nullable: true
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 128 }
+        transitionSafetySummary:
+          type: object
+          additionalProperties: false
+          required: [targetPassed, safeIntermediateCount, evaluatedIntermediateCount, heldReason]
+          properties:
+            targetPassed: { type: boolean }
+            safeIntermediateCount: { type: integer, minimum: 0 }
+            evaluatedIntermediateCount: { type: integer, minimum: 0 }
+            heldReason: { type: string, nullable: true, maxLength: 128 }
+        matrixCells:
+          type: array
+          maxItems: 64
+          items: { $ref: "#/components/schemas/SpaceReleaseMatrixCell" }
+        steps:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/SpaceReleaseStepSummary" }
+    SpaceReleaseSetPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceReleaseSetDetail" }
+    SpaceReleaseSetCreateBody:
+      type: object
+      additionalProperties: false
+      required: [expectedAgreementRevision, environmentTier, contractVersion, baselineTuple, candidateTuple, steps]
+      properties:
+        expectedAgreementRevision: { type: integer, minimum: 1 }
+        environmentTier: { type: string, enum: [dev, staging, canary, production] }
+        contractVersion: { type: string, minLength: 1, maxLength: 64 }
+        baselineTuple: { $ref: "#/components/schemas/SpaceReleaseTuple" }
+        candidateTuple: { $ref: "#/components/schemas/SpaceReleaseTuple" }
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [targetId, stepKind, expectedRef]
+            properties:
+              targetId: { type: string, format: uuid }
+              stepKind: { type: string, enum: [native_package_adopt, external_deploy, joint_verify, rollback] }
+              expectedRef: { type: string, minLength: 1, maxLength: 256 }
+              expectedDigest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }
+    SpaceReleaseSetActionBody:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: { type: string, enum: [recheck, hold, apply_next, reconcile, recover] }
+    SpaceReleaseStepClaimBody:
+      type: object
+      additionalProperties: false
+      required: [ttlSeconds]
+      properties:
+        ttlSeconds: { type: integer, minimum: 60, maximum: 3600 }
+    SpaceReleaseStepDispatchBody:
+      type: object
+      additionalProperties: false
+      required: [leaseEpoch]
+      properties:
+        leaseEpoch: { type: integer, minimum: 1 }
+    SpaceReleaseStepRecoverBody:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: { type: string, enum: [reconcile, restore] }
+        targetRef: { type: string, nullable: true, minLength: 1, maxLength: 256 }
+    SpaceReleaseObservationCreateBody:
+      type: object
+      additionalProperties: false
+      required: [sourceKind, verdict, observedRef, summary]
+      properties:
+        sourceKind: { type: string, enum: [native_package_attachment, external_observer, human_attestation] }
+        verdict: { type: string, enum: [verified, mismatch, failed] }
+        observedRef: { type: string, minLength: 1, maxLength: 256 }
+        observedDigest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }
+        summary: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
+        evidence:
+          type: object
+          additionalProperties: true
+    SpaceReleaseObservationReceipt:
+      type: object
+      additionalProperties: false
+      required: [observationId, stepId, stepStatus, verdict, observedRef, recordedAt, replayed]
+      properties:
+        observationId: { type: string, format: uuid }
+        stepId: { type: string, format: uuid }
+        stepStatus: { type: string, enum: [pending, ready, claimed, dispatched, unknown, verified, failed, held, skipped] }
+        verdict: { type: string, enum: [verified, mismatch, failed] }
+        observedRef: { type: string, minLength: 1, maxLength: 256 }
+        recordedAt: { type: string, format: date-time }
+        replayed: { type: boolean }

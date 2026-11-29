@@ -151,6 +151,11 @@ tags:
       (Designed — ADR-187/188) Routes only a librarian turn token can call:
       proposal and confirmation cards, explicit personal memory, and search
       over the owner's own conversation history.
+  - name: spaces
+    description: |
+      (Designed — ADR-230) Authenticated bearer intake for enrolled external
+      release observers reporting step observations independently of browser
+      session cookies. Browser Space endpoints live in `web.openapi.yaml`.
 paths:
   /api/v1/ext/librarian/human-asks:
     post:
@@ -9494,6 +9499,82 @@ paths:
         "403": { description: Publication authority has changed }
         "404": { description: Receipt unavailable to this credential }
         "409": { description: The pending publication belongs to a previous or retired assignment }
+
+  /api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations:
+    post:
+      tags: [spaces]
+      operationId: submitExternalSpaceReleaseObservation
+      x-required-scope: spaces:release:observe
+      summary: (Designed — ADR-230) Record an authenticated external release observer receipt
+      description: |
+        Enrolled external observer or CI producer posts a target-bound
+        observation receipt with `Idempotency-Key` and canonical digest.
+        Requires a `projectToken` bearing `spaces:release:observe` (or `*`
+        project scope on a matching enrolled project); `agent`, `librarian`, and
+        `space_librarian` token kinds are explicitly excluded (`403`). This is
+        an external observer intake route and is never exposed as an MCP tool.
+        Derives expected target, operation generation, and allowed producer
+        identity from server state; independently verifies observed revision
+        before step settlement.
+      security:
+        - projectToken: ["spaces:release:observe"]
+      parameters:
+        - name: spaceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: stepId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+            pattern: "^[A-Za-z0-9._:-]+$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceExternalReleaseObservationBody" }
+            example:
+              sourceKind: external_observer
+              verdict: verified
+              observedRef: "v4.2.0"
+              observedDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+              attestationId: "ci-build-9921"
+              observedAt: "2026-11-29T12:10:00Z"
+              summary: "Observed staging deployment matching pinned commit and engine 4.2.0."
+              evidence: { engineVersion: "4.2.0", healthStatus: "ok" }
+      responses:
+        "201":
+          description: Recorded new external observation receipt
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceExternalReleaseObservationReceipt" }
+        "200":
+          description: Idempotent replay of matching observation receipt
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceExternalReleaseObservationReceipt" }
+        "401":
+          description: Invalid or expired bearer token
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } }
+        "403":
+          description: Token lacks release observation authority for this target
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } }
+        "404":
+          description: Space, step, or target unavailable to this token
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } }
+        "409":
+          description: Idempotency payload mismatch, stale lease, or target mismatch
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } }
+        "422":
+          description: Malformed observation body or bounds violation
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } }
 
 components:
   securitySchemes:
@@ -22791,4 +22872,56 @@ components:
         targetRecordId: {type: string, minLength: 1, maxLength: 128, nullable: true}
         expectedRecordRevision: {type: integer, minimum: 1, maximum: 2147483647, nullable: true}
 
+    SpaceExternalReleaseObservationBody:
+      type: object
+      additionalProperties: false
+      required: [sourceKind, verdict, observedRef, attestationId, observedAt, summary]
+      properties:
+        sourceKind:
+          type: string
+          enum: [external_observer]
+        verdict:
+          type: string
+          enum: [verified, mismatch, failed]
+        observedRef:
+          type: string
+          minLength: 1
+          maxLength: 256
+        observedDigest:
+          type: string
+          nullable: true
+          pattern: "^[a-f0-9]{64}$"
+        attestationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: "^[A-Za-z0-9._:-]+$"
+        observedAt:
+          type: string
+          format: date-time
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        evidence:
+          type: object
+          additionalProperties: true
+    SpaceExternalReleaseObservationReceipt:
+      type: object
+      additionalProperties: false
+      required: [observationId, stepId, stepStatus, verdict, observedRef, recordedAt, replayed]
+      properties:
+        observationId: { type: string, format: uuid }
+        stepId: { type: string, format: uuid }
+        stepStatus:
+          type: string
+          enum: [pending, ready, claimed, dispatched, unknown, verified, failed, held, skipped]
+        verdict:
+          type: string
+          enum: [verified, mismatch, failed]
+        observedRef: { type: string, minLength: 1, maxLength: 256 }
+        recordedAt: { type: string, format: date-time }
+        replayed: { type: boolean }
+
 # Scheduled request privacy: runs:read and MCP run_get/run_collect never expose raw scheduled requests or request snapshots. No schedule CRUD scope or tool is added.
+# Space release observation intake: `/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations` requires `spaces:release:observe`, explicitly excludes `agent`, `librarian`, and `space_librarian` token kinds, and adds no MCP tool.

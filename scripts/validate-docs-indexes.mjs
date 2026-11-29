@@ -72,6 +72,17 @@ export const LIBRARIAN_GROUP = {
   traceabilityFile: "librarian-traceability.md",
 };
 
+export const SPACES_GROUP = {
+  label: "Multi-project Spaces",
+  documents: [
+    "multi-project-spaces.md",
+    "space-discussions.md",
+    "coordinated-release.md",
+  ],
+  prefixes: ["SPC", "SDS", "CRL"],
+  traceabilityFile: "multi-project-spaces-traceability.md",
+};
+
 const ANALYTICS_GROUPS = [
   {
     ...COVERAGE_GROUPS["company-brain-specialists"],
@@ -93,6 +104,7 @@ const ANALYTICS_GROUPS = [
   M51_GROUP,
   RUN_TRACE_GROUP,
   LIBRARIAN_GROUP,
+  SPACES_GROUP,
 ];
 
 const R5_SECTIONS = [
@@ -236,6 +248,10 @@ export function validateRunTraceAnalytics(analyticsRoot) {
 
 export function validateLibrarianAnalytics(analyticsRoot) {
   return validateAnalyticsGroup(analyticsRoot, LIBRARIAN_GROUP);
+}
+
+export function validateSpacesAnalytics(analyticsRoot) {
+  return validateAnalyticsGroup(analyticsRoot, SPACES_GROUP);
 }
 
 export function validateDocsIndexes(root = docsRoot) {

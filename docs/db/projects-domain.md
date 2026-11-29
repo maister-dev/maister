@@ -478,3 +478,7 @@ Migration 0372 reconciles import selection against the [effective capability row
 ## Product workspace (Implemented)
 
 Account mode and the unique task material receipt are defined in the [schema contract](../database-schema.md#product-workspace-persistence-implemented).
+
+## Multi-project Spaces (Designed — ADR-229, ADR-230)
+
+Migrations `0420` and `0425` allow one native project (`1 repo = 1 project`) to enroll in `0..N` Spaces via `space_projects` and declare enrolled release targets via `space_release_targets` (`ON DELETE CASCADE` on project deletion). See [`spaces-domain.md`](spaces-domain.md).

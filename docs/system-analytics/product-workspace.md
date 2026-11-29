@@ -6,7 +6,7 @@ records the evidence for each requirement.
 
 ## Purpose
 
-A project member can discuss work, understand execution, review a concrete result and hand it off from the Product view. Product and Engineering present the same native projects, tasks and Runs under the same current authority.
+A project member can discuss work, understand execution, review a concrete result and hand it off from the Product view. Product and Engineering present the same native projects, tasks and Runs under the same current authority. (Designed — [ADR-229](../decisions/adr-229.md): Spaces extend the left `Conversations` rail with expandable Space groups, active initiatives, standalone projects, and `unbound` discussions while preserving project-only overview and `?fromSpace=` origin return; see [Multi-project Spaces](multi-project-spaces.md) and [Space discussions](space-discussions.md).)
 
 ## Domain entities
 
@@ -138,3 +138,5 @@ the conversation rail. A capacity wait remains in the launch queue.
 - [Web API](../api/web.openapi.yaml)
 - [External operations](../api/external/operations.openapi.yaml)
 - [Database schema](../database-schema.md)
+- [Multi-project Spaces](multi-project-spaces.md)
+- [Space discussions](space-discussions.md)

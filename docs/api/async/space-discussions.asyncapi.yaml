@@ -1,0 +1,225 @@
+asyncapi: 2.6.0
+id: "urn:maister:async:space-discussions"
+info:
+  title: MAIster Web — shared Space discussion stream
+  version: "1.0.0"
+  description: |
+    (Designed — ADR-229) Browser-safe, pointer-only change notifications for
+    unbound, project-bound, and Space-bound Product discussions, delivered by
+    `GET /api/space-discussions/{discussionId}/stream`.
+
+    Every connection requires an active authenticated browser session checked
+    before opening the stream, and re-evaluates current Space and discussion
+    read authority on initial subscribe, replay, invalidation, and idle ticks.
+    Existence-safe `404` is returned when the discussion does not exist or is
+    inaccessible to the viewer.
+
+    Frames are **notifications, not content**. No frame ever carries a message
+    body, prompt text, tool argument or output, citation snippet, proposal diff,
+    or hidden project slug/title. Clients use subscribe-then-catch-up over
+    `GET /api/space-discussions/{discussionId}/messages` and
+    `GET /api/space-discussions/{discussionId}`, which enforce current per-viewer
+    source disclosure filtering.
+
+    `seq` is the discussion's monotonic durable event sequence
+    (`space_discussion_events.seq`). `discussion.changed` and `discussion.reset`
+    frames emit `id` equal to that canonical decimal string; `discussion.heartbeat`
+    carries NO `id` and never advances the client's replay cursor.
+  contact:
+    name: MAIster maintainers
+    url: https://github.com/your-org/mAIster
+  license:
+    name: MIT
+defaultContentType: application/json
+servers:
+  local:
+    url: http://localhost:3000
+    protocol: http
+    description: Local Next.js server.
+channels:
+  /api/space-discussions/{discussionId}/stream:
+    parameters:
+      discussionId:
+        description: Stable discussion UUID (`space_discussions.id`).
+        schema:
+          type: string
+          format: uuid
+    bindings:
+      http:
+        type: response
+        method: GET
+    subscribe:
+      operationId: subscribeSpaceDiscussion
+      summary: Follow pointer-only notifications for a Space or unbound discussion
+      description: |
+        Authenticates session before opening the SSE response. Replay is
+        exclusive of `Last-Event-ID` (with `?lastEventId=` query fallback). If
+        the supplied cursor precedes the 90-day event retention horizon,
+        belongs to a different scope/access baseline, or cannot be resumed
+        safely, the server emits `discussion.reset` so the client discards local
+        projections and refetches authorized views. Hidden project/source
+        changes emit neither counts nor frames to unauthorized readers. When a
+        viewer's thread access is revoked mid-stream, the server closes the
+        stream cleanly.
+      bindings:
+        http:
+          headers:
+            type: object
+            additionalProperties: false
+            properties:
+              Last-Event-ID:
+                type: string
+                pattern: "^(0|[1-9][0-9]{0,18})$"
+      message:
+        oneOf:
+          - $ref: "#/components/messages/DiscussionChanged"
+          - $ref: "#/components/messages/DiscussionReset"
+          - $ref: "#/components/messages/DiscussionHeartbeat"
+components:
+  messages:
+    DiscussionChanged:
+      name: discussion.changed
+      title: Guarded discussion state changed
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/DiscussionChangedFrame"
+    DiscussionReset:
+      name: discussion.reset
+      title: Discussion projection must reset and refetch
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/DiscussionResetFrame"
+    DiscussionHeartbeat:
+      name: discussion.heartbeat
+      title: Synthetic quiet-window keepalive
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/DiscussionHeartbeatFrame"
+  schemas:
+    DiscussionChangedFrame:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - id
+        - discussionId
+        - spaceId
+        - changeKind
+        - entityId
+        - scopeGeneration
+        - contextEpoch
+        - occurredAt
+      properties:
+        type:
+          type: string
+          const: discussion.changed
+        id:
+          description: Monotonic canonical decimal event sequence (`space_discussion_events.seq`).
+          type: string
+          pattern: "^(0|[1-9][0-9]{0,18})$"
+        discussionId:
+          type: string
+          format: uuid
+        spaceId:
+          description: Owning Space UUID, or null when the discussion is unbound or project-bound.
+          type: ["string", "null"]
+          format: uuid
+        changeKind:
+          type: string
+          enum:
+            - message_created
+            - turn_started
+            - turn_settled
+            - proposal_updated
+            - initiative_confirmed
+            - scope_updated
+            - access_revoked
+        entityId:
+          type: ["string", "null"]
+          maxLength: 128
+        scopeGeneration:
+          type: integer
+          minimum: 1
+        contextEpoch:
+          type: integer
+          minimum: 1
+        occurredAt:
+          type: string
+          format: date-time
+      example:
+        type: discussion.changed
+        id: "42"
+        discussionId: "1c9e0f52-7d4b-4a8e-9f3a-2b6c5d7e8f90"
+        spaceId: "8f2c1d4a-0b73-4e29-9c51-6a7e5f0d3b18"
+        changeKind: message_created
+        entityId: "4b2a7c1e-9d3f-4e6a-8b5c-0f1e2d3c4b5a"
+        scopeGeneration: 2
+        contextEpoch: 1
+        occurredAt: "2026-11-29T12:00:00Z"
+    DiscussionResetFrame:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - id
+        - discussionId
+        - spaceId
+        - reason
+        - scopeGeneration
+        - contextEpoch
+        - occurredAt
+      properties:
+        type:
+          type: string
+          const: discussion.reset
+        id:
+          type: string
+          pattern: "^(0|[1-9][0-9]{0,18})$"
+        discussionId:
+          type: string
+          format: uuid
+        spaceId:
+          type: ["string", "null"]
+          format: uuid
+        reason:
+          type: string
+          enum:
+            - resume_unavailable
+            - access_changed
+            - cursor_expired
+            - scope_resync
+            - context_reset
+        scopeGeneration:
+          type: integer
+          minimum: 1
+        contextEpoch:
+          type: integer
+          minimum: 1
+        occurredAt:
+          type: string
+          format: date-time
+      example:
+        type: discussion.reset
+        id: "43"
+        discussionId: "1c9e0f52-7d4b-4a8e-9f3a-2b6c5d7e8f90"
+        spaceId: "8f2c1d4a-0b73-4e29-9c51-6a7e5f0d3b18"
+        reason: access_changed
+        scopeGeneration: 3
+        contextEpoch: 2
+        occurredAt: "2026-11-29T12:05:00Z"
+    DiscussionHeartbeatFrame:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - occurredAt
+      properties:
+        type:
+          type: string
+          const: discussion.heartbeat
+        occurredAt:
+          type: string
+          format: date-time
+      example:
+        type: discussion.heartbeat
+        occurredAt: "2026-11-29T12:05:15Z"

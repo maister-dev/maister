@@ -14,6 +14,7 @@ import {
   validateAsyncApi,
   validateContracts,
   validateOpenApi,
+  validateSpacesOpenApiContract,
   validateStageCWorkspaceExamples,
 } from "./validate-contracts.mjs";
 
@@ -955,4 +956,478 @@ test("workspace integrity diagnostics preserve exact measurements and historical
     assert.equal(validate({ causeChain: receipt.causeChain }), true);
     assert.equal(validate({ ...receipt, integrityLimit: { ...receipt.integrityLimit, unit: "ms" } }), false);
   }
+});
+
+test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, and examples", () => {
+  const web = readContract("../docs/api/web.openapi.yaml");
+  const operations = readContract("../docs/api/external/operations.openapi.yaml");
+  const ajv = addFormats(new Ajv({ strict: false, allErrors: true }));
+  ajv.addSchema(web, "web");
+  ajv.addSchema(operations, "external");
+
+  const validateSpaceCreate = ajv.getSchema("web#/components/schemas/SpaceCreateBody");
+  assert.ok(validateSpaceCreate);
+  assert.equal(
+    validateSpaceCreate(web.paths["/api/spaces"].post.requestBody.content["application/json"].example),
+    true,
+  );
+  assert.equal(
+    validateSpaceCreate({
+      slug: "ok-space",
+      name: "Space",
+      projectIds: Array.from({ length: 51 }, () => crypto.randomUUID()),
+    }),
+    false,
+  );
+  assert.equal(validateSpaceCreate({ slug: "ok-space", name: "Space", extra: true }), false);
+
+  const validateMsgCreate = ajv.getSchema("web#/components/schemas/SpaceDiscussionMessageCreateBody");
+  assert.ok(validateMsgCreate);
+  assert.equal(
+    validateMsgCreate(
+      web.paths["/api/space-discussions/{discussionId}/messages"].post.requestBody.content["application/json"].example,
+    ),
+    true,
+  );
+  assert.equal(
+    validateMsgCreate({ expectedScopeGeneration: 1, body: "a".repeat(20001) }),
+    false,
+  );
+
+  const validateProposalConfirm = ajv.getSchema("web#/components/schemas/SpaceProposalConfirmBody");
+  assert.ok(validateProposalConfirm);
+  assert.equal(
+    validateProposalConfirm(
+      web.paths["/api/space-discussions/{discussionId}/proposals/{proposalId}/confirm"].post.requestBody.content["application/json"].example,
+    ),
+    true,
+  );
+  assert.equal(
+    validateProposalConfirm({ expectedRevision: 1, expectedScopeGeneration: 1, payloadDigest: "bad" }),
+    false,
+  );
+
+  const validateReleaseCreate = ajv.getSchema("web#/components/schemas/SpaceReleaseSetCreateBody");
+  assert.ok(validateReleaseCreate);
+  const validPin = {
+    projectId: crypto.randomUUID(),
+    commitSha: "a".repeat(40),
+    packageName: "atlas",
+    packageTag: "atlas/v4.2.0",
+    peeledSha: "b".repeat(40),
+    materialDigest: "c".repeat(64),
+    engineVersion: "4.2.0",
+  };
+  assert.equal(
+    validateReleaseCreate({
+      expectedAgreementRevision: 1,
+      environmentTier: "staging",
+      contractVersion: "4.2.0",
+      baselineTuple: { pins: [validPin] },
+      candidateTuple: { pins: [{ ...validPin, commitSha: "d".repeat(40) }] },
+      steps: [{ targetId: crypto.randomUUID(), stepKind: "native_package_adopt", expectedRef: "v4.2.0" }],
+    }),
+    true,
+  );
+  assert.equal(
+    validateReleaseCreate({
+      expectedAgreementRevision: 1,
+      environmentTier: "staging",
+      contractVersion: "4.2.0",
+      baselineTuple: { pins: [validPin] },
+      candidateTuple: { pins: [validPin] },
+      steps: [],
+    }),
+    false,
+  );
+  assert.equal(
+    validateReleaseCreate({
+      expectedAgreementRevision: 1,
+      environmentTier: "staging",
+      contractVersion: "4.2.0",
+      steps: [{ targetId: crypto.randomUUID(), stepKind: "native_package_adopt", expectedRef: "v4.2.0" }],
+    }),
+    false,
+  );
+
+  const validateReleaseDetail = ajv.getSchema("web#/components/schemas/SpaceReleaseSetDetail");
+  assert.ok(validateReleaseDetail);
+  assert.equal(
+    validateReleaseDetail({
+      releaseSetId: crypto.randomUUID(),
+      spaceId: crypto.randomUUID(),
+      initiativeId: crypto.randomUUID(),
+      agreementRevision: 1,
+      environmentTier: "staging",
+      contractVersion: "4.2.0",
+      baselineTuple: { pins: [validPin] },
+      candidateTuple: { pins: [{ ...validPin, commitSha: "d".repeat(40) }] },
+      tupleDigest: "e".repeat(64),
+      status: "qualified",
+      selectedOrder: ["maister", "maister-plugins"],
+      transitionSafetySummary: {
+        targetPassed: true,
+        safeIntermediateCount: 1,
+        evaluatedIntermediateCount: 2,
+        heldReason: null,
+      },
+      matrixCells: [
+        {
+          cellKey: "candidate/candidate",
+          cellRole: "target",
+          outcome: "passed",
+          combinationDigest: "f".repeat(64),
+          summary: "Compatible",
+        },
+      ],
+      steps: [],
+    }),
+    true,
+  );
+
+  const validateSpaceConflict = ajv.getSchema("web#/components/schemas/SpaceConflictBody");
+  assert.ok(validateSpaceConflict);
+  assert.equal(
+    validateSpaceConflict({
+      code: "CONFLICT",
+      message: "Scope changed mid-turn.",
+      details: { reason: "stale_scope" },
+    }),
+    true,
+  );
+  assert.equal(
+    validateSpaceConflict({
+      code: "CONFLICT",
+      message: "Source access revoked.",
+      details: { reason: "source_access_revoked" },
+    }),
+    true,
+  );
+  assert.equal(
+    validateSpaceConflict({
+      code: "CONFLICT",
+      message: "Must reject space_not_found.",
+      details: { reason: "space_not_found" },
+    }),
+    false,
+  );
+
+  const validateProposalDetail = ajv.getSchema("web#/components/schemas/SpaceProposalDetail");
+  assert.ok(validateProposalDetail);
+  const validProposal = {
+    proposalId: crypto.randomUUID(),
+    spaceId: crypto.randomUUID(),
+    discussionId: crypto.randomUUID(),
+    revision: 2,
+    sourceMessageId: crypto.randomUUID(),
+    coverageKind: "release_coupled",
+    status: "draft",
+    title: "Engine 4.2 warning",
+    outcomeSummary: "Warn before launch when engine is older than 4.2.",
+    criteria: [{ criterionId: "crit-1", summary: "Pre-launch warning shown" }],
+    items: [{ itemId: "item-1", projectId: crypto.randomUUID(), title: "Core check", summary: "Check engine" }],
+    edges: [{ fromItemId: "item-1", toItemId: "item-2", kind: "blocks", reason: "Platform first" }],
+    diff: {
+      previousRevision: 1,
+      addedCriteria: [],
+      removedCriteria: [],
+      addedItems: [],
+      updatedItems: ["item-1"],
+      removedItems: [],
+      addedEdges: [],
+      removedEdges: [],
+      summary: "Updated minimum engine version to 4.2.",
+    },
+    changeLog: [
+      {
+        revision: 2,
+        sourceMessageId: crypto.randomUUID(),
+        changeKind: "clarification",
+        summary: "Set atlas minimum to 4.2.",
+        createdAt: "2026-11-29T12:00:00Z",
+      },
+    ],
+    payloadDigest: "a".repeat(64),
+  };
+  assert.equal(validateProposalDetail(validProposal), true);
+  assert.equal(
+    validateProposalDetail({
+      ...validProposal,
+      edges: [{ fromItemId: "item-1", toItemId: "item-2", kind: "relates_to", reason: "Invalid" }],
+    }),
+    false,
+  );
+
+  const validateRelationCreate = ajv.getSchema("web#/components/schemas/SpaceTaskRelationCreateBody");
+  assert.ok(validateRelationCreate);
+  assert.equal(
+    validateRelationCreate({
+      fromTaskId: crypto.randomUUID(),
+      toTaskId: crypto.randomUUID(),
+      kind: "parent_of",
+    }),
+    true,
+  );
+  assert.equal(
+    validateRelationCreate({
+      fromTaskId: crypto.randomUUID(),
+      toTaskId: crypto.randomUUID(),
+      kind: "relates_to",
+    }),
+    false,
+  );
+
+  const validateDiscussionCreateResult = ajv.getSchema("web#/components/schemas/SpaceDiscussionCreateResult");
+  assert.ok(validateDiscussionCreateResult);
+  const discSummary = {
+    id: crypto.randomUUID(),
+    scopeKind: "space",
+    spaceId: crypto.randomUUID(),
+    projectId: null,
+    title: "Atlas compatibility",
+    status: "open",
+    scopeGeneration: 1,
+    contextEpoch: 1,
+    lastEventSeq: "1",
+    archived: false,
+    readThroughSeq: "0",
+  };
+  assert.equal(
+    validateDiscussionCreateResult({
+      discussion: discSummary,
+      activeTurn: null,
+      currentProposalId: null,
+      canSend: true,
+      canBind: false,
+      message: {
+        id: crypto.randomUUID(),
+        discussionId: discSummary.id,
+        seq: "1",
+        role: "user",
+        authorUserId: crypto.randomUUID(),
+        turnId: null,
+        scopeGeneration: 1,
+        contextEpoch: 1,
+        body: "Question about atlas",
+        restricted: false,
+        citations: [],
+        createdAt: "2026-11-29T12:00:00Z",
+      },
+      turn: {
+        turnId: crypto.randomUUID(),
+        discussionId: discSummary.id,
+        attemptSeq: 1,
+        retriedFromTurnId: null,
+        status: "queued",
+        scopeGeneration: 1,
+        contextEpoch: 1,
+        errorReason: null,
+        createdAt: "2026-11-29T12:00:00Z",
+      },
+    }),
+    true,
+  );
+
+  const validateTurnAction = ajv.getSchema("web#/components/schemas/SpaceDiscussionTurnActionBody");
+  assert.ok(validateTurnAction);
+  assert.equal(
+    validateTurnAction({ action: "retry", expectedAttemptId: crypto.randomUUID() }),
+    true,
+  );
+  assert.equal(validateTurnAction({ action: "retry" }), false);
+
+  const validateSpacePatch = ajv.getSchema("web#/components/schemas/SpacePatchBody");
+  assert.ok(validateSpacePatch);
+  assert.equal(
+    validateSpacePatch({
+      action: "orphan_owner_recovery",
+      targetUserId: crypto.randomUUID(),
+      reason: "Sole owner deactivated.",
+    }),
+    true,
+  );
+  assert.equal(validateSpacePatch({ action: "orphan_owner_recovery" }), false);
+
+  const validateInitiativeDetail = ajv.getSchema("web#/components/schemas/SpaceInitiativeDetail");
+  assert.ok(validateInitiativeDetail);
+  assert.equal(
+    validateInitiativeDetail({
+      initiative: {
+        initiativeId: crypto.randomUUID(),
+        spaceId: crypto.randomUUID(),
+        keySeq: 1,
+        title: "Engine 4.2 warning",
+        coverageKind: "release_coupled",
+        status: "ready_for_review",
+        currentAgreementRevision: 1,
+        currentReviewGeneration: 2,
+      },
+      outcomeSummary: "Warn before launch.",
+      originDiscussionId: crypto.randomUUID(),
+      originMessageId: crypto.randomUUID(),
+      participatingProjectIds: [crypto.randomUUID()],
+      tasks: [
+        {
+          itemId: "item-1",
+          taskId: crypto.randomUUID(),
+          projectId: crypto.randomUUID(),
+          projectSlug: "maister",
+          taskKey: "MAI-12",
+          title: "Show pre-launch engine version",
+          stage: "Promoted",
+          state: "active",
+          blocked: false,
+          available: true,
+        },
+      ],
+      releaseSetId: crypto.randomUUID(),
+      releaseSummary: {
+        releaseSetId: crypto.randomUUID(),
+        status: "qualified",
+        selectedOrder: ["maister", "maister-plugins"],
+        verifiedStepCount: 2,
+        totalStepCount: 2,
+        holdReason: null,
+      },
+      reviewBasis: {
+        reviewBasisId: crypto.randomUUID(),
+        initiativeId: crypto.randomUUID(),
+        agreementRevision: 1,
+        reviewGeneration: 2,
+        coverageKind: "release_coupled",
+        releaseSetId: crypto.randomUUID(),
+        status: "open",
+        eligibleToDecide: true,
+        evidence: [],
+        priorDecisions: [
+          {
+            decisionId: crypto.randomUUID(),
+            reviewBasisId: crypto.randomUUID(),
+            agreementRevision: 1,
+            reviewGeneration: 1,
+            decision: "return",
+            reviewerUserId: crypto.randomUUID(),
+            comment: "Add old-engine version number.",
+            decidedAt: "2026-11-29T11:30:00Z",
+          },
+        ],
+      },
+    }),
+    true,
+  );
+
+  // Negative contract guard assertions for SpaceRefusalReason & TaskRelationKind
+  assert.doesNotThrow(() => validateSpacesOpenApiContract(web, "docs/api/web.openapi.yaml"));
+  assert.doesNotThrow(() =>
+    validateSpacesOpenApiContract(operations, "docs/api/external/operations.openapi.yaml"),
+  );
+
+  const orphanReasonDoc = structuredClone(web);
+  orphanReasonDoc.components.schemas.SpaceRefusalReason.enum.push("undocumented_reason");
+  assert.throws(
+    () => validateSpacesOpenApiContract(orphanReasonDoc, "docs/api/web.openapi.yaml"),
+    /undocumented\/orphan values/,
+  );
+
+  const unwiredConflictDoc = structuredClone(web);
+  unwiredConflictDoc.components.responses.SpaceConflict.content["application/json"].schema = {
+    $ref: "#/components/schemas/MaisterErrorBody",
+  };
+  assert.throws(
+    () => validateSpacesOpenApiContract(unwiredConflictDoc, "docs/api/web.openapi.yaml"),
+    /must reference #\/components\/schemas\/SpaceRefusalReason/,
+  );
+
+  const missingExtScopeDoc = structuredClone(operations);
+  missingExtScopeDoc.paths["/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations"].post.security = [
+    { projectToken: [] },
+  ];
+  assert.throws(
+    () =>
+      validateSpacesOpenApiContract(
+        missingExtScopeDoc,
+        "docs/api/external/operations.openapi.yaml",
+      ),
+    /spaces:release:observe/,
+  );
+
+  const validateObsCookie = ajv.getSchema("web#/components/schemas/SpaceReleaseObservationCreateBody");
+  assert.ok(validateObsCookie);
+  assert.equal(
+    validateObsCookie({
+      sourceKind: "native_package_attachment",
+      verdict: "verified",
+      observedRef: "atlas/v4.2.0",
+      summary: "Native package attachment readback matched.",
+    }),
+    true,
+  );
+  assert.equal(
+    validateObsCookie({
+      sourceKind: "native_package_attachment",
+      verdict: "verified",
+      observedRef: "atlas/v4.2.0",
+      summary: "   ",
+    }),
+    false,
+  );
+
+  const validateObsExt = ajv.getSchema("external#/components/schemas/SpaceExternalReleaseObservationBody");
+  assert.ok(validateObsExt);
+  assert.equal(
+    validateObsExt(
+      operations.paths["/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations"].post.requestBody.content["application/json"].example,
+    ),
+    true,
+  );
+  assert.equal(
+    validateObsExt({
+      ...operations.paths["/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations"].post.requestBody.content["application/json"].example,
+      unexpected: "leak",
+    }),
+    false,
+  );
+});
+
+test("space discussions AsyncAPI enforces pointer-only frames and rejects body leaks or heartbeat ids", async () => {
+  const contract = readContract("../docs/api/async/space-discussions.asyncapi.yaml");
+  const ajv = addFormats(new Ajv({ strict: false, allErrors: true }));
+
+  const validateChanged = ajv.compile(contract.components.schemas.DiscussionChangedFrame);
+  const validateReset = ajv.compile(contract.components.schemas.DiscussionResetFrame);
+  const validateHeartbeat = ajv.compile(contract.components.schemas.DiscussionHeartbeatFrame);
+  assert.ok(validateChanged);
+  assert.ok(validateReset);
+  assert.ok(validateHeartbeat);
+
+  assert.equal(validateChanged(contract.components.schemas.DiscussionChangedFrame.example), true);
+  assert.equal(validateReset(contract.components.schemas.DiscussionResetFrame.example), true);
+  assert.equal(validateHeartbeat(contract.components.schemas.DiscussionHeartbeatFrame.example), true);
+
+  assert.equal(
+    validateChanged({ ...contract.components.schemas.DiscussionChangedFrame.example, body: "secret" }),
+    false,
+  );
+  assert.equal(
+    validateChanged({ ...contract.components.schemas.DiscussionChangedFrame.example, id: "01" }),
+    false,
+  );
+  assert.equal(
+    validateHeartbeat({ ...contract.components.schemas.DiscussionHeartbeatFrame.example, id: "99" }),
+    false,
+  );
+
+  const leaked = structuredClone(contract);
+  leaked.components.schemas.DiscussionChangedFrame.properties.body = { type: "string" };
+  await assert.rejects(
+    withContractFile("yaml", YAML.stringify(leaked), (file) => validateAsyncApi(file, { log: false })),
+    /must not carry body/,
+  );
+
+  const badHeartbeat = structuredClone(contract);
+  badHeartbeat.components.schemas.DiscussionHeartbeatFrame.properties.id = { type: "string" };
+  await assert.rejects(
+    withContractFile("yaml", YAML.stringify(badHeartbeat), (file) => validateAsyncApi(file, { log: false })),
+    /DiscussionHeartbeatFrame must not carry a frame id/,
+  );
 });

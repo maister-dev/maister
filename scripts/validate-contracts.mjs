@@ -29,6 +29,7 @@ const ASYNCAPI_FILES = [
   "docs/api/async/operational-lifecycle.asyncapi.yaml",
   "docs/api/async/attention-stream.asyncapi.yaml",
   "docs/api/async/librarian-stream.asyncapi.yaml",
+  "docs/api/async/space-discussions.asyncapi.yaml",
   "docs/api/async/outbound-webhooks.asyncapi.yaml",
   "docs/api/async/supervisor-sse.asyncapi.yaml",
   "docs/api/async/execution-host-events.asyncapi.yaml",
@@ -510,6 +511,208 @@ function validateLibrarianStreamContract(doc, file) {
   }
 }
 
+const SPACE_DISCUSSIONS_STREAM_FILE = "docs/api/async/space-discussions.asyncapi.yaml";
+const SPACE_DISCUSSIONS_STREAM_CHANNEL = "/api/space-discussions/{discussionId}/stream";
+
+function validateSpaceDiscussionsStreamContract(doc, file) {
+  const channel = doc.channels?.[SPACE_DISCUSSIONS_STREAM_CHANNEL];
+  if (file !== SPACE_DISCUSSIONS_STREAM_FILE && !channel) return;
+  if (!channel) {
+    throw new Error(`${file}: missing channel ${SPACE_DISCUSSIONS_STREAM_CHANNEL}`);
+  }
+
+  for (const [name, requiredKeys] of [
+    ["DiscussionChangedFrame", ["type", "id", "discussionId", "spaceId", "changeKind", "entityId", "scopeGeneration", "contextEpoch", "occurredAt"]],
+    ["DiscussionResetFrame", ["type", "id", "discussionId", "spaceId", "reason", "scopeGeneration", "contextEpoch", "occurredAt"]],
+  ]) {
+    const frame = schemaFor(doc, name, file);
+    for (const key of requiredKeys) assertRequired(frame, key, `${file}: ${name}`);
+    if (frame.additionalProperties !== false) {
+      throw new Error(`${file}: ${name} must set additionalProperties: false`);
+    }
+    const cursor = frame.properties?.id;
+    if (cursor?.type !== "string" || !cursor?.pattern?.startsWith("^(0|")) {
+      throw new Error(`${file}: ${name}.id must be a canonical decimal string`);
+    }
+  }
+
+  const heartbeat = schemaFor(doc, "DiscussionHeartbeatFrame", file);
+  if (heartbeat.additionalProperties !== false) {
+    throw new Error(`${file}: DiscussionHeartbeatFrame must set additionalProperties: false`);
+  }
+  if ((heartbeat.properties && "id" in heartbeat.properties) || heartbeat.required?.includes("id")) {
+    throw new Error(`${file}: DiscussionHeartbeatFrame must not carry a frame id`);
+  }
+
+  const messages = channel.subscribe?.message?.oneOf ?? [];
+  if (messages.length === 0) {
+    throw new Error(`${file}: ${SPACE_DISCUSSIONS_STREAM_CHANNEL} declares no frames`);
+  }
+  for (const ref of messages) {
+    const payload = derefLocal(doc, ref)?.payload;
+    const resolved = derefLocal(doc, payload);
+    const name = payload?.$ref?.split("/").pop() ?? "an inline frame";
+    for (const forbidden of ["body", "prompt", "toolOutput", "citations", "diff"]) {
+      if (hasPropertyNamed(resolved, forbidden)) {
+        throw new Error(`${file}: ${name} must not carry ${forbidden}`);
+      }
+    }
+  }
+}
+
+function assertNoNullableRefWithoutType(node, path) {
+  if (Array.isArray(node)) {
+    node.forEach((item, index) => assertNoNullableRefWithoutType(item, `${path}[${index}]`));
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  if (node.nullable === true && (node.$ref || node.allOf) && !node.type) {
+    throw new Error(`${path}: nullable: true beside $ref/allOf without sibling type is invalid OpenAPI 3.0.3`);
+  }
+  for (const [key, value] of Object.entries(node)) {
+    assertNoNullableRefWithoutType(value, `${path}.${key}`);
+  }
+}
+
+const EXPECTED_SPACE_REFUSAL_REASONS = [
+  "space_retired",
+  "space_owner_frozen",
+  "last_owner_required",
+  "space_slug_taken",
+  "space_project_limit_exceeded",
+  "space_project_already_member",
+  "space_project_not_member",
+  "project_withdrawn",
+  "stale_revision",
+  "scope_generation_mismatch",
+  "audience_changed",
+  "idempotency_payload_mismatch",
+  "turn_active",
+  "turn_in_progress",
+  "stale_scope",
+  "source_access_revoked",
+  "space_librarian_disabled",
+  "space_librarian_daily_cap",
+  "proposal_revision_stale",
+  "gating_cycle_detected",
+  "dependency_graph_too_large",
+  "evidence_missing_or_stale",
+  "review_basis_stale",
+  "no_safe_release_order",
+  "target_cell_failed",
+  "overlapping_release_in_flight",
+  "missing_target_observer",
+  "effect_outcome_unknown",
+  "lease_fenced",
+  "release_ref_mismatch",
+  "release_target_disabled",
+  "invalid_cursor",
+];
+
+const EXPECTED_TASK_RELATION_KINDS = [
+  "blocks",
+  "depends_on",
+  "parent_of",
+  "requires",
+  "duplicate_of",
+];
+
+function schemaReferencesTarget(doc, schemaOrRef, targetRef, seen = new Set()) {
+  if (!schemaOrRef || typeof schemaOrRef !== "object") return false;
+  if (schemaOrRef.$ref === targetRef) return true;
+  const resolved = typeof schemaOrRef.$ref === "string" ? derefLocal(doc, schemaOrRef) : schemaOrRef;
+  if (!resolved || typeof resolved !== "object" || seen.has(resolved)) return false;
+  seen.add(resolved);
+  for (const value of Object.values(resolved)) {
+    if (Array.isArray(value)) {
+      if (value.some((item) => schemaReferencesTarget(doc, item, targetRef, seen))) return true;
+    } else if (value && typeof value === "object") {
+      if (schemaReferencesTarget(doc, value, targetRef, seen)) return true;
+    }
+  }
+  return false;
+}
+
+export function validateSpacesOpenApiContract(doc, file) {
+  if (file === "docs/api/external/operations.openapi.yaml") {
+    const extObs = doc.paths?.["/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations"]?.post;
+    const scopes = extObs?.security?.find((entry) => Array.isArray(entry?.projectToken))?.projectToken;
+    if (!Array.isArray(scopes) || !scopes.includes("spaces:release:observe")) {
+      throw new Error(`${file}: submitExternalSpaceReleaseObservation must require projectToken scope 'spaces:release:observe'`);
+    }
+    return;
+  }
+  if (file !== "docs/api/web.openapi.yaml") return;
+
+  const refusal = schemaFor(doc, "SpaceRefusalReason", file);
+  assertEnumIncludes(refusal, EXPECTED_SPACE_REFUSAL_REASONS, `${file}: SpaceRefusalReason`);
+  const extraReasons = (refusal.enum ?? []).filter(
+    (value) => !EXPECTED_SPACE_REFUSAL_REASONS.includes(value),
+  );
+  if (extraReasons.length > 0) {
+    throw new Error(`${file}: SpaceRefusalReason has undocumented/orphan values: ${extraReasons.join(", ")}`);
+  }
+
+  for (const errSchemaName of ["SpaceErrorBody", "SpaceConflictBody"]) {
+    const errSchema = schemaFor(doc, errSchemaName, file);
+    if (errSchema.properties?.details?.properties?.reason?.$ref !== "#/components/schemas/SpaceRefusalReason") {
+      throw new Error(`${file}: ${errSchemaName}.details.reason must $ref #/components/schemas/SpaceRefusalReason`);
+    }
+  }
+
+  let refusalWiringCount = 0;
+  for (const [pathKey, pathItem] of Object.entries(doc.paths ?? {})) {
+    for (const [method, operation] of Object.entries(pathItem ?? {})) {
+      if (!Array.isArray(operation?.tags) || !operation.tags.includes("spaces")) continue;
+      for (const [status, responseOrRef] of Object.entries(operation.responses ?? {})) {
+        if (status === "404") {
+          if (responseOrRef?.$ref !== "#/components/responses/SpaceNotFound") {
+            throw new Error(`${file}: ${method.toUpperCase()} ${pathKey} 404 must use #/components/responses/SpaceNotFound`);
+          }
+          continue;
+        }
+        if (!["403", "409", "422", "429", "503"].includes(status)) continue;
+        const resolvedResponse = derefLocal(doc, responseOrRef);
+        const schema = resolvedResponse?.content?.["application/json"]?.schema;
+        if (!schemaReferencesTarget(doc, schema, "#/components/schemas/SpaceRefusalReason")) {
+          throw new Error(
+            `${file}: ${method.toUpperCase()} ${pathKey} ${status} response must reference #/components/schemas/SpaceRefusalReason`,
+          );
+        }
+        refusalWiringCount += 1;
+      }
+    }
+  }
+  if (refusalWiringCount === 0) {
+    throw new Error(`${file}: SpaceRefusalReason has 0 route response usages`);
+  }
+
+  for (const relSchemaName of [
+    "SpaceProposalEdge",
+    "SpaceTaskRelationCreateBody",
+    "SpaceTaskRelationReceipt",
+  ]) {
+    const relSchema = schemaFor(doc, relSchemaName, file);
+    const kindEnum = relSchema.properties?.kind?.enum ?? [];
+    if (
+      kindEnum.length !== EXPECTED_TASK_RELATION_KINDS.length ||
+      EXPECTED_TASK_RELATION_KINDS.some((k) => !kindEnum.includes(k))
+    ) {
+      throw new Error(
+        `${file}: ${relSchemaName}.kind enum must equal ${EXPECTED_TASK_RELATION_KINDS.join(", ")}`,
+      );
+    }
+  }
+
+  for (const [name, schema] of Object.entries(doc.components?.schemas ?? {})) {
+    if (!name.startsWith("Space")) continue;
+    assertNoNullableRefWithoutType(schema, `${file}: components.schemas.${name}`);
+    if (schema.type === "object" && schema.additionalProperties !== false) {
+      throw new Error(`${file}: ${name} must close object spine with additionalProperties: false`);
+    }
+  }
+}
+
 async function validateOpenApiMetaSchema(file) {
   try {
     await SwaggerParser.validate(file);
@@ -546,6 +749,7 @@ export async function validateOpenApi(file, { log = true } = {}) {
   assertObject(doc, "components", file);
   visitRefs(doc, doc);
   validateM43WebContract(doc, file);
+  validateSpacesOpenApiContract(doc, file);
   if (log) console.log(`validate-contracts: ${basename(file)} ok`);
 }
 
@@ -563,6 +767,7 @@ export async function validateAsyncApi(file, { log = true } = {}) {
   validateExecutionHostEventContract(doc, file);
   validateAttentionStreamContract(doc, file);
   validateLibrarianStreamContract(doc, file);
+  validateSpaceDiscussionsStreamContract(doc, file);
   if (log) console.log(`validate-contracts: ${basename(file)} ok`);
 }
 

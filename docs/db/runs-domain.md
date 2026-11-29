@@ -1141,3 +1141,7 @@ See the [storage contract](../database-schema.md#flow-waits-publication-and-auto
 ## Product workspace (Implemented)
 
 Account and Run both own the personal archive relation. Both foreign keys cascade. The Run identity remains independent of its active workspace. See the [schema contract](../database-schema.md#product-workspace-persistence-implemented).
+
+## Scoped Space Librarian runtime and cross-project task provenance (Designed — ADR-229, ADR-230)
+
+Migrations `0422` and `0423` add `runs.run_kind = 'space_librarian'` (persistent `false`, `project_id IS NULL`, excluded from `ProjectRunKind` and `/api/runs/{runId}/*`), `execution_commands.owner_kind = 'space_discussion_turn'` (extending `execution_commands_owner_shape_check`, `execution_commands_request_v2_check` with full `ownerRef` spine keys `version`, `runId`, `runSessionId`, `incarnationId`, `assignmentId`, `assignmentEpoch`, `discussionId`, `turnId`, `scopeGeneration`, `promptOrdinal`), `create_intent.owner.variant = 'space_discussion'` (including the `NOT (payload ? 'nodeAttemptId')` exclusion arm on `execution_commands_create_intent_check`), and nullable `task_relations.space_id` / `initiative_id` (`ON DELETE SET NULL`) for cross-project provenance without bypassing `takeGatingRelationLock(tx)`. See [`spaces-domain.md`](spaces-domain.md).

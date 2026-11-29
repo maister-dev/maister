@@ -268,6 +268,8 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-226](#adr-226-account-scoped-product-workspace) | Account-scoped Product workspace | Implemented | 2026-11-28 |
 | [ADR-227](#adr-227-immutable-product-artifact-revisions-and-handoff) | Immutable Product artifact revisions and handoff | Implemented | 2026-11-28 |
 | [ADR-228](#adr-228-failed-and-crashed-flow-node-rework-claim) | Failed and Crashed flow node rework claim | Accepted (Implemented) | 2026-11-29 |
+| [ADR-229](#adr-229-shared-space-scope-discussion-binding-and-source-gated-disclosure) | Shared Space scope, discussion binding, and source-gated disclosure | Proposed | 2026-11-29 |
+| [ADR-230](#adr-230-cross-repo-initiative-confirmation-review-evidence-release-qualification-and-target-scoped-rollout) | Cross-repo initiative confirmation, review evidence, release qualification, and target-scoped rollout | Proposed | 2026-11-29 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2603,5 +2605,23 @@ Full record: [`decisions/adr-227.md`](decisions/adr-227.md)
 **Date:** 2026-11-29
 
 Full record: [`decisions/adr-228.md`](decisions/adr-228.md)
+
+---
+
+### ADR-229: Shared Space scope, discussion binding, and source-gated disclosure
+
+**Status:** Proposed
+**Date:** 2026-11-29
+
+Full record: [`decisions/adr-229.md`](decisions/adr-229.md)
+
+---
+
+### ADR-230: Cross-repo initiative confirmation, review evidence, release qualification, and target-scoped rollout
+
+**Status:** Proposed
+**Date:** 2026-11-29
+
+Full record: [`decisions/adr-230.md`](decisions/adr-230.md)
 
 ---
