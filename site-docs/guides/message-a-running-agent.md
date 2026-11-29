@@ -1,101 +1,103 @@
 ---
 title: "Message a running agent"
-description: "Send corrections to a project scratch dialog, understand steering and queue states, and address persistent agent children."
+description: "Send corrections to a project scratch dialog, understand steering and queue states, and address persistent child agents."
 ---
 
-In a project scratch dialog, send a correction while the agent is working.
-MAIster saves the message immediately and either steers the active turn or
-queues it for a later turn. Reloading the page does not discard queued messages.
+While an agent works in a project scratch Run, you can send a correction mid-run.
+MAIster saves the message at once and either steers the active turn or queues it
+for a later turn. Reloading the page keeps queued messages intact.
 
 ## Send a correction in a scratch dialog
 
-1. Open the project's scratch Run and confirm that it is **Running**.
-2. Send the instruction through its message composer.
-3. Read the delivery label in the transcript and inspect the agent's response.
+1. Open the project's scratch Run and verify its status is **Running**.
+2. Enter your instruction in the message composer and send it.
+3. Check the delivery label in the transcript and read the agent's reply.
 
 | Label | Meaning |
 | --- | --- |
-| Steered | The instruction uses the active turn's steering path. If delivery is still being reconciled, it may later change to Queued. |
-| Queued | The server saved the instruction for a subsequent turn. Queued messages are dispatched oldest first. |
-| Not sent | The dialog ended before its queued instruction could be sent. |
+| Steered | MAIster sends the instruction through the active turn's steering path. While delivery reconciles, the label can change to **Queued**. |
+| Queued | The server saved the instruction for a later turn and dispatches queued messages oldest first. |
+| Not sent | The dialog ended before MAIster dispatched the queued instruction. |
 
-Steering depends on the capability advertised by this specific adapter session.
-An unsupported session or a refused steering attempt uses the queue. **Steered**
-does not promise immediate compliance or cancellation of a tool call already
-in progress; check the transcript and resulting work.
+Steering depends on the capabilities advertised by that specific adapter
+session. If the session lacks steering support or declines the attempt, MAIster
+queues the message. A **Steered** label does not guarantee instant compliance or
+cancel a tool call in progress; inspect the transcript and resulting files.
 
-The scratch composer refuses a message during initial setup, while waiting for
-a permission answer, or after the dialog ends. Answer the permission through
-the [HITL controls](/guides/human-in-the-loop). Studio and evaluator assistant
-dialogs accept their next message only after their current turn finishes.
+The scratch composer rejects messages during initial setup, during an open
+permission prompt, and after the dialog ends. Answer permission prompts through
+[human-in-the-loop controls](/guides/human-in-the-loop). Flow Studio and
+evaluator assistants accept their next message after their current turn
+finishes.
 
 ## Recover queued work
 
-If the scratch dialog crashes, **Recover** preserves earlier queued messages
-and places the recovery message after them. If a web restart or a retryable
-admission failure leaves messages queued, the server automatically retries the
-oldest message once the dialog and host session are ready. A **Queued** receipt
-means the message is saved; do not resend it just to restart dispatch. Stopping,
-completing, or terminally failing a dialog leaves undelivered queued rows visible
-as **Not sent**.
+If a scratch dialog crashes, **Recover** keeps earlier queued messages and
+appends the recovery message after them. If a web restart or a retryable
+admission failure leaves messages queued, the server retries the oldest message
+once the dialog and host session are ready. A **Queued** receipt confirms the
+server saved your message; wait for dispatch and avoid resending it. Stopping,
+finishing, or failing a dialog marks undelivered queued rows as **Not sent**.
 
-Recover admits a crashed dialog; it does not force a live or idle Run into a new
-attempt. If a session has disappeared but the Run is still live, allow automatic
-reconciliation to classify it first. For **NeedsInputIdle**, answer the pending
-request to resume the saved session; continuation may wait for capacity or for
-the execution host to recover.
+**Recover** admits a crashed dialog and leaves live or idle Runs untouched. If a
+session vanished while the Run still shows as live, wait for reconciliation to
+classify it first. For **NeedsInputIdle**, answer the pending request to resume
+the saved session; continuation may wait for a free slot or for the execution
+host to return.
 
-After a host or session failure, recovery can deliver an instruction again.
-Inspect the transcript before resending instructions with external side effects.
+After a host or session failure, recovery can deliver an instruction a second
+time. Check the transcript before resending instructions that cause external
+side effects.
 
-The [personal librarian](/guides/personal-librarian) can send an operator message
-to an eligible scratch or persistent agent Run using your project permissions.
-Check its operation receipt for delivery. This is separate from the coordinator
-token interface below.
+The [personal librarian](/guides/personal-librarian) can send an operator
+message to an eligible scratch or persistent agent Run using your project
+permissions. Check its operation receipt to verify delivery. That path operates
+apart from the coordinator token interface below.
 
 ## Message a persistent child agent
 
-When inspecting a child through [Run peek](/product-tour/run-history-and-workbench#inspect-a-delegated-child-run),
-choose **Open full Run** before messaging or answering a human request. Peek is
-read-only and preserves the parent Run's current view and draft.
+If you inspect a child through
+[Run peek](/product-tour/run-history-and-workbench#inspect-a-delegated-child-run),
+click **Open full Run** before sending a message or answering a human request.
+Peek is read-only and keeps your parent Run view and unsent draft intact.
 
-A coordinator using the external API or MCP `run_message` can address its own
-persistent agent child with exactly one of `addressableKey` or `childRunId`.
-`childRunId` must be a UUID. Set `mode: "steer"` to attempt delivery to its
-running turn; `mode: "queue"` is the default. The response's `delivery` field
-reports `steered` or `queued`. Reuse `requestKey` for retries of the same message.
+A coordinator using the external API or MCP `run_message` addresses its own
+persistent agent child with one of `addressableKey` or `childRunId` (never
+both; `childRunId` must be a UUID). Set `mode: "steer"` to target the running
+turn; `mode: "queue"` is the default. The response `delivery` field returns
+`steered` or `queued`. Reuse `requestKey` on retries of the same message.
 
-This requires the coordinator's run-bound token with `runs:delegate` authority.
-Flow children do not expose an addressable agent session for this operation.
-For result collection, `run_collect` accepts exactly one of `childRunId` or
-`all: true`; collection itself does not send a message.
+This operation requires the coordinator's run-bound token with `runs:delegate`
+authority. Workflow children expose no addressable agent session for
+`run_message`. To gather results, `run_collect` accepts one of `childRunId` or
+`all: true`; collecting results sends no message to the agent.
 
 ## Clarify work with an active specialist
 
-The professional who delegated a specialist assignment can use
-`run_message` with the exact `childRunId`, `mode: "steer"`, and a
-`requestKey`. The child needs an active turn on a session that supports
-steering. `messageState: "applied"` confirms delivery. A refused message
-creates no new turn. If delivery is uncertain, use the same key and prompt
-to check its outcome.
+A specialist who delegated an assignment can call `run_message` with the exact
+`childRunId`, `mode: "steer"`, and a `requestKey`. The child must be in an
+active turn on a session that supports steering. `messageState: "applied"`
+confirms delivery. A refused message starts no new turn. If delivery is
+uncertain, call again with the same `requestKey` and prompt to check the
+outcome.
 
 ## Request rework on a completed specialist result
 
-Collect the result with `run_collect`. For result-only specialist work, use the
-returned work and result revisions in `run_rework`. Supply the exact child
-Run, your rework instructions, and a stable request key. The specialist receives
-a new Run under the same logical work, and you can still inspect the original
-result. Reuse the same request key and instructions to check an uncertain
-request.
+Collect the result with `run_collect`. For result-only specialist work, pass the
+returned work and result revisions into `run_rework`, along with the exact child
+Run, your rework instructions, and a stable `requestKey`. The specialist
+receives a new Run under the same logical work while the original result stays
+available for inspection. Repeat the call with the same `requestKey` and
+instructions to check an uncertain request.
 
-An authorized reviewer can accept or reject a collected child result through
-the assignment API. Acceptance links to the original result and findings in
-the working context. Rejection records the reviewer’s reason and keeps the
-original result available. The assignment stays open for its final decision.
+An authorized reviewer can accept or reject a collected child result through the
+assignment API. Acceptance links the original result and findings in the working
+context. Rejection records the reviewer's reason while keeping the original
+result available. The assignment stays open until a final decision.
 
-For result-only assignments, a valid result from the completed root Run
-makes the assignment ready for acceptance. An authorized reviewer can accept
-that exact root result through the assignment API to complete the assignment.
+For result-only assignments, a valid result from the completed root Run readies
+the assignment for acceptance. An authorized reviewer can accept that exact root
+result through the assignment API to complete the assignment.
 
 ## Related guides
 

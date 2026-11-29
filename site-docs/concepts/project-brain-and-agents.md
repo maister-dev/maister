@@ -1,155 +1,177 @@
 ---
 title: "Project Brain, embeddings, and platform agents"
-description: "Index canonical project sources, retain governed lessons, recall context, and turn recurring evidence into reviewed improvements."
+description: "Index project docs, retain lessons from runs, recall context for agents, and turn recurring findings into reviewed improvements."
 ---
 
-Project Brain is a project-scoped knowledge layer. It combines vector and
-lexical retrieval over canonical repository sources with governed memory
-retained from delivery events. Platform agents can read or propose changes to
-that knowledge only through explicit project grants.
+**Project Brain** is a knowledge layer scoped to one project. It combines
+vector and keyword search over canonical repository files with governed memory
+saved from past runs. Platform agents can read or propose updates to that
+knowledge only when the project grants them explicit access.
 
-For company-owned assertions, exact evidence and separate publication/confirmation,
-use [structured knowledge review](/guides/company-brain). The Knowledge surface
-works for company ownership without a repository and keeps explicit access separate.
+For company-wide assertions, exact source evidence, and separate publication
+and fact-confirmation steps, use
+[structured knowledge review](/guides/company-brain). Company Knowledge works
+without a repository and manages access on its own.
 
 ## Prerequisites
 
-- A pgvector-enabled Postgres database with the Brain migrations applied.
-- Global embedding and distillation provider settings.
-- Project Brain enabled in project settings.
-- For an agent, explicit Brain read or write permission on its project
+- Postgres with the `pgvector` extension and Brain migrations applied.
+- Global embedding and distillation model providers configured by an admin.
+- Project Brain turned on in project settings.
+- Explicit Brain read or write permissions on any platform agent's project
   attachment.
 
 ![Project Brain sources, indexing, and governed knowledge](/assets/screens/en/project-brain.png)
 
-## Two knowledge tiers
+## Two layers of knowledge
 
-| Tier | Contents | Authority |
+| Layer | What it stores | Who owns truth |
 | --- | --- | --- |
-| Indexed | Typed chunks from canonical repository sources such as project documentation, decisions, and code-oriented sources. | The repository remains canonical. Recall returns a preview and source pointer. |
-| Owned memory | Lessons, observations, and state facts retained from Runs, gates, or explicit agent operations. | MAIster owns lifecycle, confidence, and expiry. |
+| Indexed sources | Parsed chunks from canonical repository files such as docs, architecture decisions, and source code. | The repository stays authoritative. Search returns a snippet and a pointer to the file. |
+| Owned memory | Lessons, observations, and project facts captured from Runs, checks, or agent actions. | MAIster tracks lifecycle, confidence, and expiration. |
 
-Decisions and directions prefer a declared canonical home. When such a home
-exists, an agent must propose a change to that source instead of silently
-creating a competing memory item.
+When a decision or guideline already has a canonical file in the repository, an
+agent must propose an edit to that file instead of adding a competing memory
+entry.
 
 ## Configure providers
 
-Open **Settings → Project Brain providers** as a global administrator and set:
+As a global administrator, open **Settings → Project Brain providers** and set:
 
-- embedding base URL, model, dimensions, and an `env:NAME` API-key reference;
-- optional separate distillation URL, model, and key reference;
-- otherwise, distillation uses the embedding provider route.
+- embedding base URL, model name, vector dimensions, and an `env:NAME` API key
+  reference;
+- an optional separate base URL, model, and key reference for distillation
+  (otherwise distillation reuses the embedding provider route).
 
-The secret value lives in the web service environment. Changing model or vector
-dimensions creates a new immutable embedding generation and queues reindexing;
-it does not rewrite old vectors in place.
+API key values stay in the web service environment. Changing the model or
+vector dimensions starts a fresh immutable embedding generation and queues
+reindexing rather than overwriting existing vectors in place.
 
-## Enable Brain for a project
+## Turn on Brain for a project
 
-Open **Project → Settings → Brain**. Enabling is refused until embedding and
-distillation configuration is complete. Then open **Project → Brain** to manage
-sources and indexing.
+Open **Project → Settings → Brain**. MAIster blocks activation until global
+embedding and distillation settings are complete. Once enabled, open
+**Project → Brain** to add sources and track indexing.
 
-A source identifies a bounded repository-relative path or glob. MAIster reads
-tracked content from the project's default branch, chunks it with a typed
-parser, stores source pointers and previews, and creates vector embeddings.
-Ignored, untracked, absolute, or escaping paths are refused.
+Each source is a repository-relative file path or bounded glob. MAIster reads
+tracked files from the project's default branch, splits them with a typed
+parser, stores source pointers and excerpts, and generates embeddings. Ignored,
+untracked, absolute, or out-of-repo paths are refused.
 
-A plain path selects one tracked file. To select a file whose name contains
-glob characters, escape them with a backslash, for example
-`web/app/\[slug\]/page.tsx`. An unescaped glob operator keeps the whole
+A plain path targets one tracked file. If a filename contains glob characters
+(such as brackets), escape them with a backslash, for example
+`web/app/\[slug\]/page.tsx`. Any unescaped glob operator puts the entire
 selector in glob mode.
 
-Indexing runs through scheduler jobs. Repository events can enqueue source
-reindexing, and an operator can request it manually. The source row shows the
-last indexed time and a deterministic error when a file, glob, parser, or
-provider prevents progress.
+Scheduler jobs run indexing in the background. Repository updates can queue a
+source for reindexing, and you can also trigger indexing by hand. Each source
+row shows its last indexed timestamp and a clear error if a path, glob, parser,
+or provider blocked indexing.
 
-## Recall
+## Search and ambient context
 
-Recall embeds the query once and combines:
+When MAIster runs a search (recall), it embeds the query once and blends:
 
 - vector similarity against the active embedding generation;
-- lexical rank over indexed chunks and owned memory;
-- confidence and lifecycle policy for retained items.
+- keyword match across indexed chunks and owned memory;
+- confidence score and lifecycle state for memory entries.
 
-It performs no completion-model call while reading. Indexed hits include a
-bounded preview and canonical source pointer. Every consumption records a
-snapshot of the query, model, returned item IDs, scores, and pointers so later
-audits can reconstruct which knowledge was supplied.
+Recall makes no chat-completion call. Indexed matches return a bounded excerpt
+and a pointer to the source file. Each search logs the query, model, returned
+IDs, scores, and pointers so you can audit which context an agent received.
 
-A Flow Run can opt into ambient Brain context. MAIster recalls against the task
-title and prompt, adds the top-ranked active items to `.maister/run.json`,
-and marks them as background context rather than instructions. A provider outage
-does not fail the Run; it omits ambient context and leaves a diagnostic signal.
+A workflow Run can also opt into ambient Brain context. MAIster searches using
+the task title and description, places the top active hits into
+`.maister/run.json`, and labels them as background context rather than
+commands. If the embedding provider is down, the Run continues without ambient
+context and logs a warning. Knowledge never leaks across projects unless you
+configure an explicit link.
 
-## Retention and improvement
+## From lessons to reviewed improvements
 
-Terminal Run and gate events can be distilled into a bounded lesson. A near
-duplicate of an existing item is stored separately and flagged as a potential
-conflict for review; similarity never merges items or decides which is true.
-Time-limited items expire through the scheduler;
-state facts do not decay in the same way.
+Terminal Run and check events can distill into bounded lessons. If a new lesson
+looks close to an existing one, MAIster stores it alongside the original and
+flags a possible conflict for review; similarity never merges records or picks
+a winner on its own. Time-bound items expire through the scheduler, while
+project state facts stay active.
 
-Recurring evidence can become an improvement proposal:
+Recurring findings can turn into concrete improvements:
 
-1. MAIster groups related retained evidence.
-2. A person or the `core:improver` agent drafts a proposal.
-3. A person accepts, rejects, or revises it.
-4. Accepted rule, skill, or Flow changes become unpublished local drafts.
-5. Documentation, roadmap, or state changes can become board tasks routed
-   through the project's normal delivery process.
+1. MAIster clusters related memory records.
+2. A teammate or the `core:improver` agent drafts a proposal.
+3. A reviewer accepts, rejects, or revises the proposal.
+4. Accepted changes to rules, skills, or workflows become unpublished local
+   drafts in Flow Studio.
+5. Changes to documentation, roadmaps, or project state become board tasks that
+   go through your normal workflow.
 
-Brain never publishes a package or writes repository files directly. The
-proposal, task, Studio draft, review, and promotion boundaries remain visible.
+Project Brain never publishes a package or writes repository files on its own.
+Proposals, tasks, Studio drafts, reviews, and delivery gates stay visible.
 
 ## Platform agents
 
-A platform agent is a package-defined actor with a runner policy, workspace
-mode, capability profile, triggers, budget, and project attachment. Use one for
-bounded routines such as triage, monitoring, error handling, dependency review,
-pull-request assistance, or knowledge maintenance. Use a Flow for the reusable
-delivery process that produces and validates a project change.
+A platform agent is a packaged actor with its own runner policy, workspace
+mode, tool profile, triggers, budget, and project attachment. Use platform
+agents for recurring routines such as task triage, log checks, dependency
+reviews, pull-request help, or knowledge upkeep. Use a Flow when you want a
+reusable delivery workflow that builds and verifies code changes.
 
-Built-in examples include:
+Built-in examples from the `core` package:
 
-| Agent | Responsibility |
+| Agent | What it does |
 | --- | --- |
-| `core:triager` | Suggests Flow, runner, branch, priority, relations, clarification, and enqueue intent for a task. |
-| `core:improver` | Finds recurring Brain evidence and drafts proposals for review. |
-| `core:experiment-judge` | Evaluates blinded Study participants under a versioned method. |
+| `core:triager` | Suggests a workflow, agent profile, branch, priority, relations, clarifying questions, and auto-queue eligibility for incoming tasks. |
+| `core:improver` | Spots recurring Project Brain evidence and drafts improvement proposals for review. |
+| `core:experiment-judge` | Scores blinded Evaluation Study participants under a versioned evaluation method. |
 
-The agent attachment has separate `can read Brain` and `can write Brain` grants.
-Write access permits retention and proposals; it does not permit publication.
+Each project attachment sets `can read Brain` and `can write Brain` grants
+separately. Write access lets an agent save lessons and draft proposals, never
+publish them.
 
-## Failure signals
+For pull-request status tracking, the scheduler watches PR state on its own and
+spawns a bounded ACP session only when a merge conflict needs resolution, rather
+than running a permanent background agent.
 
-- Brain tab absent: the project has not enabled Brain or the installation is not
-  provisioned.
-- Enable refused: configure both embedding and distillation models first.
-- Source error: correct the repository-relative path, reduce an overbroad glob,
-  fix parsing, or restore provider access.
-- Embedding unavailable: retry after transient provider failure; deterministic
-  authentication or request errors require configuration changes.
-- No ambient context: the Run did not opt in, the project is disabled, no item
-  met the confidence threshold, or recall degraded safely.
+![Platform agent catalog and attachments](/assets/screens/en/platform-agents.png)
 
 ## Browse agent memory
 
-Open **Knowledge → Agent memory**, then choose the project attachment or installation binding. The same qualified agent can have different notes in each location. A catalog entry shows whether memory is available, disabled or awaiting activation. Where legacy access is available, **Read legacy memory** opens the previous project note.
+Open **Knowledge → Agent memory**, then pick a project attachment or
+installation binding. The same agent can hold separate notes in each scope. The
+catalog shows whether memory is active, disabled, or waiting for activation.
+Where legacy notes exist, click **Read legacy memory** to view the older
+project note.
 
-A note's **Revision history** opens stable retained versions. Compare one with the current note, or restore it as a new revision if your permissions allow it. The comparison shows the beginning of each version and tells you when differences fall beyond the preview. If content was redacted or source access was withdrawn, the old link can become unavailable. Open the current note to edit or propose material for review.
+Open **Revision history** on any note to browse saved versions, compare one
+with the current text, or restore it as a new version if your role permits. The
+diff view shows the start of each version and notes when changes fall outside
+the preview. If a record was redacted or source access was revoked, old links
+may stop working. Open the current note to edit it or propose shared knowledge.
 
-**Propose from this note** shows the destination and exact source revision. Follow the submission receipt to the awaiting decision. If this publishes knowledge, the publication points back to the exact source evidence under current access.
+Click **Propose from this note** to inspect the target and exact source
+revision, then follow the receipt link to the pending review. Any published
+knowledge record links back to its exact source note under current access rules.
 
 ## Personal librarian memory
 
-The [personal librarian](/guides/personal-librarian) maintains a separate
-conversation and personal memory for each user. It can recall project knowledge
-where access permits, but its saved preferences, goals, commitments, and facts
-do not write to Project Brain or a project agent's memory. Manage those items
-through the librarian's **Memory** control.
+Your [personal librarian](/guides/personal-librarian) keeps a private chat and
+personal memory for your account. It can search project knowledge you have
+access to, while keeping your saved preferences, goals, commitments, and notes
+out of Project Brain and shared agent memory. Edit those items through the
+librarian's **Memory** button.
+
+## Signs something is wrong
+
+- **Brain tab missing**: Project Brain is turned off for the project or global
+  Brain migrations are missing.
+- **Cannot enable Brain**: finish configuring both embedding and distillation
+  providers in global Settings first.
+- **Source error**: fix the repository-relative path, narrow an overbroad glob,
+  fix parser issues, or check provider access.
+- **Embeddings unavailable**: retry transient network errors; fix keys or URLs
+  for authentication or request errors.
+- **No ambient context**: the Run did not opt in, Brain is off, no match passed
+  the confidence threshold, or recall degraded safely during a provider outage.
 
 ## Related guides
 

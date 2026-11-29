@@ -1,16 +1,16 @@
 ---
 title: "Structured results and Run context"
-description: "Validate node output, reuse it through Flow variables, route on values, and distinguish results from evidence."
+description: "Validate node output, reuse values through Flow variables, route on structured fields, and keep results separate from evidence."
 ---
 
-Structured results let one node publish a small JSON value that later nodes can
-read without scraping prose. MAIster validates the value against a package
-schema and stores it with that node attempt.
+Structured results let one node publish a compact JSON object that later nodes
+read without parsing free-form text. MAIster validates that JSON against a
+package schema and stores it on the node attempt.
 
 ## Prerequisites
 
-- A graph Flow with a package-root `schemas/*.json` file.
-- `compat.engine_min` compatible with the result features used by the Flow.
+- A graph Flow with a `schemas/*.json` file at the package root.
+- A `compat.engine_min` version supporting the result features your Flow uses.
 
 ## Declare a result
 
@@ -30,11 +30,11 @@ nodes:
           path: plan.md
 ```
 
-The result and the `plan-document` are separate. The result can contain fields
-such as `risk`, `components`, or `recommended_runner`. The evidence entry points
-to the reviewable plan body.
+The structured result and `plan-document` stay separate. Store compact routing
+fields such as `risk`, `components`, or `recommended_runner` in the result;
+point the evidence entry at the full reviewable plan body.
 
-An example schema:
+Example schema:
 
 ```json
 {
@@ -57,20 +57,20 @@ An example schema:
 ```
 
 Schemas support `string`, `number`, `boolean`, `enum`, `array`, `object`, and
-`json`. Objects are open: declared fields are validated, while additional keys
-are preserved. The complete payload is capped by
-`MAISTER_NODE_OUTPUT_MAX_BYTES`, 256 KiB by default.
+`json`. Objects stay open: MAIster validates declared fields and keeps extra
+keys. `MAISTER_NODE_OUTPUT_MAX_BYTES` caps total payload size at 256 KiB by
+default.
 
-## How each node returns JSON
+## Node JSON transports
 
 | Node type | Transport |
 | --- | --- |
-| `ai_coding`, `judge`, `orchestrator` | End the completing response with a fenced block tagged `json maister:output`. MAIster reads the last correctly fenced block. |
-| `cli`, `check` | Write JSON to the per-attempt path in `MAISTER_OUTPUT_FILE`. |
+| `ai_coding`, `judge`, `orchestrator` | End the final response with a fenced code block tagged `json maister:output`. MAIster reads the last valid fenced block. |
+| `cli`, `check` | Write JSON to the per-attempt file path in `MAISTER_OUTPUT_FILE`. |
 | `consensus` | MAIster validates the result object produced by the consensus engine. |
-| `human`, `form` | Their submitted HITL values already become variables; declaring `output.result` is invalid. |
+| `human`, `form` | Submitted human and form values become node variables on their own; declaring `output.result` is invalid. |
 
-For an agent response, the final block looks like:
+For an agent response, end with a fenced block like this:
 
 ````markdown
 ```json maister:output
@@ -78,13 +78,14 @@ For an agent response, the final block looks like:
 ```
 ````
 
-If `required: true`, a missing block or file fails the attempt. Any present but
-invalid JSON fails regardless of `required`.
+With `required: true`, a missing block or file fails the attempt. Any present
+JSON that fails parsing or schema validation fails the attempt even when
+`required` is `false`.
 
 ## Reuse results downstream
 
-Validated fields are stored in `node_attempts.vars` and exposed through the
-stable template namespace:
+MAIster stores validated fields in `node_attempts.vars` and exposes them through
+the template namespace:
 
 ```yaml
 - id: implement
@@ -95,7 +96,7 @@ stable template namespace:
       Planning risk: {{ steps.plan.vars.risk }}.
 ```
 
-Useful template paths include:
+Common template paths:
 
 | Path | Value |
 | --- | --- |
@@ -108,15 +109,15 @@ Useful template paths include:
 | `artifacts.<id>.kind`, `.uri`, `.validity`, `.nodeId` | Current evidence metadata. |
 | `artifacts.<id>.content` | Bounded body of a current artifact for prompt-bearing nodes. |
 
-Templates are strict. A missing bare path stops with a configuration error.
-Use a default only when absence is valid:
+Templates enforce strict paths. A missing bare path stops with a configuration
+error. Add a fallback default only when absence is expected:
 
 ```text
 {{ steps.plan.vars.risk ?? "unknown" }}
 ```
 
-When a node is retried or reworked, `steps.<id>` resolves to its highest
-attempt. Earlier attempts remain in the Run ledger for audit.
+After a retry or rework, `steps.<id>` resolves to the highest attempt number.
+Earlier attempts stay in the Run ledger for audit.
 
 ## Route on a structured value
 
@@ -129,14 +130,14 @@ transitions:
   high: human-review
 ```
 
-Every value the Flow can produce should have a declared transition. You can
-also route on an AI or skill verdict with `from: verdict` and an ordered cases
-table ending in one default case.
+Declare a transition for every value the node can produce. You can also route on
+an AI or skill verdict with `from: verdict` and an ordered cases table ending in
+one default case.
 
 ## Recover from a schema mismatch
 
 By default, malformed structured output fails the Run. To give the producer a
-bounded correction attempt, configure `output.result.on_mismatch` and a rework
+bounded correction loop, set `output.result.on_mismatch` alongside a `rework`
 block:
 
 ```yaml
@@ -152,36 +153,39 @@ rework:
   commentsVar: result_errors
 ```
 
-MAIster injects the validation reason into `result_errors`. Exhausting the loop
-fails closed; invalid data is never accepted as a result.
+MAIster writes the validation error into `result_errors`. Exhausting the loop
+fails closed; MAIster rejects invalid data.
 
 ## The Run context file
 
-MAIster also projects task intent, latest node summaries and variables, gate
-statuses, promoted values, and optional Project Brain context into
-`.maister/run.json` inside the worktree. Each agent prompt receives a pointer to
-this file. It is regenerated from the ledger after node transitions and is
-excluded from git.
+MAIster writes task intent, latest node summaries and variables, gate statuses,
+promoted values, and optional Project Brain context into `.maister/run.json`
+inside the worktree. Each agent prompt receives a pointer to this file. MAIster
+rebuilds `.maister/run.json` from the ledger after each node transition and
+excludes it from Git.
 
-The file is a session-independent blackboard. Flow correctness still uses the
-ledger and strict templates, so a resumed or replacement session can reconstruct
-the same state.
+This file serves as a session-independent shared board. Flow execution relies on
+the ledger and strict templates, so a resumed or replacement session
+reconstructs the same state.
 
 ## Public Run results
 
 A Flow can export a schema-validated Run result for a parent orchestrator or an
-Evaluation Study. The top-level `result.export` names the schema and permitted
-producer nodes. The export uses the pinned Flow revision and gains its own
-revision history; rework can make an older result stale or superseded.
+Evaluation Study. Top-level `result.export` names the schema and permitted
+producer nodes. The export uses the pinned Flow revision and keeps its own
+revision history; rework can mark an older result stale or superseded.
 
-Use public results for delegation contracts. Use `output.produces[]` for files,
-diffs, reports, and other evidence that a person or gate must inspect.
+Use public results for delegation and evaluation contracts. Use
+`output.produces[]` for files, diffs, reports, and other evidence that a person
+or gate inspects.
 
 ## Failure signals
 
-- Missing required payload: the producer did not use its assigned transport.
-- Schema mismatch: inspect the field path and compare the output with the pinned
-  schema.
-- Undefined template variable: add a real upstream dependency or a deliberate
-  default; do not replace it with an empty string.
-- Stale result after rework: rerun the producer before collection or conclusion.
+- **Missing required payload**: the producer node did not use its assigned
+  transport (`json maister:output` block or `MAISTER_OUTPUT_FILE`).
+- **Schema mismatch**: inspect the reported field path and compare the payload
+  against the pinned schema.
+- **Undefined template variable**: add a real upstream dependency or an
+  intentional default; never substitute an empty string.
+- **Stale result after rework**: rerun the producer node before collecting or
+  finalizing results.

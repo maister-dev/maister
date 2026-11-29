@@ -1,37 +1,40 @@
 ---
 title: "Evidence, readiness, and review"
-description: "Use current evidence and explicit human review to decide whether a Run may be promoted."
+description: "Use current check results and human review to decide when a Run is ready to ship."
 ---
 
-Completion is an agent state. Readiness is a product decision backed by the
-Flow's declared evidence and human review requirements.
+An agent finishing its work only tells you the step stopped running. Readiness
+is a decision backed by the checks, files, and human reviews your workflow
+requires.
 
-## Evidence types
+## Kinds of evidence
 
-A Flow can require command results, test reports, changed files, structured
-agent output, external checks, or human judgments. Each item has identity,
-provenance, status, and freshness relative to the code being reviewed.
+A workflow can require shell command outputs, test reports, changed files,
+structured agent results, external CI checks, or human approvals. Each piece of
+evidence tracks its ID, producing step, status, and whether it still matches
+the latest code in the working copy.
 
 ## Readiness states
 
-| State | Meaning |
+| State | What it means |
 | --- | --- |
-| Ready | Every blocking requirement is present, current, and accepted. |
-| Blocked | A required item failed or a required decision is unresolved. |
-| Stale | Evidence was produced for an older workspace state. |
-| Missing | A required artifact or result was not delivered. |
+| Ready | All required checks and outputs exist, match the latest code, and passed. |
+| Blocked | A required check failed or a required human decision is still open. |
+| Stale | Evidence comes from an older state of the working copy. |
+| Missing | A required file or output was not produced. |
 
-Do not replace a missing required artifact with a placeholder report. Fix the
-producer or rerun the responsible check.
+Never fill in a missing required output with a placeholder report. Fix the step
+that produces it or rerun the check.
 
 ## Review
 
-Review combines the patch, evidence graph, Run history, and any previous rework
-comments. A reviewer may accept, request rework, or take over manually. Rework
-creates a traceable new attempt and preserves earlier evidence.
+Review puts the code diff, check evidence, Run history, and earlier rework
+notes in one screen. A reviewer can approve the result, send the Run back to
+the agent for rework, or take over the working copy for local edits. Each
+rework cycle adds a fresh attempt while keeping earlier evidence on record.
 
-## Promotion rule
+## Delivery rule
 
-Promotion is available only through the configured readiness choke point. An
-agent finishing its node does not merge code. The operator still chooses the
-target and the supported promotion mode.
+Code delivery (promotion) passes through one readiness check. An agent
+finishing a step never merges code on its own. Your team still picks the target
+branch and delivery method (pull request, published branch, or local merge).

@@ -3,11 +3,12 @@ title: "Flow manifest reference"
 description: "Define a versioned graph of agent, command, check, human, and orchestration nodes in flow.yaml."
 ---
 
-`flow.yaml` is the package contract for a delivery process. Schema version 1
-defines metadata, compatibility, nodes, transitions, inputs, outputs, gates,
+`flow.yaml` defines the package contract for a delivery process. Schema version
+1 specifies metadata, compatibility, nodes, transitions, inputs, outputs, gates,
 and bounded rework.
 
-Ship the skills each Flow uses in its package. An agent prompt can reference a packaged skill using `@skill:<slug>`.
+Bundle every skill a Flow uses inside its package. An agent prompt can reference
+a packaged skill with `@skill:<slug>`.
 
 ## Shape
 
@@ -45,36 +46,39 @@ nodes:
       commentsVar: review_comments
 ```
 
-Execution starts at the first node. `done` is a reserved transition target, not
-a node type. This example uses the resolved default runner and only a whitespace
-check; add your project's actual tests and required evidence before using it
-for delivery. The reviewer inspects a failed check before requesting rework.
+Execution starts at the first node. Use the reserved `done` transition target to
+complete the Flow; define no node with that type. This example relies on the
+resolved default runner and a whitespace check. Add your project's tests and
+required evidence before using a Flow for delivery. The reviewer inspects a
+failed check before requesting rework.
 
-The current engine is **3.15.0**. Keep the minimum at the earliest version that
-supports the Flow's contracts. Flows that rely on rendering a consensus draft
-prompt with Run context before fan-out should declare `engine_min: 3.8.0`.
-Participant output is inserted as data into verifier and synthesizer prompts;
-template-like text in that output is not expanded again.
+The current engine version is **3.15.0**. Keep `compat.engine_min` at the
+earliest version that supports your Flow's contracts. Flows that render a
+consensus draft prompt with Run context before fan-out must declare
+`engine_min: 3.8.0`. MAIster inserts participant output into verifier and
+synthesizer prompts as plain data and leaves template-like syntax in that output
+unexpanded.
 
-Use `compat.engine_min: "3.14.0"` or later for `publish` and `wait`, and
-`"3.15.0"` or later for `autonomous_completion` and classified terminal
-failure targets. See [wait for CI and complete a Flow](/guides/flow-waits-and-ci).
+Set `compat.engine_min: "3.14.0"` or higher for `publish` and `wait` nodes, and
+`"3.15.0"` or higher for `autonomous_completion` and classified terminal failure
+targets. See [wait for CI and complete a Flow](/guides/flow-waits-and-ci).
 
 ## Authoring rules
 
 Set `settings.productArtifacts: true` on an `ai_coding` node in a project task
-Flow to let that node publish a versioned Product preview.
+Flow so that node can publish a versioned Product preview.
 
 - Give every node a stable unique identifier.
 - Declare all transition targets.
-- Bound every rework loop.
-- Keep runner selection explicit or inherit it intentionally.
-- Declare required inputs and evidence rather than relying on prompt prose.
-- Use setup scripts only in packages whose executable content is trusted.
-- Raise `compat.engine_min` only when the Flow needs the newer contract.
+- Bound every rework loop with `maxLoops`.
+- Pick a specific runner or inherit the default on purpose.
+- Declare required inputs and evidence as schema fields so MAIster enforces them
+  outside prompt text.
+- Add setup scripts only to packages whose executable code you trust.
+- Raise `compat.engine_min` only when the Flow needs a newer contract.
 
 ## Installation contract
 
-MAIster validates the graph and compatibility before a package can run. The
-installed revision and trust status are recorded. Editing the package source
-does not mutate an already active Run.
+MAIster validates the graph and engine compatibility before any package can run.
+Installation records the resolved revision and trust status. Editing the package
+source leaves active Runs on their installed revision.

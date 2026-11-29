@@ -1,176 +1,183 @@
 ---
 title: "Run history and Run workspace"
-description: "Find any execution attempt, read its graph and node results, inspect evidence and files, and understand available actions."
+description: "Find any execution attempt, read its workflow graph and step results, inspect checks and files, and take the right next action."
 ---
 
-MAIster records each execution attempt as a Run. The active-workspaces rail
-shows current work; the Run ledger also keeps finished, failed, scheduled, and
+MAIster saves each execution attempt as its own Run. The sidebar rail tracks
+active work, while the Run ledger keeps finished, failed, scheduled, and
 scratch attempts.
 
-Each rail row shows what the Run is doing or where it needs help. It may be
-executing, waiting for a condition or child Runs, awaiting input or review,
-or being edited. It may also be the latest failed or crashed attempt of an
-open task. Finished and abandoned Runs, failed or crashed
-attempts replaced by a newer one, and failed or crashed attempts of a closed
-task leave the rail. They stay in the ledger, the task's Run history, and the
-project's **Runs and working copies** list.
+Each row in the sidebar rail shows what that Run is doing or why it needs
+attention: executing, waiting on an external condition or child runs, awaiting
+human input or review, or under local takeover. It also keeps the latest failed
+or crashed attempt of any open task visible. Finished and abandoned Runs,
+older failed attempts replaced by a newer retry, and failed attempts of closed
+tasks leave the rail. They stay searchable in the Run ledger, on the task's
+history list, and in the project's **Runs and working copies** strip.
 
 ## Find a Run
 
 ![Run history with filters](/assets/screens/en/runs-history.png)
 
-Choose **Active workspaces → See all** or open `/runs`. Filter the ledger by
-project, state, source, runner, and date range. The URL stores the filters, so
-you can send the same view to another project member.
+Click **Active workspaces → See all** or visit `/runs`. Filter the ledger by
+project, state, trigger source, agent profile, and date range. Filters stay in
+the URL so you can copy the link and share the same view with a teammate.
 
-Each row shows the task or Run identity, project, status, source, start time,
-duration, execution time, runner, and token count. Times use your browser's
-time zone. Flow and platform-agent rows open `/runs/{runId}`. Scratch rows open
-`/scratch-runs/{runId}`.
+Each row shows the task or Run ID, project, state, trigger source, start time,
+total duration, active execution time, agent profile, and token total.
+Timestamps follow your browser time zone. Workflow and platform-agent rows open
+`/runs/{runId}`; scratch rows open `/scratch-runs/{runId}`.
 
-**Duration** is the wall clock from start to end. **Execution** counts only the
-time agents and automated steps were working. It excludes queueing, condition
-waits, human input, and idle checkpoints and counts parallel time once. The
-button beside Execution opens the breakdown. A value marked `≈` was still open
-when the Run ended; `—` means no execution evidence was recorded.
+**Duration** measures wall-clock time from start to finish. **Execution** counts
+only active work by agents and automated steps, leaving out queueing, external
+waits, human responses, and idle checkpoints, and counting parallel branches
+once. Click the button beside **Execution** to open the breakdown. A value
+marked `≈` means an interval was still open when the Run ended; `-` means no
+execution timing was recorded.
 
-The task page has a narrower history: it lists every Run created for that one
-task. A retry creates another attempt and keeps the previous revision, cost,
-evidence, and decisions intact.
+For one specific task, the task page offers a focused list of all Runs created
+for that task. Retrying adds a new attempt while keeping earlier versions,
+costs, checks, and decisions intact.
 
 ## Read the Run page
 
 ![Run workspace with graph and current result](/assets/screens/en/run-workbench.png)
 
-Start with the header and primary result:
+Start at the header and outcome summary:
 
-- task title, project, branch, state, current node, and chosen Flow;
-- pinned package and Flow revision;
-- runner and model snapshots for the sessions that performed the work;
-- duration, execution time, token usage, and recorded cost.
+- task title, project, branch, status, active node, and workflow name;
+- pinned package and workflow version;
+- agent profile and model snapshots for each session that ran;
+- duration, execution time, token totals, and recorded cost.
 
-The graph shows the route taken through the Flow. Select a node to inspect its
-attempts, resolved prompt, structured result, output artifacts, gates, and
-transition. Rework may create several attempts for one node; MAIster keeps the
-older attempts and marks superseded results as stale.
+The graph traces the path taken through the workflow. Click any node to view
+its attempts, rendered prompt, structured output, generated files, checks, and
+outgoing transition. Rework loops can produce several attempts for the same
+node; MAIster keeps older attempts and marks superseded outputs as stale.
 
-While a Run is `Waiting`, its wait node shows the condition and deadline.
-The Run keeps its worktree and frees its execution slot. Open the wait card
-to inspect deliveries and available [operator actions](/guides/flow-waits-and-ci#operate-a-wait).
+While a Run sits in `Waiting`, the wait node shows the condition it expects and
+its deadline. The Run retains its Git working copy while freeing its execution
+slot. Open the wait card to inspect received signals and
+[operator actions](/guides/flow-waits-and-ci#operate-a-wait).
 
 ![Selected node and its execution state](/assets/screens/en/run-nodes.png)
 
-Recorded prompts are distinguished from template previews. A preview for an
-older attempt is not proof of what was sent. Standalone agent transcripts show
-dispatched initial, resume, rework, and message prompts alongside responses.
-Steered messages appear in the same conversation. Open full artifacts when a
-node or consensus result only shows a bounded excerpt.
+MAIster separates recorded prompts from template previews. A template preview
+for an old attempt does not prove what went to the model. Standalone agent
+transcripts show sent initial, resume, rework, and follow-up messages beside
+the responses; steered messages appear in the same conversation. Open the full
+artifact whenever a node or consensus card shows only a preview excerpt.
 
-Select **Changes** in the header to open the corresponding diff. Open the
-graph full screen to inspect a wide Flow. Escape returns to the same selected
-node. Long user messages in the transcript have a **Show full message** control.
+Click **Changes** in the header to jump to the diff. Expand the graph to full
+screen for wide workflows, and press Escape to return to the selected node.
+Long messages in the transcript expand through **Show full message**.
 
 ## Read context usage and compaction
 
-On the Run page or in the workbench inspector, open the context meter for the
-selected agent session or node attempt. Scratch and Studio dialogs also show
-the meter. It reports the tokens in use and the window size supplied by the
-adapter. **Not reported** means there is no current measurement. A resumed
-process needs a fresh reading.
+On the Run page or inside the inspector, open the context meter for the
+selected agent session or node attempt. Scratch sessions and Flow Studio
+dialogs show the same meter. It displays tokens in use against the context
+window reported by the agent adapter. **Not reported** means no sample has
+arrived yet; a resumed process waits for its next reading.
 
-When the adapter compacts the conversation, look for its marker in the
-transcript. It shows the outcome and, when available, a summary and token
-counts before and after compaction. After completion, the meter waits for
-the next sample. See [runner settings](/administration/runners-and-models#context-window-and-compaction)
-if the reported window looks wrong.
+When an adapter compacts the conversation, a compaction marker appears in the
+transcript showing the outcome and, when supplied, a summary plus before/after
+token counts. After compaction finishes, the meter waits for the next sample.
+If the reported window size looks off, check
+[runner settings](/administration/runners-and-models#context-window-and-compaction).
 
-If a scratch turn ends with `context_exhausted`, open a fresh scratch session.
-Check any queued instructions in the old dialog before deciding which ones to
-carry over. For `max_output_tokens`, read the partial response and ask for a
-smaller next step in the same dialog.
+If a scratch turn stops with `context_exhausted`, open a fresh scratch session
+and check any queued instructions in the old chat before carrying them over.
+For `max_output_tokens`, read the partial reply and ask for a smaller step in
+the same chat.
 
 ## Inspect a delegated child Run
 
-Select a child in the Run tree or inspector to open a read-only peek beside the
-main Run. Its status, conversation or Flow execution, and public result update
-while the parent remains open. Execution status and public-result availability
-are separate: a completed Run may still have a missing or invalid result.
+Click a child entry in the Run tree or inspector to open a read-only peek panel
+beside the main Run. Its status, conversation or workflow progress, and public
+result update live while the parent stays open. Execution status and public
+result availability are independent: a finished child Run can still lack a
+valid public result.
 
-Use the hierarchy, sibling list, child list, and **Previous selection** to inspect
-related Runs in the same panel. The main Run stays the navigation anchor. The URL
-preserves the selected child and view; browser Back and Forward restore them.
+Navigate across parent, sibling, and child Runs with the tree and **Previous
+selection** inside the same panel while keeping the main Run anchored. The URL
+records the selected child and tab, so browser Back and Forward work as
+expected.
 
-Closing peek keeps the parent's view, scroll position, inspector state, and draft,
-and returns focus to the child entry. On narrower screens peek is a modal sheet;
-Escape closes it. The personal librarian is temporarily hidden with its draft
-retained; after resizing to a narrow screen, reopen it explicitly when needed.
+Closing the peek panel restores the parent view, scroll position, inspector
+state, and unsent draft, returning focus to the child row. On narrow screens,
+peek opens as a modal sheet that closes on Escape. The personal librarian hides
+while peek is open, keeping its draft; on a narrow screen, reopen it when you
+need it again.
 
-Choose **Open full Run** to message an eligible agent, answer a human request,
-review, promote, or use lifecycle controls. Peek offers inspection only. Content
-remains subject to your project permissions and retained data availability.
+Click **Open full Run** to message an eligible agent, answer a human prompt,
+review, deliver, or run lifecycle controls. Peek is read-only and follows your
+project permissions and data retention rules.
 
 ## Understand why a Run ended
 
-Failed, crashed, or abandoned Runs show a recorded terminal reason when one is
-available. It distinguishes an operator stop, an agent-process crash, a lost
-turn or event stream, a budget or duration limit, and an unavailable workspace.
-Older records may have no further detail; the status alone does not establish
-the cause.
+Failed, crashed, and abandoned Runs display a recorded terminal reason whenever
+one is available. It distinguishes an operator stop, an agent process crash, a
+dropped turn or event stream, a budget or duration limit, and a missing working
+copy. Older Runs may lack extra detail; a terminal status by itself does not
+name the root cause.
 
-Read the reason with the node attempt and retained work before choosing Recover,
-relaunch, or review. A result that could not be applied safely is a visible
-failure requiring investigation, not proof that the agent completed successfully.
-Host-pressure pauses have their own notice and
-[continuation rules](/operations/execution-hosts#when-the-host-pauses-work).
+Read the terminal reason alongside the failed node attempt and saved files
+before choosing Recover, relaunch, or review. A result that could not be
+applied safely is a failure to investigate, not confirmation that the agent
+finished cleanly. Host-pressure pauses display their own notice and follow
+[dedicated continuation rules](/operations/execution-hosts#when-the-host-pauses-work).
 
 ### Retry a failed Flow step
 
-If a project Flow is **Failed** and still has its worktree, select the failed
-attempt and look for **Restart this node**. Keep the current files to build on
-partial work. To start from the state before the attempt, inspect the checkpoint
-preview and confirm the restore. MAIster saves the current work in a Git rescue
-snapshot first. If the files changed after the preview, review it again.
-The next attempt runs in the same Run. An agent step starts a new ACP session.
+When a project workflow ends in **Failed** and its working copy is still
+present, select the failed attempt and look for **Restart this node**. Keep the
+current files to build on partial work. To roll back to the state before that
+attempt, inspect the checkpoint preview and confirm the restore. MAIster saves
+your current files into a Git rescue snapshot first. If files changed after the
+preview opened, review the preview again before confirming. The retry runs
+inside the same Run, and an agent step opens a fresh ACP session.
 
-## Open code, evidence, and history
+## Open code, checks, and history
 
-The lower workbench provides these views:
+The lower workbench offers four views:
 
-| View | Use it for |
+| View | What you do there |
 | --- | --- |
-| Files | Read git-tracked files from the Run workspace. |
-| Diff | Review changes for the whole Run, the current review, or the last node. |
-| Results and checks | Read recorded verification and retained output, including after a failed execution, and every blocker that affects readiness. Artifact previews show up to 64 KiB with a link to the original. **Provenance graph** traces each result back to a node attempt. |
-| Timeline | Read state changes, human decisions, retries, interrupts, and promotion events in order. |
+| Files | Read Git-tracked files in the Run working copy. |
+| Diff | Review changes for the whole Run, the active review, or the latest node. |
+| Results and checks | Inspect check verdicts, retained outputs (even after failure), and every blocker affecting readiness. Previews show up to 64 KiB with a link to the full file. **Provenance graph** traces each output back to its node attempt. |
+| Timeline | Follow state transitions, human decisions, retries, interrupts, and delivery events in order. |
 
-Large diffs may display some files as plain text when they reach the syntax
-highlighting limit. You can still read the changed lines.
+Very large diffs may render some files as plain text once syntax highlighting
+reaches its limit; all changed lines remain readable.
 
-The right inspector contains actions that apply to the current state: respond
-to a human gate, recover an eligible attempt, interrupt a node, take over the
-workspace, request rework, export, or promote. MAIster checks project rights and
-Run state again when you submit an action.
+The right inspector surfaces actions valid for the Run's current state: answer
+a human request, recover a failed attempt, interrupt a node, claim the working
+copy, request rework, export a branch, or deliver changes. MAIster checks your
+project permissions and current Run state again on submission.
 
 ## History after workspace removal
 
-Removing an eligible workspace keeps the Run and its recorded history. Runtime
-content remains subject to retention; a missing or expired artifact is reported
-explicitly. Live file and worktree-dependent diff actions require a worktree.
+Removing an eligible working copy leaves the Run and its recorded history
+intact. Runtime files follow retention rules, and MAIster flags any missing or
+expired artifact. Live file browsing and working-copy diffs require an active
+working copy.
 
-The [Git panel](/guides/run-git) offers **Reattach** when a local branch,
-publication, or archive reference can restore it. Restoration does not restart
-the agent. Failed worktrees also have a cleanup countdown and are preserved
-before scheduled removal.
+The [Git panel](/guides/run-git) offers **Reattach** whenever a local branch,
+published branch, or archive ref can rebuild the working copy. Reattaching
+restores files without restarting the agent. Failed working copies also carry a
+cleanup countdown and save a rescue copy before scheduled removal.
 
 ## Compare attempts
 
-The task page answers “what happened each time?” Use an
-[Evaluation study](/evaluation/run-comparison) when you need a recorded
-comparison across Flow revisions, coding agents, models, methods, quality
-measures, and price.
+The task page tells you what happened in each attempt. Open an
+[Evaluation Study](/evaluation/run-comparison) when you need a recorded
+comparison across workflow versions, coding agents, models, methods, quality
+scores, and cost.
 
 ## Related pages
 
-- [Kanban board, tasks, and Runs](/product-tour/tasks-and-runs)
+- [Board, tasks, and Runs](/product-tour/tasks-and-runs)
 - [Review, rework, and human takeover](/guides/review-rework-and-takeover)
-- [Costs and execution budgets](/operations/costs-and-budgets)
+- [Observatory, Run costs, and budgets](/operations/costs-and-budgets)

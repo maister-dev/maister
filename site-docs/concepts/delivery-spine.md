@@ -1,45 +1,52 @@
 ---
 title: "The delivery spine"
-description: "Understand the stable sequence MAIster uses from repository intake to reviewed promotion."
+description: "How a task moves through MAIster from connecting a repository to reviewed code delivery."
 ---
 
-MAIster keeps a small deterministic spine around work that remains
-non-deterministic. Agents can reason and produce open-ended results, while the
-platform records ownership, state, evidence, budgets, decisions, and promotion.
+AI agents write open-ended code and plans, so MAIster surrounds their work with
+a small, predictable set of rules. Agents handle reasoning and edits while
+MAIster records who owns each task, step state, check results, budgets, human
+decisions, and code delivery.
 
-## Sequence
+## Ten steps from repository to merge
 
-1. A **Project** identifies a repository and its delivery policy.
-2. A **Flow package** supplies a pinned, versioned process.
-3. A **Task** or scratch session supplies the intent.
-4. A **Run** records one immutable attempt.
-5. A **Workspace** isolates repository changes.
-6. **ACP sessions** execute agent nodes with scoped capabilities.
-7. **Human-in-the-loop requests** pause at declared decisions.
-8. **Evidence** reports whether required outputs are present and current.
-9. **Review** applies human judgment to the result.
-10. **Promotion** opens a pull request, publishes a branch or performs a local merge.
+1. **Project**: connects one Git repository and its delivery rules.
+2. **Flow package**: supplies a versioned, tag-pinned workflow.
+3. **Task or scratch run**: defines the goal you want to reach.
+4. **Run**: records one immutable attempt to complete that work.
+5. **Working copy**: isolates file changes on its own Git branch.
+6. **Agent sessions (ACP)**: run coding agents with only the tools and skills
+   declared for each step.
+7. **Human checkpoints**: pause the workflow at points where your team must
+   answer a question, fill a form, or approve an action.
+8. **Checks and evidence**: verify that required files, tests, and checks exist
+   and match the latest code.
+9. **Review**: lets a person inspect the diff and checks before anything ships.
+10. **Delivery (promotion)**: opens a pull request, publishes a branch, or runs
+    a local merge.
 
-## What is deterministic
+## What stays predictable
 
-- Flow and runner revisions
+- Pinned workflow and agent profile versions
 - Node state transitions
-- Workspace and branch ownership
-- Attempt and event history
-- Budget and rework limits
-- Required evidence status
-- Human decisions
-- Promotion target and result
+- Working copy and Git branch ownership
+- Attempt history and event log
+- Budget caps and rework loop limits
+- Required check and artifact status
+- Recorded human decisions
+- Delivery target branch and final result
 
-## What remains open
+## What stays open-ended
 
-Agent prompts, reasoning, patches, reports, and structured result payloads may
-vary between runs. A Flow should constrain the contract that matters without
-pretending the creative work is deterministic.
+Prompts, agent reasoning, code diffs, reports, and structured outputs vary from
+one attempt to the next. A workflow enforces the checks and boundaries that
+matter without trying to script every line an agent writes.
 
-## Trust boundary
+## Where state and files live
 
-Web records Run state, decisions and evidence references in Postgres. The
-assigned supervisor owns the worktree and agent sessions. In a project
-configured for host selection, review, publication and recovery use the
-worktree on that supervisor. See [Execution hosts](/operations/execution-hosts).
+The web app saves run state, human decisions, and check references in Postgres.
+The assigned background execution service (the supervisor) owns the Git working
+copy and runs the agent sessions. When a project lets you pick an execution
+server, review, branch publishing, and recovery all read from the working copy
+on that chosen supervisor. Read [Execution hosts](/operations/execution-hosts)
+for setup details.

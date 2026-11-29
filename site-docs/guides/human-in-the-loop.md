@@ -1,125 +1,134 @@
 ---
 title: "Handle human-in-the-loop requests"
-description: "Respond to permissions, forms, reviews, and manual takeover requests, watch a live Run, and interrupt a node without losing Run context."
+description: "Answer permission prompts, forms, reviews, and takeover requests, watch a live Run, and stop or restart a step without losing context."
 ---
 
-MAIster pauses at human decisions declared by the Flow or requested by the live
-agent session. The Needs-you inbox collects actionable requests across projects.
+MAIster pauses whenever a workflow declares a human gate or a live agent session
+asks for a decision. Your **Inbox** collects every open request across your
+projects.
 
-## Permission request
+## Permission requests
 
-Inspect the requested action, affected resource, and current Run context. Allow
-or deny it in the UI. The decision is returned to the same live ACP session.
-Denial is an explicit result; the agent or Flow must respond to it.
+Check the requested action, target resource, and Run context, then click
+**Allow** or **Deny**. MAIster returns your choice to the same live ACP session.
+Denial counts as a recorded outcome that the agent or workflow must handle.
 
-## Saved answer and pending delivery
+## Saved answers and pending delivery
 
-An answer can be saved before the agent receives it. **Answer saved — delivery
-pending** keeps the recorded choice visible and locks new choices. Use
-**Retry delivery** when offered: it resends the same saved answer. Refresh after
-a conflict to see the authoritative choice if another tab or person answered.
+MAIster can save your answer before the agent receives it. The status **Answer
+saved: delivery pending** displays your choice and locks new submissions. Click
+**Retry delivery** when offered to resend that saved answer. After a conflict,
+refresh the card to see the winning decision if another tab or teammate answered
+first.
 
-A pending resume is not a failed decision. A delivery-unavailable error can be
-retried with the saved answer. Under host event backpressure the answer remains
-saved until delivery can proceed. If the session ended, the answer was not
-delivered; let the Run reconcile and use Recover when offered. Recovery may ask
-the permission again. If the request is no longer pending on a live session,
-the Run has moved on and the old choice cannot be redelivered. Keep the error
-code and diagnostic when requesting help.
+A pending resume means delivery is still in flight, not that your choice failed.
+If delivery is unavailable, retry with the same saved answer. Under server event
+backpressure, MAIster holds your saved answer until delivery resumes. If the
+session ended before delivery, wait for the Run to reconcile and use **Recover**
+when offered; recovery may ask for the same permission again. If the live
+session no longer expects that request, the Run has moved past it and MAIster
+cannot resend the old choice. Save the error code and diagnostic details when
+asking for help.
 
-During a long pause MAIster may checkpoint the session and restore it for your
-answer. `MAISTER_PERMISSION_MAX_HOURS` is the host's absolute permission wait
-cap (default 24 hours); reaching it gracefully parks the session. It does not
-automatically approve or deny the requested action.
+During a long wait, MAIster may checkpoint the session and restore it once you
+answer. `MAISTER_PERMISSION_MAX_HOURS` sets the execution host's hard cap on
+permission waits (default 24 hours). Reaching that limit parks the session
+without approving or denying the requested action.
 
-## A question addressed to you before launch
+## Questions addressed to you before launch
 
-A teammate can ask a task-bound clarification through the
-[librarian](/guides/personal-librarian) before execution. Find it in your Inbox
-or decisions queue and answer on the task as the named recipient. A blocking
-question holds launch until resolved; answering supplies context but does not
-itself launch the task. See [clarify before launch](/product-tour/tasks-and-runs#clarify-before-launch).
+A teammate can send you a task-bound clarification through the
+[personal librarian](/guides/personal-librarian) before execution starts. Open
+it in your Inbox or decisions queue and answer on the task as the named
+recipient. A blocking question holds launch until resolved; answering supplies
+context and leaves launching as a separate step. See
+[clarify before launch](/product-tour/tasks-and-runs#clarify-before-launch).
 
-## Form request
+## Form requests
 
-Complete the fields defined by the Flow and submit once the values are correct.
-MAIster stores the structured response as a Run artifact. Required fields and
-schema errors are shown before submission.
+Fill in the fields defined by the workflow and submit once the values are right.
+MAIster validates required fields and schema errors before submission and saves
+your structured response as a Run artifact.
 
-## Human review
+## Human reviews
 
-Review the patch and current evidence. Accept the result or request rework with
-specific comments. Rework comments become input to the next attempt and remain
-visible in the history.
+Inspect the diff and current check results. Accept the result or request rework
+with concrete comments. MAIster feeds your rework comments into the next attempt
+and preserves them in Run history.
 
-At a human or form gate with a retained agent session, you can ask the agent
-to explain its work before deciding. Gate chat uses the selected session.
-The request stays open while you talk. Submit the decision on the gate when
-you are ready to continue.
+At a human or form gate with a retained agent session, you can ask the agent to
+explain its work before deciding. Gate chat talks to that parked session while
+keeping the request open. Submit your gate decision once you are ready to move
+on.
 
-## Consensus decision
+## Consensus decisions
 
-A consensus request distinguishes complete drafts, partial drafts with retained
-text, and unavailable drafts. Inspect the cause before selecting a partial
-draft; unavailable choices are disabled. Technical verifier failures are shown
-separately from substantive disagreements. Bounded excerpts link to available
-full draft or debate artifacts, subject to your access permissions.
+A consensus request separates complete drafts, partial drafts with retained
+text, and unavailable drafts. Check the failure cause before picking a partial
+draft; unavailable options stay disabled. Technical verifier failures appear
+apart from substantive disagreements. Bounded excerpts link to full draft or
+debate artifacts whenever your permissions allow access.
 
 ## Manual takeover
 
-Use takeover when a person must finish work directly in the isolated worktree.
-MAIster preserves Run ownership and workspace identity. After editing, return to
-the Run, refresh the review context, and satisfy the required checks before
-promotion.
+Take over a Run when a person needs to finish edits in the isolated working
+copy. MAIster preserves Run ownership and workspace identity. After editing,
+return to the Run, refresh the review context, and pass all required checks
+before delivering the branch.
 
-## Watch a live Run and interrupt a node
+## Watch a live Run and interrupt a step
 
-The Run page streams the agent transcript of the active node as it works, next
-to the timeline and the evidence; the liveness pill shows whether the stream is
-`live` or `reconnecting`. When something goes wrong, you do not have to wait for
-the node to finish.
+The Run page streams the active step's agent transcript beside the timeline and
+check results. The connection pill reports `live` or `reconnecting`. If
+something goes off track, you do not have to wait for the step to finish.
 
-In the current step’s header, choose **Stop current step**. If the active step
-has no card, use the same action in the Run summary. It pauses a live agent node mid-turn (agent, judge, and
-orchestrator nodes; command and check nodes run to completion) and turns the Run
-into a human-in-the-loop request with four options:
+Click **Stop current step** in the active step's header, or use the same button
+in the Run summary if the step has no card. That action pauses a live agent step
+mid-turn (`agent`, `judge`, and `orchestrator` nodes; `command` and `check`
+nodes finish on their own) and opens a human request with four options:
 
-- **Resume as-is** — the interrupted turn continues.
-- **Restart this node** — the node starts again. An optional correction for the
-  agent is appended to the restarted node's prompt, and the workspace policy
-  decides whether to keep the working tree as it is, rewind it to the node's
-  checkpoint, or start the node from a fresh tree.
-- **Restart from an earlier node** — the same restart from a node that has
-  already run in this Run; everything after it becomes stale and runs again.
-- **Stop run** — the Run ends at this node. The worktree is kept for review, the
-  agent session is closed, and the Run cannot continue from here.
+- **Resume as-is**: continues the interrupted turn.
+- **Restart this node**: runs the step again. You can append a correction to the
+  restarted step's prompt, and workspace policy determines whether MAIster keeps
+  the working tree as is, rewinds it to the step's checkpoint, or starts from a
+  clean tree.
+- **Restart from an earlier node**: restarts from a step that ran earlier in the
+  same Run; every downstream step becomes stale and runs again.
+- **Stop run**: ends the Run at this step. MAIster keeps the working copy for
+  inspection, closes the agent session, and prevents resuming from here.
 
-Rewinding or resetting the workspace deletes uncommitted work in the worktree
-and stopping is final, so MAIster asks for confirmation before those options.
-Operator restarts do not count against the Flow's own rework limit; the instance
-setting `MAISTER_MAX_OPERATOR_RESTARTS` bounds them per Run.
+Rewinding or resetting the working copy deletes uncommitted files, and stopping
+is final, so MAIster asks you to confirm those choices. Operator restarts do not
+count against the workflow's own rework limit; the instance setting
+`MAISTER_MAX_OPERATOR_RESTARTS` caps them per Run.
 
-The Run's **Stop** action ends a live Run without interrupting a node first: the
-session is closed and the worktree stays available for review.
+The Run's **Stop** button ends a live Run without pausing a step first: MAIster
+closes the agent session and leaves the working copy available for inspection.
 
-For a correction that should reach a running scratch dialog without stopping
-it, see [Message a running agent](/guides/message-a-running-agent). Node
-interrupt remains the control for pausing or restarting a Flow node.
+To steer a running scratch dialog without stopping it, read
+[Message a running agent](/guides/message-a-running-agent). Step interrupt stays
+the control for pausing or restarting a workflow node.
 
-## A node paused by the execution host
+## Steps paused by the execution host
 
-A host-pressure notice means event delivery has exhausted a host budget. The
-default action is **Resume as-is**, and MAIster attempts automatic continuation
-when the host can accept work again. Stop and restart remain explicit choices.
-This automatic continuation applies to host-pressure pauses, not to ordinary
-permission or review requests. See [host pauses](/operations/execution-hosts#when-the-host-pauses-work).
+A host-pressure notice means event delivery exhausted a server budget. **Resume
+as-is** is the default choice, and MAIster attempts automatic continuation once
+the host can accept work again. Stop and restart remain manual decisions.
+Automatic continuation applies to host-pressure pauses; ordinary permission and
+review requests still wait for a person. See
+[host pauses](/operations/execution-hosts#when-the-host-pauses-work).
 
-## Safety
+## Safety rules
 
-Do not edit the parent repository while a Run owns its worktree. Do not approve
-an action only to clear the inbox. Resolve the underlying decision and verify
-that later evidence corresponds to the resulting code state.
+Leave the parent repository untouched while a Run owns its working copy. Approve
+an action after resolving the underlying decision, and confirm that subsequent
+checks match the resulting code state.
 
 ## Questions from a running Flow agent
 
-A Flow agent can ask a question with suggested choices or a custom response. Once its session is checkpointed, open the question in Inbox or Run detail. Both views show the same assignment. Submit one answer. The Run can show that it accepted the answer while the supervisor restores the waiting node. Follow the Run for delivery and the next node result. Other active nodes can continue while the question is open.
+A workflow agent can ask a question with suggested options or a free-text reply.
+Once MAIster checkpoints its session, open the question in your Inbox or on the
+Run page; both views show the same assignment. Submit one answer. The Run may
+mark your answer accepted while the supervisor restores the waiting step. Watch
+the Run page for delivery confirmation and the next step's output. Other active
+steps keep running while the question stays open.

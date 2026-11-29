@@ -1,42 +1,48 @@
 ---
 title: "Flows, nodes, and Runs"
-description: "Learn how versioned Flow packages become observable Run attempts with isolated workspaces."
+description: "How versioned workflow packages become tracked Run attempts in isolated Git working copies."
 ---
 
-A Flow is a versioned graph of delivery work. A Run is one execution of one
-pinned Flow revision against one task or scratch intent.
+A **Flow** is a versioned graph of steps that defines how a team delivers work.
+A **Run** is one execution of a pinned Flow revision for a single task or
+scratch session.
 
-## Flow package
+## Flow packages
 
-A package is a git source with a version and a `flow.yaml` manifest. Installation
-records the resolved commit so an upstream tag change cannot alter an active
-Run. Untrusted executable content requires explicit trust before it can run.
+Each package lives in a Git repository with a version tag and a `flow.yaml`
+file. When you install a package, MAIster records the exact Git commit behind
+that tag, so moving a tag upstream never mutates an active Run. Any package
+containing scripts, hooks, or other executable content stays blocked until a
+global administrator approves trust for that version.
 
-## Node kinds
+## What nodes do
 
-Common node responsibilities include:
+Nodes in a workflow graph handle distinct kinds of work:
 
-- agent work through an ACP runtime;
-- command and check execution;
-- human forms and reviews;
-- routing and bounded rework;
-- orchestration or consensus across child Runs;
-- promotion readiness.
+- coding or analysis through an ACP agent session;
+- shell commands and automated checks;
+- human input forms and code reviews;
+- conditional routing and bounded rework loops;
+- orchestration or multi-agent consensus across child Runs;
+- delivery readiness checks.
 
-The graph must declare named nodes and transitions. Rework loops are bounded;
-an invalid graph is rejected before execution.
+Every workflow must declare named nodes and valid transitions. Rework loops
+have a hard maximum count, and MAIster rejects invalid graphs before any step
+starts.
 
-## Run lifecycle
+## Life of a Run
 
-A launch creates a Run, chooses a target branch, allocates an isolated worktree,
-and starts the first eligible node. Each node execution creates an attempt.
-Retries and operator restarts create new attempts instead of rewriting history.
+When you launch a task, MAIster creates a Run, picks the target branch, sets up
+an isolated Git working copy, and starts the first node. Each node execution
+records its own attempt. Retries and operator restarts append fresh attempts
+rather than overwriting earlier ones.
 
-The Run page is the canonical place to inspect current state, active ownership,
-events, logs, changes, evidence, and requests that need a person.
+Open the Run page to track live status, current owner, events, logs, code
+diffs, check results, and any questions waiting for a teammate.
 
-## Queueing and concurrency
+## Queues and concurrency caps
 
-An instance enforces separate concurrency budgets for delivery Runs and platform
-agents. A valid launch can wait in `Pending` until a slot is available. Pending
-does not mean failed; the UI shows the reason and the Run starts when admitted.
+MAIster applies separate concurrency limits to delivery Runs and standalone
+platform agents. If all slots are busy, a valid launch waits in `Pending` until
+a slot opens. `Pending` is normal queueing, not an error; the interface shows
+why the Run is waiting and starts it once capacity clears.

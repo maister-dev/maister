@@ -1,82 +1,53 @@
 ---
 title: "Save project configuration to Git"
-description: "Review and commit MAIster configuration separately from applying runtime settings, then optionally publish the recorded commit."
+description: "Review and commit MAIster project settings as a separate step from runtime updates, then publish the recorded commit when ready."
 ---
+
+When you attach, detach, upgrade, or roll back packages in MAIster, or change the default runner, the new settings take effect in project runtime right away. Tracked repository files stay untouched. New Runs pick up the updated runtime configuration, while active and past Runs keep their pinned revisions.
+
+Commit those settings to `maister.yaml` when you want Git to reflect the project's configuration.
 
 ## Prerequisites
 
 - Project owner or administrator access, including permission to read repository files
-- The configured main branch checked out on the MAIster host
-- A clean checkout and index, with no unfinished Git operation
-- Package source coordinates without embedded credentials
-
-Attaching, detaching, upgrading or downgrading packages applies configuration in
-MAIster. Changing the default runner also applies immediately. These actions
-leave tracked repository files unchanged. New Runs use the selected runtime
-configuration; existing Runs retain their pinned revisions.
+- The configured main branch checked out on the MAIster server
+- A clean working tree and Git index, with no unfinished Git operation
+- Package source URLs and paths free of embedded credentials
 
 ## Review and commit
 
 1. Open **Project → Settings → Git → Configuration in Git**.
-2. Refresh status. MAIster compares project settings and desired package pins with the manifest
-   committed on the configured main branch. A portfolio label saying
-   **unverified** requires this fresh check.
-3. Choose **Review configuration save**. Inspect the entire `maister.yaml` diff,
-   target branch and exact commit message. Check the author notice if Git
-   identity is incomplete.
+2. Refresh status. MAIster compares current project settings and requested package pins against the `maister.yaml` committed on the configured main branch. If the portfolio marks the project **unverified**, run this refresh first.
+3. Choose **Review configuration save**. Inspect the full `maister.yaml` diff, target branch, and exact commit message. Read the author notice if Git identity is incomplete.
 4. Confirm **Commit reviewed configuration** to create one local commit.
-5. Read the result and recorded commit SHA. The same action remains available
-   for later changes, including projects that already have a manifest.
+5. Check the result and recorded commit SHA. You can repeat this action for later changes, even on projects that already have a `maister.yaml`.
 
-Cancel leaves the repository untouched. If the exported values already match
-Git, MAIster reports that no change is needed and creates no empty commit.
-Comments and unrelated manifest content are preserved.
+If you cancel, MAIster leaves the repository untouched. If exported values match Git, MAIster reports no changes and creates no empty commit. Comments and unrelated sections in `maister.yaml` stay intact.
 
-The export includes project name, branch defaults, default runner, promotion
-mode and the package pins requested in Settings. You can save a corrected remote
-source, version and optional path while installation is still pending or failed.
-Reviewing and saving these coordinates does not fetch the package. An unchanged
-unresolved local pin already in the committed manifest can be kept when saving
-another setting. For a new or changed local pin the directory must be readable
-during review and confirmation, with the same contents at both steps. For an
-installed local pin its contents must match the installed revision.
+The export writes the project name, branch defaults, default runner, promotion mode, and package pins requested in Settings. You can save a corrected remote source, version, and path while installation is pending or failed; reviewing and saving those coordinates does not fetch the package.
 
-Queue, Brain, synchronization policies and source-only
-Flow/capability settings have separate ownership. Saving this projection does
-not export every runtime setting or replace unrelated manifest sections.
+Local pins follow three integrity rules:
 
-## Publish separately
+- If an unchanged, unresolved local pin already exists in the committed manifest, MAIster keeps it when you save another setting.
+- For a new or changed local pin, the directory must be readable at both review and confirmation, with identical contents at both steps.
+- For an installed local pin, the directory contents must match the installed revision.
 
-After a successful local commit, choose **Review push of this commit**. Review
-the recorded SHA, origin URL, destination branch, remote base and complete
-outgoing commit list before confirming **Push reviewed commits**. No push occurs
-as part of the local save. This operation never force-pushes.
+Queue, Project Brain, synchronization policies, and source-only Flow or capability settings have separate owners. Saving this projection does not export every runtime setting or replace unrelated sections of `maister.yaml`.
 
-A rejected push leaves the local commit saved. Resolve the remote access or
-hook problem, then create a fresh push review. An unknown push outcome must be
-inspected through the same operation before another push is attempted. It does
-not block a later local configuration save: choose **Review local configuration again**
-to review that change while retaining the earlier push receipt.
+## Publish the commit
+
+After a local commit succeeds, choose **Review push of this commit**. Inspect the recorded SHA, `origin` URL, destination branch, remote base, and complete outgoing commit list before confirming **Push reviewed commits**. Local saves never push on their own, and this operation never force-pushes.
+
+If the remote rejects a push, your local commit stays saved. Fix the remote access or Git hook problem, then start a fresh push review. If a push ends with an unknown outcome, inspect that same operation before attempting another push. An unresolved push does not block a later local save: choose **Review local configuration again** to review the new change while MAIster retains the earlier push receipt.
 
 ## Resolve a blocked or interrupted save
 
-- **Local or staged changes:** inspect and commit or move them manually. This
-  includes an untracked `maister.yaml` left by an older registration flow.
-  MAIster does not stash, discard or commit unrelated work.
-- **Stale or expired review:** create a fresh preview and review its new diff
-  before confirming. Changes to runtime configuration, Git state or access can
-  invalidate the previous review.
-- **Commit failure:** inspect hooks, author identity and signing policy, fix
-  the cause and review again.
-- **Lost response or interrupted operation:** reopen Settings and inspect the
-  operation receipt. Use **Inspect and recover this operation** when offered.
-  Keep its operation ID; avoid creating another save to guess the outcome.
-- **Retained private output or unknown locks:** preserve the files and ask the
-  host operator to inspect the reported operation before recovery or cleanup.
+- **Local or staged changes:** inspect and commit or move them yourself. This includes an untracked `maister.yaml` left behind by an older registration flow. MAIster does not stash, discard, or commit unrelated work.
+- **Stale or expired review:** generate a new preview and inspect its updated diff before confirming. Changes to runtime configuration, Git state, or access permissions invalidate an earlier review.
+- **Commit failure:** check Git hooks, author identity, and signing policy, fix the cause, and review again.
+- **Lost response or interrupted operation:** reopen Settings and inspect the operation receipt. Choose **Inspect and recover this operation** when shown. Keep its operation ID and do not start a new save to guess the outcome.
+- **Retained private output or unknown locks:** leave the files in place and ask the server operator to inspect the reported operation before recovery or cleanup.
 
-An export refusal does not detach packages or revert the applied runtime
-configuration. A completed local commit remains saved even when publication or
-receipt recovery needs attention.
+A refused export does not detach packages or undo applied runtime settings. A finished local commit stays saved even when push or receipt recovery needs follow-up.
 
-See [Project manifest](/reference/project-manifest) for source-owned sections
-and [Register a project](/guides/register-a-project) for initial setup.
+Read [Project manifest](/reference/project-manifest) for source-owned sections and [Register a project](/guides/register-a-project) for initial setup.

@@ -1,44 +1,48 @@
 ---
 title: "Tasks, Runs, and evaluation"
-description: "Model task dependencies, keep multiple implementation Runs, and compare results with reproducible methods."
+description: "Model task dependencies, keep multiple implementation attempts, and compare results with repeatable evaluation methods."
 ---
 
-A **Task** stores the durable intent. A **Run** records one attempt to execute
-it. A team can retry, compare, and audit implementations while the task keeps
-its complete history.
+A **Task** holds the goal your team wants to achieve. A **Run** records one
+attempt to achieve it. Separating the two lets you retry after a failure, test
+competing implementations, and compare models while keeping full history on
+one task.
 
 ## Task graph and queue
 
-Tasks have stable project keys and typed relations:
+Every task has a stable project key and optional typed relations:
 
-- `blocks` and `depends_on` express delivery order;
-- `parent_of` connects decomposed work;
-- `requires` represents orchestrator success dependencies;
-- `duplicate_of` keeps triage decisions visible.
+- `blocks` and `depends_on` define delivery order;
+- `parent_of` links a larger task to its subtasks;
+- `requires` expresses a dependency that must succeed before an orchestrator
+  continues;
+- `duplicate_of` records triage decisions without losing context.
 
-Launchability is calculated from these relations and the current task states.
-Eligible work enters the priority queue; concurrency limits, pause state, and
-available capacity determine when a Pending Run starts. Queue position remains
-visible instead of failing a valid launch because the execution host is busy.
+MAIster calculates launch eligibility from those relations and current task
+states. Ready work enters a priority queue where concurrency limits, pause
+flags, and free slots decide when a `Pending` Run begins. You see your queue
+position instead of hitting an error whenever a server is busy.
 
-## Multiple Runs for one Task
+## Multiple Runs per Task
 
-One Task can own many Runs. Each Run keeps its own Flow revision, runner and
-provider snapshot, workspace, evidence, cost, gates, diff, and terminal result.
-A failure and an alternative implementation both remain in the same lineage.
+One Task can hold any number of Runs. Each Run preserves its own workflow
+version, agent profile and provider snapshot, working copy, check evidence,
+cost, diff, and final state. Failed tries and alternative approaches live side
+by side in the same history.
 
-## Compare implementations
+## Comparing implementations
 
-An Evaluation Study compares 2..N Runs of one Task. Participants can be existing
-Runs or Runs launched specifically for the Study. Comparison uses immutable,
-bounded evidence snapshots and keeps these planes separate:
+An **Evaluation Study** compares two or more Runs of the same Task. You can
+include existing Runs or launch fresh ones for the Study. MAIster freezes
+bounded evidence snapshots and evaluates four dimensions on their own planes:
 
-- objective facts such as checks, artifacts, schema validation, diff statistics,
-  duration, and cost;
-- independent AI-judgment attempts from configured Judge Panels;
-- deterministic aggregation and disagreement;
+- objective facts: automated checks, output files, schema validation, diff
+  size, duration, and token cost;
+- independent AI assessments from a configured Judge Panel;
+- deterministic score aggregation and disagreement highlights;
 - an append-only human verdict: winner, tie, or inconclusive.
 
-Evaluation Methods are versioned package content. N-way, pairwise, and tournament
-methods remain identifiable and auditable. The UI shows incompatible
-methodologies side by side and does not calculate a universal score across them.
+Evaluation Methods ship inside versioned packages. N-way, pairwise, and
+tournament methods stay identifiable and auditable. When two Studies use
+incompatible methods, MAIster displays them side by side instead of blending
+them into one artificial score.

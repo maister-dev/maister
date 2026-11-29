@@ -1,42 +1,43 @@
 ---
 title: "Quickstart"
-description: "Run MAIster locally, sign in, register a repository, and launch a first governed task."
+description: "Install MAIster on one server, sign in, connect a repository, and run your first task."
 ---
 
-This guide starts MAIster from source on one host. Only Postgres runs in Docker;
-the web and supervisor processes run on the host because they launch agent
-adapters and operate on local git repositories.
+Follow these steps to run MAIster from source on a single machine. Postgres
+runs in Docker, while the web app and the background execution service (the
+supervisor) run on the host OS so they can launch coding agent CLIs and work
+with local Git repositories.
 
 ## Prerequisites
 
 - Node.js 24
 - pnpm
-- git with worktree support
+- Git with worktree support
 - Docker with Compose
-- A local git repository to manage
-- At least one coding agent to run on the supervisor host: Codex, Claude Code,
+- A local Git repository you want to connect
+- At least one coding agent available on the machine: Codex, Claude Code,
   OpenCode, Gemini CLI, or MiMo
-- Linux or macOS. On Windows, run every step inside WSL2 (Ubuntu) with Docker
-  Desktop's WSL integration enabled; Flows run CLI steps through bash and
-  package installs create symlinks, so a native Windows install is not supported
+- Linux or macOS. On Windows, run all steps inside WSL2 (Ubuntu) with Docker
+  Desktop WSL integration turned on. Workflows execute shell steps through bash
+  and package installs create symlinks, so native Windows is not supported.
 
-## 1. Install
+## 1. Install MAIster
 
-One command clones the repository into `./maister`, installs dependencies,
-writes the environment files with a generated `AUTH_SECRET`, starts Postgres in
-Docker, applies the migrations, and builds the MCP facade:
+Run one command to clone the repository into `./maister`, install dependencies,
+create environment files with a generated `AUTH_SECRET`, start Postgres in
+Docker, apply database migrations, and build the MCP facade:
 
 ```bash
 curl -fsSL https://imaister.dev/quickstart.sh | bash
 ```
 
-The script is
-[`scripts/quickstart.sh`](https://github.com/maister-dev/maister/blob/master/scripts/quickstart.sh)
-in the repository. It never overwrites an existing environment file and is safe
-to run again. To use a Postgres you already run, export `DB_URL` before the
-command; that database needs the pgvector extension.
+You can inspect the script at
+[`scripts/quickstart.sh`](https://github.com/maister-dev/maister/blob/master/scripts/quickstart.sh).
+It leaves existing environment files untouched, so re-running it is safe. To
+use an existing Postgres instance instead, export `DB_URL` before running the
+command; that database must have the `pgvector` extension enabled.
 
-If you prefer to do the same by hand:
+To run the same setup by hand:
 
 ```bash
 git clone https://github.com/maister-dev/maister.git
@@ -47,29 +48,29 @@ cp web/.env.sample web/.env.local
 cp supervisor/.env.sample supervisor/.env
 ```
 
-Set a strong `AUTH_SECRET` in `web/.env.local` (`openssl rand -base64 33`
-generates one). Keep provider tokens and agent credentials on the host; never
-add them to a project manifest.
+Set a strong `AUTH_SECRET` in `web/.env.local` (generate one with
+`openssl rand -base64 33`). Keep model provider tokens and agent credentials on
+the host machine; do not put them into a project manifest.
 
-## 2. Prepare a coding agent
+## 2. Sign in to a coding agent
 
-MAIster cannot execute a Flow until the supervisor host has an authenticated
-coding agent. `pnpm install` provides the Claude and Codex ACP adapters. For
-example, authenticate Codex with:
+MAIster needs at least one authenticated coding agent on the supervisor machine
+before it can run a workflow. `pnpm install` bundles the Claude and Codex ACP
+adapters. For Codex, sign in with:
 
 ```bash
 pnpm --filter @maister/supervisor exec codex-acp login
 ```
 
-For Claude Code, OpenCode, Gemini CLI, or MiMo, complete the agent's native
-sign-in under the same operating-system account that runs the supervisor. The
-Gemini, OpenCode, and MiMo executables must also be available on that account's
-`PATH`. Provider secrets may instead be exposed to the supervisor through
-environment references; never store them in a project manifest.
+For Claude Code, OpenCode, Gemini CLI, or MiMo, complete the agent's own login
+under the same OS user account that runs the supervisor. Make sure the
+`gemini`, `opencode`, and `mimo` binaries are on that account's `PATH`. If you
+prefer API keys over interactive login, pass provider secrets through
+environment variables on the host; keep secrets out of project files.
 
 ## 3. Start Postgres and prepare the database
 
-The quickstart script has already done this. By hand:
+The quickstart script runs these steps for you. If you installed by hand, run:
 
 ```bash
 docker compose up -d --wait postgres
@@ -78,19 +79,20 @@ pnpm --filter maister-web db:migrate:brain
 pnpm --filter @maister/mcp build
 ```
 
-The Brain migration requires the pgvector-enabled Postgres image from the
-repository's Compose file. The migrations create the first administrator.
+The Brain migration requires the `pgvector`-enabled Postgres image from the
+repository's Compose file. Running the migrations creates the initial
+administrator account.
 
 ## 4. Start MAIster
 
-One command starts the supervisor on port 7777 and the web application on port
-3000, with each process's output prefixed by its name:
+Start the supervisor on port `7777` and the web app on port `3000` in one
+terminal (each log line carries its service name):
 
 ```bash
 pnpm dev
 ```
 
-To run them in separate terminals instead:
+Or run them in two separate terminals:
 
 ```bash
 pnpm --filter @maister/supervisor dev
@@ -100,40 +102,43 @@ pnpm --filter @maister/supervisor dev
 pnpm --filter maister-web dev
 ```
 
-Open `http://localhost:3000/login` and sign in as `admin@maister.local` with
-the password `maister-admin`. MAIster asks for a new password on the first
+Open `http://localhost:3000/login` and sign in with `admin@maister.local` and
+password `maister-admin`. MAIster prompts you to set a new password on first
 login.
 
-## 5. Register the coding agent
+## 5. Enable a coding agent profile
 
-Open **Settings → ACP runners**, create a profile for the authenticated agent,
-and keep it disabled until diagnostics report **Ready**. Enable the profile and,
-if appropriate, make it the installation default. Do not launch the first task
-until at least one runner is enabled and Ready. See [Configure ACP runners and
-models](/administration/runners-and-models) for provider routes, environment
-references, and readiness rules.
+Open **Settings → ACP runners**, create a profile for the agent you signed in
+to, and leave it disabled until diagnostics show **Ready**. Enable the profile
+and, if you want, set it as the installation default. Wait until at least one
+profile is enabled and **Ready** before launching your first task. See
+[Configure ACP runners and models](/administration/runners-and-models) for
+provider routes, environment references, and readiness checks.
 
-## 6. Register a repository
+## 6. Connect a repository
 
-Open **Projects → Add project**, choose an existing repository directory, and
-submit it. If the repository has no `maister.yaml`, MAIster creates a minimal
-manifest. A present but invalid manifest is rejected and never overwritten.
+Open **Projects → Add project**, pick an existing local repository directory,
+and submit the form. If the repository has no `maister.yaml` file, MAIster
+creates a minimal one. If an existing `maister.yaml` has errors, MAIster
+rejects it without overwriting the file.
 
-## 7. Launch a task
+## 7. Run your first task
 
 1. Open the project board.
-2. Create a task with an outcome and a Flow.
-3. Launch the task.
-4. Follow the Run page until the Flow finishes or requests human input.
-5. Inspect the diff, evidence, and readiness state before promotion.
+2. Create a task with a clear goal and select a workflow (Flow).
+3. Click **Launch**.
+4. Watch the Run page until the workflow finishes or pauses for your input.
+5. Inspect the diff, check results, and readiness status before delivering the
+   changes.
 
-Success means the Run has an isolated workspace, a recorded Flow revision, and
-an observable outcome. Promotion remains a separate, explicit action.
+A successful run produces an isolated Git working copy, records the exact
+workflow version, and shows a clear outcome. Merging or opening a pull request
+stays a separate step you trigger yourself.
 
 ## Next steps
 
-- Follow the [application map](/product-tour/application-map).
-- [Configure runners and models](/administration/runners-and-models).
-- [Build or fork a Flow](/studio/flow-studio-and-packages).
-- [Respond to human-in-the-loop requests](/guides/human-in-the-loop).
-- [Review, rework, or take over work locally](/guides/review-rework-and-takeover).
+- Take the [application tour](/product-tour/application-map).
+- [Configure agent profiles and models](/administration/runners-and-models).
+- [Build or fork a workflow in Flow Studio](/studio/flow-studio-and-packages).
+- [Answer agent questions and approval prompts](/guides/human-in-the-loop).
+- [Review changes, request rework, or take over locally](/guides/review-rework-and-takeover).

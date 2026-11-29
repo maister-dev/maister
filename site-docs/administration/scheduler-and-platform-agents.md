@@ -3,30 +3,30 @@ title: "Scheduler and platform agents"
 description: "Enable the scheduler clock, inspect jobs, attach package-defined agents, and configure manual, cron, event, webhook, Flow, or mention triggers."
 ---
 
-The scheduler is MAIster's shared background clock. Platform agents are named,
-package-defined actors whose launches use the normal Run ledger, runner catalog,
-budgets, permissions, and attention surfaces.
+The scheduler runs MAIster's shared background clock. Platform agents are
+named, package-defined actors that launch through the same Run ledger, runner
+catalog, budgets, permissions, and Inbox as Flow work.
 
 ## Prerequisites
 
-- Global `admin` access for the scheduler screen.
-- A trusted package that ships `maister-agents/*.md` definitions.
+- Global `admin` access for the Scheduler screen.
+- A trusted package containing `maister-agents/*.md` definitions.
 - Project `admin` or `owner` access to attach and configure an agent.
 
 ## Enable scheduler ticks
 
-Production deployments should call the authenticated scheduler endpoint from an
-external cron service. Set a server-only secret on the web process:
+In production, trigger the authenticated scheduler endpoint from an external
+cron service. Set a server-only secret on the web process:
 
 ```dotenv
 MAISTER_CRON_TOKEN=<store this outside version control>
 ```
 
-Then call `GET` or `POST /api/cron/tick` with either
-`X-Maister-Cron-Token: <token>` or `Authorization: Bearer <token>`. An empty
-`MAISTER_CRON_TOKEN` disables the endpoint with `503`.
+Call `GET` or `POST /api/cron/tick` with either `X-Maister-Cron-Token: <token>`
+or `Authorization: Bearer <token>`. An empty `MAISTER_CRON_TOKEN` disables the
+endpoint and returns `503`.
 
-For a single-host installation, MAIster can run an in-process fallback timer:
+For a single-host setup, MAIster can run an in-process fallback timer:
 
 ```dotenv
 MAISTER_CRON_TOKEN=<store this outside version control>
@@ -34,90 +34,93 @@ MAISTER_SCHEDULER_TIMER_ENABLED=true
 MAISTER_SCHEDULER_TICK_INTERVAL_SECONDS=60
 ```
 
-Use one clock strategy per deployment. The timer starts in the web process and
-is intended for a single-box setup; external cron is easier to supervise in
-production.
+Run one clock strategy per deployment. The built-in timer lives inside the web
+process for single-host setups; an external cron service is easier to monitor
+in production.
 
 ## Inspect the scheduler
 
-Open **Scheduler** as a global administrator. The page shows job kind, target,
+Open **Scheduler** as a global administrator. The page lists job kind, target,
 cadence, next run, enabled state, failure count, last attempt, one-time launch
 diagnostics, task schedules, and workspace-reconciliation findings.
 
-The shared clock drives system sweeps, task schedules, webhook delivery, domain
-events, auto-launch, auto-promotion, repository and pull-request scans,
-Evaluation Lab dispatch, and platform-agent schedules. System-managed jobs can
-be inspected and paused where the UI permits; project schedule edits remain in
-**Project → Automations**.
+That shared clock drives system sweeps, task schedules, webhook delivery,
+domain events, auto-launch, auto-promotion, repository and pull-request scans,
+Evaluation Lab dispatch, and platform-agent schedules. You can inspect and
+pause system-managed jobs where the UI allows it, and edit project schedules
+in **Project → Automations**.
 
 ## Attach a platform agent
 
 ![Platform-agent catalog and project attachments](/assets/screens/en/platform-agents.png)
 
-1. Attach and trust the package that contains the agent.
+1. Attach and trust the package that defines the agent.
 2. Open **Project → Agents**.
 3. Attach the agent and review its package, risk tier, workspace mode, and
    recommended configuration.
-4. Select a runner override when the package default is not appropriate.
-5. Grant Brain read or write access only when the agent needs it.
+4. Choose a runner override if the package default does not fit.
+5. Grant Project Brain read or write access only if the agent needs it.
 6. Configure triggers and execution policy.
-7. Enable the attachment, then launch it manually once before enabling recurring
-   or event-driven work.
+7. Enable the attachment, then launch it by hand once before turning on
+   recurring or event-driven triggers.
 
-An attachment is the project grant. Disabling it also disables its schedules
-and revokes live agent tokens. Re-enabling schedules does not revive old tokens.
+The attachment serves as the project grant. Disabling it turns off its
+schedules and revokes live agent tokens. Re-enabling schedules never revives
+old tokens.
 
 ## Trigger types
 
 | Trigger | Typical use |
 | --- | --- |
-| Manual | Test or run an agent on demand. |
-| Cron | Periodic monitoring, maintenance, or knowledge improvement. |
+| Manual | Test or launch an agent on demand. |
+| Cron | Run periodic monitoring, maintenance, or knowledge updates. |
 | Domain event | React to task, Run, gate, or other recorded MAIster events. |
 | Webhook | Let an authenticated external system request an agent launch. |
 | Flow binding | Use a package-defined agent as a node persona inside a delivery Flow. |
-| Mention | Allow `@agent-id` in a task comment to summon the agent. |
+| Mention | Summon the agent with `@agent-id` in a task comment. |
 
-All trigger paths converge on the same launch gate: the package must be attached
-and trusted, the catalog and project attachment must be enabled, the definition
-must be valid, the runner must be ready, and budgets must admit the work.
+Every trigger passes through the same launch gate: the package must be attached
+and trusted, the catalog entry and project attachment must be enabled, the
+definition must pass validation, the runner must be ready, and budgets must
+admit the work.
 
 ## Built-in agent examples
 
 | Agent | Responsibility |
 | --- | --- |
-| `core:triager` | Classifies a task, proposes Flow, runner, branches, priority, relations, and clarification or enqueue intent. |
+| `core:triager` | Classifies a task and proposes its Flow, runner, branches, priority, relations, and clarification or enqueue intent. |
 | `core:improver` | Finds recurring Project Brain evidence and drafts small improvements for human review. |
-| `core:experiment-judge` | Scores blinded Study participants with a versioned rubric; it cannot decide or promote the winner. |
+| `core:experiment-judge` | Scores blinded Study participants against a versioned rubric; it cannot pick or promote the winner. |
 
-Repository and pull-request monitoring is scheduler-owned. When a pull request
-has a merge conflict, the scheduler starts a separate ACP resolver session. It
-is not a permanently running hidden agent; its work appears as a bounded,
-auditable execution.
+The scheduler monitors repositories and pull requests. If a pull request hits a
+merge conflict, the scheduler launches a separate ACP resolver session for that
+single conflict. Each resolver session runs within strict bounds and writes to
+the audit trail.
 
 ## Project Automations
 
-**Project → Automations** combines three read models without hiding their
-different owners:
+**Project → Automations** combines three read models while keeping their
+distinct owners clear:
 
 - one-time task launch intents;
 - recurring task schedules;
 - effective platform-agent trigger bindings.
 
-Start here when a scheduled task did not launch. Move to the global Scheduler
-screen when the project configuration is correct but the clock or dispatcher is
-failing.
+Check this tab first if a scheduled task missed its launch. Move to the global
+**Scheduler** screen once you confirm the project configuration is sound and
+need to inspect the clock or dispatcher.
 
 ## Failure signals
 
-- No ticks: confirm `MAISTER_CRON_TOKEN`, timer or external cron, and the last
-  Scheduler attempt.
-- Repeated failures: inspect the typed job target and safe error code; the job
-  may disable after its configured threshold.
-- Agent unavailable: verify attached + trusted + enabled package state, runner
-  readiness, workspace compatibility, and trigger declaration.
-- Event loop suppressed: MAIster skips self-triggering events and applies agent
-  chain-depth limits to prevent ping-pong automation.
+- No ticks: check `MAISTER_CRON_TOKEN`, the fallback timer or external cron,
+  and the last Scheduler attempt.
+- Repeated failures: inspect the typed job target and safe error code; MAIster
+  can disable a job after it hits its failure threshold.
+- Agent unavailable: confirm that the package is attached, trusted, and
+  enabled, then check runner readiness, workspace compatibility, and the
+  trigger declaration.
+- Event loop suppressed: MAIster skips self-triggering events and enforces
+  agent chain-depth limits to stop ping-pong loops.
 
 ## Related guides
 

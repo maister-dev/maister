@@ -1,65 +1,65 @@
 ---
-title: "Kanban board, tasks, and Runs"
-description: "Create work, model dependencies, follow queue and execution state, and inspect each attempt of a task."
+title: "Board, tasks, and Runs"
+description: "Create tasks, set dependencies, follow queue and execution state, and inspect every attempt of a task."
 ---
 
-The board is the operating view of a project. A task describes the desired
-outcome. A Run is one execution attempt of that task through a pinned Flow
-revision and a resolved set of runners and capabilities.
+The project board is where your team manages day-to-day work. A **task** states
+the outcome you want. A **Run** records one execution attempt of that task using
+a pinned workflow version and a resolved set of agent profiles and tools.
 
 ## Prerequisites
 
-- A registered project and an available trusted Flow or task-bound code-delivery
-  agent. A repository-less agent may use its supported `none` workspace.
-- Project `member` access to create or launch work. Viewers can inspect it.
+- A connected project with at least one trusted workflow (Flow) or task-bound
+  coding agent. Agents that need no repository can use the `none` workspace.
+- Project `member` access to create or launch tasks. Viewers can read the board.
 
 ## Read the board
 
 ![Kanban board with backlog tasks and active work](/assets/screens/en/project-board.png)
 
-Use the board to answer four questions:
+Use the board to answer four questions at a glance:
 
-- What is waiting in the backlog or scheduler queue?
-- What is running now?
-- Which task is waiting for a person, evidence review, or promotion?
-- Which relations prevent a task from starting?
+- Which tasks wait in the queue or scheduler?
+- Which runs are active right now?
+- Which tasks need a human answer, review, or delivery action?
+- Which task relations block a launch?
 
-Cards show task identity, selected Flow, description, run count, relations,
-triage state, and the active or latest Run. Automated steps do not create Inbox
-noise. The Inbox receives an item only when a permission, form, review,
-escalation, or assignment needs a person.
+Each card displays the task ID, chosen workflow, description, run count,
+relations, triage status, and active or latest Run. Automated steps stay out of
+your Inbox. An item enters the Inbox only when a permission prompt, form,
+review, escalation, or assignment requires a person.
 
-**Runs and working copies** above the board groups the project's active Runs
-and retained working copies, with a link to each Run.
+The **Runs and working copies** strip above the board lists active runs and
+retained working copies for the project, each linked to its Run page.
 
-On a card with a delivered pull request, select its number to open it at the
-provider. The card shows the last known PR state. For branch changes or
-publication, open the Run’s [Git panel](/guides/run-git).
+When a run opens a pull request, the card shows the PR number and its last known
+status. Click the number to open it on your Git host. For branch operations or
+publishing, open the Run's [Git panel](/guides/run-git).
 
 ## Create and configure a task
 
 ![Task editor with delivery settings](/assets/screens/en/task-editor.png)
 
-A task starts with a title and outcome-oriented prompt. You can also set or
-inherit:
+Give a task a clear title and an outcome-focused description. You can also set
+or inherit project defaults for:
 
-- Flow;
-- runner or Flow-session bindings;
+- workflow (Flow);
+- agent profile (runner) or per-step session bindings;
 - base and target branches;
-- promotion mode;
+- delivery mode (pull request, local merge, or branch);
 - execution policy;
 - relations to other tasks.
 
-The effective values are shown even when the task inherits project defaults.
-Task fields can be edited before work starts; Run snapshots do not change when a
-later project default changes.
+The form displays the effective values even when a field inherits the project
+default. You can edit task settings before launch; once a Run starts, its
+saved snapshot stays unchanged even if project defaults change later.
 
 ## Read the task page
 
-![Task page with the result card, relations, and Run history](/assets/screens/en/task-page.png)
+![Task page with result card, relations, and Run history](/assets/screens/en/task-page.png)
 
-The task page leads with the task's state and one primary next action; other
-actions are under **More**:
+The top of the task page shows the current state and one primary action; extra
+actions live under **More**:
 
 | Task state | Primary action |
 | --- | --- |
@@ -72,172 +72,174 @@ actions are under **More**:
 | In flight, latest Run failed, crashed, or abandoned | **Run again** |
 | Done | **View result** |
 
-A **Done** task shows a **Result** card: the Run that resolved it, the merged
-pull request and its state, the change size, and a link to the changes. **Start
-a new attempt** launches again and returns the task to in flight.
+A **Done** task displays a **Result** card showing the Run that solved it, the
+merged pull request and its status, diff size, and a link to the changes. Click
+**Start a new attempt** to run again and return the task to active work.
 
-A task whose Run was delivered through a pull request completes by itself once
-the provider reports the merge and the Run is finalized; see
-[when the task completes](/guides/run-git#when-the-task-completes). If that
-completion is refused, the page shows **PR merged — completion needs a
-decision** with the reason, so you can complete the task yourself or start
+When a Run delivers through a pull request, the task completes on its own once
+your Git provider reports the merge and the Run finalizes. See
+[when the task completes](/guides/run-git#when-the-task-completes). If
+automatic completion is refused, the page shows **PR merged: completion needs a
+decision** along with the reason, so you can close the task yourself or start
 another attempt.
 
-A task imported from an external tracker shows its source next to the status,
-for example the GitHub issue number. MAIster stores this identity separately
-from the title and prompt, so editing them keeps the link. One external item
-maps to one task in a project: a repeated import is refused and identifies the
-existing task instead of creating a duplicate. A project member can remove the
-link with **Detach source** next to it; the external item can then be imported
-again as a new task.
+Tasks imported from an external issue tracker display their source next to the
+status (such as a GitHub issue number). MAIster stores this link apart from the
+title and prompt, so editing the text keeps the reference intact. One external
+item maps to one task per project: importing it again is refused and points you
+to the existing task rather than making a duplicate. A project member can click
+**Detach source** to break the link and allow importing the item fresh.
 
-A long statement shows a preview with **Show full statement**. The relation form
-opens from **Add relation**, qualification shows a summary with details on
-demand, and **Next launch settings** is collapsed. Those settings are defaults
-for the next attempt; each Run in the history keeps the runner and model it
-used.
+Long task descriptions collapse behind **Show full statement**. Relations open
+from **Add relation**, qualification shows a compact summary you can expand,
+and **Next launch settings** starts collapsed. Those settings govern only the
+next attempt; each Run in history preserves the runner and model it used.
 
-## Launch deliberately
+## Confirm before launching
 
-To accept an incoming request for planning, open the task and choose **Add to
-backlog**. This requires permission to edit the task. The Triager’s assessment
-stays on record and execution starts only when separately authorized.
+To accept an incoming request for planning, open the task and click **Add to
+backlog** (requires task edit permission). MAIster keeps any Triager assessment
+on record, and execution starts only after you authorize a launch.
 
-For an immediate board launch in a project with host selection, choose an
-eligible supervisor and inspect the branch preview for that host. The launch
-receipt identifies the supervisor for first dispatch. Scheduled launches use
-the project default.
+In a project with multi-host selection enabled, pick an eligible supervisor and
+check the branch preview for that server before launching from the board. The
+launch receipt records which server handles dispatch. Scheduled runs use the
+project default server.
 
-Selecting a Flow or runner configures the task; it does not start execution.
-Open **Launch**, check the task revision, runner/model and delivery settings, then
-press **Launch** to authorize that request. The accepted receipt stays visible
-while it waits for capacity or prepares its workspace. Open the linked Run to
-follow execution; acceptance alone does not mean the model started.
+Picking a workflow or agent profile configures the task without starting it.
+Click **Launch**, check the task revision, runner, model, and delivery
+settings, then confirm **Launch** to authorize the run. The launch receipt stays
+visible while the request waits for a slot or prepares a working copy. Open the
+linked Run to watch execution; accepting a launch request does not mean the
+model has started responding yet.
 
-Missing, outdated or negative Triager assessments and infrastructure failures
-while preparing an assessment remain visible. They prevent automatic launch, but do not require you to complete the seven-check
-assessment form before an authorized manual launch. Manual Launch records your
-one-time decision without changing the Triager result or enabling later automatic
-runs. Explicit holds, open blocking questions/relations, access checks, target
-availability, capacity, isolation and the Flow's validation gates still apply.
+Missing, stale, or negative Triager assessments and assessment failures stay
+visible on the task. They block automatic launches, while still letting you run
+a manual launch without filling out the seven-check assessment form. A manual
+launch records your one-time decision without altering the Triager verdict or
+enabling automatic runs for future edits. Holds, open blocking questions or
+relations, permission checks, target availability, capacity limits, workspace
+isolation, and workflow validation gates still apply.
 
-For a task-bound agent, check its actual workspace and runner/model in the agent
-launch preview, then press its separate Launch action. An agent that drives a
-Flow uses that declared Flow; it does not become a standalone execution.
+For a task-bound agent, review its workspace mode, runner, and model in the
+agent launch preview before confirming its own **Launch** button. An agent that
+drives a Flow runs that declared workflow rather than a standalone session.
 
-If task input or selected configuration changes before dispatch, the request is
-held with a reason. Review the current settings and explicitly replace it. A
-lost response keeps the same request for recovery; do not create another launch
-to guess whether the first one was accepted. Ordinary repeated clicks identify
-existing work. Use the separately labelled concurrent action only when you intend
-another attempt alongside it.
+If the task text or settings change before dispatch, MAIster holds the request
+and explains why; review the updated settings and replace the request. If a
+browser response drops, recover the existing request rather than clicking launch
+a second time to check whether the first worked. Repeated clicks on the regular
+button point to existing accepted work. Use the separate concurrent-launch
+action only when you intend to run a second attempt alongside the first.
 
 ## Relations
 
-| Relation | Use it when |
+| Relation | When to use it |
 | --- | --- |
-| `blocks` | This task prevents the linked task from being admitted. |
-| `depends_on` | This task needs another task, but should recover when that dependency ends unsuccessfully. |
-| `requires` | The dependency must complete successfully before this task can launch. |
-| `parent_of` | A larger task decomposes into linked child work. |
-| `duplicate_of` | Both tasks describe the same outcome. |
+| `blocks` | This task stops the linked task from starting. |
+| `depends_on` | This task relies on another task, with recovery allowed if the dependency fails. |
+| `requires` | The linked task must finish with a successful outcome before this task can launch. |
+| `parent_of` | A larger piece of work breaks down into child tasks. |
+| `duplicate_of` | Two tasks ask for the same outcome. |
 
-Relations can cross projects when the caller has access to both sides. The
-board displays blockers rather than bypassing them.
+Relations can span projects whenever you have access to both sides. The board
+shows blockers and enforces them at launch.
 
 ## Clarify before launch
 
-The [personal librarian](/guides/personal-librarian) can create a structured
-task statement and ask an addressed teammate a question while the task is in
-**Backlog**. State the recipient, question, answer format, and whether it blocks
-launch. The recipient must be an active project member with permission to answer.
+Your [personal librarian](/guides/personal-librarian) can draft a structured
+task statement and send a question to a named teammate while the task sits in
+**Backlog**. Specify the recipient, question, answer format, and whether the
+question blocks launch. The recipient must be an active project member with
+permission to answer.
 
-The request appears on the task and in that person's Inbox and decisions queue.
-Open it and answer as the named recipient. Text, choice, and yes/no formats are
-supported. An open blocking request shows `clarification_pending` and prevents
-launch; the task keeps its existing status. Non-blocking questions do not hold
-launch.
+The question appears on the task page and in that teammate's Inbox and decisions
+queue. Supported answer formats are free text, multiple choice, and yes/no. An
+open blocking question shows `clarification_pending` and holds launch while the
+task keeps its status. Non-blocking questions leave launch open.
 
-The answer remains on the task and becomes context for subsequent execution.
-Answering does not itself accept a revised statement or launch a Run. When a
-request is cancelled or replaced, inspect the recorded reason; a corrected
-question supersedes the previous record rather than overwriting its answer.
-Requests are also cancelled if the recipient loses the required access or the
-task is abandoned.
+MAIster attaches the answer to the task as context for the next run. Answering
+neither accepts a revised statement nor starts execution. If a question is
+cancelled or replaced, inspect the recorded reason; a revised question
+supersedes the earlier record without overwriting its answer. Questions cancel
+on their own if the recipient loses access or someone abandons the task.
 
-## Several Runs for one task
+## Multiple Runs for one task
 
-A task keeps its full Run history. Launching again creates another immutable
-attempt; it does not overwrite the previous runner, Flow revision, evidence,
-cost, or decisions. This supports retries, an alternative implementation, or a
-controlled comparison across runners, models, and Flows.
+A task keeps its complete Run history. Launching again starts a fresh immutable
+attempt without overwriting the earlier runner, workflow revision, check
+results, cost, or decisions. You can retry after a failure, test an alternative
+approach, or compare workflows, agents, and models.
 
-Each history row shows the Run's status, **Duration** (wall clock from start to
-end) and **Execution** (time agents and automated steps were working, without
-queueing, human input, or idle checkpoints), the intended delivery strategy,
-and what was delivered: a pull request with its state, a published branch, a
-merged commit, or **Not delivered**. The Run that completed the task is marked
-**Resolved the task**.
+Each row in the Run history lists the status, **Duration** (total wall-clock
+time from start to end), **Execution** (active time spent by agents and
+automated steps, excluding queues, human waits, and idle checkpoints), the
+planned delivery mode, and what shipped: a pull request and its state, a
+published branch, a merged commit, or **Not delivered**. The Run that closed the
+task carries the **Resolved the task** badge.
 
-Use the task page for history and discussion. Use an
-[Evaluation Study](/evaluation/run-comparison) when the choice should be made
-from frozen evidence, objective checks, judges, and a recorded human verdict.
-[Run history and the Run workspace](/product-tour/run-history-and-workbench)
-explains the global ledger and every region of one Run page.
+Use the task page for day-to-day history and comments. When you want a formal
+comparison built on frozen evidence, objective checks, AI judges, and a
+recorded human verdict, create an
+[Evaluation Study](/evaluation/run-comparison). Read
+[Run history and Run workspace](/product-tour/run-history-and-workbench) for
+the global ledger and each panel of the Run page.
 
 ## Follow a Run
 
 ![Run workbench with status, graph, and execution details](/assets/screens/en/run-workbench.png)
 
-The Run workbench brings together:
+The Run screen brings together:
 
-- pinned Flow and package revision;
-- current node, graph, and transitions;
+- pinned package and workflow version;
+- active step, graph, and transitions;
 - ACP sessions and resolved runner snapshots;
-- node attempts, retries, rework, and timeline events;
+- step attempts, retries, rework loops, and event timeline;
 - human-in-the-loop requests and assignments;
-- structured results and produced evidence;
-- logs, diff, review comments, readiness, and promotion;
-- token totals, elapsed time, and budget actions.
+- structured outputs and check evidence;
+- logs, diff, review comments, readiness status, and delivery actions;
+- token totals, elapsed time, and budget triggers.
 
 ![Run graph with node-level execution state](/assets/screens/en/run-nodes.png)
 
-Open a node to distinguish its latest attempt from stale or superseded history.
-After rework or a human takeover, downstream attempts, gates, and evidence become
-stale until the Flow executes them again.
+Click any node to separate its latest attempt from older or superseded history.
+After rework or a human takeover, downstream attempts, checks, and artifacts
+turn stale until the workflow runs them again.
 
 ## Queue and admission
 
-Submitting work does not guarantee immediate execution. MAIster retains accepted
-work in the queue under concurrency limits. A Run that already exists may remain
-Pending; an accepted request can also wait before a Run is created. Flow Runs and
-standalone platform-agent Runs have separate capacity pools. Manual and automatic
-task launches first create durable requests; the scheduler prepares and binds an
-eligible request to a Run. Automatic task launch additionally needs a current accepted Ready assessment
-and its configured automatic intent.
+Clicking Launch does not mean the agent starts right away. MAIster queues
+accepted work under global concurrency limits. A created Run may wait in
+`Pending`, or an accepted request may wait before MAIster allocates a Run.
+Workflow Runs and standalone platform-agent Runs draw from separate capacity
+pools. Both manual and automatic launches first save a durable request; the
+scheduler then prepares and binds an eligible request to a Run. Automatic
+launches also require a current accepted `Ready` assessment and an enabled
+automatic trigger.
 
-Check the board and Run status before treating a delay as a runner problem. A
-Pending item may be waiting for capacity, a scheduled time, an unmet relation,
-or another admission prerequisite.
+Check the board and Run state before blaming a runner when a task waits. A
+`Pending` item may be waiting for a free slot, a scheduled time, an unresolved
+dependency, or another admission rule.
 
-## Success and failure signals
+## Run states at a glance
 
-- **Running** means the Flow owns execution and may still ask for input.
-- **Needs input** means a response is pending. A [host-pressure pause](/operations/execution-hosts#when-the-host-pauses-work)
-  is identified separately and can resume automatically after host recovery.
-- **Human working** means a named person has claimed the worktree.
-- **Review** means execution finished and the result awaits acceptance or
-  promotion.
-- **Done** means the governed completion path finished.
-- **Failed, Crashed, or Abandoned** preserve attempts and diagnostics; they do
-  not erase the task or its other Runs.
+- **Running**: the workflow drives execution and may pause for human input.
+- **Needs input**: a human answer is pending. A
+  [host-pressure pause](/operations/execution-hosts#when-the-host-pauses-work)
+  carries a separate notice and can resume on its own once the server recovers.
+- **Human working**: a named teammate has claimed the working copy for local
+  edits.
+- **Review**: execution finished and awaits human approval or delivery.
+- **Done**: the delivery path completed.
+- **Failed, Crashed, or Abandoned**: MAIster preserves all attempts and
+  diagnostics without deleting the task or its other Runs.
 
-Before promotion, verify that required evidence is current, blocking gates pass,
-the diff matches the task, and unresolved review threads are understood.
+Before delivering changes, verify that required evidence is fresh, blocking
+checks pass, the diff matches the task, and open review comments are resolved.
 
 ## Next steps
 
 - [Handle human-in-the-loop requests](/guides/human-in-the-loop).
 - [Review, rework, or take over a Run](/guides/review-rework-and-takeover).
 - [Compare several Runs](/evaluation/run-comparison).
-- [Analyze costs and execution pressure](/operations/costs-and-budgets).
+- [Analyze costs and execution budgets](/operations/costs-and-budgets).

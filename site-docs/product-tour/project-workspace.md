@@ -1,92 +1,93 @@
 ---
 title: "Project workspace"
-description: "Understand every project tab and where repository, package, automation, knowledge, and access settings live."
+description: "See what each project tab does and where repository, package, automation, knowledge, and access settings live."
 ---
 
-A project connects one repository to its tasks, delivery processes, execution
-history, integrations, and governance. Open a project from the portfolio to
-enter this workspace.
+A project ties one Git repository to its tasks, workflows, execution history,
+integrations, and rules. Open any project from the portfolio to enter this
+workspace.
 
 ## Prerequisites
 
-- The repository is [registered as a project](/guides/register-a-project).
-- You have at least the project `viewer` role.
+- Your repository is [connected as a project](/guides/register-a-project).
+- Your account holds at least the project `viewer` role.
 
 ![Project workspace opened on the Kanban board](/assets/screens/en/project-board.png)
 
 ## Project tabs
 
-The tab row scrolls horizontally on narrow screens. Some tabs open dedicated
-URLs so their filters and selected objects can be linked directly.
+On narrow screens, scroll the tab bar sideways. Several tabs have dedicated
+URLs so you can link straight to a filter or item.
 
-| Tab | What it contains |
+| Tab | What lives here |
 | --- | --- |
-| Board | Kanban view of tasks, current work, blockers, latest Runs, and launch actions. The badge is the number of visible work items. |
-| Activity | Project events and changes in chronological order. |
-| Observatory | Project-scoped delivery, intervention, evidence, duration, and token-use metrics. |
-| Brain | Indexed project sources, retained lessons, recall history, and improvement proposals. Hidden until Project Brain is enabled. |
-| Evaluations | Studies that compare several Runs of one task under recorded methods. |
-| Repository | [Tracked files, branches, and source-control information](/product-tour/project-repository-and-packages). |
-| Packages | [Attached packages, pinned versions, trust, upgrades, and local cuts](/product-tour/project-repository-and-packages). |
-| Integrations | Project-bound API tokens and other external access points. |
-| MCPs | The project's MCP requirements, bindings, local servers, overlays, trust, and connection tests. |
-| Automations | One-time launches, recurring task schedules, and effective platform-agent bindings. |
-| Agents | Platform agents available from attached packages, with project-specific runner, trigger, Brain, branch, and policy settings. |
-| Members | Project roster and the `owner`, `admin`, `member`, and `viewer` roles. |
-| Webhooks | Outbound event subscriptions and delivery diagnostics. |
-| Settings | Project defaults, Brain enablement, agent behavior, and git/promotion configuration. |
+| Board | Task board showing queued items, active runs, blockers, latest attempts, and launch buttons. The badge counts visible items. |
+| Activity | Project events and changes in time order. |
+| Observatory | Project metrics for delivery, human interventions, checks, run durations, and token spend. |
+| Brain | Indexed repository sources, saved lessons, search history, and improvement proposals. Hidden until you turn on Project Brain. |
+| Evaluations | Studies that compare multiple runs of the same task under recorded settings. |
+| Repository | [Tracked files, branches, and Git controls](/product-tour/project-repository-and-packages). |
+| Packages | [Attached workflow packages, pinned versions, trust status, upgrades, and local builds](/product-tour/project-repository-and-packages). |
+| Integrations | Project-scoped API tokens and external access connections. |
+| MCPs | Package MCP requirements, server bindings, project-local servers, overrides, trust status, and connection checks. |
+| Automations | One-time launches, recurring task schedules, and active platform-agent bindings. |
+| Agents | Platform agents from attached packages, with project-specific runner, trigger, Brain, branch, and policy settings. |
+| Members | Project roster with `owner`, `admin`, `member`, and `viewer` roles. |
+| Webhooks | Outbound event subscriptions and delivery logs. |
+| Settings | Project defaults, Brain toggle, agent behavior, and Git/delivery rules. |
 
-## A practical setup order
+## Recommended setup order
 
-For a new project, configure the tabs in this order:
+When you add a new project, configure the tabs in this order:
 
-1. Confirm the repository and default branch in **Repository** and **Settings**.
-2. Attach a trusted package in **Packages**.
-3. Resolve package MCP requirements in **MCPs**.
-4. Set project defaults and attach required agents in **Agents**.
-5. Add people in **Members** and external callers in **Integrations**.
-6. Create work on **Board** and add recurring behavior in **Automations** only
-   after a manual Run has succeeded.
+1. Check the repository path and default branch in **Repository** and **Settings**.
+2. Attach a trusted workflow package in **Packages**.
+3. Satisfy the package's MCP requirements in **MCPs**.
+4. Set project defaults and attach needed agents in **Agents**.
+5. Invite teammates in **Members** and add external tokens in **Integrations**.
+6. Create a task on **Board**, and turn on recurring jobs in **Automations**
+   after a manual run succeeds.
 
-This order makes launch refusals actionable: each dependency is configured
-before a task asks for it.
+Following this sequence makes launch errors clear, since each prerequisite is
+in place before a task asks for it.
 
 ## Packages inside a project
 
-An attached package remains versioned. The project records which installed
-revision it uses and whether executable content is trusted. Open a package name
-to inspect its contents; open a Flow to view its graph. Use **Open in Studio**
-when you need to edit a fork rather than the immutable installed revision.
+Each attached package stays versioned. Your project records the exact installed
+revision it uses and whether executable files in that revision are trusted.
+Click a package name to inspect its files, or click a Flow to view its graph.
+Choose **Open in Studio** to edit a local fork rather than the read-only
+installed revision.
 
-A local package cut can be attached like another installation. If its package
-name collides with the upstream package, rename the local package in Studio,
-commit it, and create a new cut before attaching both.
+You can attach a local package build the same way as an upstream release. If
+its name clashes with the upstream package, rename the local copy in Studio,
+commit your change, and cut a new version before attaching both.
 
 ## Project roles
 
-| Role | Operational meaning |
+| Role | What you can do |
 | --- | --- |
-| Viewer | Can inspect the project, Runs, evidence, and Studies. |
-| Member | Can edit and launch normal work and answer human-in-the-loop requests. |
-| Admin | Can also manage members, agents, packages, integrations, and project settings. |
-| Owner | Currently has the same project capabilities as an admin and expresses ownership intent. |
+| Viewer | Read the project, runs, check results, and Studies. |
+| Member | Create and launch tasks and answer human-in-the-loop requests. |
+| Admin | Manage members, agents, packages, integrations, and project settings. |
+| Owner | Shares admin capabilities and marks primary project ownership. |
 
-Global administrators act as implicit owners. Adding someone to a project never
-creates their platform account; create or activate that account first.
+Global administrators have owner-level access. Adding someone to a project does
+not create their MAIster account; create or activate the account first.
 
-## Success and failure signals
+## Readiness and launch checks
 
-A project is ready for a governed task when it has a valid repository, at least
-one launchable Flow, and Ready runners for every Flow session slot. A launch
-remains unavailable when a package is untrusted, an MCP requirement is
-unresolved, a runner is unavailable, the Flow is incompatible, or a task
-relation blocks admission. The UI keeps the object visible and shows the reason
-instead of silently selecting a fallback.
+You can launch a governed task once the project has a valid repository, at
+least one launchable workflow, and Ready agent profiles for every session slot.
+MAIster disables launch when a package lacks trust, an MCP requirement is
+missing, an agent profile is offline, a workflow is incompatible, or a task
+relation blocks admission. The screen keeps the task visible and explains the
+blocker rather than falling back to an unexpected setting.
 
 ## Next steps
 
-- Create and follow work in [Tasks and Runs](/product-tour/tasks-and-runs).
-- Find completed work in [Run history and the Run workspace](/product-tour/run-history-and-workbench).
-- Learn how [Flow packages move through Studio](/studio/flow-studio-and-packages).
-- Configure [project MCP bindings](/administration/mcp-and-secrets).
-- Attach [platform agents and schedules](/administration/scheduler-and-platform-agents).
+- Create and run tasks in [Board, tasks, and Runs](/product-tour/tasks-and-runs).
+- Inspect past runs in [Run history and Run workspace](/product-tour/run-history-and-workbench).
+- Edit workflows in [Flow Studio and package forks](/studio/flow-studio-and-packages).
+- Configure [MCP bindings and secrets](/administration/mcp-and-secrets).
+- Set up [platform agents and schedules](/administration/scheduler-and-platform-agents).

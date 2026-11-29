@@ -1,37 +1,41 @@
 ---
 title: "Path to agentization"
-description: "Move from co-work to governed autonomy through Scratch Runs, Flows, Policies, and Platform Agents."
+description: "Adopt AI agents in four stages: Scratch Runs, Flows, Policies, and Platform Agents."
 ---
 
-MAIster separates agentization into four levels of control. Each level adds a
-reusable system object and moves human attention farther from individual actions
-while preserving accountability.
+Moving to autonomous agents works better in stages than in one leap. MAIster
+breaks adoption into four levels. Each level introduces one reusable building
+block and shifts your attention up a notch without giving up visibility or
+accountability.
 
 ## The four levels
 
-| Level | MAIster object | Human role | System responsibility |
+| Level | MAIster building block | Your role | What MAIster handles |
 | --- | --- | --- | --- |
-| **Co-work** | **Scratch Run** | Frame the problem, steer the session, decide what to keep | Isolate the workspace and record the runtime, conversation, files, cost, and outcome |
-| **Human in the loop** | **Flow** | Approve permissions, answer forms, review plans and diffs | Execute a versioned graph and stop at declared human gates |
-| **Adversarial / human on the loop** | **Policy** | Set risk boundaries and handle escalations | Apply checks, independent AI judgment, consensus, bounded rework, budgets, and promotion rules |
-| **Full agentic** | **Platform Agent** | Define mandate, grants, budget, triggers, and review expectations | Run recurring or event-driven work with identity, Project Brain, memory, and a visible Run ledger |
+| **Pair work** | **Scratch Run** | Frame the problem, guide the chat, and decide what to keep | Isolates a Git working copy and records the runner, chat, files, cost, and outcome |
+| **Human in the loop** | **Flow** | Approve tool permissions, fill forms, and review plans and diffs | Runs a versioned step graph and pauses at declared human checkpoints |
+| **Checks and oversight** | **Policy** | Set risk limits and handle escalations | Runs automated checks, independent AI judges, consensus, bounded rework loops, budgets, and delivery rules |
+| **Autonomous** | **Platform Agent** | Define the mandate, access grants, budget, triggers, and review rules | Executes scheduled or event-driven work with its own identity, Project Brain access, memory, and full run history |
 
-The practical path is therefore:
+In practice, teams move left to right:
 
 ```text
 Scratch Run  →  Flow  →  Policy  →  Platform Agent
-co-work         HITL     human on loop   full agentic
+pair work       HITL     oversight   autonomous
 ```
 
-## When to move forward
+## When to move to the next level
 
-Promote work to the next level only when the previous level is predictable:
+Advance once the previous level runs with predictable results:
 
-1. A Scratch Run reveals a repeatable procedure.
-2. A Flow captures that procedure, its evidence, and its human decisions.
-3. A Policy makes retries, checks, budgets, escalation, and promotion explicit.
-4. A Platform Agent receives a bounded recurring mandate and launches the same
-   governed execution objects instead of bypassing them.
+1. A **Scratch Run** reveals a sequence of steps you keep repeating.
+2. A **Flow** turns those steps, required checks, and human approvals into a
+   versioned workflow.
+3. A **Policy** sets clear rules for retries, verification, budgets, escalation,
+   and safe delivery.
+4. A **Platform Agent** takes on a bounded recurring job and launches the same
+   tracked Runs and workflows rather than working around them.
 
-The control plane keeps platform-agent Runs, child Runs, evidence, budgets,
-human interventions, and final outcomes addressable during full agentic work.
+Even at full autonomy, nothing disappears into a black box. Platform-agent
+Runs, child Runs, check results, budgets, human interventions, and outcomes all
+stay visible and inspectable in the same control plane.

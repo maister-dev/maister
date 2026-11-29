@@ -1,88 +1,96 @@
 ---
 title: "MAIster documentation"
-description: "Work with AI agents across projects, choose execution hosts, and hand tasks between teammates."
+description: "Run AI agents across private repositories on your own servers, follow each step, and review results with your team."
 ---
 
-Teams use MAIster to work with AI agents across projects on their own infrastructure.
-From the project board, choose a task, a Flow, and an execution host available
-to that project. A teammate with project access can open the task, follow the
-Run history, and review the result. The worktree stays on the selected host.
+MAIster gives your team a shared web workspace for running AI coding agents on
+your own servers. Pick a task from a project board, choose a step-by-step
+workflow (a **Flow**) and a server configured for that project, and launch the
+work. Any teammate with project access can open the task, follow the run
+history, answer agent questions, and review the diff. The Git working copy
+stays on the server where the run started.
 
-Work can also start outside a repository. For example, an external service can
-send a [webhook to a company specialist](/guides/company-specialist-webhooks).
+Not every task needs a code repository. External tools can also send requests
+to company specialist agents through a
+[webhook](/guides/company-specialist-webhooks).
 
-## Start with the product
+## Start with the product tour
 
-If MAIster is new to you, follow the visual tour before changing configuration:
+New to MAIster? Walk through the main screens before editing configuration:
 
-- [Application map](/product-tour/application-map) explains the portfolio,
-  Inbox, global administration, and the path into a project.
-- [Personal librarian](/guides/personal-librarian) helps you find, create,
-  clarify, and launch tasks in one private conversation, then follow results.
-- [Project workspace](/product-tour/project-workspace) covers every project tab,
-  from the board and activity to packages, integrations, Brain, and settings.
+- [Application map](/product-tour/application-map) introduces the project
+  portfolio, shared Inbox, global settings, and navigation.
+- [Personal librarian](/guides/personal-librarian) gives you a private chat to
+  find, create, clarify, and launch tasks, then track their results.
+- [Project workspace](/product-tour/project-workspace) explains each project
+  tab, from the board and activity feed to packages, integrations, Brain, and
+  settings.
 - [Repository and project packages](/product-tour/project-repository-and-packages)
-  shows how to browse source and attach upstream or locally cut packages.
-- [Kanban board, tasks, and Runs](/product-tour/tasks-and-runs) follows work from
-  the queue into one or more execution attempts.
-- [Run history and the Run workspace](/product-tour/run-history-and-workbench)
-  covers the ledger, graph, node attempts, files, evidence, and timeline.
+  shows how to browse code and attach upstream or local workflow packages.
+- [Board, tasks, and Runs](/product-tour/tasks-and-runs) tracks work from the
+  queue through one or more execution attempts.
+- [Run history and Run workspace](/product-tour/run-history-and-workbench)
+  covers the run log, workflow graph, step attempts, files, checks, and event
+  timeline.
 
-Then [install a local instance](/quickstart) and register a repository.
+Once you know the layout, [install MAIster on your machine](/quickstart) and
+connect your first repository.
 
-## Configure the platform
+## Set up the platform
 
-| Task | Guide |
+| Goal | Guide |
 | --- | --- |
-| Add coding agents, provider routes, and model profiles | [Runners and models](/administration/runners-and-models) |
-| Invite people and issue scoped API tokens | [Users, tokens, and access](/administration/users-tokens-and-access) |
-| Add MCP servers without storing secrets in manifests | [MCP and secrets](/administration/mcp-and-secrets) |
-| Attach package-defined agents and configure project triggers | [Project platform agents](/administration/project-platform-agents) |
-| Schedule tasks, Flows, checks, and agent work | [Scheduler and project automations](/administration/scheduler-and-automations) |
+| Add coding agents, model providers, and model profiles | [Runners and models](/administration/runners-and-models) |
+| Invite teammates and issue scoped API tokens | [Users, tokens, and access](/administration/users-tokens-and-access) |
+| Connect MCP servers without putting secrets in config files | [MCP and secrets](/administration/mcp-and-secrets) |
+| Attach packaged agents and set up project triggers | [Project platform agents](/administration/project-platform-agents) |
+| Schedule recurring tasks, workflows, checks, and agent runs | [Scheduler and project automations](/administration/scheduler-and-automations) |
 
-## Build delivery processes
+## Build and edit workflows
 
-[Flow Studio](/studio/flow-studio-and-packages) edits installed processes as a
-graph, forks package content, and can use an AI assistant to propose bounded
-changes. Learn [how to open and use the assistant](/studio/ai-assistant), then
-continue with the [node catalog](/studio/node-types) and
+In [Flow Studio](/studio/flow-studio-and-packages), you edit processes on a
+visual graph, fork packaged workflows into local copies, and use an AI
+assistant to draft bounded edits. Start with the
+[AI assistant guide](/studio/ai-assistant), then read the
+[node catalog](/studio/node-types) and
 [structured results and Run context](/studio/structured-results-and-context) to
-pass typed data between graph steps.
+pass structured data between steps.
 
-Import [skills and MCP servers into a package](/studio/flow-studio-and-packages#import-skills-and-mcp-servers)
-and [attach a reviewed version to your project](/guides/package-sources-and-versions).
-To deliver through a pull request, configure the Flow to
-[wait for CI on the published commit](/guides/flow-waits-and-ci).
+Import [skills and MCP servers into a package](/studio/flow-studio-and-packages#import-skills-and-mcp-servers),
+then [attach a reviewed version to your project](/guides/package-sources-and-versions).
+If your team delivers through pull requests, configure your workflow to
+[wait for CI on the pushed commit](/guides/flow-waits-and-ci).
 
-## Inspect quality and economics
+## Measure quality and cost
 
-- [Compare Runs](/evaluation/run-comparison) across Flows, coding agents,
-  models, capabilities, objective tools, AI judges, and human verdicts.
-- Use [Observatory](/operations/costs-and-budgets) to attribute tokens and time
-  to tasks, stages, runners, and models.
-- Follow [review, rework, and human takeover](/guides/review-rework-and-takeover)
-  from production artifacts to agent correction or local editing and back into
-  Flow validation.
-- Configure [Project Brain, embeddings, and platform agents](/concepts/project-brain-and-agents)
-  for indexed sources and governed memory.
-- Review [company and project knowledge](/guides/company-brain) with its
-  original evidence, proposals, and separate factual confirmation.
-- Assign governed work to company specialists, starting with the
+- [Compare Runs](/evaluation/run-comparison) across workflows, coding agents,
+  models, tool sets, automated checks, AI judges, and human verdicts.
+- Open [Observatory](/operations/costs-and-budgets) to break down token spend
+  and elapsed time by task, step, agent profile, and model.
+- Use [review, rework, and human takeover](/guides/review-rework-and-takeover)
+  to inspect outputs, ask an agent for fixes, or edit code on your own machine
+  and send it back through workflow checks.
+- Set up [Project Brain, embeddings, and platform agents](/concepts/project-brain-and-agents)
+  for repository search and governed agent memory.
+- Review [company and project knowledge](/guides/company-brain) with its source
+  evidence, edit proposals, and separate fact confirmation.
+- Assign operational work to company specialists through the
   [stand-maintenance pilot](/guides/stand-maintenance) or an
   [inbound webhook](/guides/company-specialist-webhooks).
 
-## For AI agents
+## For AI agents reading these docs
 
-Every page has a unique title, explicit prerequisites, success or failure
-signals, and stable links. The self-hosted build exposes source Markdown under
-`/markdown`, plus `/llms.txt` and `/llms-full.txt`. A Mint-hosted deployment can
-also expose a documentation MCP endpoint at `/mcp`.
+Each page has a unique title, stated prerequisites, observable outcomes, and
+stable URLs. Self-hosted doc builds serve raw Markdown under `/markdown`, along
+with `/llms.txt` and `/llms-full.txt`. Mint-hosted builds can also expose a
+documentation MCP endpoint at `/mcp`.
 
-Prefer the page closest to the requested operation. Do not skip declared human
-approval, access, evidence, or promotion boundaries.
+Open the page closest to the task at hand, and keep every declared approval,
+access, check, and delivery boundary intact.
 
-## Current operating boundary
+## Where execution runs today
 
-The default installation runs Web and its supervisor on one host. To offer a
-choice of hosts, follow [Execution hosts](/operations/execution-hosts) for
-configuration, current limits, and recovery. Cloud execution nodes are planned.
+By default, the web app and its background execution service (the supervisor)
+run on one server. To attach extra servers so teams can choose where tasks run,
+read [Execution hosts](/operations/execution-hosts) for setup, limits, and
+recovery. Cloud execution nodes are planned.

@@ -3,124 +3,123 @@ title: "MCP servers, bindings, and secrets"
 description: "Register MCP servers, resolve package requirements per project, use environment references, and test trust and readiness."
 ---
 
-MAIster manages MCP at three scopes: an installation-wide server catalog, a
-project's bindings and local servers, and requirements shipped by Flow packages.
-A Flow refers to a logical MCP ID; the project decides which concrete server
-implements it.
+MAIster manages MCP servers at three scopes: an installation-wide server
+catalog, project bindings and local servers, and requirements shipped inside
+Flow packages. A Flow names a logical MCP ID, and each project selects the
+concrete server behind it.
 
 ## Prerequisites
 
 - Global `admin` access to create or trust platform MCP servers.
 - Project `admin` or `owner` access to create bindings and overlays.
-- Secret values available in the supervisor environment.
+- Secret values present in the supervisor environment.
 
 ## Three scopes
 
 | Scope | Owner | Purpose |
 | --- | --- | --- |
 | Platform | Global administrator | Reusable host-wide catalog of `stdio`, `sse`, and `http` servers. |
-| Project | Project administrator | Explicit bindings, project-local servers, and per-project configuration overlays. |
-| Flow package | Package author | Portable requirements or server templates, without installation-specific secrets. |
+| Project | Project administrator | Project bindings, project-local servers, and per-project configuration overlays. |
+| Flow package | Package author | Portable requirements or server templates, with no installation-specific secrets. |
 
-When no explicit binding exists, resolution follows project, platform, then
-package precedence. An enabled binding overrides that precedence. A disabled
-binding is an explicit opt-out and makes the logical reference unavailable in
-that project.
+Without a project binding, MAIster checks project, then platform, then package
+definitions in order. An enabled binding overrides that order. A disabled
+binding opts out and makes the logical reference unavailable in that project.
 
 ## Keep secret values out of MAIster data
 
-MCP environment and header entries are **name and value** pairs. A value is one
-of two things, and nothing in between:
+MCP environment and header entries are **name and value** pairs. Every value
+takes one of two forms:
 
-- a **reference** such as `env:GITHUB_TOKEN` — MAIster stores only the
-  reference, and the execution host substitutes the value when it starts or
-  connects to the MCP server. Set `GITHUB_TOKEN` in the supervisor service
-  environment on every host that can run the MCP;
-- a **literal** such as `FASTMCP_LOG_LEVEL=ERROR` — stored and used exactly as
-  written, which is your statement that it is not a secret.
+- A **reference** such as `env:GITHUB_TOKEN`: MAIster stores only the reference
+  name, and the execution host fills in the value on server start or
+  connection. Set `GITHUB_TOKEN` in the supervisor service environment on every
+  host that can run that MCP server.
+- A **literal** such as `FASTMCP_LOG_LEVEL=ERROR`: MAIster stores and sends the
+  string as typed, treating it as non-secret data.
 
-There is no substitution inside a value: `${HOME}` reaches the server as those
-eight characters.
+MAIster performs no template substitution inside values. `${HOME}` reaches the
+server as those eight characters.
 
-Use a reference for anything secret. Do not put an API key in `flow.yaml`, a
-package file, a project form, a URL, or an argument. Client-visible snapshots
-and logs keep a reference as a reference — the value behind it never appears in
-them. A literal is visible to anyone who can read the catalog, so the form warns
-you inline when a literal sits under a name that looks like a credential
-(`*_TOKEN`, `*_API_KEY`, `Authorization`, …). It is a warning, not a refusal.
+Use a reference for any secret. Keep API keys out of `flow.yaml`, package
+files, project forms, URLs, and arguments. Client-visible snapshots and logs
+keep references untouched, so the backing value never leaks into them. Anyone
+who can read the catalog can see literal values, so the form displays an inline
+warning if a literal sits under a credential-shaped name (`*_TOKEN`,
+`*_API_KEY`, `Authorization`, and similar). The form warns without blocking
+save.
 
-For a server that requires bearer authentication, use the **bearer token env**
-field rather than writing an `Authorization` header yourself: give it an
-`env:NAME` reference and the host composes `Authorization: Bearer <value>`.
-Setting both is refused.
+For servers requiring bearer authentication, fill the **Bearer token env**
+field with an `env:NAME` reference. The execution host builds `Authorization:
+Bearer <value>` from that reference. Setting both **Bearer token env** and a
+custom `Authorization` header fails validation.
 
-A project overlay changes the **value** a project uses for a slot the server
-declares, and never the name — the name is the server's own contract. Two
-projects can therefore point the same slot at different credentials, or one at a
-plain literal such as a different `GH_HOST`, without cloning the server or
-exposing either value.
+A project overlay replaces the **value** of a slot declared by the server while
+keeping the slot name fixed, since the server owns that contract. Two projects
+can point the same slot to different credentials, or one project can supply a
+plain literal such as another `GH_HOST`, without cloning the server or exposing
+either secret.
 
 ## Register a platform MCP server
 
 1. Open **MCPs** as a global administrator.
-2. Add the logical ID and supported agent families.
-3. Select `stdio`, `sse`, or `http` and fill in its command or URL fields.
-   `sse` is legacy — it was deprecated by the MCP specification, and a Codex
-   runner cannot use it at all. Prefer `http`.
-4. Add the environment rows (for `stdio`) or header rows (for `sse`/`http`), and
-   the bearer token env reference if the server needs one.
-5. Leave the server untrusted until its source and command have been reviewed.
-6. Trust and enable it.
-7. Run **Test connection** and inspect the initialization result and latency.
+2. Enter the logical ID and supported agent families.
+3. Choose `stdio`, `sse`, or `http`, then fill in the command or URL fields.
+   The MCP specification deprecated `sse`, and Codex runners cannot use `sse`
+   at all; prefer `http`.
+4. Add environment rows for `stdio`, or header rows for `sse`/`http`, plus a
+   **Bearer token env** reference if the server needs bearer auth.
+5. Leave the server untrusted until you review its source and command.
+6. Trust and enable the server.
+7. Run **Test connection** and check the initialization result and latency.
 
-An untrusted `stdio` server is visible but cannot execute or even be probed. A
-failed probe records an actionable reason and releases any child process it
-started.
+An untrusted `stdio` server appears in the catalog, yet MAIster refuses to run
+or probe it. A failed probe records an actionable reason and terminates any
+child process it spawned.
 
 ## Resolve requirements in a project
 
-Open **Project → MCPs**. The requirements ledger combines attached package
+Open **Project → MCPs**. The requirements ledger gathers attached package
 requirements, enabled Flow node requirements, and attached platform-agent
-profiles. Each logical reference is classified as bound, automatically
-resolved, unbound, misconfigured, or not ready.
+profiles. MAIster marks each logical reference as bound, auto-resolved,
+unbound, misconfigured, or not ready.
 
-For every unresolved required reference:
+For each unresolved required reference:
 
-1. choose a compatible platform, project, or package target;
-2. connect the binding;
-3. add a project overlay when the target's default values do not fit — the
-   overlay replaces a slot's value and keeps its name;
-4. test the connection in the project context;
-5. confirm that the requirement becomes ready.
+1. Pick a compatible platform, project, or package target.
+2. Connect the binding.
+3. Add a project overlay if the target's default values do not match this
+   project; the overlay replaces a slot's value and keeps its name.
+4. Run **Test connection** in the project context.
+5. Confirm that the requirement turns ready.
 
-Flow nodes distinguish required MCPs from additional ones. An unresolved
-required MCP refuses launch. An unavailable additional MCP is omitted and
-recorded as withheld so the Run explains the degraded capability set. A
-transport the launching agent cannot use counts as unavailable: a required `sse`
-server on a Codex runner refuses the launch before any workspace is created, and
-an additional one is withheld with the reason shown on the Run.
+Flow nodes separate required MCPs from additional ones. An unresolved required
+MCP blocks launch. MAIster omits an unavailable additional MCP and marks it as
+withheld so the Run explains the reduced toolset. A transport unsupported by
+the launching agent counts as unavailable: a required `sse` server on a Codex
+runner blocks launch before MAIster creates a workspace, and an additional
+`sse` server shows as withheld with the reason on the Run.
 
 ## Use MCP from Flow Studio
 
-In a node's settings, select MCP references from the package and project-aware
-picker. Package definitions stay portable because they carry logical IDs and
-environment references — prefilling a template from a platform server converts a
-literal into a reference, so a shared package never carries one of your
-values. The project binding and the execution host supply local
-implementation details.
+In a node's settings, pick MCP references from the package- and project-aware
+selector. Package definitions stay portable because they carry logical IDs and
+environment references. Prefilling a template from a platform server turns
+literals into references, so shared packages never carry your local values. The
+project binding and execution host supply local runtime details.
 
-The resolved set is snapshotted into the Run. Later changes to a binding do not
-change what an existing Run used.
+MAIster snapshots the resolved MCP set on the Run. Later binding edits never
+alter what a past Run used.
 
 ## Failure signals
 
 | Signal | What to check |
 | --- | --- |
-| Unbound | Connect the logical requirement to a target in Project → MCPs. |
-| Misconfigured | Fix a missing slot or an overlay that names an undeclared environment/header field. |
-| Not ready | Check transport, URL/command, environment references, supported adapter, and latest probe. |
-| Untrusted | Review and trust the platform definition; there is no per-launch bypass. |
-| Withheld | Open the Run's capability details to see why an optional server was excluded. |
+| Unbound | Connect the logical requirement to a target in **Project → MCPs**. |
+| Misconfigured | Fix a missing slot or an overlay naming an undeclared environment or header field. |
+| Not ready | Check the transport, URL or command, environment references, supported adapter, and latest probe. |
+| Untrusted | Review and trust the platform definition; MAIster offers no per-launch bypass. |
+| Withheld | Open the Run's capability details to see why MAIster excluded an optional server. |
 
 ## Related guides
 

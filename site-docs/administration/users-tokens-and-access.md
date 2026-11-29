@@ -3,8 +3,8 @@ title: "Users, project access, and API tokens"
 description: "Activate accounts, assign global and project roles, and issue scoped personal or project access tokens."
 ---
 
-MAIster separates a person's platform account, membership in a project, and
-credentials used by external tools. Treat them as three independent grants.
+MAIster keeps a person's platform account, project membership, and external
+tool credentials separate. Manage them as three independent grants.
 
 ## Prerequisites
 
@@ -15,113 +15,122 @@ credentials used by external tools. Treat them as three independent grants.
 ## Account lifecycle
 
 Public registration creates a `pending` account with the global `member` role.
-A global administrator opens **Users** and activates it before the user can sign
-in. Accounts move between:
+A global administrator opens **Users** and activates that account before the
+person can sign in. Each account stays in one of three states:
 
 | Status | Effect |
 | --- | --- |
-| Pending | Credentials exist, but sign-in is refused until approval. |
-| Active | The user can sign in and use granted global and project permissions. |
+| Pending | Credentials exist, and MAIster refuses sign-in until an administrator approves the account. |
+| Active | The person can sign in and use granted global and project permissions. |
 | Disabled | Existing browser sessions and personal tokens lose authority. |
 
-The Users screen also supports administrator-created accounts, role changes,
-password reset, activation, and disabling. MAIster prevents an administrator
-from disabling or demoting themselves and prevents removal of the last active
-global administrator.
+On the **Users** screen, a global administrator can also create accounts,
+change roles, reset passwords, activate accounts, and disable accounts. MAIster
+blocks administrators from disabling or demoting themselves and stops removal
+of the last active global administrator.
 
 ## Global and project roles
 
 Global roles are `viewer`, `member`, and `admin`. Project roles are `viewer`,
 `member`, `admin`, and `owner`.
 
-Open **Project → Members** to add an existing platform user, change their
+Open **Project → Members** to add an existing platform user, change a member's
 project role, or remove them. Adding a project member never creates a platform
-account. Global administrators have implicit owner-level access to all projects.
+account. Global administrators hold owner-level access across all projects.
 
-Use the smallest role that covers the person's work. A viewer can inspect Runs
-and evidence. A member can operate delivery work and answer human-in-the-loop
+Assign the smallest role that fits a teammate's work. A viewer inspects Runs
+and evidence. A member runs delivery work and answers human-in-the-loop
 requests. Project administrators manage packages, agents, integrations, and
 membership.
 
 ## Personal API tokens
 
-Open **Account → Personal API tokens** to connect a personal assistant or a
+Open **Account → Personal API tokens** to connect a personal assistant or
 user-owned automation.
 
-1. Choose a descriptive name and optional expiration.
-2. Select only the capability groups the client needs.
-3. Enable human HITL response only when the client is allowed to submit a
-   person's decision.
-4. Copy the token from the once-only reveal and store it in the client's secret
+1. Enter a descriptive name and an optional expiration date.
+2. Pick only the capability groups the client needs.
+3. Enable human HITL responses only if the client should submit decisions on a
+   person's behalf.
+4. Copy the token from the once-only reveal and store it in your client's secret
    store.
 
-The plaintext begins with `mai_`, is returned only once, and is never stored by
-MAIster. A personal token can act only in projects its active owner can access.
-Revoking it or disabling the owner blocks later calls.
+The plaintext starts with `mai_`, appears once, and never lands in MAIster
+storage. A personal token acts only inside projects its active owner can reach.
+Revoking the token or disabling the owner blocks later requests.
 
-The `hitl:respond:human` scope is deliberately separate: a wildcard does not
-grant it. This permits a personal assistant to read the cross-project Inbox
-without authorizing it to answer decisions. When explicitly granted, the
-assistant can relay an Inbox request to chat, return the person's answer, and
-close the request in MAIster. The built-in Inbox remains the primary in-product
-surface; chat is one optional API client.
+MAIster separates the `hitl:respond:human` scope from wildcard grants (`*`).
+That boundary lets a personal assistant read the cross-project Inbox without
+permission to answer decisions. Once you grant `hitl:respond:human`, the
+assistant can relay an Inbox request into chat, return your decision, and close
+the request in MAIster. The built-in Inbox stays the primary product surface,
+and chat acts as an optional API client.
 
 ## Personal review and agent-memory integrations
 
-Issue a global personal token from **Account → Personal API tokens**. Grant only the scopes for the intended operation.
+Issue a global personal token from **Account → Personal API tokens** and grant
+only the scopes your client needs.
 
 | Operation | Token scopes |
 | --- | --- |
-| Read the human review queue | `decisions:read` and the content scope for the desired proposal kind |
-| Read Brain, structured knowledge, or agent-memory proposals | `memory:read`, `knowledge:read`, or explicit `agent_memory:read`, respectively |
-| Decide a specific Brain or vault proposal | Explicit `decisions:review` and the content scope |
-| Read the vault catalog, notes or their revisions | Explicit `agent_memory:read` |
+| Read the human review queue | `decisions:read` and the content scope for the proposal kind |
+| Read Brain, structured knowledge, or agent-memory proposals | `memory:read` for Project Brain, `knowledge:read` for structured knowledge, or `agent_memory:read` (selected on its own) for agent memory |
+| Decide a specific Brain or vault proposal | `decisions:review` (selected on its own) and the matching content scope |
+| Read the vault catalog, notes, or their revisions | `agent_memory:read` (selected on its own) |
 
-For a personal MCP process, set `MAISTER_MCP_TOOLSET=personal-knowledge` and supply the token in `MAISTER_ACCESS_TOKEN`. Open an item with `proposal_review_get` before calling `proposal_review_decide`. Reuse the original request key for a retry after a lost response. Select a fresh version and key after a conflict. The server reapplies current access when returning results.
+For a personal MCP process, set `MAISTER_MCP_TOOLSET=personal-knowledge` and
+pass the token in `MAISTER_ACCESS_TOKEN`. Fetch an item with
+`proposal_review_get` before calling `proposal_review_decide`. Reuse the
+original request key on retry after a lost response; pick a fresh version and
+key after a conflict. The server rechecks current access on every read.
 
 ## Project API tokens
 
-Open **Project → Integrations** for a token owned by the project rather than a
-person. Use it for CI, webhooks, or a service whose authority should remain
-stable when team membership changes.
+Open **Project → Integrations** to create a project-owned token. Use project
+tokens for CI, webhooks, or services whose access must hold steady across team
+membership changes.
 
-Project tokens are bound to one project and expose selected operations under
-the versioned external API. Every identified call records token, actor, scope,
-method, endpoint, result, and target project in the audit log without storing
-the plaintext secret.
+Each project token stays bound to one project and opens chosen operations under
+the versioned external API. MAIster writes the token, actor, scope, method,
+endpoint, result, and target project to the audit log for each identified call,
+without storing the plaintext secret.
 
 ## Edit an issued token
 
-Use **Edit** in the personal or project token list to change its name, scopes,
-or expiration. Saving keeps the same secret, so clients need no replacement
-credential. Personal tokens are edited by their owner; project tokens require
-project admin access. Each changed field is recorded in the lifecycle audit.
+Choose **Edit** in the personal or project token list to update the name,
+scopes, or expiration. Saving keeps the existing secret, so connected clients
+need no new credential. Owners edit personal tokens; project administrators
+edit project tokens. MAIster records every changed field in the lifecycle audit
+log.
 
-An expired token can become active again by extending or clearing expiration.
-A revoked token cannot be restored. Token identity, owner, and project cannot
-be changed. Machine-issued agent and coordinator tokens are not editable, and
-`agent-run:` / `orchestrator-run:` names are reserved.
+You can reactivate an expired token by extending or clearing its expiration.
+Revoked tokens stay permanent and cannot return to service. Token identity,
+owner, and project cannot change. MAIster locks machine-issued agent and
+coordinator tokens against edits and reserves the `agent-run:` and
+`orchestrator-run:` name prefixes.
 
 ## Platform-agent tokens
 
-Platform-agent Runs receive short-lived, project-bound tokens at launch. MAIster
-creates and injects them, applies the agent's fixed scope set and project grants,
-and revokes them at terminal state or when the attachment is disabled. Operators
-do not copy these tokens into package files.
+MAIster creates short-lived, project-bound tokens for platform-agent Runs at
+launch, injects them into the session, applies the agent's fixed scope set and
+project grants, and revokes them at terminal state or when you disable the
+attachment. Operators never copy these tokens into package files.
 
-Cross-project agent access is off by default. Enabling it on the target
-project's agent attachment grants only the restricted cross-project operation
-set and still respects the agent-chain depth limit.
+Cross-project agent access stays off by default. Turning it on inside the
+target project's agent attachment opens only the restricted cross-project
+operation set and still enforces the agent-chain depth limit.
 
 ## Failure signals
 
-- Pending or disabled account: sign-in is refused with an account-status reason.
-- Forced password change: normal application actions stay blocked until the new
-  password is saved.
-- `401`: token missing, expired, revoked, or no longer backed by an active owner.
-- `403`: the authenticated actor lacks the required global or project action.
-- Hidden `404` on cross-project agent calls: the target may not exist or the
-  target project has not granted that agent access.
+- Pending or disabled account: MAIster refuses sign-in and names the account
+  status.
+- Forced password change: application actions stay blocked until you save a new
+  password.
+- `401`: the token is missing, expired, revoked, or tied to an inactive owner.
+- `403`: the authenticated actor lacks the required global or project
+  permission.
+- Hidden `404` on cross-project agent calls: either the target does not exist
+  or the target project has not granted access to that agent.
 
 ## Related guides
 

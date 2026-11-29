@@ -1,40 +1,43 @@
 ---
 title: "Recursive Agent Harness (RAH)"
-description: "Coordinate bounded agent and Flow trees through typed results, independent verification, and human review."
+description: "Coordinate nested agents and workflows with structured results, strict budgets, independent checks, and human review."
 ---
 
-RAH is MAIster's governed pattern for recursive multi-agent work. An
-`orchestrator` can delegate bounded child Runs, wait without occupying an active
-agent session, collect typed results, and reduce them into one result that the
-normal evidence and review path can evaluate.
+Recursive Agent Harness (RAH) is MAIster's model for coordinating multi-agent
+work without losing visibility. An `orchestrator` node launches bounded child
+Runs, waits for them without tying up an active agent session, collects their
+structured outputs, and feeds the combined result into standard verification
+and human review.
 
-## Reference delivery shape
+## Standard layout
 
 ```text
-orchestrator → writer → independent judge → human review → promotion
-      └──── read-only agent or Flow researchers ────┘
+orchestrator → writer → independent judge → human review → delivery
+      └──── read-only research agents or Flows ────┘
 ```
 
-The reference shape deliberately has one worktree writer. Research children are
-read-only and publish schema-validated public Run results. The coordinator
-collects those results by Run identity rather than scraping assistant prose.
+In this layout, only one writer modifies the Git working copy. Research child
+Runs stay read-only and publish schema-checked public results. The coordinator
+fetches those outputs by Run ID rather than parsing free-form chat messages.
 
-## Governance boundaries
+## Controls that stay in place
 
-RAH preserves the properties that hidden subagents usually lose:
+Hidden subagents often obscure spend, errors, and provenance. RAH keeps every
+control active across the whole tree:
 
-- every child is a first-class Run in a visible recursive tree;
-- depth, fan-out, active-child count, total child count, token, time, and failure
-  budgets are bounded and snapshotted;
-- agent and Flow children use the same admission queue;
-- result schemas, revisions, producer identity, validity, and artifact manifests
-  are durable;
-- failures route through bounded rework or human escalation;
-- independent verification and the standard readiness gate still apply before
-  promotion.
+- every child is a tracked Run inside a visible tree;
+- depth, fan-out, active children, total children, tokens, duration, and
+  failure budgets stay capped and snapshotted;
+- child agents and child workflows share the same admission queue;
+- output schemas, versions, producer IDs, validity flags, and file manifests
+  stay saved;
+- errors follow bounded rework loops or escalate to a person;
+- independent verification and the standard readiness gate still run before any
+  code merges.
 
-## Result-only research
+## Research without code changes
 
-A result-bearing research Flow that changes no code can finish as `Done` after
-publishing a valid result. It does not create a meaningless diff-review step.
-A Run that writes code still follows the normal Review and promotion path.
+A research workflow that publishes a valid structured result and leaves the
+working copy clean can finish as `Done` without opening an empty diff review.
+Any Run that edits repository files follows the standard Review and delivery
+path.

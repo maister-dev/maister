@@ -1,33 +1,19 @@
 ---
 title: "Review company and project knowledge"
-description: "Find structured assertions, inspect original evidence, review proposals, and confirm facts under explicit authority."
+description: "Find structured assertions, inspect original evidence, review proposals, and confirm facts under verified permissions."
 ---
 
-Company Brain stores identifiable company and project knowledge. Use **Knowledge**
-to search assertions and inspect their sources. Company ownership works without
-a repository; access is configured separately from ownership. Private agent
-memory and your personal librarian's memory remain separate.
+Company Brain stores identifiable company and project knowledge. Open **Knowledge** to search assertions and inspect their sources. Company ownership works without a repository, and MAIster manages access apart from ownership. Private agent memory and your personal librarian's memory stay separate.
 
 ## Prerequisites
 
-You need an active account and current read access to the knowledge and its
-sources. Proposing, reviewing and confirming require their own permissions.
-Project knowledge also respects project access and Brain enablement.
+You need an active account and current read access to the knowledge records and their sources. Proposing, reviewing, and confirming each require their own permissions. Project knowledge also enforces project access and Project Brain enablement.
 
-For company knowledge, an installation administrator opens **Settings → Company
-access**, selects **Grant access**, chooses an existing user or specialist and
-checks the exact actions to permit. Administrator status alone grants no company
-content access: an administrator who needs to read or review must explicitly
-grant those actions to their own account. Company access needs no dummy project.
+For company knowledge, an installation administrator opens **Settings → Company access**, chooses **Grant access**, selects an existing user or specialist, and checks the exact actions to allow. Administrator status grants no company content access by default: an administrator who wants to read or review must grant those actions to their own account. Company access requires no dummy project.
 
 ## Give a specialist access across projects
 
-A global administrator authorized to manage the company specialist can set
-`installationGrant` when creating or updating a company binding with
-`POST /api/specialists/{specialistId}/bindings` or
-`PATCH /api/specialists/{specialistId}/bindings/{bindingId}`. For a specialist running without a repository,
-include this field in the binding request to allow task reads across
-non-archived projects.
+A global administrator authorized to manage a company specialist can include `installationGrant` when creating or updating a company binding with `POST /api/specialists/{specialistId}/bindings` or `PATCH /api/specialists/{specialistId}/bindings/{bindingId}`. For a specialist running without a repository, pass this object to allow task reads across non-archived projects:
 
 ```json
 {
@@ -40,128 +26,73 @@ non-archived projects.
 }
 ```
 
-A manual Run can read only what both the grant and its initiating user permit. A reviewed cron or event runs as the bound agent.
-After changing the binding revision, review the trigger again. If enabled,
-the installation agent’s vault accepts proposed changes for review.
+A manual Run reads only what both the grant and the launching user permit. A reviewed cron schedule or event runs as the bound agent. After changing the binding revision, review the trigger again. When enabled, the installation agent's vault accepts proposed edits for review.
 
 ## Find and inspect an assertion
 
 ![Company Brain with search filters and knowledge records](/assets/screens/en/knowledge.png)
 
-Open **Knowledge** and search by text. Filter by owner, knowledge kind,
-confirmation, freshness or unresolved conflicts. Filters remain in the URL for
-refresh and browser navigation. Follow **Next page** for additional accessible
-results.
+Open **Knowledge** and run a text search. Filter by owner, knowledge kind, confirmation state, freshness, or unresolved conflicts. MAIster keeps active filters in the URL across page reloads and browser navigation. Choose **Next page** to load more accessible results.
 
-Open a record to inspect its stable identity and revision, ownership and
-visibility, submitting user or agent, originating execution where available, and
-available timestamps. Unknown historical authorship or source applicability
-stays unknown.
+Open a record to inspect its stable identity and revision, ownership and visibility, submitting user or agent, originating execution when available, and timestamps. Unknown historical authorship or source applicability stays marked unknown.
 
-The record presents separate facts:
+Each record separates four facts:
 
-| Field                | Meaning                                                    |
-| -------------------- | ---------------------------------------------------------- |
-| Assertion basis      | Observed, inferred or unknown                              |
-| Factual confirmation | Unconfirmed, confirmed for this revision or revoked        |
-| Freshness            | Current, stale or unknown from available source metadata   |
-| Conflicting claims   | Accessible opposing records, with their original revisions |
+| Field | Meaning |
+| --- | --- |
+| Assertion basis | Observed, inferred, or unknown |
+| Factual confirmation | Unconfirmed, confirmed for this revision, or revoked |
+| Freshness | Current, stale, or unknown from available source metadata |
+| Conflicting claims | Accessible opposing records with their original revisions |
 
-A search match or confidence score cannot confirm an assertion. Follow
-**Inspect evidence** to inspect the captured source version, content witness,
-availability and original source group. Repeated references to one source are
-not independent observations. A missing or inaccessible reference does not
-permit an invented citation.
+A search match or confidence score does not confirm an assertion. Choose **Inspect evidence** to check the captured source version, content witness, availability, and original source group. Repeated references to one source do not count as independent observations. A missing or inaccessible reference never permits an invented citation.
 
 ## Propose an addition or correction
 
-Select **Propose knowledge**, choose the owner, and enter a title, kind,
-assertion and basis. You can capture an exact source title and text. A capture
-records submitted bytes and attribution; it does not independently establish
-that the assertion is true. If evidence is absent, describe what is missing and
-record relevant limitations.
+Choose **Propose knowledge**, pick the owner, and enter a title, kind, assertion, and basis. You can capture an exact source title and text. That capture saves the submitted bytes and attribution; it does not prove that the assertion is true. If evidence is absent, describe what is missing and note relevant limitations.
 
-For an existing record, select **Propose correction**. The proposal names the
-exact base revision and retains its original witness references. Review retained
-limitations and missing-evidence declarations before submitting. Another accepted
-correction can make that base stale; inspect the current record and prepare a
-fresh proposal rather than overwriting someone else's work.
+For an existing record, choose **Propose correction**. The proposal targets the exact base revision and keeps its original witness references. Check retained limitations and missing-evidence notes before submitting. If another accepted correction advances the record, your base turns stale: inspect the current record and submit a fresh proposal so you preserve a teammate's work.
 
 ## Review publication and confirmation separately
 
-Open **Inbox → Knowledge & memory**. You can also follow the review link from
-Knowledge, Project Brain or an agent’s Memory tab to see proposals for that
-source. These optional reviews have their own count. Leaving one pending lets
-the Run continue.
+Open **Inbox → Knowledge & memory**, or follow the review link from Knowledge, Project Brain, or an agent's Memory tab to view proposals for that source. These optional reviews keep their own counter, and leaving one open lets the Run keep going.
 
-Open a proposal to inspect its changes or evidence. Select one or more rows,
-then accept or reject them. Knowledge decisions require a reason. Check the
-outcome of each row. If the source changed, inspect the current revision
-before deciding again. Accepting a knowledge proposal publishes the record.
-Confirming the assertion takes a separate decision.
+Open a proposal to inspect its changes or evidence. Select one or more rows, then accept or reject them. Knowledge decisions require a reason. Check the outcome of every row. If the source changed, inspect the current revision before deciding again. Accepting a knowledge proposal publishes the record; confirming the assertion takes a second, separate decision.
 
-**Published record** opens the exact accepted revision. **Open current record**
-resolves the current head. With confirmation authority, select available
-supporting witnesses and enter a confirmation reason before choosing **Confirm
-assertion**. Stale, missing or unknown source support cannot establish a new
-confirmation. A correction starts unconfirmed even when the previous revision
-was confirmed.
+**Published record** opens the exact accepted revision. **Open current record** resolves the latest head. With confirmation authority, select available supporting witnesses and enter a confirmation reason before choosing **Confirm assertion**. Stale, missing, or unknown source support cannot back a new confirmation. A correction starts unconfirmed even if the previous revision held confirmation.
 
-Revoking confirmation is a separate explicit decision with a reason and
-confirmation dialog. Prior confirmation history remains tied to its original
-revision.
+Revoking confirmation requires its own decision, a written reason, and a confirmation dialog. Past confirmation history stays tied to its original revision.
 
 ## Review proposals across projects
 
-Open **Knowledge → Awaiting review** and select an owner and proposal type. **Needs my decision** shows work you can act on. **History** shows completed decisions you can still inspect. A proposal link opens the exact item even when it is outside the current page.
+Open **Knowledge → Awaiting review** and choose an owner and proposal type. **Needs my decision** shows items you can act on. **History** shows finished decisions you still have permission to inspect. A proposal link opens the exact item even when it sits outside the current page.
 
-Review the proposed assertion, its base version and evidence before deciding. If the decision reports a conflict, reload the reviewed version. Your reason stays in the form. On success, open the exact publication or other outcome from its receipt. Use the record's **Revision history** to return to an accessible retained assertion.
+Inspect the proposed assertion, its base version, and its evidence before deciding. If MAIster reports a conflict, reload the reviewed version; your reason stays in the form. Once the decision succeeds, open the published record or other outcome from its receipt. Use the record's **Revision history** to return to any accessible earlier assertion.
 
-A Project Brain proposal can produce a task or an unpublished catalog draft. Accepting a project change proposed from an agent vault records the decision on that proposal. Factual confirmation remains available as a separate action on a published knowledge revision.
+A Project Brain proposal can create a task or an unpublished catalog draft. Accepting a project change proposed from an agent vault records the decision on that proposal. Factual confirmation stays a separate action on a published knowledge revision.
 
 ## Use evidence in a governed research Flow
 
-For the `rah` package, use engine 3.11.1 or newer and an immutable package
-revision. Install the package, review trust, attach it to the intended project,
-and explicitly enable the Flows and agent roles. Installing does not grant
-knowledge access. Bind the `research` session and subordinate roles to a Ready
-runner; strict tool enforcement requires a current capability smoke check.
+For the `rah` package, use engine 3.11.1 or newer and an immutable package revision. Install the package, review trust, attach it to the target project, and enable the Flows and agent roles. Installing the package grants no knowledge access. Bind the `research` session and subordinate roles to a Ready runner; strict tool enforcement requires a current capability smoke check.
 
-Enable Brain reading on all three role attachments and grant each receiving
-role the required company or project read access. Keep personal role memory
-separate. Include the owner, exact record references, objective and limitations
-in the request. The CB0 research Flows launch through a project even when the
-records are company-owned and require no repository.
+Enable Brain reading on all three role attachments and grant each receiving role the needed company or project read access. Keep personal role memory separate. Include the owner, exact record references, objective, and limitations in the request. The CB0 research Flows launch through a project even when the records belong to the company and require no repository.
 
-Use `rah-control` for a single-role check, `rah-root-d1` for direct researchers,
-and `rah-root-d2` for research through intermediate coordinators. Inspect the
-result's original evidence links and accepted child result revisions. Pending
-children park the coordinator; continuing the same run preserves their identity.
-A missing or revoked reference must appear as a limitation or refusal. It must
-not be replaced by a guessed citation or resolved by retrieval score.
+Pick the Flow that matches your structure:
 
-If you explicitly request a knowledge proposal, grant the root coordinator
-`knowledge:propose`. Only root Flows expose proposal submission; intermediate
-research and control remain read-only. Inspect the resulting proposal in
-**Inbox → Knowledge & memory**. Neither a successful run nor acceptance of child work
-confirms its assertions. Review and factual confirmation require separate
-current authority.
+- `rah-control` for a single-role check
+- `rah-root-d1` for direct researchers
+- `rah-root-d2` for research through intermediate coordinators
 
-The [stand-maintenance guide](/guides/stand-maintenance) shows how to send a draft from an accepted assignment to Brain review with its operation and health evidence.
+In the result, verify original evidence links and accepted child result revisions. Pending child Runs park the coordinator; continuing the same Run preserves their identity. A missing or revoked reference must appear as a limitation or refusal, never replaced with a guessed citation or settled by retrieval score.
+
+To let the coordinator submit a knowledge proposal, grant the root coordinator `knowledge:propose`. Only root Flows expose proposal submission; intermediate research and control Flows stay read-only. Inspect the resulting proposal in **Inbox → Knowledge & memory**. A completed Run and accepted child work do not confirm assertions on their own; review and factual confirmation require current authority.
+
+The [stand-maintenance guide](/guides/stand-maintenance) shows how to send a draft from an accepted assignment to Brain review along with its operation and health evidence.
 
 ## Handle unavailable references and retries
 
-If a reference becomes unavailable, inspect current access with its owner.
-Company-owned knowledge can survive deletion of a source project; evidence that
-depended on that project may become unavailable. Brain references do not prevent
-project deletion.
+If a reference becomes unavailable, check current access with its owner. Company-owned knowledge can survive deletion of a source project, though evidence tied to that project may become unavailable. Brain references never block project deletion.
 
-When an action has an uncertain response, inspect the proposal or record before
-starting different work. Retrying unchanged input in the same form reuses its
-delivery identity. A changed revision or conflicting decision requires review
-of the current state.
+When an action returns an uncertain response, inspect the proposal or record before starting new work. Retrying unchanged input in the same form reuses its delivery identity. A changed revision or conflicting decision requires inspecting the current state first.
 
-Administrators revoke company authority in **Company access** with an exact
-revision and reason. Revocation takes effect for new actions and reads. Original
-grant deliveries cannot restore revoked authority; intentional restoration
-requires a new grant.
+Administrators revoke company authority in **Company access** with an exact revision and reason. Revocation takes effect for new actions and reads. Replaying an original grant delivery cannot restore revoked authority; restoring access requires a new grant.
