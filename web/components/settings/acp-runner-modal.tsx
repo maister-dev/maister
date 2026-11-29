@@ -8,10 +8,14 @@ import type {
 } from "@/lib/acp-runners/runner-form";
 import type { ReactElement } from "react";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
+import { SelectField } from "@/components/ui/select-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField } from "@/components/ui/text-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
 import {
   KeyValueRows,
   recordFromRows,
@@ -29,8 +33,7 @@ import {
 import { adapterSetupHint } from "@/lib/acp-runners/setup-hints";
 import { ModelAutocomplete } from "@/components/settings/model-autocomplete";
 import { useModelSuggestions } from "@/components/settings/use-model-suggestions";
-import { useLatestRef } from "@/lib/use-latest-ref";
-import { fieldRecipe } from "@/components/ui/primitives";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 
 type Provider = {
   kind: string;
@@ -73,11 +76,6 @@ export interface AcpRunnerModalProps {
   onClose: () => void;
   onSaved: () => void;
 }
-
-const inputClass = fieldRecipe({ size: "md" });
-
-const fieldLabel =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 
 function draftFromProvider(
   adapter: AdapterId,
@@ -209,62 +207,6 @@ export function AcpRunnerModal({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const originalDraft = useRef<RunnerDraft>(seedDraft(mode, runner));
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useLatestRef(onClose);
-
-  useEffect(() => {
-    restoreFocusRef.current = document.activeElement as HTMLElement | null;
-
-    const focusable = (): HTMLElement[] =>
-      dialogRef.current
-        ? Array.from(
-            dialogRef.current.querySelectorAll<HTMLElement>(
-              'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
-            ),
-          )
-        : [];
-
-    focusable()[0]?.focus();
-
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCloseRef.current();
-
-        return;
-      }
-
-      if (event.key !== "Tab") return;
-
-      const items = focusable();
-
-      if (items.length === 0) return;
-
-      const first = items[0];
-      const last = items[items.length - 1];
-
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      restoreFocusRef.current?.focus();
-    };
-  }, []);
 
   const submitDraft = draftWithEnv(draft, envRows);
   const { ok, errors } = validateRunnerDraft(submitDraft);
@@ -394,431 +336,371 @@ export function AcpRunnerModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <button
-        aria-label="Close"
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.45)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby="acp-runner-modal-title"
-        aria-modal="true"
-        className="relative flex max-h-[88vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]"
-        role="dialog"
-      >
-        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
-          <h2
-            className="m-0 font-sans text-base font-bold tracking-[-0.01em] text-ink"
-            id="acp-runner-modal-title"
-          >
-            {mode === "create" ? t("createRunnerTitle") : t("editRunnerTitle")}
-          </h2>
-          <button
-            aria-label="Close"
-            className="font-mono text-[14px] text-mute hover:text-ink"
-            type="button"
-            onClick={onClose}
-          >
-            ✕
-          </button>
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-3"
+      busy={busy}
+      closeLabel={t("cancel")}
+      size="lg"
+      title={mode === "create" ? t("createRunnerTitle") : t("editRunnerTitle")}
+      titleId="acp-runner-modal-title"
+      onClose={onClose}
+    >
+      <div className="flex flex-col gap-4">
+        {mode === "create" && presets.length > 0 ? (
+          <div className="flex flex-col gap-1.5">
+            <SelectField
+              disabled={busy}
+              label={t("fromPreset")}
+              options={[
+                { value: "", label: "—" },
+                ...presets.map((preset) => ({
+                  value: String(preset.id),
+                  label: preset.id,
+                })),
+              ]}
+              size="sm"
+              value={selectedPresetId}
+              onChange={(nextValue) => {
+                setSelectedPresetId(nextValue);
+                applyPreset(nextValue);
+              }}
+            />
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-1.5">
+          {mode !== "create" ? (
+            <span className={FIELD_LABEL_CLASS}>{t("fieldId")}</span>
+          ) : null}
+          {mode === "create" ? (
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              errorMessage={errorFor("id") ?? undefined}
+              label={t("fieldId")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={draft.id}
+              onChange={(nextValue) => patchDraft({ id: nextValue })}
+            />
+          ) : (
+            <code className="font-mono text-[12px] text-ink">{draft.id}</code>
+          )}
         </div>
 
-        <div className="flex flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-5">
-          {mode === "create" && presets.length > 0 ? (
-            <label className="flex flex-col gap-1.5">
-              <span className={fieldLabel}>{t("fromPreset")}</span>
-              <select
-                className={inputClass}
-                disabled={busy}
-                value={selectedPresetId}
-                onChange={(e) => {
-                  setSelectedPresetId(e.target.value);
-                  applyPreset(e.target.value);
-                }}
-              >
-                <option value="" />
-                {presets.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.id}
-                  </option>
-                ))}
-              </select>
-            </label>
+        <div className="flex flex-col gap-1.5">
+          {mode !== "create" ? (
+            <span className={FIELD_LABEL_CLASS}>{t("colAdapter")}</span>
           ) : null}
-
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldId")}</span>
-            {mode === "create" ? (
-              <input
-                autoComplete="off"
-                className={inputClass}
-                disabled={busy}
-                spellCheck={false}
-                type="text"
-                value={draft.id}
-                onChange={(e) => patchDraft({ id: e.target.value })}
-              />
-            ) : (
-              <code className="font-mono text-[12px] text-ink">{draft.id}</code>
-            )}
-            {errorFor("id") ? (
-              <span className="font-mono text-[10.5px] text-danger">
-                {errorFor("id")}
-              </span>
-            ) : null}
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("colAdapter")}</span>
-            {mode === "create" ? (
-              <select
-                className={inputClass}
-                disabled={busy}
-                value={draft.adapter}
-                onChange={(e) => changeAdapter(e.target.value as AdapterId)}
-              >
-                {ADAPTER_IDS.map((adapter) => (
-                  <option key={adapter} value={adapter}>
-                    {adapter}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <code className="font-mono text-[12px] text-ink">
-                {draft.adapter}
-              </code>
-            )}
-            {unavailableAdapters?.includes(draft.adapter) ? (
-              <span className="rounded-lg border border-amber-line bg-amber-soft px-2.5 py-1.5 text-[11px] leading-[1.45] text-ink-2">
-                {t(adapterSetupHint(draft.adapter))}
-              </span>
-            ) : null}
-          </label>
-
-          <div className="flex flex-col gap-1.5">
-            <ModelAutocomplete
-              error={modelSuggestions.error}
-              groups={modelSuggestions.groups}
-              label={t("fieldModel")}
-              loading={modelSuggestions.loading}
-              unknownModel={unknownModel}
-              value={draft.model}
-              onRefresh={modelSuggestions.refresh}
-              onValueChange={(model) => patchDraft({ model })}
-            />
-            {errorFor("model") ? (
-              <span className="font-mono text-[10.5px] text-danger">
-                {errorFor("model")}
-              </span>
-            ) : null}
-          </div>
-
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldProviderKind")}</span>
-            <select
-              className={inputClass}
+          {mode === "create" ? (
+            <SelectField
               disabled={busy}
-              value={providerKind}
-              onChange={(e) =>
-                patchDraft({ providerKind: e.target.value as ProviderKind })
-              }
-            >
-              {providerKindsForAdapter(draft.adapter).map((kind) => (
-                <option key={kind} value={kind}>
-                  {kind}
-                </option>
-              ))}
-            </select>
-            {errorFor("providerKind") ? (
-              <span className="font-mono text-[10.5px] text-danger">
-                {errorFor("providerKind")}
-              </span>
-            ) : null}
-          </label>
-
-          {providerKind === "anthropic_compatible" ? (
-            <>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldBaseUrl")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={draft.baseUrl ?? ""}
-                  onChange={(e) =>
-                    patchDraft({ baseUrl: e.target.value || undefined })
-                  }
-                />
-                {errorFor("baseUrl") ? (
-                  <span className="font-mono text-[10.5px] text-danger">
-                    {errorFor("baseUrl")}
-                  </span>
-                ) : null}
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldAuthToken")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={draft.authToken ?? ""}
-                  onChange={(e) =>
-                    patchDraft({ authToken: e.target.value || undefined })
-                  }
-                />
-                {errorFor("authToken") ? (
-                  <span className="font-mono text-[10.5px] text-danger">
-                    {errorFor("authToken")}
-                  </span>
-                ) : null}
-              </label>
-            </>
+              label={t("colAdapter")}
+              options={[
+                ...ADAPTER_IDS.map((adapter) => ({
+                  value: String(adapter),
+                  label: adapter,
+                })),
+              ]}
+              size="sm"
+              value={draft.adapter}
+              onChange={(nextValue) => changeAdapter(nextValue as AdapterId)}
+            />
+          ) : (
+            <code className="font-mono text-[12px] text-ink">
+              {draft.adapter}
+            </code>
+          )}
+          {unavailableAdapters?.includes(draft.adapter) ? (
+            <span className="rounded-lg border border-amber-line bg-amber-soft px-2.5 py-1.5 text-[11px] leading-[1.45] text-ink-2">
+              {t(adapterSetupHint(draft.adapter))}
+            </span>
           ) : null}
+        </div>
 
-          {providerKind === "openai_compatible" ? (
-            <>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldBaseUrl")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={draft.baseUrl ?? ""}
-                  onChange={(e) =>
-                    patchDraft({ baseUrl: e.target.value || undefined })
-                  }
-                />
-                {errorFor("baseUrl") ? (
-                  <span className="font-mono text-[10.5px] text-danger">
-                    {errorFor("baseUrl")}
-                  </span>
-                ) : null}
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldApiKey")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={draft.apiKey ?? ""}
-                  onChange={(e) =>
-                    patchDraft({ apiKey: e.target.value || undefined })
-                  }
-                />
-                {errorFor("apiKey") ? (
-                  <span className="font-mono text-[10.5px] text-danger">
-                    {errorFor("apiKey")}
-                  </span>
-                ) : null}
-              </label>
-              <label className="flex items-center gap-2 text-[12px] text-mute">
-                <input
-                  checked={draft.wireApi ?? false}
-                  disabled={busy}
-                  type="checkbox"
-                  onChange={(e) => patchDraft({ wireApi: e.target.checked })}
-                />
-                {t("fieldWireApi")}
-              </label>
-            </>
+        <div className="flex flex-col gap-1.5">
+          <ModelAutocomplete
+            error={modelSuggestions.error}
+            groups={modelSuggestions.groups}
+            label={t("fieldModel")}
+            loading={modelSuggestions.loading}
+            unknownModel={unknownModel}
+            value={draft.model}
+            onRefresh={modelSuggestions.refresh}
+            onValueChange={(model) => patchDraft({ model })}
+          />
+          {errorFor("model") ? (
+            <span className="font-mono text-[10.5px] text-danger">
+              {errorFor("model")}
+            </span>
           ) : null}
+        </div>
 
-          {providerKind === "google_gateway" ? (
-            <label className="flex flex-col gap-1.5">
-              <span className={fieldLabel}>{t("fieldBaseUrl")}</span>
-              <input
+        <div className="flex flex-col gap-1.5">
+          <SelectField
+            disabled={busy}
+            errorMessage={errorFor("providerKind") ?? undefined}
+            label={t("fieldProviderKind")}
+            options={[
+              ...providerKindsForAdapter(draft.adapter).map((kind) => ({
+                value: String(kind),
+                label: kind,
+              })),
+            ]}
+            size="sm"
+            value={providerKind}
+            onChange={(nextValue) =>
+              patchDraft({ providerKind: nextValue as ProviderKind })
+            }
+          />
+        </div>
+
+        {providerKind === "anthropic_compatible" ? (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <TextField
                 autoComplete="off"
-                className={inputClass}
                 disabled={busy}
+                errorMessage={errorFor("baseUrl") ?? undefined}
+                label={t("fieldBaseUrl")}
+                size="sm"
                 spellCheck={false}
                 type="text"
                 value={draft.baseUrl ?? ""}
-                onChange={(e) =>
-                  patchDraft({ baseUrl: e.target.value || undefined })
+                onChange={(nextValue) =>
+                  patchDraft({ baseUrl: nextValue || undefined })
                 }
               />
-              {errorFor("baseUrl") ? (
-                <span className="font-mono text-[10.5px] text-danger">
-                  {errorFor("baseUrl")}
-                </span>
-              ) : null}
-            </label>
-          ) : null}
-
-          {providerKind === "google_vertex" ? (
-            <>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldProjectId")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={draft.projectId ?? ""}
-                  onChange={(e) =>
-                    patchDraft({ projectId: e.target.value || undefined })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldLocation")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={draft.location ?? ""}
-                  onChange={(e) =>
-                    patchDraft({ location: e.target.value || undefined })
-                  }
-                />
-              </label>
-            </>
-          ) : null}
-
-          {providerKind === "google_gemini" ||
-          providerKind === "google_vertex" ||
-          providerKind === "google_gateway" ? (
-            <label className="flex flex-col gap-1.5">
-              <span className={fieldLabel}>{t("fieldApiKey")}</span>
-              <input
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <TextField
                 autoComplete="off"
-                className={inputClass}
                 disabled={busy}
+                errorMessage={errorFor("authToken") ?? undefined}
+                label={t("fieldAuthToken")}
+                size="sm"
+                spellCheck={false}
+                type="text"
+                value={draft.authToken ?? ""}
+                onChange={(nextValue) =>
+                  patchDraft({ authToken: nextValue || undefined })
+                }
+              />
+            </div>
+          </>
+        ) : null}
+
+        {providerKind === "openai_compatible" ? (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <TextField
+                autoComplete="off"
+                disabled={busy}
+                errorMessage={errorFor("baseUrl") ?? undefined}
+                label={t("fieldBaseUrl")}
+                size="sm"
+                spellCheck={false}
+                type="text"
+                value={draft.baseUrl ?? ""}
+                onChange={(nextValue) =>
+                  patchDraft({ baseUrl: nextValue || undefined })
+                }
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <TextField
+                autoComplete="off"
+                disabled={busy}
+                errorMessage={errorFor("apiKey") ?? undefined}
+                label={t("fieldApiKey")}
+                size="sm"
                 spellCheck={false}
                 type="text"
                 value={draft.apiKey ?? ""}
-                onChange={(e) =>
-                  patchDraft({ apiKey: e.target.value || undefined })
+                onChange={(nextValue) =>
+                  patchDraft({ apiKey: nextValue || undefined })
                 }
               />
-              {errorFor("apiKey") ? (
-                <span className="font-mono text-[10.5px] text-danger">
-                  {errorFor("apiKey")}
-                </span>
-              ) : null}
-            </label>
-          ) : null}
-
-          <KeyValueRows
-            disabled={busy}
-            error={errorFor("env")}
-            labels={{
-              title: t("fieldEnv"),
-              hint: t("fieldEnvHint"),
-              key: t("fieldEnvKey"),
-              value: t("fieldEnvValue"),
-              add: t("addEnv"),
-              remove: t("removeEnv"),
-            }}
-            rows={envRows}
-            onChange={setEnvRows}
-          />
-
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldPermissionPolicy")}</span>
-            <select
-              className={inputClass}
-              disabled={busy}
-              value={draft.permissionPolicy}
-              onChange={(e) =>
-                patchDraft({
-                  permissionPolicy: e.target.value as PermissionPolicy,
-                })
-              }
-            >
-              {permissionPoliciesForAdapter(draft.adapter).map((policy) => (
-                <option key={policy} value={policy}>
-                  {policy === "default"
-                    ? t("policyDefault")
-                    : t("policyDangerous")}
-                </option>
-              ))}
-            </select>
-            {errorFor("permissionPolicy") ? (
-              <span className="font-mono text-[10.5px] text-danger">
-                {errorFor("permissionPolicy")}
-              </span>
-            ) : null}
-          </label>
-
-          <label className="flex items-center gap-2 text-[12px] text-mute">
-            <input
-              checked={draft.enabled}
-              disabled={busy}
-              type="checkbox"
-              onChange={(e) => patchDraft({ enabled: e.target.checked })}
-            />
-            {t("fieldEnabled")}
-          </label>
-
-          {error ? (
-            <div
-              aria-live="assertive"
-              className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
-              role="alert"
-            >
-              {deleteBlocked ? (
-                <div className="mb-1.5 flex flex-col gap-1">
-                  <span>{t("deleteBlockedTitle")}</span>
-                  <span className="font-normal">{t("deleteBlockedIntro")}</span>
-                </div>
-              ) : null}
-              {error}
             </div>
-          ) : null}
+            <CheckboxField
+              disabled={busy}
+              isSelected={draft.wireApi ?? false}
+              onChange={(nextValue) => patchDraft({ wireApi: nextValue })}
+            >
+              {t("fieldWireApi")}
+            </CheckboxField>
+          </>
+        ) : null}
+
+        {providerKind === "google_gateway" ? (
+          <div className="flex flex-col gap-1.5">
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              errorMessage={errorFor("baseUrl") ?? undefined}
+              label={t("fieldBaseUrl")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={draft.baseUrl ?? ""}
+              onChange={(nextValue) =>
+                patchDraft({ baseUrl: nextValue || undefined })
+              }
+            />
+          </div>
+        ) : null}
+
+        {providerKind === "google_vertex" ? (
+          <>
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              label={t("fieldProjectId")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={draft.projectId ?? ""}
+              onChange={(nextValue) =>
+                patchDraft({ projectId: nextValue || undefined })
+              }
+            />
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              label={t("fieldLocation")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={draft.location ?? ""}
+              onChange={(nextValue) =>
+                patchDraft({ location: nextValue || undefined })
+              }
+            />
+          </>
+        ) : null}
+
+        {providerKind === "google_gemini" ||
+        providerKind === "google_vertex" ||
+        providerKind === "google_gateway" ? (
+          <div className="flex flex-col gap-1.5">
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              errorMessage={errorFor("apiKey") ?? undefined}
+              label={t("fieldApiKey")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={draft.apiKey ?? ""}
+              onChange={(nextValue) =>
+                patchDraft({ apiKey: nextValue || undefined })
+              }
+            />
+          </div>
+        ) : null}
+
+        <KeyValueRows
+          disabled={busy}
+          error={errorFor("env")}
+          labels={{
+            title: t("fieldEnv"),
+            hint: t("fieldEnvHint"),
+            key: t("fieldEnvKey"),
+            value: t("fieldEnvValue"),
+            add: t("addEnv"),
+            remove: t("removeEnv"),
+          }}
+          rows={envRows}
+          onChange={setEnvRows}
+        />
+
+        <div className="flex flex-col gap-1.5">
+          <SelectField
+            disabled={busy}
+            errorMessage={errorFor("permissionPolicy") ?? undefined}
+            label={t("fieldPermissionPolicy")}
+            options={[
+              ...permissionPoliciesForAdapter(draft.adapter).map((policy) => ({
+                value: String(policy),
+                label:
+                  policy === "default"
+                    ? t("policyDefault")
+                    : t("policyDangerous"),
+              })),
+            ]}
+            size="sm"
+            value={draft.permissionPolicy}
+            onChange={(nextValue) =>
+              patchDraft({
+                permissionPolicy: nextValue as PermissionPolicy,
+              })
+            }
+          />
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-line px-5 py-4">
-          <div>
-            {mode === "edit" ? (
-              <button
-                className="touch-manipulation rounded-lg border border-danger/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-danger hover:border-danger hover:bg-danger-soft"
-                disabled={busy}
-                title={confirmingDelete ? t("deleteConfirm") : undefined}
-                type="button"
-                onClick={() => void remove()}
-              >
-                {confirmingDelete ? t("deleteConfirm") : t("deleteRunner")}
-              </button>
+        <CheckboxField
+          disabled={busy}
+          isSelected={draft.enabled}
+          onChange={(nextValue) => patchDraft({ enabled: nextValue })}
+        >
+          {t("fieldEnabled")}
+        </CheckboxField>
+
+        {error ? (
+          <div
+            aria-live="assertive"
+            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+            role="alert"
+          >
+            {deleteBlocked ? (
+              <div className="mb-1.5 flex flex-col gap-1">
+                <span>{t("deleteBlockedTitle")}</span>
+                <span className="font-normal">{t("deleteBlockedIntro")}</span>
+              </div>
             ) : null}
+            {error}
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              className="touch-manipulation rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-mute hover:border-mute hover:text-ink-2"
+        ) : null}
+      </div>
+
+      <div className="flex items-center justify-between gap-2 border-t border-line px-5 py-4">
+        <div>
+          {mode === "edit" ? (
+            <Button
               disabled={busy}
+              size="sm"
+              title={confirmingDelete ? t("deleteConfirm") : undefined}
               type="button"
-              onClick={onClose}
+              variant="danger-soft"
+              onClick={() => void remove()}
             >
-              {t("cancel")}
-            </button>
-            <button
-              className={clsx(
-                "touch-manipulation rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-white hover:bg-amber-2",
-                (busy || !ok) && "opacity-60",
-              )}
-              disabled={busy || !ok}
-              type="button"
-              onClick={() => void submit()}
-            >
-              {busy ? t("saving") : t("save")}
-            </button>
-          </div>
+              {confirmingDelete ? t("deleteConfirm") : t("deleteRunner")}
+            </Button>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            disabled={busy}
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={onClose}
+          >
+            {t("cancel")}
+          </Button>
+          <Button
+            disabled={busy || !ok}
+            size="sm"
+            type="button"
+            variant="primary"
+            onClick={() => void submit()}
+          >
+            {busy ? t("saving") : t("save")}
+          </Button>
         </div>
       </div>
-    </div>
+    </ModalSurface>
   );
 }

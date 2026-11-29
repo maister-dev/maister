@@ -3,9 +3,12 @@
 import type { ReactElement } from "react";
 
 import { useTranslations } from "next-intl";
-import { Chip, Spinner } from "@heroui/react";
+import { Spinner } from "@heroui/react";
 
-import { fieldRecipe } from "@/components/ui/primitives";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { StatusChip } from "@/components/ui/status-chip";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 
 export type ModelGroup = {
   source: string;
@@ -36,17 +39,9 @@ const SOURCE_LABEL_KEYS: Record<string, string> = {
   preset: "preset",
 };
 
-const inputClass = fieldRecipe({ size: "md" });
-
-const fieldLabel =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
-
 // Model field = a free-text input (any model id is always valid — unknown is an
 // advisory hint, never a validation error) PLUS discovery-backed suggestions
-// rendered as grouped, origin-badged chips that fill the input on click. A
-// native <input> (matching the modal's other fields) is used deliberately
-// instead of a dropdown combobox: the suggestion set is small and always
-// visible, and a Popover-in-Modal combobox is brittle.
+// rendered as grouped, origin-badged suggestions that fill the input on click.
 export function ModelAutocomplete({
   value,
   onValueChange,
@@ -68,26 +63,27 @@ export function ModelAutocomplete({
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className={fieldLabel}>{label}</span>
-        <button
+        <span className={FIELD_LABEL_CLASS}>{label}</span>
+        <Button
           aria-label={t("modelSuggestions.refresh")}
-          className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
           disabled={loading}
+          size="sm"
           type="button"
+          variant="ghost"
           onClick={onRefresh}
         >
           {t("modelSuggestions.refresh")}
-        </button>
+        </Button>
       </div>
 
-      <input
+      <TextField
         aria-label={label}
         autoComplete="off"
-        className={inputClass}
+        size="sm"
         spellCheck={false}
         type="text"
         value={value}
-        onChange={(e) => onValueChange(e.target.value)}
+        onChange={(nextValue) => onValueChange(nextValue)}
       />
 
       {unknownModel ? (
@@ -115,26 +111,27 @@ export function ModelAutocomplete({
         ) : (
           visibleGroups.map((group) => (
             <div key={group.source} className="flex flex-col gap-1">
-              <Chip
+              <StatusChip
                 className="self-start font-mono text-[9px] uppercase tracking-[0.08em]"
                 size="sm"
-                variant="secondary"
+                tone="neutral"
               >
                 {badgeLabel(group)}
-              </Chip>
+              </StatusChip>
               <div className="flex flex-wrap gap-1.5">
                 {group.models.map((model) => (
-                  <button
+                  <Button
                     key={`${group.source}:${model.id}`}
-                    className="rounded-md border border-line bg-paper px-2 py-0.5 font-mono text-[10.5px] text-ink-2 hover:border-amber hover:text-ink"
+                    size="sm"
                     title={model.displayName ?? model.id}
                     type="button"
+                    variant="secondary"
                     onClick={() => onValueChange(model.id)}
                   >
                     {model.displayName
                       ? `${model.id} · ${model.displayName}`
                       : model.id}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>

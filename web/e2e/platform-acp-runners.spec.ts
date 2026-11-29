@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 
 test("platform ACP runners drive admin settings, task launch, and scratch launch", async ({
   page,
@@ -11,11 +12,11 @@ test("platform ACP runners drive admin settings, task launch, and scratch launch
 
   await page.goto("/settings");
 
-  const platformDefault = page.getByRole("combobox", {
-    name: "Platform default runner",
+  const platformDefault = page.getByRole("button", {
+    name: /Platform default runner$/u,
   });
 
-  await expect(platformDefault).toHaveValue("claude-code");
+  await expectSelectedOption(page, platformDefault, "claude-code");
   await expect(
     page.getByRole("heading", { name: "Adapter support" }),
   ).toBeVisible();
@@ -28,9 +29,14 @@ test("platform ACP runners drive admin settings, task launch, and scratch launch
   await expect(page.getByRole("cell", { name: "codex-zai-glm" })).toBeVisible();
   // codex-zai-glm is NotReady (openai_compatible) → its default-runner option is
   // disabled. Readiness now renders as a color dot, not a "NotReady" label.
-  await expect(
-    platformDefault.locator('option[value="codex-zai-glm"]'),
-  ).toHaveAttribute("disabled", "");
+  await platformDefault.click();
+  const unableDefault = page.getByRole("option", {
+    name: "codex-zai-glm",
+    exact: true,
+  });
+
+  await expect(unableDefault).toHaveAttribute("aria-disabled", "true");
+  await unableDefault.press("Escape");
 
   await page.goto(`/projects/${board.projectSlug}`);
 
@@ -63,21 +69,16 @@ test("platform ACP runners drive admin settings, task launch, and scratch launch
 
   await page.goto(`/scratch-runs/new?projectId=${scratch.projectId}`);
 
-  // `getByRole("combobox")`, not `getByLabel`: the sidebar's active-workspace
-  // cards each render a `runner-chip` span carrying `aria-label="Runner
-  // <model>"`, so a bare label lookup resolved to 31 elements. The launcher's
-  // control is the only <select> among them.
-  const scratchRunner = page.getByRole("combobox", { name: "Runner" });
+  const scratchRunner = page.getByRole("button", { name: /Runner$/u });
 
-  // Generous first wait: the composer shows "Loading launch options…" until
-  // the async options fetch resolves.
-  await expect(scratchRunner).toHaveValue(scratch.runnerId, {
-    timeout: 15_000,
-  });
-  await expect(scratchRunner).toHaveValue("codex-openai");
-  await expect(
-    scratchRunner.locator('option[value="codex-zai-glm"]'),
-  ).toHaveAttribute("disabled", "");
+  await expect(scratchRunner).toBeVisible({ timeout: 15_000 });
+  await expectSelectedOption(page, scratchRunner, scratch.runnerId);
+  await expectSelectedOption(page, scratchRunner, "codex-openai");
+  await scratchRunner.click();
+  const unavailable = page.getByRole("option", { name: /codex-zai-glm/u });
+
+  await expect(unavailable).toHaveAttribute("aria-disabled", "true");
+  await unavailable.press("Escape");
 });
 
 test("admin can create, edit, and delete a platform ACP runner via the settings UI", async ({
@@ -98,7 +99,9 @@ test("admin can create, edit, and delete a platform ACP runner via the settings 
   await modal.getByLabel("Model").fill("glm-5.1");
   // The provider-kind select is labelled "Provider"; switching to the
   // anthropic-compatible kind reveals the Base URL + Auth token fields.
-  await modal.getByLabel("Provider").selectOption("anthropic_compatible");
+  await chooseSelectOption(modal, /Provider$/u, {
+    value: "anthropic_compatible",
+  });
   await modal.getByLabel("Base URL").fill("https://api.z.ai/api/anthropic");
   await modal.getByLabel("Auth token (env:NAME)").fill("env:ZAI_API_KEY");
   await modal.getByRole("button", { name: "Save" }).click();

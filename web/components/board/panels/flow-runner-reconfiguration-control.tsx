@@ -9,6 +9,9 @@ import type { ReactElement } from "react";
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+
 type Props = {
   projectSlug: string;
   remaps: ProjectFlowRunnerRemap[];
@@ -182,31 +185,33 @@ export function FlowRunnerReconfigurationControl({
                   {remap.status}
                 </div>
               </div>
-              <select
-                className="h-9 rounded-[8px] border border-line bg-paper px-3 text-[12px] text-ink outline-none"
+              <SelectField
+                label={t("chooseRunner")}
+                options={[
+                  { value: "", label: t("chooseRunner") },
+                  ...selectableRunners.map((runner) => ({
+                    value: String(runner.id),
+                    label: runner.label,
+                  })),
+                ]}
+                size="sm"
                 value={selectedRunnerId}
-                onChange={(event) =>
+                onChange={(nextValue) =>
                   setSelectedById((current) => ({
                     ...current,
-                    [remap.id]: event.target.value,
+                    [remap.id]: nextValue,
                   }))
                 }
-              >
-                <option value="">{t("chooseRunner")}</option>
-                {selectableRunners.map((runner) => (
-                  <option key={runner.id} value={runner.id}>
-                    {runner.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                className="h-9 rounded-[8px] border border-line bg-ink px-3 text-[12px] font-semibold text-paper disabled:opacity-50"
+              />
+              <Button
                 disabled={pendingId !== null || !changed}
+                size="sm"
                 type="button"
+                variant="primary"
                 onClick={() => void save(remap)}
               >
                 {t("save")}
-              </button>
+              </Button>
             </div>
           );
         })}

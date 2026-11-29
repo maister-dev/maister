@@ -6,6 +6,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import {
   McpServerModal,
   type McpServerRow,
@@ -69,13 +70,14 @@ export function McpServersPanel({ servers }: Props): ReactElement {
   return (
     <PanelSection
       actions={
-        <button
-          className="h-10 rounded-[8px] border border-amber bg-amber px-4 text-[13px] font-semibold text-white hover:bg-amber-2"
+        <Button
+          size="sm"
           type="button"
+          variant="primary"
           onClick={() => setCreating(true)}
         >
           {t("addMcp")}
-        </button>
+        </Button>
       }
       title={t("mcpServersTitle")}
     >
@@ -133,20 +135,21 @@ export function McpServersPanel({ servers }: Props): ReactElement {
                     </span>
                   </td>
                   <td className="px-4 py-3">
-                    <button
-                      className="rounded-full border border-line px-2 py-1 text-[11px] font-semibold text-ink-2 hover:border-amber"
+                    <Button
+                      size="sm"
                       title={
                         isTrusted(server.trustStatus)
                           ? t("untrustAction")
                           : t("trustAction")
                       }
                       type="button"
+                      variant="secondary"
                       onClick={() => toggleTrust(server)}
                     >
                       {isTrusted(server.trustStatus)
                         ? t("trust")
                         : t("needsTrust")}
-                    </button>
+                    </Button>
                   </td>
                   <td className="px-4 py-3 text-ink-2">
                     {t("usedBy", { count: server.usedByCount ?? 0 })}
@@ -155,13 +158,14 @@ export function McpServersPanel({ servers }: Props): ReactElement {
                     {server.enabled ? "✓" : "—"}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <button
-                      className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink"
+                    <Button
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => setEditing(server)}
                     >
                       {t("editAction")}
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               ))}

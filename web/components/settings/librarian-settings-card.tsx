@@ -6,11 +6,13 @@ import type {
   LibrarianSettingsView,
 } from "@/lib/librarian/settings-view";
 
-import { Button } from "@heroui/react";
 import { CheckIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { SwitchField } from "@/components/ui/checkbox-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { PanelSection } from "@/components/settings/panel-section";
 
 type Props = { view: LibrarianSettingsView };
@@ -43,8 +45,6 @@ export function LibrarianSettingsCard({ view }: Props): ReactElement {
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const eligible = view.runners.filter((runner) => runner.ineligible === null);
   const changed = enabled !== saved.enabled || runnerId !== saved.runnerId;
-  const labelClass =
-    "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
 
   async function save(): Promise<void> {
     setPending(true);
@@ -83,44 +83,37 @@ export function LibrarianSettingsCard({ view }: Props): ReactElement {
         {t("librarianHint")}
       </p>
       <div className="grid gap-4" data-testid="librarian-settings-card">
-        <label className="flex items-center gap-2 text-[13px] text-ink">
-          <input
-            checked={enabled}
-            data-testid="librarian-enabled"
-            type="checkbox"
-            onChange={(event) => {
-              setShowSaved(false);
-              setEnabled(event.target.checked);
-            }}
-          />
+        <SwitchField
+          isSelected={enabled}
+          testId="librarian-enabled"
+          onChange={(nextValue) => {
+            setShowSaved(false);
+            setEnabled(nextValue);
+          }}
+        >
           {t("librarianEnable")}
-        </label>
-        <label className="flex max-w-[520px] flex-col gap-1.5">
-          <span className={labelClass}>{t("librarianRunner")}</span>
-          <select
-            aria-label={t("librarianRunner")}
-            className="h-10 rounded-[8px] border border-line bg-canvas px-3 text-[13px] text-ink"
-            data-testid="librarian-runner"
-            value={runnerId}
-            onChange={(event) => {
-              setShowSaved(false);
-              setRunnerId(event.target.value);
-            }}
-          >
-            <option value="">{t("librarianNoRunner")}</option>
-            {view.runners.map((runner) => (
-              <option
-                key={runner.id}
-                disabled={runner.ineligible !== null}
-                value={runner.id}
-              >
-                {runner.ineligible === null
+        </SwitchField>
+        <SelectField
+          aria-label={t("librarianRunner")}
+          options={[
+            { value: "", label: t("librarianNoRunner") },
+            ...view.runners.map((runner) => ({
+              value: String(runner.id),
+              label:
+                runner.ineligible === null
                   ? `${runner.label}${runner.ready ? "" : ` — ${t("librarianRunnerNotReady")}`}`
-                  : `${runner.label} — ${t(`librarianIneligible_${runner.ineligible}`)}`}
-              </option>
-            ))}
-          </select>
-        </label>
+                  : `${runner.label} — ${t(`librarianIneligible_${runner.ineligible}`)}`,
+              disabled: runner.ineligible !== null,
+            })),
+          ]}
+          size="sm"
+          testId="librarian-runner"
+          value={runnerId}
+          onChange={(nextValue) => {
+            setShowSaved(false);
+            setRunnerId(nextValue);
+          }}
+        />
         {eligible.length === 0 ? (
           <p
             className="m-0 text-[12px] leading-[1.45] text-mute"
@@ -142,7 +135,7 @@ export function LibrarianSettingsCard({ view }: Props): ReactElement {
             isDisabled={pending || !changed}
             size="sm"
             type="button"
-            variant="outline"
+            variant="secondary"
             onClick={() => void save()}
           >
             {pending ? t("saving") : t("save")}

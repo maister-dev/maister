@@ -75,3 +75,5 @@ Namespace: `settings.*`.
 - ADR-122, ADR-127, ADR-128
 - [`system-analytics/project-brain.md`](../../system-analytics/project-brain.md)
 - [`api/web.openapi.yaml`](../../api/web.openapi.yaml)
+
+Project Brain policy and runner selections use shared controls. Existing project defaults, confirmation, and updates keep their request contracts.

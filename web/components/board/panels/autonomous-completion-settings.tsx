@@ -6,6 +6,10 @@ import type { z } from "zod";
 import { useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 
+import { TextField, TextareaField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import {
   completionRisk,
   DEFAULT_COMPLETION_LIMITS,
@@ -49,7 +53,6 @@ export function AutonomousCompletionSettings({
   const [status, setStatus] = useState<
     "saved" | "invalid" | "conflict" | "failed" | null
   >(null);
-  const field = "rounded border border-line bg-paper px-2 py-1";
 
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -110,83 +113,67 @@ export function AutonomousCompletionSettings({
       }}
     >
       <h3 className="font-semibold">{t("projectTitle")}</h3>
-      <label className="flex gap-2">
-        <input
-          checked={enabled}
-          type="checkbox"
-          onChange={(e) => setEnabled(e.target.checked)}
-        />
+      <CheckboxField
+        isSelected={enabled}
+        onChange={(nextValue) => setEnabled(nextValue)}
+      >
         {t("enabled")}
-      </label>
+      </CheckboxField>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="grid gap-1">
-          {t("riskMax")}
-          <select
-            className={field}
-            value={risk}
-            onChange={(e) => setRisk(completionRisk.parse(e.target.value))}
-          >
-            {completionRisk.options.map((value) => (
-              <option key={value} value={value}>
-                {t(`risk.${value}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="grid gap-1">
-          {t("confidenceMin")}
-          <input
-            required
-            className={field}
-            max="1"
-            min="0"
-            step="0.01"
-            type="number"
-            value={confidence}
-            onChange={(e) => setConfidence(e.target.value)}
-          />
-        </label>
-        <label className="grid gap-1">
-          {t("changedFilesMax")}
-          <input
-            required
-            className={field}
-            min="1"
-            type="number"
-            value={files}
-            onChange={(e) => setFiles(e.target.value)}
-          />
-        </label>
-        <label className="grid gap-1">
-          {t("changedLinesMax")}
-          <input
-            required
-            className={field}
-            min="1"
-            type="number"
-            value={lines}
-            onChange={(e) => setLines(e.target.value)}
-          />
-        </label>
-      </div>
-      <label className="grid gap-1">
-        {t("sources")}
-        <textarea
-          className={field}
-          rows={3}
-          value={sources}
-          onChange={(e) => setSources(e.target.value)}
+        <SelectField
+          label={t("riskMax")}
+          options={[
+            ...completionRisk.options.map((value) => ({
+              value: String(value),
+              label: t(`risk.${value}`),
+            })),
+          ]}
+          size="sm"
+          value={risk}
+          onChange={(nextValue) => setRisk(completionRisk.parse(nextValue))}
         />
-        <span className="text-xs text-mute">{t("sourceHelp")}</span>
-      </label>
+        <TextField
+          required
+          label={t("confidenceMin")}
+          max="1"
+          min="0"
+          size="sm"
+          step={0.01}
+          type="number"
+          value={confidence}
+          onChange={(nextValue) => setConfidence(nextValue)}
+        />
+        <TextField
+          required
+          label={t("changedFilesMax")}
+          min="1"
+          size="sm"
+          type="number"
+          value={files}
+          onChange={(nextValue) => setFiles(nextValue)}
+        />
+        <TextField
+          required
+          label={t("changedLinesMax")}
+          min="1"
+          size="sm"
+          type="number"
+          value={lines}
+          onChange={(nextValue) => setLines(nextValue)}
+        />
+      </div>
+      <TextareaField
+        description={t("sourceHelp")}
+        label={t("sources")}
+        rows={3}
+        size="sm"
+        value={sources}
+        onChange={setSources}
+      />
       <div className="flex items-center gap-2">
-        <button
-          className="rounded border border-line px-3 py-1.5"
-          disabled={saving}
-          type="submit"
-        >
+        <Button disabled={saving} size="sm" type="submit" variant="secondary">
           {t("save")}
-        </button>
+        </Button>
         {status ? <p role="status">{t(`status.${status}`)}</p> : null}
       </div>
     </form>

@@ -564,7 +564,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** The source guard, edge-modal focus, and gate mode selection cases failed before migration. All 195 focused cases passed, covering typed-edge Escape and focus restoration, gate mode and artifact payloads, aligned field errors, and preserved structured editing. TypeScript and touched ESLint passed. All five planned production Chromium specs passed across runs, including wait transition serialization, typed-edge placement, and YAML re-seeding. The Studio reference-picker regression also passed.
 <!-- Commit checkpoint: PR #17 (B12 Flows) -->
 
-- [ ] **Task 16 (`B13` / `UIB-21`): Migrate Platform Agents, MCPs, Settings, Project Settings Controls & Webhooks (`#46–#47, #51–#55`)** (depends on 0c, 0d, 0e)
+- [x] **Task 16 (`B13` / `UIB-21`): Migrate Platform Agents, MCPs, Settings, Project Settings Controls & Webhooks (`#46–#47, #51–#55`)** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B13 files to `MIGRATED_B_SCOPE_FILES`; extend `mcp-server-modal.dom.test.ts`, `acp-runner-modal.test.ts`, and `subscription-modal.test.ts` for `ModalSurface` scrollable body + Escape/focus-restore from inner control.
     - **GREEN:**
@@ -580,6 +580,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 25 files above, tests & E2E spec above, `b-scope-compliance.test.ts`, 4 `docs/screens/*.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `role="alert"` on test-connection/save failures; never log `env:` references or webhook secrets.
   - **Verification:** `vitest` (`components/settings`, `components/board/panels`, `components/webhooks`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{platform-agents-page,platform-acp-runners,model-suggestions,mcps,m27-platform-mcp,outbound-webhooks,auto-promotion}.spec.ts`.
+  - **Evidence:** The source guard and ACP, MCP, and webhook modal focus cases failed before migration. All 257 focused cases passed, including scrollable modal bodies, Escape focus restoration, exact configuration fields, and unavailable default-runner handling. Touched ESLint and TypeScript passed. All seven planned production Chromium specs passed, covering role-based access, runner/MCP management, model suggestions, signed webhook delivery and replay, and auto-promotion.
 <!-- Commit checkpoint: PR #18 (B13 Agents, MCPs, Settings & Webhooks) -->
 
 - [ ] **Task 17 (`B15` / `UIB-21`): Migrate Specialist Assignments & Specialist Settings (`#56–#57`)** (depends on 0c, 0d, 0e)

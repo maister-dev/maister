@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
 
+import { PageHeader } from "@/components/ui/page-header";
 import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
 import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
@@ -52,17 +53,7 @@ export default async function SettingsPage(): Promise<ReactElement> {
 
   return (
     <div className="w-full">
-      <header className="mb-7">
-        <div className="mb-2.5 inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute before:h-px before:w-[18px] before:bg-amber before:content-['']">
-          {t("title")}
-        </div>
-        <h1 className="m-0 text-[28px] font-semibold leading-[1.1] tracking-[-0.022em] text-ink">
-          {t("title")}
-        </h1>
-        <p className="mt-1.5 max-w-[56ch] text-[13.5px] leading-[1.5] text-mute">
-          {t("sub")}
-        </p>
-      </header>
+      <PageHeader className="mb-7" subtitle={t("sub")} title={t("title")} />
 
       {isAdmin ? (
         <>

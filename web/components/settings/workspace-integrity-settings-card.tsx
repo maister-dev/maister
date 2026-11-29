@@ -1,9 +1,10 @@
 "use client";
 
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useRef, useState, type FormEvent, type ReactElement } from "react";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import {
   integrityValueSchema,
   workspaceIntegrityFields,
@@ -43,8 +44,10 @@ export function WorkspaceIntegritySettingsCard({
     event.preventDefault();
     if (inFlight.current) return;
     const patch: IntegrityPatch = {};
+
     for (const field of workspaceIntegrityFieldNames) {
       const value = draft[field];
+
       if (value === undefined) continue;
       if (value === null) {
         patch[field] = null;
@@ -53,8 +56,10 @@ export function WorkspaceIntegritySettingsCard({
       const parsed = integrityValueSchema(field).safeParse(
         /^[0-9]+$/.test(value) ? Number(value) : undefined,
       );
+
       if (!parsed.success) {
         setError({ kind: "range", field });
+
         return;
       }
       patch[field] = parsed.data;
@@ -69,11 +74,13 @@ export function WorkspaceIntegritySettingsCard({
         headers: { "content-type": "application/json" },
         body: JSON.stringify(patch),
       });
+
       if (!response.ok) {
         const body = await response.json();
         const field = workspaceIntegrityFieldNames.find(
           (name) => name === body?.details?.field,
         );
+
         setError({
           kind:
             body?.details?.reason === "invalid_environment"
@@ -83,6 +90,7 @@ export function WorkspaceIntegritySettingsCard({
                 : "unavailable",
           field,
         });
+
         return;
       }
       setSettings((await response.json()) as IntegritySettings);
@@ -102,10 +110,10 @@ export function WorkspaceIntegritySettingsCard({
       aria-labelledby="workspace-integrity-heading"
       className="mt-5 rounded-2xl border border-line bg-paper p-7"
     >
-      <h2 id="workspace-integrity-heading" className="text-lg font-semibold">
+      <h2 className="text-lg font-semibold" id="workspace-integrity-heading">
         {t("title")}
       </h2>
-      <form onSubmit={save} noValidate className="mt-4 max-w-xl space-y-4">
+      <form noValidate className="mt-4 max-w-xl space-y-4" onSubmit={save}>
         {workspaceIntegrityFieldNames.map((field) => {
           const definition = workspaceIntegrityFields[field];
           const current = settings?.[field];
@@ -118,42 +126,42 @@ export function WorkspaceIntegritySettingsCard({
 
           return (
             <div key={field} className="space-y-1">
-              <label htmlFor={definition.anchor} className="block font-medium">
+              <label className="block font-medium" htmlFor={definition.anchor}>
                 {t(`fields.${field}`)}
               </label>
               <div className="flex items-center gap-2">
-                <input
+                <TextField
+                  aria-describedby={`${definition.anchor}-status`}
+                  disabled={busy}
                   id={definition.anchor}
-                  className="w-36 scroll-mt-24 rounded-md border border-line bg-paper px-3 py-2"
-                  type="text"
                   inputMode="numeric"
+                  invalid={fieldError !== null}
+                  size="sm"
+                  type="text"
                   value={
                     draft[field] === null
                       ? ""
-                      : (draft[field] ?? current?.value ?? "")
+                      : String(draft[field] ?? current?.value ?? "")
                   }
-                  onChange={(event) => edit(field, event.target.value)}
-                  disabled={busy}
-                  aria-invalid={fieldError !== null}
-                  aria-describedby={`${definition.anchor}-status`}
+                  onChange={(nextValue) => edit(field, nextValue)}
                 />
                 <Button
-                  type="button"
-                  variant="outline"
+                  aria-label={t("resetField", { field: t(`fields.${field}`) })}
                   isDisabled={
                     busy ||
                     current?.source !== "platform" ||
                     draft[field] === null
                   }
+                  type="button"
+                  variant="secondary"
                   onPress={() => edit(field, null)}
-                  aria-label={t("resetField", { field: t(`fields.${field}`) })}
                 >
                   {t("reset")}
                 </Button>
               </div>
               <div
-                id={`${definition.anchor}-status`}
                 className="text-sm text-mute"
+                id={`${definition.anchor}-status`}
               >
                 {current && (
                   <p>
@@ -172,9 +180,9 @@ export function WorkspaceIntegritySettingsCard({
           );
         })}
         <Button
+          isDisabled={busy || Object.keys(draft).length === 0}
           type="submit"
           variant="primary"
-          isDisabled={busy || Object.keys(draft).length === 0}
         >
           {t("save")}
         </Button>

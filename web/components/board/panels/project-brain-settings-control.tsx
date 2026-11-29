@@ -2,10 +2,13 @@
 
 import type { Key, ReactElement } from "react";
 
-import { Button, ListBox, Select } from "@heroui/react";
 import { CheckIcon } from "@heroicons/react/24/outline";
 import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
+
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 
 type Props = {
   projectSlug: string;
@@ -158,8 +161,6 @@ export function ProjectBrainSettingsControl({
     currentHomeKey !== savedHomeKey ||
     projection !== savedProjection ||
     currentPolicyKey !== savedPolicyKey;
-  const labelClass =
-    "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
 
   const options: Array<{ id: string; label: string }> = [
     { id: "on", label: t("brainEnabledOn") },
@@ -249,89 +250,65 @@ export function ProjectBrainSettingsControl({
         {t("brainProjectHint")}
       </p>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex min-w-[200px] flex-col gap-1.5">
-          <span className={labelClass}>{t("brainEnabledLabel")}</span>
+        <div className="flex min-w-[200px] flex-col gap-1.5">
+          <span className={FIELD_LABEL_CLASS}>{t("brainEnabledLabel")}</span>
           <span className="sr-only" id={labelId}>
             {t("brainEnabledLabel")}
           </span>
-          <Select
-            aria-labelledby={labelId}
-            selectedKey={enabled ? "on" : "off"}
-            variant="secondary"
-            onSelectionChange={(key: Key | null) => {
+          <SelectField
+            aria-label={t("brainEnabledLabel")}
+            options={options.map((option) => ({
+              value: String(option.id),
+              label: option.label,
+            }))}
+            size="sm"
+            value={enabled ? "on" : "off"}
+            onChange={(key: Key | null) => {
               setShowSaved(false);
               setEnabled(key === null ? enabled : String(key) === "on");
             }}
-          >
-            <Select.Trigger className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink">
-              <Select.Value />
-              <Select.Indicator />
-            </Select.Trigger>
-            <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-              <ListBox aria-label={t("brainEnabledLabel")}>
-                {options.map((option) => (
-                  <ListBox.Item
-                    key={option.id}
-                    id={option.id}
-                    textValue={option.label}
-                  >
-                    {option.label}
-                  </ListBox.Item>
-                ))}
-              </ListBox>
-            </Select.Popover>
-          </Select>
-        </label>
-        <label className="flex min-w-[220px] flex-col gap-1.5">
-          <span className={labelClass} id={profileId}>
+          />
+        </div>
+        <div className="flex min-w-[220px] flex-col gap-1.5">
+          <span className={FIELD_LABEL_CLASS} id={profileId}>
             {t("brainIndexingProfile")}
           </span>
-          <Select
-            aria-labelledby={profileId}
-            selectedKey={profile}
-            variant="secondary"
-            onSelectionChange={(key: Key | null) => {
+          <SelectField
+            aria-label={t("brainIndexingProfile")}
+            options={profileOptions.map((option) => ({
+              value: String(option.id),
+              label: option.label,
+            }))}
+            size="sm"
+            value={profile}
+            onChange={(key: Key | null) => {
               if (key === null) return;
 
               setShowSaved(false);
               setProfile(String(key) as BrainIndexingProfile);
             }}
-          >
-            <Select.Trigger className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink">
-              <Select.Value />
-              <Select.Indicator />
-            </Select.Trigger>
-            <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-              <ListBox aria-label={t("brainIndexingProfile")}>
-                {profileOptions.map((option) => (
-                  <ListBox.Item
-                    key={option.id}
-                    id={option.id}
-                    textValue={option.label}
-                  >
-                    {option.label}
-                  </ListBox.Item>
-                ))}
-              </ListBox>
-            </Select.Popover>
-          </Select>
-        </label>
+          />
+        </div>
         {HOME_CONTROLS.map((control, index) => {
           const labelElementId = `${homeId}-${index}`;
 
           return (
-            <label
+            <div
               key={control.key}
               className="flex min-w-[190px] flex-col gap-1.5"
             >
-              <span className={labelClass} id={labelElementId}>
+              <span className={FIELD_LABEL_CLASS} id={labelElementId}>
                 {t(control.labelKey)}
               </span>
-              <Select
-                aria-labelledby={labelElementId}
-                selectedKey={home[control.key]}
-                variant="secondary"
-                onSelectionChange={(key: Key | null) => {
+              <SelectField
+                aria-label={t(control.labelKey)}
+                options={homeOptions.map((option) => ({
+                  value: String(option.id),
+                  label: option.label,
+                }))}
+                size="sm"
+                value={home[control.key]}
+                onChange={(key: Key | null) => {
                   if (key === null) return;
 
                   setHomeResolution(
@@ -339,102 +316,56 @@ export function ProjectBrainSettingsControl({
                     String(key) as BrainHomeSelection,
                   );
                 }}
-              >
-                <Select.Trigger className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink">
-                  <Select.Value />
-                  <Select.Indicator />
-                </Select.Trigger>
-                <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-                  <ListBox aria-label={t(control.labelKey)}>
-                    {homeOptions.map((option) => (
-                      <ListBox.Item
-                        key={option.id}
-                        id={option.id}
-                        textValue={option.label}
-                      >
-                        {option.label}
-                      </ListBox.Item>
-                    ))}
-                  </ListBox>
-                </Select.Popover>
-              </Select>
-            </label>
+              />
+            </div>
           );
         })}
-        <label className="flex min-w-[250px] flex-col gap-1.5">
-          <span className={labelClass} id={projectionId}>
+        <div className="flex min-w-[250px] flex-col gap-1.5">
+          <span className={FIELD_LABEL_CLASS} id={projectionId}>
             {t("brainProjectionFlow")}
           </span>
-          <Select
-            aria-labelledby={projectionId}
-            selectedKey={projection}
-            variant="secondary"
-            onSelectionChange={(key: Key | null) => {
+          <SelectField
+            aria-label={t("brainProjectionFlow")}
+            options={flowOptions.map((option) => ({
+              value: String(option.id),
+              label: option.label,
+            }))}
+            size="sm"
+            value={projection}
+            onChange={(key: Key | null) => {
               if (key === null) return;
 
               setShowSaved(false);
               setProjection(String(key));
             }}
-          >
-            <Select.Trigger className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink">
-              <Select.Value />
-              <Select.Indicator />
-            </Select.Trigger>
-            <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-              <ListBox aria-label={t("brainProjectionFlow")}>
-                {flowOptions.map((option) => (
-                  <ListBox.Item
-                    key={option.id}
-                    id={option.id}
-                    textValue={option.label}
-                  >
-                    {option.label}
-                  </ListBox.Item>
-                ))}
-              </ListBox>
-            </Select.Popover>
-          </Select>
-        </label>
+          />
+        </div>
         {AUTONOMY_CONTROLS.map((control, index) => {
           const labelElementId = `${autonomyId}-${index}`;
 
           return (
-            <label
+            <div
               key={control.key}
               className="flex min-w-[190px] flex-col gap-1.5"
             >
-              <span className={labelClass} id={labelElementId}>
+              <span className={FIELD_LABEL_CLASS} id={labelElementId}>
                 {t(control.labelKey)}
               </span>
-              <Select
-                aria-labelledby={labelElementId}
-                selectedKey={policy[control.key] ?? "manual"}
-                variant="secondary"
-                onSelectionChange={(key: Key | null) => {
+              <SelectField
+                aria-label={t(control.labelKey)}
+                options={autonomyOptions.map((option) => ({
+                  value: String(option.id),
+                  label: option.label,
+                }))}
+                size="sm"
+                value={policy[control.key] ?? "manual"}
+                onChange={(key: Key | null) => {
                   if (key === null) return;
 
                   setDecision(control.key, String(key) as AutonomyDecision);
                 }}
-              >
-                <Select.Trigger className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink">
-                  <Select.Value />
-                  <Select.Indicator />
-                </Select.Trigger>
-                <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-                  <ListBox aria-label={t(control.labelKey)}>
-                    {autonomyOptions.map((option) => (
-                      <ListBox.Item
-                        key={option.id}
-                        id={option.id}
-                        textValue={option.label}
-                      >
-                        {option.label}
-                      </ListBox.Item>
-                    ))}
-                  </ListBox>
-                </Select.Popover>
-              </Select>
-            </label>
+              />
+            </div>
           );
         })}
         <Button
@@ -442,7 +373,7 @@ export function ProjectBrainSettingsControl({
           isDisabled={pending || !changed}
           size="sm"
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={() => void save()}
         >
           {pending ? t("saving") : t("save")}

@@ -5,6 +5,8 @@ import type { ReactElement } from "react";
 
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+
 export type { WebhookSubscriptionDto };
 
 export interface SubscriptionsTableProps {
@@ -95,15 +97,16 @@ export function SubscriptionsTable({
               </td>
               <td className="px-4 py-3">
                 {canWrite ? (
-                  <button
+                  <Button
                     aria-label={sub.enabled ? t("disable") : t("enable")}
                     aria-pressed={sub.enabled}
-                    className="font-mono text-[12px] text-ink-2 hover:text-ink"
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => onToggleEnabled(sub)}
                   >
                     {sub.enabled ? t("enabledOn") : t("enabledOff")}
-                  </button>
+                  </Button>
                 ) : (
                   <span className="font-mono text-[12px] text-ink-2">
                     {sub.enabled ? t("enabledOn") : t("enabledOff")}
@@ -126,28 +129,31 @@ export function SubscriptionsTable({
               <td className="px-4 py-3 text-right">
                 <div className="flex justify-end gap-2">
                   {canWrite ? (
-                    <button
-                      className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink"
+                    <Button
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => onEdit(sub)}
                     >
                       {t("editAction")}
-                    </button>
+                    </Button>
                   ) : null}
-                  <button
-                    className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink-2"
+                  <Button
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => onPing(sub)}
                   >
                     {t("pingAction")}
-                  </button>
-                  <button
-                    className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink-2"
+                  </Button>
+                  <Button
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => onShowDeliveries(sub)}
                   >
                     {t("deliveriesAction")}
-                  </button>
+                  </Button>
                 </div>
               </td>
             </tr>

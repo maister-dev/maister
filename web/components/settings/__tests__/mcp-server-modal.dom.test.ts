@@ -56,7 +56,7 @@ function mount(): HTMLElement {
     ),
   );
 
-  return node;
+  return document.querySelector<HTMLElement>('[data-slot="modal-dialog"]')!;
 }
 
 function setValue(input: HTMLInputElement, value: string): void {
@@ -72,16 +72,16 @@ function setValue(input: HTMLInputElement, value: string): void {
 }
 
 function selectTransport(node: HTMLElement, transport: string): void {
-  const select = node.querySelector("select")!;
-  const setter = Object.getOwnPropertyDescriptor(
-    HTMLSelectElement.prototype,
-    "value",
-  )!.set!;
+  const trigger = node.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="listbox"]',
+  )!;
 
-  act(() => {
-    setter.call(select, transport);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  act(() => trigger.click());
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key="v:${transport}"]`,
+  )!;
+
+  act(() => option.click());
 }
 
 function byLabel(node: HTMLElement, label: string): HTMLInputElement[] {
@@ -233,4 +233,50 @@ describe("McpServerModal — value model (ADR-179)", () => {
     expect(node.textContent).toContain("sseCodexNotice");
     expect(node.textContent).toContain("transportSseLegacy");
   });
+});
+
+it("uses a scrollable modal body and restores focus after Escape inside a field", async () => {
+  const host = document.createElement("div");
+  const opener = document.createElement("button");
+
+  document.body.append(opener, host);
+  const root = createRoot(host);
+  const close = vi.fn(() => root.render(null));
+
+  opener.focus();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(McpServerModal, {
+          mode: "create",
+          onSaved: vi.fn(),
+          onClose: close,
+        }),
+      ),
+    );
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-slot="modal-dialog"]',
+    )!;
+    const body = dialog.querySelector<HTMLElement>('[data-slot="modal-body"]')!;
+    const input = body.querySelector<HTMLInputElement>('input[type="text"]')!;
+
+    expect(body.className).toContain("overflow-y-auto");
+    act(() => input.focus());
+    expect(document.activeElement).toBe(input);
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(close).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    opener.remove();
+  }
 });

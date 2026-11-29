@@ -6,6 +6,9 @@ import type { ReactElement } from "react";
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+
 type Props = {
   projectSlug: string;
   runners: ProjectRunner[];
@@ -79,35 +82,29 @@ export function ProjectRunnerSettingsControl({
   return (
     <div className="mb-4 rounded-[8px] border border-line bg-paper px-[18px] py-[15px]">
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex min-w-[260px] flex-1 flex-col gap-1.5">
-          <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-            {t("projectDefaultRunner")}
-          </span>
-          <select
-            className="h-10 rounded-[8px] border border-line bg-canvas px-3 text-[13px] text-ink outline-none"
-            value={selectedRunnerId}
-            onChange={(event) => setSelectedRunnerId(event.target.value)}
-          >
-            <option value="inherit">{t("inheritPlatformDefault")}</option>
-            {runners.map((runner) => (
-              <option
-                key={runner.id}
-                disabled={!runner.enabled || runner.readinessStatus !== "Ready"}
-                value={runner.id}
-              >
-                {runner.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          className="h-10 rounded-[8px] border border-line bg-ink px-4 text-[13px] font-semibold text-paper disabled:opacity-50"
+        <SelectField
+          label={t("projectDefaultRunner")}
+          options={[
+            { value: "inherit", label: t("inheritPlatformDefault") },
+            ...runners.map((runner) => ({
+              value: String(runner.id),
+              label: runner.label,
+              disabled: !runner.enabled || runner.readinessStatus !== "Ready",
+            })),
+          ]}
+          size="sm"
+          value={selectedRunnerId}
+          onChange={(nextValue) => setSelectedRunnerId(nextValue)}
+        />
+        <Button
           disabled={pending || selectedRunnerId === savedSelectValue}
+          size="sm"
           type="button"
+          variant="primary"
           onClick={() => void save()}
         >
           {t("save")}
-        </button>
+        </Button>
       </div>
       <div className="mt-2 flex flex-wrap gap-2 font-mono text-[10.5px] tracking-[0.02em] text-mute">
         <span>

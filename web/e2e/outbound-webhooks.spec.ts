@@ -346,7 +346,7 @@ test.describe("outbound webhooks end-to-end", () => {
     // event_types checkbox (canonical taxonomy label).
     await modal
       .getByRole("checkbox", { name: "run.review", exact: true })
-      .check();
+      .press("Space");
     await modal
       .getByPlaceholder("env:WEBHOOK_SIGNING_SECRET", { exact: true })
       .fill("env:WH_E2E_SECRET");

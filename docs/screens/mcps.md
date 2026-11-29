@@ -127,3 +127,5 @@ own. EN + RU parity is gated.
   `web/lib/mcp/value-grammar.ts`,
   `web/app/api/admin/mcp-servers/route.ts`,
   `web/app/api/admin/mcp-servers/[id]/route.ts`.
+
+Platform MCP create and edit dialogs use the shared scrollable modal. Transport and configuration fields use the shared controls, with existing validation and environment-reference hints.

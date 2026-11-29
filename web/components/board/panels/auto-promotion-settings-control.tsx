@@ -7,12 +7,13 @@ import type {
 } from "@/lib/auto-promotion/config";
 import type { ReactElement } from "react";
 
-import { Button } from "@heroui/react";
 import { CheckIcon, LockClosedIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { Button } from "@/components/ui/button";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { AutoPromotionLaneModal } from "@/components/board/panels/auto-promotion-lane-modal";
 import { SwitchField } from "@/components/ui/checkbox-field";
 import { HARD_DENY_GLOBS } from "@/lib/auto-promotion/classify";
@@ -96,8 +97,6 @@ export function AutoPromotionSettingsControl({
   const currentKey = JSON.stringify({ enabled, lanes });
   const changed = currentKey !== savedKey;
 
-  const labelClass =
-    "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
   const cellClass = "px-3 py-2.5 text-ink-2";
 
   function onEdit(next: () => void): void {
@@ -190,7 +189,7 @@ export function AutoPromotionSettingsControl({
           data-testid="auto-promotion-lanes-table"
         >
           <thead className="border-b border-line bg-ivory/60">
-            <tr className={labelClass}>
+            <tr className={FIELD_LABEL_CLASS}>
               <th className="px-3 py-2">{t("colClass")}</th>
               <th className="px-3 py-2">{t("colEnabled")}</th>
               <th className="px-3 py-2">{t("colMode")}</th>
@@ -243,7 +242,7 @@ export function AutoPromotionSettingsControl({
                       data-testid={`auto-promotion-edit-${cls}`}
                       size="sm"
                       type="button"
-                      variant="outline"
+                      variant="secondary"
                       onClick={() => setEditingClass(cls)}
                     >
                       {tSettings("editAction")}
@@ -265,7 +264,7 @@ export function AutoPromotionSettingsControl({
             aria-hidden="true"
             className="h-3.5 w-3.5 text-mute"
           />
-          <span className={labelClass}>{t("denyTitle")}</span>
+          <span className={FIELD_LABEL_CLASS}>{t("denyTitle")}</span>
         </div>
         <p className="m-0 mb-2 font-mono text-[10px] leading-[1.5] text-mute">
           {t("denyHint")}
@@ -288,7 +287,7 @@ export function AutoPromotionSettingsControl({
           isDisabled={pending}
           size="sm"
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={() => void reset()}
         >
           {t("reset")}
@@ -298,7 +297,7 @@ export function AutoPromotionSettingsControl({
           isDisabled={pending || !changed}
           size="sm"
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={() => void save()}
         >
           {pending ? tSettings("saving") : tSettings("save")}

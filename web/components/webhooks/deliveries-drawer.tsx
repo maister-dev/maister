@@ -8,6 +8,8 @@ import type { ReactElement } from "react";
 
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+
 export type { DeliveryDto, DeliveryAttemptDto };
 
 export interface PingOutcome {
@@ -85,14 +87,15 @@ export function DeliveriesDrawer({
         <h2 className="m-0 font-sans text-base font-bold tracking-[-0.01em] text-ink">
           {t("deliveriesTitle")}
         </h2>
-        <button
+        <Button
           aria-label={t("close")}
-          className="font-mono text-[14px] text-mute hover:text-ink"
+          size="sm"
           type="button"
+          variant="ghost"
           onClick={onClose}
         >
           ✕
-        </button>
+        </Button>
       </div>
 
       {pingResult ? (
@@ -143,13 +146,14 @@ export function DeliveriesDrawer({
                     </span>
                     <span>{delivery.lastHttpStatus ?? "—"}</span>
                     {canWrite && replayable ? (
-                      <button
-                        className="h-7 rounded-[8px] border border-line px-2.5 text-[11px] font-semibold text-ink"
+                      <Button
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => onReplay(delivery.id)}
                       >
                         {t("replayAction")}
-                      </button>
+                      </Button>
                     ) : null}
                   </span>
                 </summary>

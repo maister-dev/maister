@@ -168,7 +168,11 @@ describe("AcpRunnersPanel platform default select", () => {
     );
 
     expect(markup).toContain("platformDefaultUnset");
-    expect(markup).toMatch(/<option[^>]*value=""[^>]*>platformDefaultUnset/);
-    expect(markup).not.toMatch(/<option[^>]*selected[^>]*value="claude-code"/);
+    expect(markup).toMatch(
+      /<option[^>]*value="__maister_select_empty__"[^>]*>platformDefaultUnset/,
+    );
+    expect(markup).not.toMatch(
+      /<option[^>]*selected[^>]*value="v:claude-code"/,
+    );
   });
 });

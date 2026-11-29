@@ -2,13 +2,16 @@
 
 import type { ReactElement } from "react";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
-import { fieldRecipe } from "@/components/ui/primitives";
+import { ModalSurface } from "@/components/ui/modal";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { WEBHOOK_EVENT_TYPES } from "@/lib/webhooks/taxonomy";
-import { useLatestRef } from "@/lib/use-latest-ref";
 
 export type WebhookMethod = "POST" | "PUT";
 
@@ -55,11 +58,6 @@ type FormState = {
   secondarySigningSecretRef: string;
   enabled: boolean;
 };
-
-const inputClass = fieldRecipe({ size: "md" });
-
-const fieldLabel =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 
 function seedForm(
   mode: "create" | "edit",
@@ -126,65 +124,6 @@ export function SubscriptionModal({
   const t = useTranslations("webhooks");
   const [form, setForm] = useState<FormState>(() => seedForm(mode, initial));
 
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useLatestRef(onClose);
-
-  useEffect(() => {
-    if (!open) return;
-
-    restoreFocusRef.current = document.activeElement as HTMLElement | null;
-
-    const focusable = (): HTMLElement[] =>
-      dialogRef.current
-        ? Array.from(
-            dialogRef.current.querySelectorAll<HTMLElement>(
-              'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
-            ),
-          )
-        : [];
-
-    focusable()[0]?.focus();
-
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCloseRef.current();
-
-        return;
-      }
-
-      if (event.key !== "Tab") return;
-
-      const items = focusable();
-
-      if (items.length === 0) return;
-
-      const first = items[0];
-      const last = items[items.length - 1];
-
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      restoreFocusRef.current?.focus();
-    };
-  }, [open]);
-
   if (!open) return null;
 
   const value = toValue(form);
@@ -235,219 +174,178 @@ export function SubscriptionModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <button
-        aria-label={t("close")}
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.45)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby="webhook-subscription-modal-title"
-        aria-modal="true"
-        className="relative flex max-h-[88vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]"
-        role="dialog"
-      >
-        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
-          <h2
-            className="m-0 font-sans text-base font-bold tracking-[-0.01em] text-ink"
-            id="webhook-subscription-modal-title"
-          >
-            {mode === "create" ? t("createTitle") : t("editTitle")}
-          </h2>
-          <button
-            aria-label={t("close")}
-            className="font-mono text-[14px] text-mute hover:text-ink"
-            type="button"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-3"
+      closeLabel={t("close")}
+      size="lg"
+      title={mode === "create" ? t("createTitle") : t("editTitle")}
+      titleId="webhook-subscription-modal-title"
+      onClose={onClose}
+    >
+      <div className="flex flex-col gap-4">
+        <TextField
+          autoComplete="off"
+          label={t("fieldName")}
+          size="sm"
+          spellCheck={false}
+          type="text"
+          value={form.name}
+          onChange={(nextValue) => patchForm({ name: nextValue })}
+        />
 
-        <div className="flex flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-5">
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldName")}</span>
-            <input
-              autoComplete="off"
-              className={inputClass}
-              spellCheck={false}
-              type="text"
-              value={form.name}
-              onChange={(e) => patchForm({ name: e.target.value })}
-            />
-          </label>
+        <TextField
+          autoComplete="off"
+          label={t("fieldUrl")}
+          placeholder="https://example.com/hooks"
+          size="sm"
+          spellCheck={false}
+          type="text"
+          value={form.url}
+          onChange={(nextValue) => patchForm({ url: nextValue })}
+        />
 
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldUrl")}</span>
-            <input
-              autoComplete="off"
-              className={inputClass}
-              placeholder="https://example.com/hooks"
-              spellCheck={false}
-              type="text"
-              value={form.url}
-              onChange={(e) => patchForm({ url: e.target.value })}
-            />
-          </label>
+        <SelectField
+          label={t("fieldMethod")}
+          options={[
+            ...METHODS.map((method) => ({
+              value: String(method),
+              label: method,
+            })),
+          ]}
+          size="sm"
+          value={form.method}
+          onChange={(nextValue) =>
+            patchForm({ method: nextValue as WebhookMethod })
+          }
+        />
 
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldMethod")}</span>
-            <select
-              className={inputClass}
-              value={form.method}
-              onChange={(e) =>
-                patchForm({ method: e.target.value as WebhookMethod })
-              }
-            >
-              {METHODS.map((method) => (
-                <option key={method} value={method}>
-                  {method}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <fieldset className="flex flex-col gap-1.5 border-0 p-0">
-            <span className={fieldLabel}>{t("fieldEventTypes")}</span>
-            <div className="flex flex-wrap gap-x-4 gap-y-2">
-              {EVENT_TYPE_OPTIONS.map((type) => (
-                <label
-                  key={type}
-                  className="flex items-center gap-2 font-mono text-[11px] text-mute"
-                >
-                  <input
-                    checked={form.eventTypes.includes(type)}
-                    type="checkbox"
-                    onChange={() => toggleEventType(type)}
-                  />
-                  {type === "*" ? t("allEvents") : type}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          <fieldset className="flex flex-col gap-1.5 border-0 p-0">
-            <span className={fieldLabel}>{t("fieldHeaders")}</span>
-            <span className="font-mono text-[10px] text-mute">
-              {t("headersHint")}
-            </span>
-            <div className="flex flex-col gap-2">
-              {form.headers.map((row, index) => (
-                <div key={index} className="flex items-center gap-2">
-                  <input
-                    aria-label={t("headerKeyLabel")}
-                    autoComplete="off"
-                    className={`${inputClass} min-w-0 flex-1`}
-                    placeholder={t("headerKeyPlaceholder")}
-                    spellCheck={false}
-                    type="text"
-                    value={row.key}
-                    onChange={(e) =>
-                      patchHeader(index, { key: e.target.value })
-                    }
-                  />
-                  <input
-                    aria-label={t("headerValueLabel")}
-                    autoComplete="off"
-                    className={`${inputClass} min-w-0 flex-1`}
-                    placeholder="env:HOOK_TOKEN"
-                    spellCheck={false}
-                    type="text"
-                    value={row.value}
-                    onChange={(e) =>
-                      patchHeader(index, { value: e.target.value })
-                    }
-                  />
-                  <button
-                    aria-label={t("removeHeader")}
-                    className="font-mono text-[14px] text-mute hover:text-ink"
-                    type="button"
-                    onClick={() => removeHeader(index)}
-                  >
-                    ✕
-                  </button>
-                </div>
-              ))}
-              <button
-                className="self-start rounded-lg border border-line bg-paper px-3 py-1.5 font-mono text-[11px] font-semibold text-mute hover:border-mute hover:text-ink-2"
-                type="button"
-                onClick={addHeader}
+        <fieldset className="flex flex-col gap-1.5 border-0 p-0">
+          <span className={FIELD_LABEL_CLASS}>{t("fieldEventTypes")}</span>
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {EVENT_TYPE_OPTIONS.map((type) => (
+              <CheckboxField
+                key={type}
+                isSelected={form.eventTypes.includes(type)}
+                onChange={() => toggleEventType(type)}
               >
-                {t("addHeader")}
-              </button>
-            </div>
-          </fieldset>
+                {type === "*" ? t("allEvents") : type}
+              </CheckboxField>
+            ))}
+          </div>
+        </fieldset>
 
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldSigningSecretRef")}</span>
-            <input
-              autoComplete="off"
-              className={inputClass}
-              placeholder="env:WEBHOOK_SIGNING_SECRET"
-              spellCheck={false}
-              type="text"
-              value={form.signingSecretRef}
-              onChange={(e) => patchForm({ signingSecretRef: e.target.value })}
-            />
-            <span className="font-mono text-[10px] text-mute">
-              {t("secretRefHint")}
-            </span>
-          </label>
+        <fieldset className="flex flex-col gap-1.5 border-0 p-0">
+          <span className={FIELD_LABEL_CLASS}>{t("fieldHeaders")}</span>
+          <span className="font-mono text-[10px] text-mute">
+            {t("headersHint")}
+          </span>
+          <div className="flex flex-col gap-2">
+            {form.headers.map((row, index) => (
+              <div key={index} className="flex items-center gap-2">
+                <TextField
+                  aria-label={t("headerKeyLabel")}
+                  autoComplete="off"
+                  placeholder={t("headerKeyPlaceholder")}
+                  size="sm"
+                  spellCheck={false}
+                  type="text"
+                  value={row.key}
+                  onChange={(nextValue) =>
+                    patchHeader(index, { key: nextValue })
+                  }
+                />
+                <TextField
+                  aria-label={t("headerValueLabel")}
+                  autoComplete="off"
+                  placeholder="env:HOOK_TOKEN"
+                  size="sm"
+                  spellCheck={false}
+                  type="text"
+                  value={row.value}
+                  onChange={(nextValue) =>
+                    patchHeader(index, { value: nextValue })
+                  }
+                />
+                <Button
+                  aria-label={t("removeHeader")}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => removeHeader(index)}
+                >
+                  ✕
+                </Button>
+              </div>
+            ))}
+            <Button
+              className="self-start"
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={addHeader}
+            >
+              {t("addHeader")}
+            </Button>
+          </div>
+        </fieldset>
 
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>
-              {t("fieldSecondarySigningSecretRef")}
-            </span>
-            <input
-              autoComplete="off"
-              className={inputClass}
-              placeholder="env:WEBHOOK_SIGNING_SECRET_NEXT"
-              spellCheck={false}
-              type="text"
-              value={form.secondarySigningSecretRef}
-              onChange={(e) =>
-                patchForm({ secondarySigningSecretRef: e.target.value })
-              }
-            />
-            <span className="font-mono text-[10px] text-mute">
-              {t("secretRefHint")}
-            </span>
-          </label>
-
-          <label className="flex items-center gap-2 text-[12px] text-mute">
-            <input
-              checked={form.enabled}
-              type="checkbox"
-              onChange={(e) => patchForm({ enabled: e.target.checked })}
-            />
-            {t("fieldEnabled")}
-          </label>
+        <div className="flex flex-col gap-1.5">
+          <TextField
+            autoComplete="off"
+            label={t("fieldSigningSecretRef")}
+            placeholder="env:WEBHOOK_SIGNING_SECRET"
+            size="sm"
+            spellCheck={false}
+            type="text"
+            value={form.signingSecretRef}
+            onChange={(nextValue) => patchForm({ signingSecretRef: nextValue })}
+          />
+          <span className="font-mono text-[10px] text-mute">
+            {t("secretRefHint")}
+          </span>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">
-          <button
-            className="touch-manipulation rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-mute hover:border-mute hover:text-ink-2"
-            type="button"
-            onClick={onClose}
-          >
-            {t("cancel")}
-          </button>
-          <button
-            className={clsx(
-              "touch-manipulation rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-white hover:bg-amber-2",
-              !canSubmit && "opacity-60",
-            )}
-            disabled={!canSubmit}
-            type="button"
-            onClick={() => onSubmit(value)}
-          >
-            {t("save")}
-          </button>
+        <div className="flex flex-col gap-1.5">
+          <TextField
+            autoComplete="off"
+            label={t("fieldSecondarySigningSecretRef")}
+            placeholder="env:WEBHOOK_SIGNING_SECRET_NEXT"
+            size="sm"
+            spellCheck={false}
+            type="text"
+            value={form.secondarySigningSecretRef}
+            onChange={(nextValue) =>
+              patchForm({ secondarySigningSecretRef: nextValue })
+            }
+          />
+          <span className="font-mono text-[10px] text-mute">
+            {t("secretRefHint")}
+          </span>
         </div>
+
+        <CheckboxField
+          isSelected={form.enabled}
+          onChange={(nextValue) => patchForm({ enabled: nextValue })}
+        >
+          {t("fieldEnabled")}
+        </CheckboxField>
       </div>
-    </div>
+
+      <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">
+        <Button size="sm" type="button" variant="secondary" onClick={onClose}>
+          {t("cancel")}
+        </Button>
+        <Button
+          disabled={!canSubmit}
+          size="sm"
+          type="button"
+          variant="primary"
+          onClick={() => onSubmit(value)}
+        >
+          {t("save")}
+        </Button>
+      </div>
+    </ModalSurface>
   );
 }
