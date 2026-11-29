@@ -1,6 +1,12 @@
 import type { PortfolioProject } from "@/lib/queries/portfolio";
 import type { CSSProperties, ReactElement } from "react";
 
+import {
+  ArrowRightIcon,
+  BoltIcon,
+  CheckIcon,
+  StarIcon,
+} from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 import clsx from "clsx";
@@ -128,10 +134,10 @@ export async function ProjectCard({
               {member.isAdmin ? (
                 <span
                   aria-label="admin"
-                  className="absolute -right-0.5 -top-0.5 inline-flex h-2 w-2 items-center justify-center rounded-full border border-paper bg-amber text-[6px] font-bold leading-none text-white"
+                  className="absolute -right-0.5 -top-0.5 inline-flex h-2.5 w-2.5 items-center justify-center rounded-full border border-paper bg-amber text-white"
                   title="admin"
                 >
-                  ★
+                  <StarIcon aria-hidden="true" className="h-2 w-2" />
                 </span>
               ) : null}
             </span>
@@ -209,9 +215,10 @@ export async function ProjectCard({
             </code>{" "}
             — {project.need.prompt}
           </span>
-          <span className="font-mono text-[12px] font-bold text-[var(--p-accent)]">
-            →
-          </span>
+          <ArrowRightIcon
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 text-[var(--p-accent)]"
+          />
         </Link>
       ) : null}
 
@@ -250,11 +257,15 @@ export async function ProjectCard({
                         aria-label={t("autoPromoted", {
                           lane: ws.autoPromotedLane,
                         })}
-                        className="shrink-0 rounded-[3px] border border-good bg-good-soft px-1 py-px text-[9px] font-bold uppercase tracking-[0.04em] text-good"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-[3px] border border-good bg-good-soft px-1 py-px text-[9px] font-bold uppercase tracking-[0.04em] text-good"
                         data-testid="workspace-auto-promoted"
                         title={t("autoPromoted", { lane: ws.autoPromotedLane })}
                       >
-                        ⚡ auto
+                        <BoltIcon
+                          aria-hidden="true"
+                          className="h-2.5 w-2.5 shrink-0"
+                        />
+                        auto
                       </span>
                     ) : null}
                   </span>
@@ -325,7 +336,11 @@ export async function ProjectCard({
       {project.recentMerges.length > 0 ? (
         <div className="mt-2 flex flex-col gap-1 rounded-lg border border-dashed border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent-4-soft)_35%,var(--paper))] px-2.5 py-2">
           <div className="flex items-center justify-between font-mono text-[9px] font-semibold uppercase tracking-[0.12em] text-mute">
-            <span className="before:mr-1.5 before:font-bold before:text-accent-4 before:content-['✔']">
+            <span className="inline-flex items-center gap-1.5">
+              <CheckIcon
+                aria-hidden="true"
+                className="h-3 w-3 shrink-0 text-accent-4"
+              />
               {t("recentlyMerged")}
             </span>
           </div>
@@ -364,7 +379,10 @@ export async function ProjectCard({
         >
           {t("backlog")} ·{" "}
           <b className="font-semibold text-ink-2">{project.backlogCount}</b>{" "}
-          <span className="font-bold text-[var(--p-accent)]">→</span>
+          <ArrowRightIcon
+            aria-hidden="true"
+            className="h-3 w-3 shrink-0 text-[var(--p-accent)]"
+          />
         </Link>
       </footer>
       <ActiveAgentExecutions items={project.activeExecutions} />

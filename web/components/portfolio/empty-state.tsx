@@ -1,7 +1,10 @@
 import type { ReactElement } from "react";
 
+import { ArrowRightIcon, PlusIcon } from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
+
+import { LogoMark } from "@/components/logo";
 
 export async function EmptyState({
   canCreate,
@@ -18,23 +21,7 @@ export async function EmptyState({
       data-testid="portfolio-empty-state"
     >
       <div className="mb-6 inline-flex h-[72px] w-[72px] items-center justify-center rounded-[20px] border border-amber-line bg-paper text-amber shadow-[0_20px_40px_-20px_var(--amber)]">
-        <svg
-          aria-hidden="true"
-          className="h-8 w-8"
-          fill="none"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.8"
-          viewBox="0 0 28 24"
-        >
-          <path d="M22 12 a8 8 0 1 1 -2.34 -5.66" />
-          <polyline points="22 5 22 9 18 9" />
-          <line x1="14" x2="14" y1="2" y2="4.5" />
-          <circle cx="14" cy="1.6" fill="currentColor" r="1" stroke="none" />
-          <circle cx="11" cy="12" fill="currentColor" r="1.2" stroke="none" />
-          <circle cx="16" cy="12" fill="currentColor" r="1.2" stroke="none" />
-        </svg>
+        <LogoMark className="h-8 w-8" />
       </div>
       <h2 className="mb-2 text-[26px] font-semibold tracking-[-0.022em] text-ink">
         {t("emptyTitle")}{" "}
@@ -46,11 +33,15 @@ export async function EmptyState({
       <div className="flex flex-wrap items-center justify-center gap-2.5">
         {canCreate ? (
           <Link
-            className="inline-flex items-center gap-2.5 rounded-full bg-amber px-[22px] py-3 text-[13.5px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-transform hover:-translate-y-px hover:bg-amber-2"
+            className="inline-flex items-center gap-2 rounded-full bg-amber px-[22px] py-3 text-[13.5px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-transform hover:-translate-y-px hover:bg-amber-2"
             href="/projects/new"
           >
-            + {t("connectRepo")}{" "}
-            <span className="font-mono opacity-[0.85]">→</span>
+            <PlusIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+            <span>{t("connectRepo")}</span>
+            <ArrowRightIcon
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 opacity-[0.85]"
+            />
           </Link>
         ) : (
           <p className="m-0 rounded-full border border-line bg-paper px-[18px] py-3 text-[13.5px] text-mute">

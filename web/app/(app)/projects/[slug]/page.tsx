@@ -1,4 +1,5 @@
 import type { ProjectTab } from "@/components/board/project-tabs";
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -26,6 +27,7 @@ import { ProjectMembersPanel } from "@/components/project/project-members-panel"
 import { ConfigPersistBanner } from "@/components/projects/config-persist-banner";
 import { SchedulesPanel } from "@/components/schedules/schedules-panel";
 import { AutomationsPanel } from "@/components/automations/automations-panel";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   getProjectRole,
   getSessionUser,
@@ -59,7 +61,10 @@ import {
 import { TaskActivityLog } from "@/components/board/panels/task-activity-log";
 import { reposRoot } from "@/lib/instance-config";
 import { formatProjectRepoPath } from "@/lib/project-path-display";
-import { getProjectBySlug, getProjectPageData } from "@/lib/queries/project";
+import {
+  getProjectBySlugCached,
+  getProjectPageData,
+} from "@/lib/queries/project";
 import { getProjectMcpHub } from "@/lib/mcp/hub-service";
 import {
   listBindings,
@@ -133,6 +138,36 @@ function parseFile(raw: string | string[] | undefined): string | null {
   return value && value.length > 0 ? value : null;
 }
 
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const tPortfolio = await getTranslations("portfolio");
+  const fallback = { title: tPortfolio("heading") };
+  const user = await getSessionUser();
+
+  if (!user || user.accountStatus !== "active" || user.mustChangePassword) {
+    return fallback;
+  }
+
+  const { slug } = await params;
+  const project = await getProjectBySlugCached(slug);
+
+  if (!project || project.archivedAt) {
+    return fallback;
+  }
+
+  const role =
+    user.role === "admin" ? "owner" : await getProjectRole(user.id, project.id);
+
+  if (role === null) {
+    return fallback;
+  }
+
+  return { title: project.name };
+}
+
 export default async function ProjectBoardPage({
   params,
   searchParams,
@@ -185,7 +220,7 @@ export default async function ProjectBoardPage({
   if (user.accountStatus !== "active") redirect("/login");
   if (user.mustChangePassword) redirect("/change-password");
 
-  const project = await getProjectBySlug(slug);
+  const project = await getProjectBySlugCached(slug);
 
   if (!project || project.archivedAt) notFound();
 
@@ -409,67 +444,9 @@ export default async function ProjectBoardPage({
           </div>
         </aside>
       ) : null}
-      <header
-        className="mb-3 flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3"
-        data-testid="project-board-header"
-      >
-        <div className="min-w-0">
-          <h1 className="m-0 break-words text-2xl font-semibold text-ink">
-            {project.name}
-          </h1>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Count
-              label={t("workspaces.executing")}
-              tone="flight"
-              value={pageData.executingCount}
-            />
-            <Count
-              label={t("workspaces.decisions")}
-              tone="needs"
-              value={projectDecisions}
-            />
-            <Count
-              label={t("workspaces.retained")}
-              value={pageData.activeWorkspaces.length}
-            />
-          </div>
-          <details className="mt-2 text-xs">
-            <summary className="cursor-pointer text-mute">
-              {t("workspaces.projectDetails")}
-            </summary>
-            <dl className="mt-1 grid gap-1 text-mute">
-              {canReadRepoFiles ? (
-                <div>
-                  <dt className="sr-only">{t("workspaces.repository")}</dt>
-                  <dd className="break-all">{displayRepoPath}</dd>
-                </div>
-              ) : null}
-              <div>
-                <dt className="inline">{t("defaultAgent")} · </dt>
-                <dd className="inline">
-                  {pageData.defaultRunnerLabel ?? pageData.defaultAgent ?? "—"}
-                </dd>
-              </div>
-              <div>
-                <dt className="inline">{t("flowsConfigured")} · </dt>
-                <dd className="inline">
-                  {pageData.flows.map((flow) => flow.ref).join(" · ") || "—"}
-                </dd>
-              </div>
-              <div>
-                <dt className="inline">{t("mcps")} · </dt>
-                <dd className="inline">{mcpHub.effectiveCount}</dd>
-              </div>
-              <div>
-                <dt className="inline">{t("team")} · </dt>
-                <dd className="inline">{pageData.members.length}</dd>
-              </div>
-            </dl>
-          </details>
-        </div>
-
-        <div className="flex flex-col items-start gap-2 sm:items-end">
-          {canAct ? (
+      <PageHeader
+        actions={
+          canAct ? (
             <div className="flex gap-2">
               <Link
                 className="inline-flex items-center rounded-md border border-line bg-paper px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-ink transition-colors hover:bg-ivory"
@@ -497,9 +474,68 @@ export default async function ProjectBoardPage({
                 slug={slug}
               />
             </div>
-          ) : null}
-        </div>
-      </header>
+          ) : undefined
+        }
+        below={
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Count
+                label={t("workspaces.executing")}
+                tone="flight"
+                value={pageData.executingCount}
+              />
+              <Count
+                label={t("workspaces.decisions")}
+                tone="needs"
+                value={projectDecisions}
+              />
+              <Count
+                label={t("workspaces.retained")}
+                value={pageData.activeWorkspaces.length}
+              />
+            </div>
+            <details className="mt-2 text-xs">
+              <summary className="cursor-pointer text-mute">
+                {t("workspaces.projectDetails")}
+              </summary>
+              <dl className="mt-1 grid gap-1 text-mute">
+                {canReadRepoFiles ? (
+                  <div>
+                    <dt className="sr-only">{t("workspaces.repository")}</dt>
+                    <dd className="break-all">{displayRepoPath}</dd>
+                  </div>
+                ) : null}
+                <div>
+                  <dt className="inline">{t("defaultAgent")} · </dt>
+                  <dd className="inline">
+                    {pageData.defaultRunnerLabel ??
+                      pageData.defaultAgent ??
+                      "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="inline">{t("flowsConfigured")} · </dt>
+                  <dd className="inline">
+                    {pageData.flows.map((flow) => flow.ref).join(" · ") || "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="inline">{t("mcps")} · </dt>
+                  <dd className="inline">{mcpHub.effectiveCount}</dd>
+                </div>
+                <div>
+                  <dt className="inline">{t("team")} · </dt>
+                  <dd className="inline">{pageData.members.length}</dd>
+                </div>
+              </dl>
+            </details>
+          </>
+        }
+        className="mb-3 border-b border-line pb-3"
+        size="compact"
+        testId="project-board-header"
+        title={project.name}
+      />
 
       <div className="mb-3">
         {tab !== "settings" && isAdmin ? (

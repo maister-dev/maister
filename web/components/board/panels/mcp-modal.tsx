@@ -11,7 +11,7 @@ import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
-import { useModalFocusTrap } from "@/components/board/panels/use-modal-focus-trap";
+import { useModalFocusTrap } from "@/components/feedback/use-modal-focus-trap";
 import { fieldRecipe } from "@/components/ui/primitives";
 import {
   KeyValueRows,

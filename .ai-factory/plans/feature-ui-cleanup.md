@@ -505,7 +505,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
 
 ### Phase 4: Shared Modals, Page Headers & Icons (A11, A13, A14)
 
-- [ ] **Task 13a: Create DRY `ModalSurface` HeroUI `Modal` shell (A11 foundation)**
+- [x] **Task 13a: Create DRY `ModalSurface` HeroUI `Modal` shell (A11 foundation)**
   - **Requirements:** `UIA-13`
   - **Depends on:** Tasks 3, 4
   - **Files:** `web/components/ui/modal.tsx`, `web/components/ui/__tests__/modal.dom.test.ts`.
@@ -516,7 +516,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `modal.dom.test.ts` green with zero React/RAC console errors.
   - **Logging & Observability:** Zero `console.*`.
 
-- [ ] **Task 13b: Migrate `ConfirmDialog`, `ScratchLaunchPopover`, and `MobileRailDrawer` onto `ModalSurface` + delete redundant focus-trap re-export (A11)**
+- [x] **Task 13b: Migrate `ConfirmDialog`, `ScratchLaunchPopover`, and `MobileRailDrawer` onto `ModalSurface` + delete redundant focus-trap re-export (A11)**
   - **Requirements:** `UIA-13`
   - **Depends on:** Task 13a
   - **Files:** `web/components/feedback/confirm-dialog.tsx`, `web/components/feedback/confirm-dialog-frame.tsx`, `web/components/feedback/__tests__/confirm-dialog-frame.test.ts`, `web/components/chrome/scratch-launch-popover.tsx`, `web/components/chrome/__tests__/scratch-launch-popover.dom.test.ts`, `web/components/chrome/mobile-rail-drawer.tsx`, `web/components/chrome/__tests__/mobile-rail-drawer.dom.test.ts`, `web/components/board/panels/mcp-bind-dialogs.tsx`, `web/components/board/panels/mcp-modal.tsx`, delete `web/components/board/panels/use-modal-focus-trap.ts`.
@@ -532,7 +532,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `scratch-launch-popover.dom.test.ts`, `mobile-rail-drawer.dom.test.ts`, `confirm-dialog-frame.test.ts`, **all 11 `ConfirmDialog` consumer `.dom.test.ts` suites**, `mcp-bind-dialogs.dom.test.ts`, and `mcp-modal.dom.test.ts` pass; `rg "board/panels/use-modal-focus-trap" web` returns 0 matches.
   - **Logging & Observability:** Zero `console.*`.
 
-- [ ] **Task 14: Create `PageHeader`, unify `<h1>`/eyebrow across main screens, and add auth-safe `<title>` metadata (A13)**
+- [x] **Task 14: Create `PageHeader`, unify `<h1>`/eyebrow across main screens, and add auth-safe `<title>` metadata (A13)**
   - **Requirements:** `UIA-14`
   - **Depends on:** Tasks 3, 6, 10
   - **Files:** `web/components/ui/page-header.tsx`, `web/components/ui/__tests__/page-header.test.ts`, `web/app/__tests__/metadata-auth.test.ts`, `web/lib/queries/project.ts` (cached slug-title helper), `web/components/brain/knowledge-view.tsx`, and the 21 page files listed in "Files to Touch".
@@ -543,7 +543,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `page-header.test.ts` and `metadata-auth.test.ts` pass; every audited route exports `generateMetadata` returning a non-empty screen title.
   - **Logging & Observability:** Zero `console.*`; dynamic metadata never logs or leaks unauthorized entity titles.
 
-- [ ] **Task 15: Replace inline `<svg>` and Unicode glyphs with `@heroicons/react/24/outline` and `<LogoMark />` (A14)**
+- [x] **Task 15: Replace inline `<svg>` and Unicode glyphs with `@heroicons/react/24/outline` and `<LogoMark />` (A14)**
   - **Requirements:** `UIA-15`
   - **Depends on:** Tasks 11, 13b
   - **Files:** `web/components/logo.tsx`, `web/components/auth/auth-card.tsx`, `web/components/portfolio/empty-state.tsx`, `web/components/portfolio/density-toggle.tsx`, `web/components/portfolio/project-card.tsx`, `web/components/chrome/user-menu.tsx`.

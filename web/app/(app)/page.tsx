@@ -18,6 +18,7 @@ import { HitlPanel } from "@/components/inbox/hitl-panel";
 import { NowTiles } from "@/components/attention/now-tiles";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
 import { OnboardingChecklist } from "@/components/portfolio/onboarding-checklist";
+import { PageHeader } from "@/components/ui/page-header";
 import { WorkRowsTable } from "@/components/work/work-rows-table";
 import {
   ACTIVITY_FEED_KINDS,
@@ -207,16 +208,7 @@ export default async function DeskPage({
 
   return (
     <div className="flex w-full flex-col gap-7">
-      <header className="flex flex-col gap-2">
-        <div className="flex items-center gap-3">
-          <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute">
-            {t("eyebrow")}
-          </div>
-        </div>
-        <h1 className="m-0 text-[30px] font-semibold tracking-[-0.03em] text-ink">
-          {t("title")}
-        </h1>
-      </header>
+      <PageHeader eyebrow={t("eyebrow")} title={t("title")} />
 
       <NowTiles
         activeStage={activeStage}
@@ -326,8 +318,8 @@ export default async function DeskPage({
             className="flex flex-col gap-2"
           >
             <h3
-              id="desk-engine-decisions"
               className="m-0 text-sm font-semibold text-ink"
+              id="desk-engine-decisions"
             >
               {tAutonomy("title")}
             </h3>

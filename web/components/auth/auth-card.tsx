@@ -2,11 +2,20 @@
 
 import type { ReactElement, SubmitEvent } from "react";
 
+import {
+  ArrowRightIcon,
+  EnvelopeIcon,
+  EyeIcon,
+  EyeSlashIcon,
+  LockClosedIcon,
+  UserIcon,
+} from "@heroicons/react/24/outline";
 import { useActionState, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { authenticate, register } from "@/app/(auth)/actions";
+import { LogoMark } from "@/components/logo";
 import { Tabs } from "@/components/navigation/tabs";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 
@@ -53,25 +62,6 @@ const submitBtn = clsx(
   "shadow-[0_8px_24px_-8px_var(--amber),0_2px_6px_-2px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.15)_inset]",
   "hover:-translate-y-px hover:bg-amber-2 disabled:cursor-wait disabled:opacity-70",
 );
-
-function EyeIcon({ open }: { open: boolean }): ReactElement {
-  return (
-    <svg
-      className="h-4 w-4"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      viewBox="0 0 16 16"
-    >
-      <path d="M1.5 8s2.5-4 6.5-4 6.5 4 6.5 4-2.5 4-6.5 4S1.5 8 1.5 8z" />
-      {open ? (
-        <line x1="2" x2="14" y1="14" y2="2" />
-      ) : (
-        <circle cx="8" cy="8" r="2" />
-      )}
-    </svg>
-  );
-}
 
 export interface AuthCardProps {
   redirectTo: string;
@@ -145,23 +135,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
     <div className="relative z-[2] w-full max-w-[420px] rounded-[20px] border border-line bg-paper p-9 pb-7 shadow-[0_1px_0_color-mix(in_oklab,var(--paper)_60%,transparent)_inset,0_32px_64px_-32px_rgba(0,0,0,0.25),0_12px_32px_-16px_rgba(0,0,0,0.12)] [isolation:isolate]">
       <div className="mb-6 flex items-center justify-between">
         <span className="inline-flex items-center gap-2 text-ink">
-          <svg
-            aria-hidden="true"
-            className="h-[18px] w-[18px] text-amber"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="1.8"
-            viewBox="0 0 28 24"
-          >
-            <path d="M22 12 a8 8 0 1 1 -2.34 -5.66" />
-            <polyline points="22 5 22 9 18 9" />
-            <line x1="14" x2="14" y1="2" y2="4.5" />
-            <circle cx="14" cy="1.6" fill="currentColor" r="1" stroke="none" />
-            <circle cx="11" cy="12" fill="currentColor" r="1.2" stroke="none" />
-            <circle cx="16" cy="12" fill="currentColor" r="1.2" stroke="none" />
-          </svg>
+          <LogoMark className="h-[18px] w-[18px]" />
           <span className="text-sm font-semibold tracking-[-0.01em]">
             m<strong className="font-extrabold not-italic">ai</strong>ster
           </span>
@@ -210,16 +184,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             </label>
             <div className={inputWrap}>
               <span className={inputIco}>
-                <svg
-                  className="h-4 w-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  viewBox="0 0 16 16"
-                >
-                  <rect height="10" rx="2" width="12" x="2" y="3" />
-                  <path d="M2 5l6 4 6-4" />
-                </svg>
+                <EnvelopeIcon aria-hidden="true" className="h-4 w-4" />
               </span>
               <input
                 required
@@ -248,16 +213,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             </div>
             <div className={inputWrap}>
               <span className={inputIco}>
-                <svg
-                  className="h-4 w-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  viewBox="0 0 16 16"
-                >
-                  <rect height="7" rx="1.5" width="10" x="3" y="7" />
-                  <path d="M5 7V5a3 3 0 0 1 6 0v2" />
-                </svg>
+                <LockClosedIcon aria-hidden="true" className="h-4 w-4" />
               </span>
               <input
                 required
@@ -276,7 +232,11 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
                 type="button"
                 onClick={() => setShowLoginPwd((v) => !v)}
               >
-                <EyeIcon open={showLoginPwd} />
+                {showLoginPwd ? (
+                  <EyeSlashIcon aria-hidden="true" className="h-4 w-4" />
+                ) : (
+                  <EyeIcon aria-hidden="true" className="h-4 w-4" />
+                )}
               </button>
             </div>
             {forgotOpen ? (
@@ -302,7 +262,8 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
           ) : null}
 
           <button className={submitBtn} disabled={loginPending} type="submit">
-            {t("submitLogin")} <span className="font-mono opacity-85">→</span>
+            <span>{t("submitLogin")}</span>
+            <ArrowRightIcon aria-hidden="true" className="h-4 w-4 opacity-85" />
           </button>
         </form>
       ) : (
@@ -323,16 +284,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             </label>
             <div className={inputWrap}>
               <span className={inputIco}>
-                <svg
-                  className="h-4 w-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  viewBox="0 0 16 16"
-                >
-                  <circle cx="8" cy="5" r="2.6" />
-                  <path d="M2.4 14c0-3 2.5-5.4 5.6-5.4S13.6 11 13.6 14" />
-                </svg>
+                <UserIcon aria-hidden="true" className="h-4 w-4" />
               </span>
               <input
                 required
@@ -352,16 +304,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             </label>
             <div className={inputWrap}>
               <span className={inputIco}>
-                <svg
-                  className="h-4 w-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  viewBox="0 0 16 16"
-                >
-                  <rect height="10" rx="2" width="12" x="2" y="3" />
-                  <path d="M2 5l6 4 6-4" />
-                </svg>
+                <EnvelopeIcon aria-hidden="true" className="h-4 w-4" />
               </span>
               <input
                 required
@@ -381,16 +324,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             </label>
             <div className={inputWrap}>
               <span className={inputIco}>
-                <svg
-                  className="h-4 w-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  viewBox="0 0 16 16"
-                >
-                  <rect height="7" rx="1.5" width="10" x="3" y="7" />
-                  <path d="M5 7V5a3 3 0 0 1 6 0v2" />
-                </svg>
+                <LockClosedIcon aria-hidden="true" className="h-4 w-4" />
               </span>
               <input
                 required
@@ -409,7 +343,11 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
                 type="button"
                 onClick={() => setShowRegPwd((v) => !v)}
               >
-                <EyeIcon open={showRegPwd} />
+                {showRegPwd ? (
+                  <EyeSlashIcon aria-hidden="true" className="h-4 w-4" />
+                ) : (
+                  <EyeIcon aria-hidden="true" className="h-4 w-4" />
+                )}
               </button>
             </div>
             <div className="mt-1.5 flex gap-[3px]">
@@ -448,8 +386,8 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
           ) : null}
 
           <button className={submitBtn} disabled={regPending} type="submit">
-            {t("submitRegister")}{" "}
-            <span className="font-mono opacity-85">→</span>
+            <span>{t("submitRegister")}</span>
+            <ArrowRightIcon aria-hidden="true" className="h-4 w-4 opacity-85" />
           </button>
         </form>
       )}
@@ -462,9 +400,10 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
           onClick={() => setMode(isLogin ? "register" : "login")}
         >
           <span>{isLogin ? t("swapSignup") : t("swapSignin")}</span>
-          <span className="font-mono font-normal transition-transform group-hover:translate-x-1">
-            →
-          </span>
+          <ArrowRightIcon
+            aria-hidden="true"
+            className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1"
+          />
         </button>
       </div>
     </div>

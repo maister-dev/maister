@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
@@ -22,6 +23,12 @@ import {
   parseReviewFilters,
   parseReviewSelector,
 } from "@/lib/queries/knowledge-memory-reviews";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge");
+
+  return { title: t("reviewWorkspace") };
+}
 
 export default async function KnowledgeReviewPage({
   searchParams,

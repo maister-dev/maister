@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -10,6 +11,7 @@ import {
 } from "@/components/brain/knowledge-view";
 import { RunFindingsPanel } from "@/components/runs/run-findings-panel";
 import { NativeInputInspectionPanel } from "@/components/runs/native-input-inspection";
+import { PageHeader } from "@/components/ui/page-header";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { knowledgeReferenceView } from "@/lib/brain/knowledge-ui";
@@ -18,6 +20,12 @@ import {
   loadRetainedResultForUser,
   retainedResultRevision,
 } from "@/lib/run-results/retained-result";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("findings");
+
+  return { title: t("history") };
+}
 
 export default async function RetainedResultPage({
   params,
@@ -49,16 +57,19 @@ export default async function RetainedResultPage({
 
   return (
     <div className="space-y-5">
-      <header className="space-y-3">
-        <h1 className="text-2xl font-semibold">{t("history")}</h1>
-        <Link
-          className="break-all text-sm underline"
-          href={`/runs/${encodeURIComponent(runId)}`}
-        >
-          {runId}
-        </Link>
-        <p className="text-sm text-mute">{t("historical")}</p>
-      </header>
+      <PageHeader
+        below={
+          <Link
+            className="break-all text-sm underline"
+            href={`/runs/${encodeURIComponent(runId)}`}
+          >
+            {runId}
+          </Link>
+        }
+        size="compact"
+        subtitle={t("historical")}
+        title={t("history")}
+      />
       <dl
         className={`${knowledgePanelClass} grid gap-4 text-sm sm:grid-cols-2`}
       >

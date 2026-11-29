@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
@@ -10,6 +11,12 @@ import { KnowledgeProposalForm } from "@/components/brain/knowledge-proposal-for
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { knowledgeOwnerChoices } from "@/lib/brain/knowledge-ui";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge");
+
+  return { title: t("newProposal") };
+}
 
 export default async function NewKnowledgeProposalPage({
   searchParams,

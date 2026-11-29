@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import type { MemoryPromotionTarget } from "@/components/agents/agent-memory-promotion";
@@ -23,6 +24,12 @@ import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
 import { knowledgeOwnerChoices } from "@/lib/brain/knowledge-ui";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge");
+
+  return { title: t("agentMemory") };
+}
 
 export default async function AgentMemoryPage({
   searchParams,

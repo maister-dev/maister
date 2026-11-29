@@ -1,6 +1,7 @@
 import type { GlobalRole } from "@/lib/db/schema";
 import type { ReactElement } from "react";
 
+import { ChevronDownIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
@@ -37,12 +38,10 @@ export async function UserMenu({ user }: UserMenuProps): Promise<ReactElement> {
         <span className="max-w-[48px] truncate lg:max-w-[180px]">
           {user.name}
         </span>
-        <span
+        <ChevronDownIcon
           aria-hidden="true"
-          className="shrink-0 text-mute transition-transform group-open:rotate-180"
-        >
-          ▾
-        </span>
+          className="h-3.5 w-3.5 shrink-0 text-mute transition-transform group-open:rotate-180"
+        />
       </summary>
 
       <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[260px] overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]">

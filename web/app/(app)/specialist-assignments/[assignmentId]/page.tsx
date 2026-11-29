@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { StandSuccessorChoice } from "@/lib/specialist-assignments/workspace-view";
 
@@ -15,6 +16,7 @@ import { AssignmentKnowledge } from "@/components/specialist-assignments/assignm
 import { AssignmentLifecycle } from "@/components/specialist-assignments/assignment-lifecycle";
 import { AssignmentLiveRefresh } from "@/components/specialist-assignments/assignment-live-refresh";
 import { StandOperationControls } from "@/components/specialist-assignments/operation-controls";
+import { PageHeader } from "@/components/ui/page-header";
 import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
@@ -41,6 +43,12 @@ import { readStandOperationEvidence } from "@/lib/stand-operations/operation-int
 import { readStandIncidentEpisodes } from "@/lib/stand-operations/incidents";
 
 const receiptTime = { dateStyle: "medium", timeStyle: "short" } as const;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("specialistAssignments");
+
+  return { title: t("title") };
+}
 
 export default async function SpecialistAssignmentPage({
   params,
@@ -91,24 +99,32 @@ export default async function SpecialistAssignmentPage({
 
   return (
     <section className="mx-auto flex w-full max-w-5xl flex-col gap-5">
-      <header className="space-y-2">
-        <Link className="text-sm text-mute" href="/specialist-assignments">
-          {t("title")}
-        </Link>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h1 className="text-2xl font-semibold">{assignment.objective}</h1>
-          <AssignmentStatusPill
-            label={t(`status.${assignment.status}`)}
-            status={assignment.status}
-          />
-          <AssignmentLiveRefresh
-            assignmentId={assignment.id}
-            revision={assignment.revision}
-            runId={live ? (runs.at(0)?.id ?? null) : null}
-          />
-        </div>
-        <p className="text-sm text-mute">{assignment.expectedOutcome}</p>
-      </header>
+      <PageHeader
+        actions={
+          <>
+            <AssignmentStatusPill
+              label={t(`status.${assignment.status}`)}
+              status={assignment.status}
+            />
+            <AssignmentLiveRefresh
+              assignmentId={assignment.id}
+              revision={assignment.revision}
+              runId={live ? (runs.at(0)?.id ?? null) : null}
+            />
+          </>
+        }
+        eyebrow={
+          <Link
+            className="underline-offset-2 hover:underline"
+            href="/specialist-assignments"
+          >
+            {t("title")}
+          </Link>
+        }
+        size="compact"
+        subtitle={assignment.expectedOutcome}
+        title={assignment.objective}
+      />
       <dl className="grid gap-4 rounded-xl border border-line bg-paper p-5 text-sm sm:grid-cols-3">
         <div>
           <dt className="text-mute">{t("specialist")}</dt>
@@ -429,9 +445,9 @@ export default async function SpecialistAssignmentPage({
                 {run.companyFlowIntegrityLimits?.map((limit) => (
                   <div key={limit.stage} className="basis-full">
                     <WorkspaceIntegrityNotice
+                      isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
                       limit={limit}
                       runId={run.id}
-                      isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
                     />
                   </div>
                 ))}

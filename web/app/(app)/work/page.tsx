@@ -5,6 +5,7 @@ import type { ReactElement } from "react";
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 
+import { PageHeader } from "@/components/ui/page-header";
 import { WorkTable } from "@/components/work/work-table";
 import { buildWorkRowsLabels } from "@/lib/work/work-row-labels";
 import { requireActiveSession } from "@/lib/authz";
@@ -80,27 +81,19 @@ export default async function WorkPage({
 
   return (
     <div className="flex w-full flex-col gap-6">
-      <header className="flex flex-col gap-2">
-        <div className="flex items-center gap-3">
-          <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute">
-            {t("eyebrow")}
-          </div>
-        </div>
-        <div>
-          <h1 className="m-0 text-[30px] font-semibold tracking-[-0.03em] text-ink">
-            {t("title")}
-          </h1>
-          <p className="mt-2 max-w-[720px] text-[13.5px] leading-[1.55] text-mute">
-            {t("sub")}
-          </p>
+      <PageHeader
+        below={
           <Link
-            className="mt-3 inline-block text-sm underline"
+            className="inline-block text-sm underline"
             href="/specialist-assignments"
           >
             {tAssignments("title")}
           </Link>
-        </div>
-      </header>
+        }
+        eyebrow={t("eyebrow")}
+        subtitle={t("sub")}
+        title={t("title")}
+      />
 
       <WorkTable
         filters={filters}

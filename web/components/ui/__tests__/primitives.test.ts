@@ -141,3 +141,42 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
     expect(drawer.container()).toContain("justify-start");
   });
 });
+
+describe("UIA-15 Heroicons & LogoMark hygiene", () => {
+  it("exports reusable LogoMark from logo.tsx and removes raw inline SVGs and Unicode UI glyphs from A14 targets", async () => {
+    const webRoot = process.cwd();
+    const logoSource = await readFile(
+      join(webRoot, "components/logo.tsx"),
+      "utf8",
+    );
+
+    expect(logoSource).toMatch(/export function LogoMark\b/u);
+
+    const targets = [
+      "components/auth/auth-card.tsx",
+      "components/portfolio/empty-state.tsx",
+      "components/portfolio/density-toggle.tsx",
+      "components/portfolio/project-card.tsx",
+      "components/chrome/user-menu.tsx",
+      "components/feedback/confirm-dialog-frame.tsx",
+      "components/chrome/scratch-launch-popover.tsx",
+    ];
+    const sources = await Promise.all(
+      targets.map(async (relPath) => ({
+        relPath,
+        source: await readFile(join(webRoot, relPath), "utf8"),
+      })),
+    );
+    const forbiddenGlyphs = /[✕▾✔⚡★→]/u;
+
+    for (const { relPath, source } of sources) {
+      expect(source, `${relPath} must not contain raw <svg>`).not.toMatch(
+        /<svg\b/u,
+      );
+      expect(
+        source,
+        `${relPath} must not contain raw Unicode UI glyphs (✕ ▾ ✔ ⚡ ★ →)`,
+      ).not.toMatch(forbiddenGlyphs);
+    }
+  });
+});

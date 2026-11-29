@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { SpecialistAssignmentStatus } from "@/lib/specialist-assignments/types";
 
@@ -9,6 +10,7 @@ import { getFormatter, getTranslations } from "next-intl/server";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SpecialistAssignmentForm } from "@/components/specialist-assignments/assignment-form";
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
+import { PageHeader } from "@/components/ui/page-header";
 import { getProjectRole, requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
@@ -57,6 +59,12 @@ function isStatus(
     value !== undefined &&
     (SPECIALIST_ASSIGNMENT_STATUSES as readonly string[]).includes(value)
   );
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("specialistAssignments");
+
+  return { title: t("title") };
 }
 
 export default async function SpecialistAssignmentsPage({
@@ -128,14 +136,16 @@ export default async function SpecialistAssignmentsPage({
 
   return (
     <section className="flex w-full flex-col gap-6">
-      <header className="flex flex-wrap items-baseline justify-between gap-4">
-        <h1 className="text-2xl font-semibold">{t("title")}</h1>
-        {slug ? (
-          <Link className="text-sm underline" href="/specialist-assignments">
-            {t("companyAssignments")}
-          </Link>
-        ) : null}
-      </header>
+      <PageHeader
+        actions={
+          slug ? (
+            <Link className="text-sm underline" href="/specialist-assignments">
+              {t("companyAssignments")}
+            </Link>
+          ) : undefined
+        }
+        title={t("title")}
+      />
       <details className="max-w-[760px] rounded-xl border border-line bg-paper p-5">
         <summary className="cursor-pointer font-semibold">
           {t("newAssignment")}
