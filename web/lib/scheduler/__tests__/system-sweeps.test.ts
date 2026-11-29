@@ -54,6 +54,10 @@ const runLibrarianTurnSweepMock = vi.hoisted(() => vi.fn());
 const runLibrarianRetentionMock = vi.hoisted(() => vi.fn());
 const reconcileAssignmentCancellationsMock = vi.hoisted(() => vi.fn());
 
+vi.mock("@/lib/spaces/release-recovery", () => ({
+  recoverExpiredReleaseClaims: vi.fn(async () => ({ scanned: 0, errors: [] })),
+}));
+
 vi.mock("@/lib/runs/keepalive-sweeper", () => ({
   runSweepTick: runSweepTickMock,
 }));

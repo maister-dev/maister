@@ -407,6 +407,18 @@ export async function runSystemSweep(
     );
   }
 
+  try {
+    const { recoverExpiredReleaseClaims } = await import("@/lib/spaces/release-recovery");
+    const released = await recoverExpiredReleaseClaims(getDb());
+    if (released.scanned) log.info(released, "system_sweep release claim reconciliation");
+    errors.push(...released.errors.map((id) => `release claim recovery failed: ${id}`));
+  } catch (error) {
+    const message = "release claim recovery failed";
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error({ errorType: error instanceof Error ? error.name : typeof error }, message);
+  }
+
   if (process.env.MAISTER_STAND_AUTHORITY_PORT) {
     try {
       const recovered = await recoverInterruptedStandOperations(getDb());

@@ -108,6 +108,7 @@ it("executes four native probes using the exact platform revisions and peeled pa
     platformSha: string;
     tag: string;
     packagePeeledSha: string;
+    executedAt: string;
   })[] = [];
   try {
     const packages = new Map<string, { checkout: string; peeled: string }>();
@@ -196,6 +197,7 @@ it("executes four native probes using the exact platform revisions and peeled pa
             platformSha,
             tag,
             packagePeeledSha: pkg.peeled,
+            executedAt: new Date().toISOString(),
             ...report,
           });
         } finally {

@@ -8251,6 +8251,7 @@
       "targets:logs": "Read target logs",
       "targets:restart": "Restart components",
       "targets:recover": "Recover target operations",
+      "spaces:release:observe": "Report a verified Space release observation",
       "targets:manage": "Manage targets"
     },
     "searchPrincipal": "Search users or specialists",
@@ -8545,6 +8546,35 @@
     "groupByProject": "By project",
     "initiativesEmptyPhase1": "No confirmed initiatives yet. Switch to By project to inspect active work across enrolled repositories.",
     "release": {
+      "steps": "Delivery steps",
+      "action": {
+        "hold": "Hold release",
+        "recheck": "Prepare another check",
+        "apply_next": "Apply next step",
+        "reconcile": "Check installed state"
+      },
+      "stepKind": {
+        "native_package_adopt": "Adopt package",
+        "external_deploy": "Observe platform deployment",
+        "joint_verify": "Verify combined result",
+        "rollback": "Restore earlier version"
+      },
+      "stepStatus": {
+        "pending": "Waiting for predecessor",
+        "ready": "Ready",
+        "claimed": "Claimed",
+        "dispatched": "Awaiting readback",
+        "unknown": "Effect unconfirmed",
+        "verified": "Installation confirmed",
+        "failed": "Failed",
+        "held": "On hold",
+        "skipped": "Earlier version restored"
+      },
+      "reason": {
+        "missing_target_observer": "No verified observer is enrolled",
+        "effect_outcome_unknown": "Current installation could not be confirmed",
+        "release_ref_mismatch": "Installation differs from the pinned release"
+      },
       "matrix": "Compatibility by installed version",
       "delivery": "Coordinated delivery",
       "noCandidate": "No release candidate recorded",

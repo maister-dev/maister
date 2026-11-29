@@ -8,6 +8,7 @@ import { EngineeringReleaseMatrix } from "@/components/spaces/engineering-releas
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { hasProjectActionInTx } from "@/lib/spaces/access";
 import { readAuthorizedInitiativeAgreement } from "@/lib/spaces/evidence";
 import {
   getSpaceReleaseSet,
@@ -34,12 +35,13 @@ export default async function EngineeringInitiativePage({
   const t = await getTranslations("spaces");
   const db = getDb();
   try {
-    const { initiative } = await readAuthorizedInitiativeAgreement(
-      db,
-      viewer,
-      spaceId,
-      initiativeId,
-    );
+    const { initiative, memberRole, space, agreement } =
+      await readAuthorizedInitiativeAgreement(
+        db,
+        viewer,
+        spaceId,
+        initiativeId,
+      );
     const releases = (
       await listSpaceReleaseSets(db, viewer, spaceId, initiativeId)
     ).items;
@@ -51,6 +53,16 @@ export default async function EngineeringInitiativePage({
       (selected.spaceId !== spaceId || selected.initiativeId !== initiativeId)
     )
       notFound();
+    const projectAuthority = await Promise.all(
+      agreement.participatingProjectIds.map((projectId) =>
+        hasProjectActionInTx(db, projectId, viewer, ["managePackages"]),
+      ),
+    );
+    const canOperate =
+      space.status === "active" &&
+      !space.ownerFrozenAt &&
+      memberRole !== "reader" &&
+      projectAuthority.every(Boolean);
     return (
       <div className="mx-auto grid max-w-5xl gap-5 px-4 py-5">
         <Link
@@ -61,7 +73,11 @@ export default async function EngineeringInitiativePage({
         </Link>
         <h1 className="m-0 text-2xl font-semibold">{initiative.title}</h1>
         {selected ? (
-          <EngineeringReleaseMatrix release={selected} />
+          <EngineeringReleaseMatrix
+            canManage={canOperate && memberRole === "owner"}
+            canOperate={canOperate}
+            release={selected}
+          />
         ) : (
           <p className="m-0 text-sm text-mute">{t("release.noCandidate")}</p>
         )}

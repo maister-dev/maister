@@ -19,6 +19,10 @@ import {
   requireSpaceRole,
   spaceNotFound,
 } from "./access";
+import {
+  initializeQualifiedReleaseSteps,
+  listReleaseSteps,
+} from "./release-step-store";
 import { readAuthorizedInitiativeAgreement } from "./evidence";
 import {
   canonicalReleaseTuple,
@@ -31,6 +35,7 @@ import {
   spaceIdempotencyRecords,
   spaceProjects,
   spaceReleaseChecks,
+  spaceReleaseClaims,
   spaceReleaseMatrixCells,
   spaceReleaseSets,
   spaceReleaseTargets,
@@ -77,7 +82,7 @@ function targetResponse(row: Target) {
   };
 }
 
-async function lockReleaseProjects(
+export async function lockReleaseProjects(
   tx: SpaceDb,
   spaceId: string,
   projectIds: string[],
@@ -353,7 +358,7 @@ async function releaseSetDetail(db: SpaceDb, row: ReleaseSet, stale: boolean) {
           executedAt: executedAt.toISOString(),
         })),
     })),
-    steps: [],
+    steps: await listReleaseSteps(db, row.id),
   };
 }
 
@@ -547,6 +552,21 @@ export async function createSpaceReleaseSet(
       );
       return { id: identical.id, replayed: true };
     }
+    const [inFlight] = await tx
+      .select({ id: spaceReleaseClaims.id })
+      .from(spaceReleaseClaims)
+      .innerJoin(
+        spaceReleaseSets,
+        eq(spaceReleaseSets.id, spaceReleaseClaims.releaseSetId),
+      )
+      .where(
+        and(
+          eq(spaceReleaseSets.initiativeId, initiativeId),
+          eq(spaceReleaseClaims.claimState, "active"),
+        ),
+      )
+      .limit(1);
+    if (inFlight) releaseConflict("overlapping_release_in_flight");
     const id = randomUUID();
     await tx
       .update(spaceReleaseSets)
@@ -718,11 +738,18 @@ export async function recordReleaseCheck(
       ),
       cells,
     );
+    const planned = qualification.selectedOrder
+      ? await initializeQualifiedReleaseSteps(
+          tx,
+          row,
+          qualification.selectedOrder,
+        )
+      : true;
     await tx
       .update(spaceReleaseSets)
       .set({
-        status: qualification.status,
-        selectedOrder: qualification.selectedOrder,
+        status: planned ? qualification.status : "held",
+        selectedOrder: planned ? qualification.selectedOrder : null,
         updatedAt: new Date(),
       })
       .where(eq(spaceReleaseSets.id, releaseSetId));

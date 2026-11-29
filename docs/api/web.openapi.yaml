@@ -27512,7 +27512,7 @@ paths:
     post:
       tags: [spaces]
       operationId: actOnSpaceReleaseSet
-      summary: (Designed — ADR-230) Recheck qualification matrix, hold, apply next legal step, reconcile, or recover
+      summary: Recheck qualification matrix, hold, apply next legal step, reconcile, or recover
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceReleaseSetId"
@@ -27536,7 +27536,7 @@ paths:
     post:
       tags: [spaces]
       operationId: claimSpaceReleaseStep
-      summary: (Designed — ADR-230) Claim exclusive overlapping-installation lease for a ready step
+      summary: Claim exclusive overlapping-installation lease for a ready step
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceReleaseSetId"
@@ -27562,7 +27562,7 @@ paths:
     post:
       tags: [spaces]
       operationId: dispatchSpaceReleaseStep
-      summary: (Designed — ADR-230) Dispatch native package adoption or external wait under active claim lease
+      summary: Dispatch native package adoption or external wait under active claim lease
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceReleaseSetId"
@@ -27588,7 +27588,7 @@ paths:
     post:
       tags: [spaces]
       operationId: recoverSpaceReleaseStep
-      summary: (Designed — ADR-230) Reconcile unknown step state via readback or execute authorized restore
+      summary: Reconcile unknown step state via readback or execute authorized restore
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceReleaseSetId"
@@ -27614,7 +27614,7 @@ paths:
     post:
       tags: [spaces]
       operationId: submitSpaceReleaseObservation
-      summary: (Designed — ADR-230) Submit an authenticated session observation for a release step
+      summary: Submit an authenticated session observation for a release step
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceReleaseSetId"
@@ -43698,6 +43698,7 @@ components:
             - targets:logs
             - targets:restart
             - targets:recover
+            - spaces:release:observe
             - targets:manage
         revision:
           type: integer
@@ -43762,6 +43763,7 @@ components:
               - targets:logs
               - targets:restart
               - targets:recover
+              - spaces:release:observe
               - targets:manage
           maxItems: 20
           uniqueItems: true
@@ -44708,6 +44710,7 @@ components:
               - targets:logs
               - targets:restart
               - targets:recover
+              - spaces:release:observe
               - targets:manage
           uniqueItems: true
         runnerId:
@@ -44830,6 +44833,7 @@ components:
               - targets:logs
               - targets:restart
               - targets:recover
+              - spaces:release:observe
               - targets:manage
           uniqueItems: true
         runnerId:
@@ -49984,6 +49988,7 @@ components:
               - targets:logs
               - targets:restart
               - targets:recover
+              - spaces:release:observe
               - targets:manage
           uniqueItems: true
         runnerId:
@@ -51692,6 +51697,8 @@ components:
         status: { type: string, enum: [pending, ready, claimed, dispatched, unknown, verified, failed, held, skipped] }
         failureReason: { type: string, nullable: true, maxLength: 2000 }
         revision: { type: integer, minimum: 1 }
+        leaseEpoch: { type: integer, minimum: 1 }
+        leaseExpiresAt: { type: string, format: date-time }
     SpaceReleasePinEntry:
       type: object
       additionalProperties: false

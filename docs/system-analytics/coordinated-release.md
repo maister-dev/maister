@@ -81,6 +81,12 @@ Matrix qualification records the current and candidate pairs separately from con
 
 The Engineering Space opens an initiative-specific matrix. The output identifies the checked platform SHA, actual engine version, peeled package SHA, and material fingerprint with the check time. Product displays the installation requirement and links to Engineering when more detail is needed.
 
+### Target reconciliation
+
+Release steps use an exclusive installation-scope claim with a lease epoch. The claim transaction commits the observed prior state and operation identity before dispatch. Native adoption rechecks that lease inside the package mutation transaction and independently verifies cached material and the effective dependency generation afterward. The native adapter requires an already reviewed and trusted install. It keeps package trust and flow enablement with the existing native controls.
+
+External delivery uses a deployment-operator-owned registration keyed by the normalized deployment scope. `MAISTER_SPACE_RELEASE_OBSERVERS` maps scope keys to an independently operated HTTPS readback endpoint, enrolled principal ID, and optional read-only bearer credential. Loopback HTTP is allowed for a disposable `dev` target. The endpoint identifies the same scope, installed ref, digest and observation time. Session and bearer notification routes require that enrolled principal and compare against a fresh readback. Observation rows are append-only. The system sweep reconciles expired claims under the original operator's current grant and never repeats an external effect based only on elapsed time.
+
 ## Delivery policy and coupled vs. uncoupled examples
 
 - **Minimum release target policy (`T01`, `T21`, `T22`):** The first automatic write adapter is **exclusively** native package adoption on a controlled MAIster project (`web/lib/packages/attach.ts`: `installPackageRevision`, `attachPackage`, `upgradeAttachment`, `changeLaunchPackage`, `captureLaunchPackageFence`). Platform rollout, remote tag publication, registry push, and external deployment accept only authenticated or signed observations from an enrolled read-only observer or CI producer validated against independent readback; unsupported targets default to **`held`** with named missing observation (`missing_target_observer`).

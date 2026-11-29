@@ -84,6 +84,7 @@ export const TOKEN_SCOPES = [
   "targets:logs",
   "targets:restart",
   "targets:recover",
+  "spaces:release:observe",
   // ADR-152 (agent memory): the agent's OWN per-attachment memory.md. A SEPARATE
   // store from Project Brain — reusing `memory:write` would make one grant open
   // two stores, re-coupling exactly the axes ADR-152 separates. Access is
@@ -286,6 +287,7 @@ export const EXACT_ONLY_TOKEN_SCOPES: ReadonlySet<string> = new Set([
   "targets:logs",
   "targets:restart",
   "targets:recover",
+  "spaces:release:observe",
 ]);
 
 export const TOKEN_SCOPE_VALUES = [TOKEN_SCOPE_ALL, ...TOKEN_SCOPES] as const;

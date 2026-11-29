@@ -3,15 +3,35 @@ import type { getSpaceReleaseSet } from "@/lib/spaces/release-set";
 
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
+import { EngineeringReleaseActions } from "./engineering-release-actions";
 
 type Release = Awaited<ReturnType<typeof getSpaceReleaseSet>>;
 
 export async function EngineeringReleaseMatrix({
   release,
+  canOperate,
+  canManage,
 }: {
   release: Release;
+  canOperate: boolean;
+  canManage: boolean;
 }): Promise<ReactElement> {
   const t = await getTranslations("spaces.release");
+  const active = release.steps.some((step) =>
+    ["claimed", "dispatched", "unknown"].includes(step.status),
+  );
+  const ready = release.steps.some((step) =>
+    ["ready", "held"].includes(step.status),
+  );
+  const actions: ("hold" | "recheck" | "apply_next" | "reconcile")[] = [];
+  if (canOperate && release.status === "qualified") {
+    if (active) actions.push("reconcile");
+    else if (ready) actions.push("apply_next");
+  }
+  if (canManage && !active && release.status !== "stale") {
+    if (release.status !== "held") actions.push("hold");
+    actions.push("recheck");
+  }
   return (
     <section className="grid gap-4" aria-labelledby="release-matrix">
       <header className="flex flex-wrap items-baseline justify-between gap-3">
@@ -72,6 +92,44 @@ export async function EngineeringReleaseMatrix({
           </li>
         ))}
       </ul>
+      {release.steps.length ? (
+        <section aria-labelledby="release-steps">
+          <h3 className="m-0 text-base font-semibold" id="release-steps">
+            {t("steps")}
+          </h3>
+          <ol className="divide-y divide-line">
+            {release.steps.map((step) => (
+              <li
+                key={step.stepId}
+                className="flex flex-wrap items-start justify-between gap-2 py-3 text-sm"
+              >
+                <span className="grid gap-1">
+                  <strong>{t(`stepKind.${step.stepKind}`)}</strong>
+                  <code className="break-all text-xs text-mute">
+                    {step.expectedRef}
+                  </code>
+                </span>
+                <span className="grid gap-1 text-xs text-mute">
+                  <span>{t(`stepStatus.${step.status}`)}</span>
+                  {step.failureReason ? (
+                    <span>
+                      {t.has(`reason.${step.failureReason}`)
+                        ? t(`reason.${step.failureReason}`)
+                        : step.failureReason}
+                    </span>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+      {actions.length ? (
+        <EngineeringReleaseActions
+          actions={actions}
+          releaseId={release.releaseSetId}
+        />
+      ) : null}
       <Link
         className="justify-self-start text-sm text-amber"
         href={`/product/spaces/${release.spaceId}/initiatives/${release.initiativeId}`}

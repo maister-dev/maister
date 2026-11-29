@@ -324,7 +324,9 @@ export async function readSpaceInitiative(
           releaseSetId: release.releaseSetId,
           status: release.status,
           selectedOrder: release.selectedOrder,
-          verifiedStepCount: 0,
+          verifiedStepCount: release.steps.filter(
+            (step) => step.status === "verified",
+          ).length,
           totalStepCount: release.steps.length,
           holdReason: release.transitionSafetySummary.heldReason,
         }

@@ -1844,6 +1844,7 @@ export function upgradeAttachment(
 export async function changeLaunchPackage(
   opts: UpgradeAttachmentOptions & {
     onCommitted?: (receipt: PackageAdoption) => void;
+    authorizeAdoption?: (tx: Tx) => Promise<void>;
   },
   expected: LaunchAttachmentFence,
   restorePin?: PackageCoordinates,
@@ -1851,6 +1852,7 @@ export async function changeLaunchPackage(
   const receipt = await applyManualPackageMutation(
     { ...opts, launchFence: expected },
     async (tx, preparedMembers, linkOperationId) => {
+      await opts.authorizeAdoption?.(tx);
       const declarations = schemaModule.projectDependencyDeclarations;
       const [prior] = await tx
         .select()

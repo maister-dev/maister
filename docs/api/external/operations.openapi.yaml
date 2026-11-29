@@ -18262,6 +18262,7 @@ components:
               - targets:logs
               - targets:restart
               - targets:recover
+              - spaces:release:observe
               - targets:manage
           uniqueItems: true
         runnerId:

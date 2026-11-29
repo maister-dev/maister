@@ -161,6 +161,8 @@ Paths beginning with `web/lib/spaces/`, `web/components/spaces/` and `web/e2e/sp
 
 - Phase 5 began at `ba4927b58`. Matrix tests failed before the evaluator was added. The focused matrix and HTTP/schema cases passed (10 tests). The explicit native qualification lane passed all four separate executions against platform `b49f95cbbea73445ff3867bdb92f168266ac7a4a` (engine 3.13.0), platform `ba4927b58f0be1396992166b354ac37a175e3378` (engine 3.15.0), and annotated package tags `rah/v1.0.0` and `rah/v1.0.9`. The qualification uses isolated clones, a digest and checkout check, and a separate PostgreSQL for each pair. Native controlled adoption, external deploy and final acceptance have separate witnesses in Phases 6–7.
 
+- Phase 6 began at `3184843dc`. PostgreSQL RED verified the missing overlapping-target indexes before `0425`. After migration, the focused regression passed five cases across proposal confirmation, deliverable review, and release schema. The two-case step integration suite passed against PostgreSQL and a separately listening HTTP readback. It verifies contenders in different Spaces, a fenced callback, refusal of an early callback, a verified readback, lost-response replay and observation immutability. This witness uses a controlled readback server. It does not establish external production deployment or production package adoption.
+
 ## Commit Plan
 
 | Checkpoint | Proposed commit |
