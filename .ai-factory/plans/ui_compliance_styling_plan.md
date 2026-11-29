@@ -100,13 +100,13 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Default
-    Default --> Focused: input focus (amber border + --amber-soft ring on input or adornment group)
-    Focused --> Default: blur with valid state
-    Default --> Invalid: errorMessage / invalid / isInvalid set (danger border + FieldError rendered)
-    Focused --> Invalid: validation fails (danger focus ring replaces amber ring; role="alert" / aria-invalid=true)
-    Invalid --> Default: error cleared (FieldError unmounts)
-    Default --> Default: endContent action clicked (e.g. password visibility toggle stays keyboard-reachable)
+    [*] --> Idle
+    Idle --> Focused: input focus (amber border + --amber-soft ring on input or adornment group)
+    Focused --> Idle: blur with valid state
+    Idle --> Invalid: errorMessage / invalid / isInvalid set (danger border + FieldError rendered)
+    Focused --> Invalid: validation fails (danger ring and accessible error)
+    Invalid --> Idle: error cleared (FieldError unmounts)
+    Idle --> Idle: endContent action clicked (e.g. password visibility toggle stays keyboard-reachable)
 ```
 
 ### Accessibility & Dark-Mode Contrast Contract
@@ -223,20 +223,21 @@ Migrating raw `<select>` controls to `SelectField` invalidates native Playwright
 
 ### Phase 0: Baseline, SDD Spec Freeze, Primitive Hardening & E2E Helper
 
-- [ ] **Task 0a (`UIB-01`): Environment baseline & mutation-proven static compliance guard**
+- [x] **Task 0a (`UIB-01`): Environment baseline & mutation-proven static compliance guard**
   - **Deliverable:** Verify `pnpm --filter maister-web exec vitest list --project unit` and capture baseline ESLint warning count. Create `web/components/ui/__tests__/b-scope-compliance.test.ts` (Node unit test) exporting `scanUiComplianceViolations(source, relPath)` with positive synthetic mutation proofs for every rule: (1) bare `@heroui/react` imports of `Button`/`Select`/`Input`/`TextArea`/`Checkbox`/`Switch`/`Modal`/`Chip` (including aliased imports); (2) raw `<button`, `<select`, `<textarea`, and `<input type="checkbox"` (respecting only narrow line/call-site allowlists, never whole-file exemptions for migrated files); (3) `text-white` paired with `bg-amber` or `bg-danger`; (4) `useModalFocusTrap` and `AutoCloseDetails`. Start with `MIGRATED_B_SCOPE_FILES: readonly string[] = []`.
   - **RED → GREEN:** Write failing mutation tests first, implement scanner, verify all synthetic violation cases fail as expected and clean samples pass.
   - **Files:** Create `web/components/ui/__tests__/b-scope-compliance.test.ts`.
   - **Logging & Diagnostics:** Zero `console.*`; scanner failure output prints `file:line:rule:snippet` for immediate diagnosis.
   - **Verification:** `vitest list --project unit` lists `b-scope-compliance.test.ts`; `pnpm --filter maister-web test:unit components/ui/__tests__/b-scope-compliance.test.ts` passes; `eslint` 0 warnings.
+  - **Evidence:** Baseline discovery listed 8,215 unit discovery entries. Baseline ESLint over 4,618 files reported 4,661 warnings and 3 errors. The guard produced 16 expected RED failures, then passed all 18 tests. Vitest discovers the file and focused ESLint reports zero warnings.
 
-- [ ] **Task 0b (`UIB-01`..`UIB-22`): Docs-first SDD spec freeze & `docs/screens/components.md` update** (depends on 0a)
+- [x] **Task 0b (`UIB-01`..`UIB-22`): Docs-first SDD spec freeze & `docs/screens/components.md` update** (depends on 0a)
   - **Deliverable:** Create `.ai-factory/specs/ui-compliance-styling-b-scope.md` containing the full `UIB-01`..`UIB-22` matrix, Contract-Surface Decision Record, 3 Mermaid `stateDiagram-v2` presentation diagrams, Accessibility & Contrast Contract, and Completion Source Sentinels (`Designed`). Update `docs/screens/components.md` (`Designed` tags) documenting: `TextField` extensions, `ModalSurface` `size` + viewport-safe scrollable body, `Tabs` `disabled`, `CheckboxField` `defaultSelected` reconciliation, `PopoverSurface` overlay primitive (`z-[60]`/`z-[130]`), native radio styling, and the 4 responsive dual-mode split-pane drawer exceptions (`librarian-panel`, `run-peek-panel`, `run-shell`, `flow-run-center`).
   - **Files:** Create `.ai-factory/specs/ui-compliance-styling-b-scope.md`; modify `docs/screens/components.md`.
   - **Logging & Diagnostics:** No runtime code; validate all Markdown links and Mermaid syntax via `CI=true pnpm validate:docs:all`.
   - **Verification:** `CI=true pnpm validate:docs:all` exits `0`.
 
-- [ ] **Task 0c (`UIB-02`): Extend `TextField` primitive (`datetime-local`/`date`, numeric bounds, adornments, `inputRef`/`autoFocus`)** (depends on 0b)
+- [x] **Task 0c (`UIB-02`): Extend `TextField` primitive (`datetime-local`/`date`, numeric bounds, adornments, `inputRef`/`autoFocus`)** (depends on 0b)
   - **Deliverable:** Follow strict **RED → GREEN → Refactor**:
     - **RED:** Add failing jsdom tests in `web/components/ui/__tests__/text-field.dom.test.ts` covering `type="datetime-local"`, `type="date"`, `type="number"` with `min`/`max`/`step`, `inputRef` forwarding + `autoFocus`, and `startContent`/`endContent` adornment slots (verifying linked `<label>`, focus-within ring, invalid `FieldError` + danger ring, and keyboard-clickable `endContent` toggle button).
     - **GREEN:** Implement minimal extensions in `web/components/ui/text-field.tsx` (using a flex group container matching `SearchField.Group` only when `startContent` or `endContent` is provided so non-adorned callers stay DOM-identical).
@@ -245,7 +246,7 @@ Migrating raw `<select>` controls to `SelectField` invalidates native Playwright
   - **Logging & Diagnostics:** Zero `console.*`; invalid state surfaces via `FieldError` + `aria-invalid`; zero React/RAC warnings in jsdom.
   - **Verification:** `pnpm --filter maister-web test:unit components/ui/__tests__/text-field.dom.test.ts`, `eslint` 0 warnings, `typecheck` 0 errors.
 
-- [ ] **Task 0d (`UIB-03`): Harden `ModalSurface` (`size` + scroll), `Tabs` (`disabled`), `CheckboxField` (reconciliation), and create DRY `PopoverSurface`** (depends on 0b)
+- [x] **Task 0d (`UIB-03`): Harden `ModalSurface` (`size` + scroll), `Tabs` (`disabled`), `CheckboxField` (reconciliation), and create DRY `PopoverSurface`** (depends on 0b)
   - **Deliverable:** Follow strict **RED → GREEN → Refactor**:
     - **RED:** Add failing tests before implementation:
       1. `web/components/ui/__tests__/modal.dom.test.ts`: `size="sm" | "md" | "lg" | "xl"` widths and scrollable `Modal.Body` (`max-h-[85vh]` + `overflow-y-auto`) keeping header/footer pinned.
@@ -258,11 +259,14 @@ Migrating raw `<select>` controls to `SelectField` invalidates native Playwright
   - **Logging & Diagnostics:** Zero `console.*`; zero HeroUI/React-Aria hydration or ref warnings in jsdom.
   - **Verification:** `vitest list --project unit` discovers `popover-surface.dom.test.ts`; all 5 unit/DOM suites green; `eslint` 0 warnings; `typecheck` 0 errors.
 
-- [ ] **Task 0e (`UIB-04`): Create shared DRY Playwright `SelectField` helper** (depends on 0a)
+- [x] **Task 0e (`UIB-04`): Create shared DRY Playwright `SelectField` helper** (depends on 0a)
   - **Deliverable:** Extract the proven `SelectField` interaction pattern from `web/e2e/work-table.spec.ts:90-95` into `web/e2e/_seed/select-field.ts` (`chooseSelectOption(scope, triggerNameOrLocator, optionNameOrValue)`), supporting label regex/string, `data-testid`, and exact option-label matching so all 20 E2E spec migrations stay one-line, consistent, and race-free.
   - **Files:** Create `web/e2e/_seed/select-field.ts`.
   - **Logging & Diagnostics:** Clear Playwright locator timeout messages naming the trigger and option sought; zero `console.*`.
   - **Verification:** `typecheck` 0 errors; `eslint` 0 warnings.
+
+Phase 0 verification: TextField produced two expected RED failures and the modal, checkbox, tabs and popover cases produced nine. The final focused run passed 131 tests across 19 suites. Vitest discovers both new suites. Web typecheck, targeted zero-warning lint and the full documentation gate passed. An isolated Chromium fixture verified selectable options by label and value, scrollable modal content, nested Escape and focus restoration, and a computed rail popover z-index of 130.
+
 <!-- Commit checkpoint: Phase 0 (Tasks 0a–0e) -->
 
 ---

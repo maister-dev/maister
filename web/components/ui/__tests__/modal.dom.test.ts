@@ -40,6 +40,40 @@ function mount(element: React.ReactElement): {
 }
 
 describe("UIA-13 web/components/ui/modal.tsx (ModalSurface)", () => {
+  it.each([
+    ["sm", 440],
+    ["md", 560],
+    ["lg", 680],
+    ["xl", 820],
+  ] as const)(
+    "uses %s width and scrolls the body independently of the heading and footer",
+    (size, width) => {
+      mount(
+        createElement(
+          ModalSurface,
+          {
+            footer: "Save",
+            isOpen: true,
+            onClose: vi.fn(),
+            size,
+            title: "Edit",
+          },
+          "Tall form",
+        ),
+      );
+
+      const dialog = document.querySelector('[role="dialog"]')!;
+      const body = dialog.querySelector('[data-slot="modal-body"]')!;
+
+      expect(dialog.classList.contains(`max-w-[${width}px]`)).toBe(true);
+      expect(dialog.classList.contains("max-h-[85vh]")).toBe(true);
+      expect(body.classList.contains("overflow-y-auto")).toBe(true);
+      expect(body.parentElement).toBe(dialog);
+      expect(body.previousElementSibling?.textContent).toBe("Edit");
+      expect(body.nextElementSibling?.textContent).toBe("Save");
+    },
+  );
+
   it("renders role='dialog', aria-modal='true', aria-labelledby, data-testid, and XMarkIcon close trigger without console errors", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const onClose = vi.fn();

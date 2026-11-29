@@ -5,6 +5,8 @@ import type {
   FocusEventHandler,
   KeyboardEventHandler,
   ReactElement,
+  ReactNode,
+  Ref,
 } from "react";
 
 import {
@@ -16,6 +18,7 @@ import {
   TextArea,
   TextField as HeroUITextField,
 } from "@heroui/react";
+import clsx from "clsx";
 
 import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
 
@@ -53,30 +56,50 @@ interface SharedFieldProps {
 }
 
 export interface TextFieldProps extends SharedFieldProps {
-  type?: "text" | "email" | "password" | "url" | "number" | "search";
+  type?:
+    | "text"
+    | "email"
+    | "password"
+    | "url"
+    | "number"
+    | "search"
+    | "date"
+    | "datetime-local";
   list?: string;
   minLength?: number;
   maxLength?: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  inputRef?: Ref<HTMLInputElement>;
+  autoFocus?: boolean;
+  startContent?: ReactNode;
+  endContent?: ReactNode;
 }
 
 export function TextField({
   "aria-label": ariaLabel,
   autoComplete,
+  autoFocus,
   className,
   defaultValue,
   description,
   disabled,
+  endContent,
   errorMessage,
   font = "mono",
   id,
   inputClassName,
+  inputRef,
   invalid,
   isDisabled,
   isInvalid,
   isRequired,
   label,
   list,
+  max,
   maxLength,
+  min,
   minLength,
   name,
   onBlur,
@@ -87,6 +110,8 @@ export function TextField({
   required,
   size = "md",
   spellCheck,
+  startContent,
+  step,
   surface = "paper",
   testId,
   type = "text",
@@ -95,10 +120,44 @@ export function TextField({
   const effectiveInvalid = Boolean(invalid || isInvalid || errorMessage);
   const effectiveDisabled = Boolean(disabled || isDisabled);
   const effectiveRequired = Boolean(required || isRequired);
+  const tone = effectiveInvalid ? "invalid" : "default";
+  const hasAdornments = startContent != null || endContent != null;
+  const input = (
+    <Input
+      ref={inputRef}
+      aria-label={label ? undefined : ariaLabel}
+      autoComplete={autoComplete}
+      className={
+        hasAdornments
+          ? clsx(
+              "min-w-0 flex-1 border-0 bg-transparent p-0 font-[inherit] text-[inherit] text-ink shadow-none ring-0 placeholder:text-mute hover:bg-transparent focus:bg-transparent focus:shadow-none focus:ring-0 focus-visible:ring-0 data-[invalid=true]:bg-transparent",
+              inputClassName,
+            )
+          : fieldRecipe({
+              className: inputClassName,
+              font,
+              size,
+              surface,
+              tone,
+            })
+      }
+      id={id}
+      list={list}
+      max={max}
+      maxLength={maxLength}
+      min={min}
+      minLength={minLength}
+      placeholder={placeholder}
+      spellCheck={spellCheck}
+      step={step}
+    />
+  );
 
   return (
     <HeroUITextField
       aria-label={label ? undefined : ariaLabel}
+      // eslint-disable-next-line jsx-a11y-x/no-autofocus -- Focus is opt-in for user-opened editors.
+      autoFocus={autoFocus}
       className={
         className
           ? `flex min-w-0 flex-col gap-1 ${className}`
@@ -118,28 +177,39 @@ export function TextField({
       onKeyDown={onKeyDown}
     >
       {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
-      <Input
-        aria-label={label ? undefined : ariaLabel}
-        autoComplete={autoComplete}
-        className={fieldRecipe({
-          className: inputClassName,
-          font,
-          size,
-          surface,
-          tone: effectiveInvalid ? "invalid" : "default",
-        })}
-        id={id}
-        list={list}
-        maxLength={maxLength}
-        minLength={minLength}
-        placeholder={placeholder}
-        spellCheck={spellCheck}
-      />
+      {hasAdornments ? (
+        <div
+          className={fieldRecipe({
+            className: clsx(
+              "flex items-center gap-1.5 focus-within:ring-0",
+              effectiveInvalid
+                ? "focus-within:border-danger focus-within:shadow-[0_0_0_3px_var(--danger-soft)]"
+                : "focus-within:border-amber focus-within:shadow-[0_0_0_3px_var(--amber-soft)]",
+            ),
+            font,
+            size,
+            surface,
+            tone,
+          })}
+        >
+          {startContent}
+          {input}
+          {endContent}
+        </div>
+      ) : (
+        input
+      )}
       {description ? (
         <Description className={DESCRIPTION_CLASS}>{description}</Description>
       ) : null}
       {errorMessage ? (
-        <FieldError className={ERROR_CLASS}>{errorMessage}</FieldError>
+        <FieldError className={ERROR_CLASS}>
+          {hasAdornments ? (
+            <span role="alert">{errorMessage}</span>
+          ) : (
+            errorMessage
+          )}
+        </FieldError>
       ) : null}
     </HeroUITextField>
   );

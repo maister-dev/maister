@@ -1,0 +1,183 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+const MIGRATED_B_SCOPE_FILES: readonly string[] = [];
+
+type Rule =
+  "bare-heroui" | "native-control" | "filled-contrast" | "legacy-overlay";
+
+interface Violation {
+  readonly file: string;
+  readonly line: number;
+  readonly rule: Rule;
+  readonly snippet: string;
+}
+
+const BARE_HEROUI = new Set([
+  "Button",
+  "Select",
+  "Input",
+  "TextArea",
+  "Checkbox",
+  "Switch",
+  "Modal",
+  "Chip",
+]);
+const NATIVE_CONTROLS = new Set(["button", "select", "textarea"]);
+const LEGACY_OVERLAYS = new Set(["useModalFocusTrap", "AutoCloseDetails"]);
+const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set();
+
+function isCheckbox(
+  node: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+): boolean {
+  return node.attributes.properties.some((attribute) => {
+    if (!ts.isJsxAttribute(attribute) || attribute.name.getText() !== "type") {
+      return false;
+    }
+
+    const value = attribute.initializer;
+
+    return (
+      value !== undefined &&
+      (ts.isStringLiteral(value)
+        ? value.text === "checkbox"
+        : ts.isJsxExpression(value) &&
+          value.expression !== undefined &&
+          ts.isStringLiteralLike(value.expression) &&
+          value.expression.text === "checkbox")
+    );
+  });
+}
+
+function filledWithWhite(value: string): boolean {
+  const tokens = value.split(/\s+/u).map((token) => token.split(":").at(-1));
+
+  return (
+    tokens.some((token) => /^text-white(?:\/|$)/u.test(token ?? "")) &&
+    tokens.some((token) => /^bg-(?:amber|danger)(?:\/|$)/u.test(token ?? ""))
+  );
+}
+
+export function scanUiComplianceViolations(
+  source: string,
+  relPath: string,
+): Violation[] {
+  const file = ts.createSourceFile(
+    relPath,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const lines = source.split(/\r?\n/u);
+  const violations: Violation[] = [];
+
+  function report(node: ts.Node, rule: Rule): void {
+    const line =
+      file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+    const snippet = lines[line - 1].trim();
+
+    if (!CALL_SITE_EXEMPTIONS.has(`${relPath}:${line}:${rule}:${snippet}`)) {
+      violations.push({ file: relPath, line, rule, snippet });
+    }
+  }
+
+  function visit(node: ts.Node): void {
+    if (ts.isImportDeclaration(node)) {
+      const imports = node.importClause?.namedBindings;
+
+      if (
+        !node.importClause?.isTypeOnly &&
+        imports !== undefined &&
+        ts.isNamedImports(imports) &&
+        ts.isStringLiteral(node.moduleSpecifier) &&
+        node.moduleSpecifier.text === "@heroui/react"
+      ) {
+        for (const imported of imports.elements) {
+          if (
+            !imported.isTypeOnly &&
+            BARE_HEROUI.has((imported.propertyName ?? imported.name).text)
+          ) {
+            report(imported, "bare-heroui");
+          }
+        }
+      }
+    }
+
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText(file);
+
+      if (NATIVE_CONTROLS.has(tag) || (tag === "input" && isCheckbox(node))) {
+        report(node, "native-control");
+      }
+    }
+
+    if (ts.isStringLiteralLike(node) && filledWithWhite(node.text)) {
+      report(node, "filled-contrast");
+    }
+
+    if (
+      ts.isIdentifier(node) &&
+      LEGACY_OVERLAYS.has(node.text) &&
+      !ts.isJsxClosingElement(node.parent)
+    ) {
+      report(node, "legacy-overlay");
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  visit(file);
+
+  return violations;
+}
+
+describe("B-scope source compliance", () => {
+  it.each([
+    ['import { Button } from "@heroui/react";', "bare-heroui"],
+    ['import { Select as Menu } from "@heroui/react";', "bare-heroui"],
+    ...["Input", "TextArea", "Checkbox", "Switch", "Modal", "Chip"].map(
+      (name): [string, Rule] => [
+        "import { " + name + ' } from "@heroui/react";',
+        "bare-heroui",
+      ],
+    ),
+    ["<button />", "native-control"],
+    ["<select><option /></select>", "native-control"],
+    ["<textarea />", "native-control"],
+    ['<input id="enabled" type={"checkbox"} />', "native-control"],
+    ['<Button className="bg-amber text-white" />', "filled-contrast"],
+    ['const style = "text-white hover:bg-danger/90";', "filled-contrast"],
+    ['import { useModalFocusTrap as trap } from "./focus";', "legacy-overlay"],
+    ["<AutoCloseDetails />", "legacy-overlay"],
+  ] as const)("rejects %s", (source, rule) => {
+    expect(scanUiComplianceViolations("\n" + source, "mutation.tsx")).toEqual([
+      expect.objectContaining({ file: "mutation.tsx", line: 2, rule }),
+    ]);
+  });
+
+  it("allows wrappers, native submission and file data, and contrast-safe classes", () => {
+    const source = `
+      import { Button } from "@/components/ui/button";
+      import { Spinner } from "@heroui/react";
+      const controls = <><input type="hidden" /><input type="file" />
+        <input type="radio" /><Button className="bg-amber text-on-amber" />
+        <span className="text-white bg-ink" /><span className="bg-danger-soft" />
+      </>;
+    `;
+
+    expect(scanUiComplianceViolations(source, "clean.tsx")).toEqual([]);
+  });
+
+  it("reports violations in migrated files", () => {
+    const messages = MIGRATED_B_SCOPE_FILES.flatMap((file) =>
+      scanUiComplianceViolations(readFileSync(resolve(file), "utf8"), file).map(
+        ({ line, rule, snippet }) => `${file}:${line}:${rule}:${snippet}`,
+      ),
+    );
+
+    expect(messages).toEqual([]);
+  });
+});

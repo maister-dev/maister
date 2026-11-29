@@ -62,6 +62,35 @@ function press(target: HTMLElement, key: string): void {
 }
 
 describe("Tabs (interactive)", () => {
+  it("disables native buttons and suppresses selection by click and arrow key", () => {
+    const onSelect = vi.fn();
+    const host = document.createElement("div");
+
+    document.body.append(host);
+
+    const root = createRoot(host);
+
+    roots.push(root);
+    act(() =>
+      root.render(
+        createElement(Tabs, {
+          activeKey: "a",
+          disabled: true,
+          items: ITEMS,
+          onSelect,
+        }),
+      ),
+    );
+
+    const buttons = [...host.querySelectorAll("button")];
+
+    expect(buttons.every((button) => button.disabled)).toBe(true);
+    act(() => buttons[1]!.click());
+    press(buttons[0]!, "ArrowRight");
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(buttons[0]!.getAttribute("aria-selected")).toBe("true");
+  });
+
   it("click selects the item", () => {
     const onSelect = vi.fn();
     const [, beta] = mount("tabs", onSelect);

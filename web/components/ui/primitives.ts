@@ -230,12 +230,12 @@ export const modalRecipe = tv({
     dialog:
       "pointer-events-auto relative flex flex-col border border-line bg-paper p-0 text-ink shadow-[var(--shadow-lg)] outline-none",
     header:
-      "flex items-start justify-between gap-3 border-b border-line px-5 py-4",
+      "flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4",
     heading:
       "m-0 font-sans text-[15px] font-semibold tracking-[-0.01em] text-ink",
-    body: "m-0 mt-0 min-w-0 flex-1 px-5 py-4",
+    body: "m-0 mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4",
     footer:
-      "mt-0 flex items-center justify-end gap-2 border-t border-line px-5 py-3.5",
+      "mt-0 flex shrink-0 items-center justify-end gap-2 border-t border-line px-5 py-3.5",
     close: [
       "static inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-transparent text-mute transition-colors hover:bg-ivory hover:text-ink disabled:pointer-events-none disabled:opacity-50",
       FOCUS_RING,
@@ -246,18 +246,24 @@ export const modalRecipe = tv({
       center: {
         backdrop: "items-center justify-center p-4",
         container: "items-center justify-center p-0 sm:p-0",
-        dialog: "w-full max-w-[440px] rounded-[14px]",
+        dialog: "max-h-[85vh] w-full max-w-[440px] rounded-[14px]",
       },
       top: {
         backdrop: "items-start justify-center p-4 pt-16 sm:pt-20",
         container: "items-start justify-center p-0 sm:p-0",
-        dialog: "w-full max-w-[680px] rounded-[14px]",
+        dialog: "max-h-[85vh] w-full max-w-[680px] rounded-[14px]",
       },
       "left-drawer": {
         backdrop: "items-stretch justify-start p-0",
         container: "h-full w-full items-stretch justify-start p-0 sm:p-0",
         dialog: "h-full w-[min(300px,86vw)] rounded-none border-y-0 border-l-0",
       },
+    },
+    size: {
+      sm: { dialog: "max-w-[440px]" },
+      md: { dialog: "max-w-[560px]" },
+      lg: { dialog: "max-w-[680px]" },
+      xl: { dialog: "max-w-[820px]" },
     },
     disableTransform: {
       true: {
@@ -274,3 +280,20 @@ export const modalRecipe = tv({
 });
 
 export type ModalRecipeProps = VariantProps<typeof modalRecipe>;
+
+export const popoverRecipe = tv({
+  slots: {
+    content:
+      "rounded-lg border border-line bg-paper text-ink shadow-[var(--shadow-lg)] outline-none ring-0",
+    dialog: "p-0 outline-none focus:outline-none focus-visible:ring-0",
+  },
+  variants: {
+    layer: {
+      // React Aria sets an inline z-index on the positioned overlay.
+      "top-nav": { content: "z-[60]!" },
+      rail: { content: "z-[130]!" },
+    },
+  },
+});
+
+export type PopoverRecipeProps = VariantProps<typeof popoverRecipe>;

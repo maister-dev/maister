@@ -53,6 +53,7 @@ export interface ModalSurfaceProps {
   ariaLabel?: string;
   busy?: boolean;
   placement?: ModalPlacement;
+  size?: NonNullable<ModalRecipeProps["size"]>;
   disableTransform?: boolean;
   testId?: string;
   backdropTestId?: string;
@@ -79,6 +80,7 @@ export function ModalSurface({
   isOpen,
   onClose,
   placement = "center",
+  size,
   subtitle,
   testId,
   title,
@@ -144,7 +146,11 @@ export function ModalSurface({
     };
   }, [busyRef, instanceId, isOpen, onCloseRef, openSequence, opener]);
 
-  const slots = modalRecipe({ disableTransform, placement });
+  const slots = modalRecipe({
+    disableTransform,
+    placement,
+    size: placement === "left-drawer" ? undefined : size,
+  });
   const herouiPlacement = placement === "top" ? "top" : "center";
 
   function handleOpenChange(nextOpen: boolean): void {

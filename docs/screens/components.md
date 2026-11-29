@@ -34,6 +34,18 @@ The app theme tokens (`--ink`, `--ink-2`, `--mute`, `--line`, `--paper`,
 `web/styles/globals.css` and are light/dark-tuned. Every primitive below is
 expressed in those tokens — never raw hex.
 
+## B-scope primitive extensions (Implemented)
+
+| Primitive or surface | Contract |
+| --- | --- |
+| `TextField` | Accepts native `date` and `datetime-local` types, `min`/`max`/`step`, an input ref and autofocus. Optional start and end adornments share the focus-within amber or danger ring. The label and error stay linked to the input. |
+| `ModalSurface` | `size` sets the dialog width to 440 (`sm`), 560 (`md`), 680 (`lg`) or 820px (`xl`) subject to the viewport. A dialog capped at `85vh` scrolls its body while the header and footer stay visible. |
+| `Tabs` | `disabled` makes the whole control inert during a pending action. Buttons are disabled and links have no active destination. |
+| `CheckboxField` | An uncontrolled checkbox reconciles changes in `defaultSelected` when its GET form receives new URL state. Its native input submits the configured name and value when checked. |
+| `PopoverSurface` | HeroUI popover with a labeled interactive dialog, forest tokens, and Escape/outside-pointer dismissal. Focus returns to the trigger. The top nav uses `z-[60]` and the rail uses `z-[130]`. Modals use `z-[200]`. |
+
+Native radio groups in run recovery, MCP binding and evaluation studies keep their browser keyboard behavior with `accent-amber` and the forest focus ring. The Librarian panel, Run peek panel, Run shell and Flow run center keep the responsive split-pane shell so they can switch between inline complementary content and an overlay dialog without losing mounted state.
+
 ## Feedback primitives (Implemented — UI completion batch)
 
 The shared feedback layer is the only app-wide owner for transient mutation
