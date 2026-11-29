@@ -12,6 +12,8 @@
   [`../../system-analytics/packages.md`](../../system-analytics/packages.md)
   (discovery, install, kinds, digest-as-version).
 
+Source kind is a keyboard-accessible radio group in the shared source dialog. The Git base branch field remains available for Git sources.
+
 ## JTBD
 
 When I administer the instance, I want to register package sources — git

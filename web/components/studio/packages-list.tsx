@@ -8,6 +8,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
 import {
   studioPackagePath,
   withPackageInstall,
@@ -69,24 +72,25 @@ export function PackagesList({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <input
+        <TextField
           aria-label={t("filterName")}
-          className="min-w-[220px] flex-1 rounded-[10px] border border-line bg-paper px-3 py-2 text-[13px] text-ink placeholder:text-mute"
           placeholder={t("filterName")}
+          size="sm"
           type="search"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(nextValue) => setQuery(nextValue)}
         />
-        <select
+        <SelectField
           aria-label={t("filterTrust")}
-          className="rounded-[10px] border border-line bg-paper px-3 py-2 text-[13px] text-ink"
+          options={[
+            { value: "all", label: t("trustAll") },
+            { value: "trusted", label: t("trustTrusted") },
+            { value: "untrusted", label: t("trustUntrusted") },
+          ]}
+          size="sm"
           value={trust}
-          onChange={(event) => setTrust(event.target.value as TrustFilter)}
-        >
-          <option value="all">{t("trustAll")}</option>
-          <option value="trusted">{t("trustTrusted")}</option>
-          <option value="untrusted">{t("trustUntrusted")}</option>
-        </select>
+          onChange={(nextValue) => setTrust(nextValue as TrustFilter)}
+        />
         {canManage && creating ? (
           <CreateFlowDialog
             busy={busy}
@@ -102,14 +106,15 @@ export function PackagesList({
             }}
           />
         ) : canManage ? (
-          <button
-            className="rounded-[10px] border border-line bg-ivory px-3 py-2 text-[12.5px] font-semibold text-ink transition-colors hover:border-amber"
+          <Button
             data-testid="studio-new-package"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => setCreating(true)}
           >
             {t("local.newPackage")}
-          </button>
+          </Button>
         ) : null}
       </div>
 

@@ -220,7 +220,7 @@ async function cutViaDialog(
   await expect(dialog.getByText("Cut local-", { exact: false })).toBeVisible({
     timeout: 30_000,
   });
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await dialog.getByTestId("cut-dialog-done-close").click();
 }
 
 test.describe.configure({ mode: "serial" });
@@ -572,9 +572,11 @@ test("upstream re-tag → install & sync with conflict → resolve → publish b
   await page.goto(`/studio/edit/${fork1Id}`);
   await lockReacquired;
   await page.getByTestId("local-editor-sync").filter({ visible: true }).click();
-  await page
-    .getByTestId("sync-target-select")
-    .selectOption({ label: `Install & sync — ${RUN_TAG}/v2.0.0` });
+  await chooseSelectOption(
+    page,
+    { testId: "sync-target-select" },
+    { value: `install:${RUN_TAG}/v2.0.0` },
+  );
   await page.getByTestId("sync-start").click();
 
   // The dialog closing IS the completion signal. `sync-notice` cannot be

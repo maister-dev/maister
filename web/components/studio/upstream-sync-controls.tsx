@@ -2,10 +2,14 @@
 
 import type { ReactElement } from "react";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { readApiError } from "@/lib/api-error";
@@ -65,21 +69,6 @@ export function UpstreamSyncButton({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setOpen(false);
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open]);
 
   async function runSync(targetInstallId: string): Promise<void> {
     const res = await postJson(`/api/studio/local-packages/${packageId}/sync`, {
@@ -144,102 +133,94 @@ export function UpstreamSyncButton({
 
   return (
     <>
-      <button
-        className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-ivory px-3 py-1.5 font-mono text-[11px] font-semibold text-ink transition-colors hover:border-amber disabled:opacity-50"
+      <Button
         data-testid="local-editor-sync"
         disabled={disabled}
+        size="sm"
         title={t("sync.button")}
         type="button"
+        variant="secondary"
         onClick={() => setOpen(true)}
       >
         <span aria-hidden>⇣</span>
         <span>{t("sync.button")}</span>
-      </button>
+      </Button>
       {open ? (
-        <div
-          aria-labelledby="upstream-sync-title"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          role="dialog"
+        <ModalSurface
+          isOpen
+          bodyClassName="space-y-3"
+          busy={busy}
+          closeLabel={t("sync.close")}
+          size="md"
+          title={t("sync.dialogTitle")}
+          titleId="upstream-sync-title"
+          onClose={() => setOpen(false)}
         >
-          <div className="flex w-full max-w-[480px] flex-col gap-4 rounded-[16px] border border-line bg-paper p-6 shadow-xl">
-            <h3
-              className="m-0 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-mute"
-              id="upstream-sync-title"
+          {hasChoices ? (
+            <SelectField
+              aria-label={t("sync.targetPick")}
+              options={[
+                { value: "", label: t("sync.targetPick") },
+                ...options.targets.map((target) => ({
+                  value: String(target.installId),
+                  label: target.versionLabel,
+                })),
+                ...(options.source?.tags ?? []).map((tag) => ({
+                  value: String(`install:${tag}`),
+                  label: t("sync.installAndSync", { tag }),
+                })),
+              ]}
+              size="sm"
+              testId="sync-target-select"
+              value={picked}
+              onChange={(nextValue) => setPicked(nextValue)}
+            />
+          ) : (
+            <p className="m-0 text-[12.5px] leading-[1.5] text-mute">
+              {t("sync.noTargets")}
+            </p>
+          )}
+
+          {notice ? (
+            <p
+              className="m-0 rounded-[8px] border border-line bg-ivory px-3 py-2 text-[12px] text-ink"
+              data-testid="sync-notice"
+              role="status"
             >
-              {t("sync.dialogTitle")}
-            </h3>
+              {notice}
+            </p>
+          ) : null}
+          {error ? (
+            <p
+              className="m-0 rounded-[8px] border border-danger-line bg-danger-soft px-3 py-2 text-[12px] text-danger"
+              role="alert"
+            >
+              {error}
+            </p>
+          ) : null}
 
-            {hasChoices ? (
-              <>
-                <label className="sr-only" htmlFor="sync-target-select">
-                  {t("sync.targetPick")}
-                </label>
-                <select
-                  className="h-9 rounded-[8px] border border-line bg-paper px-2 font-mono text-[12px] text-ink"
-                  data-testid="sync-target-select"
-                  id="sync-target-select"
-                  value={picked}
-                  onChange={(e) => setPicked(e.target.value)}
-                >
-                  <option value="">{t("sync.targetPick")}</option>
-                  {options.targets.map((target) => (
-                    <option key={target.installId} value={target.installId}>
-                      {target.versionLabel}
-                    </option>
-                  ))}
-                  {(options.source?.tags ?? []).map((tag) => (
-                    <option key={`install:${tag}`} value={`install:${tag}`}>
-                      {t("sync.installAndSync", { tag })}
-                    </option>
-                  ))}
-                </select>
-              </>
-            ) : (
-              <p className="m-0 text-[12.5px] leading-[1.5] text-mute">
-                {t("sync.noTargets")}
-              </p>
-            )}
-
-            {notice ? (
-              <p
-                className="m-0 rounded-[8px] border border-line bg-ivory px-3 py-2 text-[12px] text-ink"
-                data-testid="sync-notice"
-                role="status"
-              >
-                {notice}
-              </p>
-            ) : null}
-            {error ? (
-              <p
-                className="m-0 rounded-[8px] border border-danger-line bg-danger-soft px-3 py-2 text-[12px] text-danger"
-                role="alert"
-              >
-                {error}
-              </p>
-            ) : null}
-
-            <div className="flex justify-end gap-2">
-              <button
-                className="rounded-[10px] border border-line bg-paper px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2"
-                disabled={busy}
-                type="button"
-                onClick={() => setOpen(false)}
-              >
-                {t("sync.close")}
-              </button>
-              <button
-                className="rounded-[10px] border border-amber bg-amber px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-60"
-                data-testid="sync-start"
-                disabled={busy || !picked}
-                type="button"
-                onClick={() => void start()}
-              >
-                {t("sync.start")}
-              </button>
-            </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              disabled={busy}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => setOpen(false)}
+            >
+              {t("sync.close")}
+            </Button>
+            <Button
+              data-testid="sync-start"
+              disabled={busy || !picked}
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={() => void start()}
+            >
+              {t("sync.start")}
+            </Button>
           </div>
-        </div>
+        </ModalSurface>
       ) : null}
     </>
   );
@@ -341,36 +322,38 @@ export function UpstreamSyncBanner({
           </p>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          <input
+          <TextField
             aria-label={t("sync.resolveMessagePlaceholder")}
-            className="h-8 min-w-[220px] flex-1 rounded-[8px] border border-line bg-paper px-2 font-mono text-[11.5px] text-ink placeholder:text-mute"
-            data-testid="sync-resolve-message"
             disabled={disabled || busy !== null}
             placeholder={t("sync.resolveMessagePlaceholder")}
+            size="sm"
+            testId="sync-resolve-message"
             type="text"
             value={message}
-            onChange={(e) => setMessage(e.target.value)}
+            onChange={(nextValue) => setMessage(nextValue)}
           />
-          <button
-            className="h-8 rounded-[8px] border border-amber bg-amber px-3 text-[12px] font-semibold text-white hover:bg-amber-2 disabled:opacity-50"
+          <Button
             data-testid="sync-resolve"
             disabled={disabled || busy !== null}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => void act("resolve")}
           >
             {t("sync.resolve")}
-          </button>
-          <button
-            className="h-8 rounded-[8px] border border-danger-line bg-danger-soft px-3 text-[12px] font-semibold text-danger hover:bg-paper disabled:opacity-50"
+          </Button>
+          <Button
             data-testid="sync-abort"
             disabled={disabled || busy !== null}
+            size="sm"
             type="button"
+            variant="danger-soft"
             onClick={() => {
               setConfirmingAbort(true);
             }}
           >
             {t("sync.abort")}
-          </button>
+          </Button>
         </div>
       </div>
       {confirmingAbort ? (
@@ -384,24 +367,26 @@ export function UpstreamSyncBanner({
           onClose={() => setConfirmingAbort(false)}
         >
           <div className="flex justify-end gap-2">
-            <button
-              className="rounded-[10px] border border-line bg-paper px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2 disabled:opacity-50"
+            <Button
               data-testid="sync-abort-confirm-cancel"
               disabled={busy !== null}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setConfirmingAbort(false)}
             >
               {t("sync.close")}
-            </button>
-            <button
-              className="rounded-[10px] border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-danger hover:bg-paper disabled:opacity-50"
+            </Button>
+            <Button
               data-testid="sync-abort-confirm-submit"
               disabled={busy !== null}
+              size="sm"
               type="button"
+              variant="danger-soft"
               onClick={() => void act("abort")}
             >
               {t("sync.abort")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

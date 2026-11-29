@@ -7,7 +7,6 @@ import type { PackageBom } from "@/lib/queries/package-bom";
 import type { CompositionKind } from "@/lib/local-packages/composition";
 import type { ReactElement, ReactNode } from "react";
 
-import { Button, Checkbox, Label } from "@heroui/react";
 import { useMemo, useState } from "react";
 import { parseDocument, stringify } from "yaml";
 import { useSearchParams } from "next/navigation";
@@ -15,6 +14,10 @@ import { useTranslations } from "next-intl";
 
 import { CatalogImportPanel } from "./catalog-import-panel";
 
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { SelectField } from "@/components/ui/select-field";
 import {
   catalogManifest,
   editMcpDescriptor,
@@ -226,26 +229,27 @@ export function PackageComposition({
           {t("localBadge")}
         </span>
         {filterable ? (
-          <input
+          <TextField
             aria-label={t("composition.filter")}
-            className="min-h-[28px] w-[160px] rounded-md border border-line bg-paper px-2 font-mono text-[11px] text-ink"
-            data-testid="composition-filter"
             placeholder={t("composition.filter")}
+            size="sm"
+            testId="composition-filter"
             type="search"
             value={filter}
-            onChange={(event) => setFilter(event.target.value)}
+            onChange={(nextValue) => setFilter(nextValue)}
           />
         ) : null}
         {readOnly ? null : (
           <div className="ml-auto flex flex-wrap gap-2">
-            <button
-              className="rounded-[10px] border border-amber bg-amber px-3 py-1.5 font-mono text-[11px] font-semibold text-white transition-colors hover:bg-amber-2"
+            <Button
               data-testid="composition-create-flow-open"
+              size="sm"
               type="button"
+              variant="primary"
               onClick={onCreateFlow}
             >
               + {t("local.createFlow.addAction")}
-            </button>
+            </Button>
             <CreateArtifactControl
               draftFiles={draftFiles}
               packageId={packageId}
@@ -258,7 +262,7 @@ export function PackageComposition({
 
       {!readOnly && activeTab === "skills" && manifestFile && parsed?.ok ? (
         <div className="flex items-center gap-3">
-          <Checkbox
+          <CheckboxField
             isSelected={delivery?.shareSkills !== false}
             onChange={(selected) => {
               const { doc } = catalogManifest(manifestFile.content);
@@ -269,13 +273,8 @@ export function PackageComposition({
               );
             }}
           >
-            <Checkbox.Content>
-              <Checkbox.Control>
-                <Checkbox.Indicator />
-              </Checkbox.Control>
-              <Label>{t("catalog.shareSkills")}</Label>
-            </Checkbox.Content>
-          </Checkbox>
+            {t("catalog.shareSkills")}
+          </CheckboxField>
           {dirty ? (
             <Button size="sm" onPress={onSaveDraft}>
               {saveLabel}
@@ -630,15 +629,17 @@ function InlineEditor({
   // Save persists the whole draft; enabled only when dirty. Shown top + bottom
   // so a long artifact does not force a scroll to reach Save.
   const saveButton = (testid: string): ReactElement => (
-    <button
-      className="shrink-0 justify-self-start rounded-md border border-amber bg-amber px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-white hover:bg-amber-2 disabled:cursor-not-allowed disabled:border-line disabled:bg-ivory disabled:text-mute"
+    <Button
+      className="shrink-0"
       data-testid={testid}
       disabled={!dirty}
+      size="sm"
       type="button"
+      variant="primary"
       onClick={onSaveDraft}
     >
       {saveLabel}
-    </button>
+    </Button>
   );
 
   return (
@@ -653,21 +654,17 @@ function InlineEditor({
         {readOnly ? null : saveButton("composition-inline-save-top")}
       </div>
       {isMcp && !readOnly ? (
-        <label>
-          <input
-            checked={effectiveScope === "project"}
-            type="checkbox"
-            onChange={(e) => {
-              const doc = parseDocument(content);
+        <CheckboxField
+          isSelected={effectiveScope === "project"}
+          onChange={(nextValue) => {
+            const doc = parseDocument(content);
 
-              if (!doc.errors.length) {
-                doc.set("scope", e.target.checked ? "project" : "package");
-                onChange(String(doc));
-              }
-            }}
-          />{" "}
-          {t("shareMcp")}
-        </label>
+            if (!doc.errors.length) {
+              doc.set("scope", nextValue ? "project" : "package");
+              onChange(String(doc));
+            }
+          }}
+        >{`${" "}${t("shareMcp")}`}</CheckboxField>
       ) : null}
       {isMcpDescriptorPath(filePath) ? (
         <McpTemplateEditor
@@ -764,10 +761,12 @@ export function RenameControl({
 
   if (!open) {
     return (
-      <button
-        className="self-start rounded-md border border-line px-2.5 py-1 font-mono text-[10.5px] font-semibold text-mute transition-colors hover:border-amber hover:text-ink"
+      <Button
+        className="self-start"
         data-testid={`${testidPrefix}-open`}
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => {
           setValue(currentName);
           setError(null);
@@ -775,7 +774,7 @@ export function RenameControl({
         }}
       >
         {labels.open}
-      </button>
+      </Button>
     );
   }
 
@@ -784,17 +783,18 @@ export function RenameControl({
       className="flex flex-wrap items-center gap-2"
       data-testid={`${testidPrefix}-form`}
     >
-      <input
+      <TextField
         aria-label={labels.open}
-        className="min-h-[30px] rounded-md border border-line bg-paper px-2 font-mono text-[11px] text-ink"
-        data-testid={`${testidPrefix}-name`}
+        size="sm"
+        testId={`${testidPrefix}-name`}
         value={value}
-        onChange={(event) => setValue(event.target.value)}
+        onChange={(nextValue) => setValue(nextValue)}
       />
-      <button
-        className="min-h-[30px] rounded-md border border-amber bg-amber px-2.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-white hover:bg-amber-2"
+      <Button
         data-testid={`${testidPrefix}-submit`}
+        size="sm"
         type="button"
+        variant="primary"
         onClick={() => {
           const err = onSubmit(value);
 
@@ -803,18 +803,19 @@ export function RenameControl({
         }}
       >
         {labels.confirm}
-      </button>
-      <button
-        className="min-h-[30px] rounded-md border border-line px-2.5 font-mono text-[10.5px] font-semibold text-mute hover:text-ink"
+      </Button>
+      <Button
         data-testid={`${testidPrefix}-cancel`}
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => {
           setOpen(false);
           setError(null);
         }}
       >
         {labels.cancel}
-      </button>
+      </Button>
       {error ? (
         <span
           className="font-mono text-[10.5px] text-danger"
@@ -901,14 +902,16 @@ function CreateArtifactControl({
 
   if (!open) {
     return (
-      <button
-        className="ml-auto rounded-[10px] border border-line bg-ivory px-3 py-1.5 font-mono text-[11px] font-semibold text-ink transition-colors hover:border-amber"
+      <Button
+        className="ml-auto"
         data-testid="composition-create-open"
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => setOpen(true)}
       >
         + {t("composition.create.open")}
-      </button>
+      </Button>
     );
   }
 
@@ -917,50 +920,48 @@ function CreateArtifactControl({
       className="ml-auto flex flex-wrap items-center gap-2"
       data-testid="composition-create-form"
     >
-      <select
+      <SelectField
         aria-label={t("composition.create.kindLabel")}
-        className="min-h-[32px] rounded-md border border-line bg-paper px-2 font-mono text-[11px] text-ink"
-        data-testid="composition-create-kind"
+        options={[
+          ...CREATE_KINDS.map((k) => ({
+            value: String(k),
+            label: t(`composition.create.kind.${k}`),
+          })),
+        ]}
+        size="sm"
+        testId="composition-create-kind"
         value={kind}
-        onChange={(event) => setKind(event.target.value as ScaffoldKind)}
-      >
-        {CREATE_KINDS.map((k) => (
-          <option key={k} value={k}>
-            {t(`composition.create.kind.${k}`)}
-          </option>
-        ))}
-      </select>
-      <input
+        onChange={(nextValue) => setKind(nextValue as ScaffoldKind)}
+      />
+      <TextField
         aria-label={t("composition.create.name")}
-        className="min-h-[32px] rounded-md border border-line bg-paper px-2 font-mono text-[11px] text-ink"
-        data-testid="composition-create-name"
         placeholder={t("composition.create.name")}
+        size="sm"
+        testId="composition-create-name"
         value={name}
-        onChange={(event) => setName(event.target.value)}
+        onChange={(nextValue) => setName(nextValue)}
       />
       {kind === "skill" && skillRoots.length > 1 ? (
-        <select
+        <SelectField
           aria-label={t("catalog.root")}
+          options={[
+            { value: "", label: t("catalog.root") },
+            ...skillRoots.map((r) => ({ value: String(r), label: r })),
+          ]}
+          size="sm"
           value={skillRoot}
-          onChange={(e) => setSkillRoot(e.target.value)}
-        >
-          <option value="">{t("catalog.root")}</option>
-          {skillRoots.map((r) => (
-            <option key={r} value={r}>
-              {r}
-            </option>
-          ))}
-        </select>
+          onChange={(nextValue) => setSkillRoot(nextValue)}
+        />
       ) : null}
       {kind === "subagent" ? (
-        <input
+        <TextField
           aria-label={t("composition.create.capability")}
-          className="min-h-[32px] rounded-md border border-line bg-paper px-2 font-mono text-[11px] text-ink"
-          data-testid="composition-create-capability"
           list="composition-capabilities"
           placeholder={t("composition.create.capability")}
+          size="sm"
+          testId="composition-create-capability"
           value={capability}
-          onChange={(event) => setCapability(event.target.value)}
+          onChange={(nextValue) => setCapability(nextValue)}
         />
       ) : null}
       <datalist id="composition-capabilities">
@@ -968,25 +969,27 @@ function CreateArtifactControl({
           <option key={cap} value={cap} />
         ))}
       </datalist>
-      <button
-        className="min-h-[32px] rounded-md border border-amber bg-amber px-3 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-white hover:bg-amber-2"
+      <Button
         data-testid="composition-create-submit"
+        size="sm"
         type="button"
+        variant="primary"
         onClick={submit}
       >
         {t("composition.create.create")}
-      </button>
-      <button
-        className="min-h-[32px] rounded-md border border-line px-3 font-mono text-[11px] font-semibold text-mute hover:text-ink"
+      </Button>
+      <Button
         data-testid="composition-create-cancel"
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => {
           setOpen(false);
           setError(null);
         }}
       >
         {t("composition.create.cancel")}
-      </button>
+      </Button>
       {error ? (
         <span
           className="font-mono text-[10.5px] text-danger"

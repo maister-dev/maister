@@ -26,6 +26,8 @@ same phase that ships that screen; until then this area README carries the
 design. Status tags follow R6: a piece is **Implemented** (exists today,
 relocated), **Planned** (new in this redesign), or **Phase 2**.
 
+Studio uses the shared page headings, package controls, and source dialogs.
+
 ## Why — what's wrong today
 
 The live `/flows` page and the surrounding surfaces have four concrete problems:

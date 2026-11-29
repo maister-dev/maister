@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import {
   PackageSourceModal,
   type PackageSourceRow,
@@ -135,13 +136,14 @@ export function PackageSourcesPanel({
   return (
     <PanelSection
       actions={
-        <button
-          className="h-10 rounded-[8px] border border-amber bg-amber px-4 text-[13px] font-semibold text-white hover:bg-amber-2"
+        <Button
+          size="sm"
           type="button"
+          variant="primary"
           onClick={() => setCreating(true)}
         >
           {t("pkgSourceAdd")}
-        </button>
+        </Button>
       }
       title={t("pkgSourcesTitle")}
     >
@@ -209,21 +211,23 @@ export function PackageSourcesPanel({
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex gap-2">
-                      <button
-                        className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink hover:bg-ivory disabled:opacity-50"
+                      <Button
                         disabled={busyKey === `refresh:${source.id}`}
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => refreshSource(source.id)}
                       >
                         {t("pkgRefresh")}
-                      </button>
-                      <button
-                        className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink hover:bg-ivory"
+                      </Button>
+                      <Button
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => setEditing(source)}
                       >
                         {t("edit")}
-                      </button>
+                      </Button>
                     </div>
                   </td>
                 </tr>
@@ -260,8 +264,7 @@ export function PackageSourcesPanel({
                         {pkg.tags.length === 0 && pkg.digestVersionLabel ? (
                           // ADR-132: a local source offers exactly its CURRENT
                           // digest — one install chip, no tag list.
-                          <button
-                            className="h-8 rounded-[8px] border border-line px-3 font-mono text-[11.5px] text-ink hover:bg-ivory disabled:opacity-50"
+                          <Button
                             disabled={
                               installedKeys.has(
                                 `${pkg.name}@${pkg.digestVersionLabel}`,
@@ -269,7 +272,9 @@ export function PackageSourcesPanel({
                               busyKey ===
                                 `install:${pkg.name}@${pkg.digestVersionLabel}`
                             }
+                            size="sm"
                             type="button"
+                            variant="secondary"
                             onClick={() =>
                               installTag(
                                 source.id,
@@ -284,7 +289,7 @@ export function PackageSourcesPanel({
                             )
                               ? ` · ${t("pkgInstalled")}`
                               : ` · ${t("pkgInstall")}`}
-                          </button>
+                          </Button>
                         ) : pkg.tags.length === 0 ? (
                           <span className="text-[12px] text-mute">
                             {t("pkgNoTags")}
@@ -297,14 +302,15 @@ export function PackageSourcesPanel({
                               );
 
                               return (
-                                <button
+                                <Button
                                   key={tag}
-                                  className="h-8 rounded-[8px] border border-line px-3 font-mono text-[11.5px] text-ink hover:bg-ivory disabled:opacity-50"
                                   disabled={
                                     installed ||
                                     busyKey === `install:${pkg.name}@${tag}`
                                   }
+                                  size="sm"
                                   type="button"
+                                  variant="secondary"
                                   onClick={() =>
                                     installTag(source.id, pkg.name, tag)
                                   }
@@ -313,7 +319,7 @@ export function PackageSourcesPanel({
                                   {installed
                                     ? ` · ${t("pkgInstalled")}`
                                     : ` · ${t("pkgInstall")}`}
-                                </button>
+                                </Button>
                               );
                             })}
                           </div>
@@ -373,14 +379,15 @@ export function PackageSourcesPanel({
                     </td>
                     <td className="px-4 py-3 text-right">
                       {install.trustStatus === "untrusted" ? (
-                        <button
-                          className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink hover:bg-ivory disabled:opacity-50"
+                        <Button
                           disabled={busyKey === `trust:${install.id}`}
+                          size="sm"
                           type="button"
+                          variant="secondary"
                           onClick={() => trustInstall(install.id)}
                         >
                           {t("pkgTrust")}
-                        </button>
+                        </Button>
                       ) : null}
                     </td>
                   </tr>

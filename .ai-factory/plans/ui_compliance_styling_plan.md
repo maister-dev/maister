@@ -516,7 +516,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** The source guard and new dialog/form cases were red before migration. All 59 focused cases passed, including portaled Escape and focus restoration, native FormData, localized missing owner/principal/target feedback with zero mutations, and exact valid payloads. TypeScript, touched ESLint, and the complete docs gate passed. Isolated production Chromium passed all Company Brain, Inbox, and Librarian cases across the initial run and localized correction and administrator grant reruns.
 <!-- Commit checkpoint: PR #14 (B10 Knowledge, Brain & Librarian) -->
 
-- [ ] **Task 14a (`B11a` / `UIB-19`): Migrate Studio Packages, Composition, Catalog & Package Sources** (depends on 0c, 0d, 0e)
+- [x] **Task 14a (`B11a` / `UIB-19`): Migrate Studio Packages, Composition, Catalog & Package Sources** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B11a files to `MIGRATED_B_SCOPE_FILES`; extend `upstream-sync-controls.dom.test.ts`, `package-composition.dom.test.ts`, and `package-sources-panel.test.ts` to assert `ModalSurface` focus-inside-before-Escape restore and unified `Button`/`CheckboxField`/`SelectField`.
     - **GREEN:**
@@ -529,6 +529,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 20 files above, tests, `e2e/forked-package-loop.spec.ts`, `b-scope-compliance.test.ts`, 4 `docs/screens/studio/*.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `attach-to-project-button-focus.dom.test.ts` focus-restore and `ConfirmDialog` busy-lock.
   - **Verification:** `vitest` (`components/studio`, `components/settings/__tests__/package-sources-panel.test.ts`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{studio,studio-import,studio-package-viewer,package-management,forked-package-loop}.spec.ts`.
+  - **Evidence:** The source guard and sync focus case failed before migration. All 104 focused cases passed, covering portal focus and Escape, source kinds and enabled state, and unchanged cut and sync payloads. TypeScript and touched lint passed. All five targeted production Chromium specs passed across the initial run and the forked loop rerun, including real Git discovery, repair, fork, evaluation pins, install-and-sync, conflict resolution, and publish.
 <!-- Commit checkpoint: PR #15 (B11a Studio Packages & Sources) -->
 
 - [ ] **Task 14b (`B11b` / `UIB-19`): Migrate Studio Editor, File Navigator & Authoring Dialogs** (depends on 0c, 0d)

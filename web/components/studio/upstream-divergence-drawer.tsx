@@ -10,9 +10,11 @@ import type { ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
+import { ModalSurface } from "@/components/ui/modal";
 import { DiffView } from "@/components/workbench/diff-view";
 import { readApiError } from "@/lib/api-error";
-import { useLatestRef } from "@/lib/use-latest-ref";
 
 // ADR-132 (T18): read-only fork-vs-upstream divergence drawer — the
 // LocalPackageDiffDrawer pattern minus the commit/discard bar. Ours = the
@@ -57,20 +59,6 @@ export function UpstreamDivergenceDrawer({
   const tApiErrors = useTranslations("apiErrors");
   const [source, setSource] = useState<string>("working_dir");
   const [state, setState] = useState<LoadState>({ kind: "loading" });
-  const onCloseRef = useLatestRef(onClose);
-
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCloseRef.current();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   const load = useCallback(
     (): Promise<void> =>
@@ -134,104 +122,92 @@ export function UpstreamDivergenceDrawer({
   }, [load]);
 
   return (
-    <div
-      aria-labelledby="upstream-divergence-title"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      role="dialog"
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-3"
+      closeLabel={t("divergence.close")}
+      size="lg"
+      title={
+        '{t("divergence.title")} {element !== null ? (\n              <span className="ml-2 normal-case tracking-normal text-ink">\n                {element}\n              </span>\n            ) : null}'
+      }
+      titleId="upstream-divergence-title"
+      onClose={onClose}
     >
-      <div className="flex max-h-[85vh] w-full max-w-[980px] flex-col gap-3 rounded-[16px] border border-line bg-paper p-5 shadow-xl">
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <h3
-            className="m-0 mr-auto font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-mute"
-            id="upstream-divergence-title"
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {state.kind === "ready" ? (
+          <span
+            className="rounded-md border border-line bg-ivory px-2 py-1 font-mono text-[11px] text-ink"
+            data-testid="divergence-base"
           >
-            {t("divergence.title")}
-            {element !== null ? (
-              <span className="ml-2 normal-case tracking-normal text-ink">
-                {element}
-              </span>
-            ) : null}
-          </h3>
-          {state.kind === "ready" ? (
-            <span
-              className="rounded-md border border-line bg-ivory px-2 py-1 font-mono text-[11px] text-ink"
-              data-testid="divergence-base"
-            >
-              {t("divergence.base", {
-                label: state.divergence.base.versionLabel,
-              })}
-            </span>
-          ) : null}
-          <label className="sr-only" htmlFor="divergence-source-select">
-            {t("divergence.sourcePick")}
-          </label>
-          <select
-            className="h-8 rounded-md border border-line bg-ivory px-2 font-mono text-[11px] text-ink"
-            data-testid="divergence-source-select"
-            id="divergence-source-select"
-            value={source}
-            onChange={(e) => setSource(e.target.value)}
-          >
-            <option value="working_dir">
-              {t("divergence.sourceWorkingDir")}
-            </option>
-            {cuts.map((cut) => (
-              <option key={cut.installId} value={cut.installId}>
-                {cut.versionLabel}
-              </option>
-            ))}
-          </select>
-          <button
-            className="rounded-md border border-line bg-ivory px-3 py-1.5 font-mono text-[11px] font-semibold text-ink hover:border-amber"
-            data-testid="divergence-close"
-            type="button"
-            onClick={onClose}
-          >
-            {t("divergence.close")}
-          </button>
-        </div>
+            {t("divergence.base", {
+              label: state.divergence.base.versionLabel,
+            })}
+          </span>
+        ) : null}
+        <SelectField
+          aria-label={t("divergence.sourcePick")}
+          options={[
+            { value: "working_dir", label: t("divergence.sourceWorkingDir") },
+            ...cuts.map((cut) => ({
+              value: String(cut.installId),
+              label: cut.versionLabel,
+            })),
+          ]}
+          size="sm"
+          testId="divergence-source-select"
+          value={source}
+          onChange={(nextValue) => setSource(nextValue)}
+        />
+        <Button
+          data-testid="divergence-close"
+          size="sm"
+          type="button"
+          variant="secondary"
+          onClick={onClose}
+        >
+          {t("divergence.close")}
+        </Button>
+      </div>
 
-        <div className="min-h-0 flex-1 overflow-auto">
-          {state.kind === "loading" ? (
-            <p className="p-4 text-center font-mono text-[11px] text-mute">…</p>
-          ) : state.kind === "degraded" ? (
-            <div
-              className="rounded-md border border-amber/40 bg-amber/10 px-3 py-3 text-[12.5px] leading-[1.5] text-ink"
-              data-testid="divergence-degraded"
-              role="alert"
-            >
-              <p className="m-0 font-semibold">{t("divergence.degraded")}</p>
-              <p className="m-0 mt-1 font-mono text-[11px] text-mute">
-                {state.message}
-              </p>
-            </div>
-          ) : state.kind === "error" ? (
-            <p
-              className="rounded-md border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger"
-              data-testid="divergence-error"
-              role="alert"
-            >
+      <div className="min-h-0 flex-1 overflow-auto">
+        {state.kind === "loading" ? (
+          <p className="p-4 text-center font-mono text-[11px] text-mute">…</p>
+        ) : state.kind === "degraded" ? (
+          <div
+            className="rounded-md border border-amber/40 bg-amber/10 px-3 py-3 text-[12.5px] leading-[1.5] text-ink"
+            data-testid="divergence-degraded"
+            role="alert"
+          >
+            <p className="m-0 font-semibold">{t("divergence.degraded")}</p>
+            <p className="m-0 mt-1 font-mono text-[11px] text-mute">
               {state.message}
             </p>
-          ) : state.divergence.changedCount === 0 ? (
-            <p
-              className="rounded-md border border-line bg-paper p-4 font-mono text-[11px] text-mute"
-              data-testid="divergence-clean"
-            >
-              {t("divergence.clean")}
-            </p>
-          ) : (
-            <DiffView
-              files={state.divergence.files}
-              labels={diffViewLabels}
-              perFile={state.divergence.perFile}
-              truncated={state.divergence.truncated}
-              onRefresh={() => void load()}
-            />
-          )}
-        </div>
+          </div>
+        ) : state.kind === "error" ? (
+          <p
+            className="rounded-md border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger"
+            data-testid="divergence-error"
+            role="alert"
+          >
+            {state.message}
+          </p>
+        ) : state.divergence.changedCount === 0 ? (
+          <p
+            className="rounded-md border border-line bg-paper p-4 font-mono text-[11px] text-mute"
+            data-testid="divergence-clean"
+          >
+            {t("divergence.clean")}
+          </p>
+        ) : (
+          <DiffView
+            files={state.divergence.files}
+            labels={diffViewLabels}
+            perFile={state.divergence.perFile}
+            truncated={state.divergence.truncated}
+            onRefresh={() => void load()}
+          />
+        )}
       </div>
-    </div>
+    </ModalSurface>
   );
 }

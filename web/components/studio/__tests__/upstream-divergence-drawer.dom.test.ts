@@ -44,12 +44,16 @@ vi.mock("@/components/workbench/diff-view", () => ({
 
 import { UpstreamDivergenceDrawer } from "@/components/studio/upstream-divergence-drawer";
 
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
 const roots: Root[] = [];
 const fetchMock = vi.fn();
 
 const DIFF_LABELS = {} as never;
 
-function render(element: string | null = null): HTMLElement {
+function render(element: string | null = null): void {
   const host = document.createElement("div");
 
   document.body.appendChild(host);
@@ -67,8 +71,6 @@ function render(element: string | null = null): HTMLElement {
       }),
     );
   });
-
-  return host;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -108,7 +110,7 @@ afterEach(() => {
 describe("UpstreamDivergenceDrawer", () => {
   it("renders the clean note + base label for an empty divergence", async () => {
     fetchMock.mockResolvedValue(jsonResponse(CLEAN_DTO));
-    const host = render();
+    render();
 
     await flush();
 
@@ -117,10 +119,10 @@ describe("UpstreamDivergenceDrawer", () => {
       "/api/studio/local-packages/lp1/divergence",
     );
     expect(
-      host.querySelector('[data-testid="divergence-clean"]'),
+      document.querySelector('[data-testid="divergence-clean"]'),
     ).not.toBeNull();
     expect(
-      host.querySelector('[data-testid="divergence-base"]')?.textContent,
+      document.querySelector('[data-testid="divergence-base"]')?.textContent,
     ).toContain("studio.divergence.base");
   });
 
@@ -131,14 +133,16 @@ describe("UpstreamDivergenceDrawer", () => {
         422,
       ),
     );
-    const host = render();
+    render();
 
     await flush();
 
     expect(
-      host.querySelector('[data-testid="divergence-degraded"]'),
+      document.querySelector('[data-testid="divergence-degraded"]'),
     ).not.toBeNull();
-    expect(host.querySelector('[data-testid="divergence-error"]')).toBeNull();
+    expect(
+      document.querySelector('[data-testid="divergence-error"]'),
+    ).toBeNull();
   });
 
   it("renders the DiffView for a non-empty divergence and re-queries with the picked cut", async () => {
@@ -154,25 +158,25 @@ describe("UpstreamDivergenceDrawer", () => {
         }),
       ),
     );
-    const host = render();
+    render();
 
     await flush();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(host.querySelector('[data-testid="diff-view-stub"]')).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="diff-view-stub"]'),
+    ).not.toBeNull();
 
-    const select = host.querySelector(
-      '[data-testid="divergence-source-select"]',
-    ) as HTMLSelectElement;
-    const setter = Object.getOwnPropertyDescriptor(
-      HTMLSelectElement.prototype,
-      "value",
-    )?.set;
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="divergence-source-select"] [aria-haspopup="listbox"]',
+    );
 
-    await act(async () => {
-      setter?.call(select, "inst-c1");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await act(async () => trigger!.click());
+    const cut = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:inst-c1"]',
+    );
+
+    await act(async () => cut!.click());
     await flush();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);

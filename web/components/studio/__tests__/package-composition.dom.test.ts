@@ -94,14 +94,17 @@ function setNativeValue(el: HTMLInputElement, value: string): void {
   el.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function selectValue(el: HTMLSelectElement, value: string): void {
-  const desc = Object.getOwnPropertyDescriptor(
-    Object.getPrototypeOf(el),
-    "value",
+function selectKind(container: HTMLElement, value: string): void {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    '[data-testid="composition-create-kind"] [aria-haspopup="listbox"]',
   );
 
-  desc?.set?.call(el, value);
-  el.dispatchEvent(new Event("change", { bubbles: true }));
+  act(() => trigger!.click());
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key="v:${value}"]`,
+  );
+
+  act(() => option!.click());
 }
 
 describe("PackageComposition inline Save (ADR-116 §P3)", () => {
@@ -191,15 +194,10 @@ describe("PackageComposition create (ADR-116 §P5)", () => {
         ?.click(),
     );
 
-    act(() =>
-      selectValue(
-        container.querySelector('[data-testid="composition-create-kind"]')!,
-        "rule",
-      ),
-    );
+    selectKind(container, "rule");
 
     const nameInput = container.querySelector<HTMLInputElement>(
-      '[data-testid="composition-create-name"]',
+      '[data-testid="composition-create-name"] input',
     );
 
     expect(nameInput).not.toBeNull();
@@ -246,7 +244,7 @@ describe("PackageComposition create (ADR-116 §P5)", () => {
     act(() =>
       setNativeValue(
         container.querySelector(
-          '[data-testid="composition-inline-rename-name"]',
+          '[data-testid="composition-inline-rename-name"] input',
         )!,
         "renamed",
       ),
@@ -290,15 +288,12 @@ describe("PackageComposition create (ADR-116 §P5)", () => {
         )
         ?.click(),
     );
-    act(() =>
-      selectValue(
-        container.querySelector('[data-testid="composition-create-kind"]')!,
-        "subagent",
-      ),
-    );
+    selectKind(container, "subagent");
     act(() =>
       setNativeValue(
-        container.querySelector('[data-testid="composition-create-name"]')!,
+        container.querySelector(
+          '[data-testid="composition-create-name"] input',
+        )!,
         "helper",
       ),
     );
@@ -355,7 +350,7 @@ describe("PackageComposition create (ADR-116 §P5)", () => {
     act(() =>
       setNativeValue(
         container.querySelector(
-          '[data-testid="composition-inline-rename-name"]',
+          '[data-testid="composition-inline-rename-name"] input',
         )!,
         "r2",
       ),
@@ -404,22 +399,12 @@ describe("PackageComposition create (ADR-116 §P5)", () => {
         ?.click(),
     );
     // Default kind is "flow"; type the existing rule name as a rule instead.
-    const kindSelect = container.querySelector<HTMLSelectElement>(
-      '[data-testid="composition-create-kind"]',
-    );
-
-    if (kindSelect) {
-      const desc = Object.getOwnPropertyDescriptor(
-        Object.getPrototypeOf(kindSelect),
-        "value",
-      );
-
-      desc?.set?.call(kindSelect, "rule");
-      kindSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    }
+    selectKind(container, "rule");
     act(() =>
       setNativeValue(
-        container.querySelector('[data-testid="composition-create-name"]')!,
+        container.querySelector(
+          '[data-testid="composition-create-name"] input',
+        )!,
         "r1",
       ),
     );
@@ -466,7 +451,7 @@ describe("PackageComposition live filter", () => {
 
     act(() =>
       setNativeValue(
-        container.querySelector('[data-testid="composition-filter"]')!,
+        container.querySelector('[data-testid="composition-filter"] input')!,
         "help",
       ),
     );

@@ -11,8 +11,9 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { ModalSurface } from "@/components/ui/modal";
 import { readApiError } from "@/lib/api-error";
-import { useLatestRef } from "@/lib/use-latest-ref";
 
 export type AttachTarget = {
   slug: string;
@@ -40,13 +41,13 @@ export function AttachToProjectButton({
   targets,
   installId,
   compatibility = DEFAULT_COMPATIBILITY,
-  triggerClassName,
+
   defaultOpen = false,
 }: {
   targets: AttachTarget[];
   installId: string;
   compatibility?: AttachCompatibility;
-  triggerClassName: string;
+
   defaultOpen?: boolean;
 }): ReactElement {
   const t = useTranslations("studio");
@@ -56,21 +57,11 @@ export function AttachToProjectButton({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [, startTransition] = useTransition();
-  const openRef = useLatestRef(open);
+
   const errorRef = useRef<HTMLParagraphElement>(null);
   const incompatibilityReason = compatibility.compatible
     ? null
     : (compatibility.incompatibilityReason ?? t("compatibilityUnavailable"));
-
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape" && openRef.current) setOpen(false);
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   useEffect(() => {
     if (error) errorRef.current?.focus();
@@ -107,19 +98,20 @@ export function AttachToProjectButton({
 
   return (
     <>
-      <button
+      <Button
         aria-describedby={
           incompatibilityReason ? "attach-incompatibility" : undefined
         }
-        className={triggerClassName}
         data-testid="attach-to-project"
         disabled={!compatibility.compatible}
+        size="sm"
         title={incompatibilityReason ?? undefined}
         type="button"
+        variant="secondary"
         onClick={() => setOpen(true)}
       >
         {t("attach")}
-      </button>
+      </Button>
 
       {incompatibilityReason ? (
         <p
@@ -133,87 +125,88 @@ export function AttachToProjectButton({
       ) : null}
 
       {open ? (
-        <div
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          data-testid="attach-dialog"
-          role="dialog"
+        <ModalSurface
+          isOpen
+          bodyClassName="space-y-3"
+          busy={busy !== null}
+          closeLabel={t("attachClose")}
+          size="md"
+          testId="attach-dialog"
+          title={t("attachTitle")}
+          onClose={() => setOpen(false)}
         >
-          <div className="flex w-full max-w-[460px] flex-col gap-3 rounded-[16px] border border-line bg-paper p-6 shadow-xl">
-            <h3 className="m-0 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-mute">
-              {t("attachTitle")}
-            </h3>
+          {targets.length === 0 ? (
+            <p
+              className="rounded-md border border-line bg-ivory px-3 py-2 font-mono text-[11px] text-mute"
+              data-testid="attach-empty"
+            >
+              {t("attachEmpty")}
+            </p>
+          ) : (
+            <ul className="m-0 flex max-h-[55vh] list-none flex-col gap-2 overflow-auto p-0">
+              {targets.map((target) => (
+                <li
+                  key={target.slug}
+                  className="flex items-center justify-between gap-3 rounded-[10px] border border-line-soft bg-ivory px-3 py-2"
+                >
+                  <span className="truncate text-[13px] font-medium text-ink">
+                    {target.name}
+                  </span>
+                  {target.attached || target.occupied ? (
+                    <Link
+                      className="inline-flex shrink-0 items-center gap-1 text-[12px] font-semibold text-emerald-600 hover:underline"
+                      href={`/projects/${target.slug}?tab=packages`}
+                    >
+                      <CheckIcon className="h-4 w-4" />
+                      {target.occupied
+                        ? t("attachmentOccupied")
+                        : t("attachAttached")}
+                      <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+                    </Link>
+                  ) : (
+                    <Button
+                      className="shrink-0"
+                      data-testid={`attach-do-${target.slug}`}
+                      disabled={
+                        busy === target.slug || !compatibility.compatible
+                      }
+                      size="sm"
+                      type="button"
+                      variant="primary"
+                      onClick={() => void attach(target.slug)}
+                    >
+                      {t("attachAction")}
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
 
-            {targets.length === 0 ? (
-              <p
-                className="rounded-md border border-line bg-ivory px-3 py-2 font-mono text-[11px] text-mute"
-                data-testid="attach-empty"
-              >
-                {t("attachEmpty")}
-              </p>
-            ) : (
-              <ul className="m-0 flex max-h-[55vh] list-none flex-col gap-2 overflow-auto p-0">
-                {targets.map((target) => (
-                  <li
-                    key={target.slug}
-                    className="flex items-center justify-between gap-3 rounded-[10px] border border-line-soft bg-ivory px-3 py-2"
-                  >
-                    <span className="truncate text-[13px] font-medium text-ink">
-                      {target.name}
-                    </span>
-                    {target.attached || target.occupied ? (
-                      <Link
-                        className="inline-flex shrink-0 items-center gap-1 text-[12px] font-semibold text-emerald-600 hover:underline"
-                        href={`/projects/${target.slug}?tab=packages`}
-                      >
-                        <CheckIcon className="h-4 w-4" />
-                        {target.occupied
-                          ? t("attachmentOccupied")
-                          : t("attachAttached")}
-                        <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
-                      </Link>
-                    ) : (
-                      <button
-                        className="shrink-0 rounded-[8px] border border-amber bg-amber px-3 py-1 text-[12px] font-semibold text-white hover:bg-amber-2 disabled:opacity-50"
-                        data-testid={`attach-do-${target.slug}`}
-                        disabled={
-                          busy === target.slug || !compatibility.compatible
-                        }
-                        type="button"
-                        onClick={() => void attach(target.slug)}
-                      >
-                        {t("attachAction")}
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
+          {error ? (
+            <p
+              ref={errorRef}
+              className="rounded-md border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger"
+              data-testid="attach-error"
+              role="alert"
+              tabIndex={-1}
+            >
+              {error}
+            </p>
+          ) : null}
 
-            {error ? (
-              <p
-                ref={errorRef}
-                className="rounded-md border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger"
-                data-testid="attach-error"
-                role="alert"
-                tabIndex={-1}
-              >
-                {error}
-              </p>
-            ) : null}
-
-            <div className="flex items-center justify-end">
-              <button
-                className="rounded-[10px] border border-line bg-paper px-3 py-2 text-[12px] text-mute hover:text-ink-2"
-                data-testid="attach-close"
-                type="button"
-                onClick={() => setOpen(false)}
-              >
-                {t("attachClose")}
-              </button>
-            </div>
+          <div className="flex items-center justify-end">
+            <Button
+              data-testid="attach-close"
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => setOpen(false)}
+            >
+              {t("attachClose")}
+            </Button>
           </div>
-        </div>
+        </ModalSurface>
       ) : null}
     </>
   );

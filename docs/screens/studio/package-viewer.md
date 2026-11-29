@@ -1,5 +1,7 @@
 # Package viewer — `/studio/packages/{ref}` + detail surfaces
 
+Package attachments and upstream comparisons use the shared dialogs. Escape returns focus to the control that opened the dialog.
+
 ## Cut-over stored legacy package state (ADR-131 — Implemented)
 
 Incompatible installed/stored content remains read-only and inspectable. Legacy

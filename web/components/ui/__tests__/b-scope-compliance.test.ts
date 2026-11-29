@@ -16,6 +16,11 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "app/(app)/settings/company-grants/new/page.tsx",
   "app/(app)/settings/company-grants/page.tsx",
   "app/(app)/settings/evaluations/page.tsx",
+  "app/(app)/studio/local/page.tsx",
+  "app/(app)/studio/packages/[ref]/page.tsx",
+  "app/(app)/studio/packages/page.tsx",
+  "app/(app)/studio/page.tsx",
+  "app/(app)/studio/sources/page.tsx",
   "app/(app)/work/page.tsx",
   "components/account/notifications-panel.tsx",
   "components/account/password-form.tsx",
@@ -144,11 +149,26 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/settings/evaluations/evaluations-settings.tsx",
   "components/settings/evaluations/judge-panel-modal.tsx",
   "components/settings/evaluations/profile-modal.tsx",
+  "components/settings/package-source-modal.tsx",
+  "components/settings/package-sources-panel.tsx",
   "components/social/comment-composer.tsx",
   "components/social/follow-button.tsx",
   "components/social/relations-editor.tsx",
   "components/social/task-agent-actions.tsx",
   "components/social/task-complete-action.tsx",
+  "components/studio/attach-to-project-button.tsx",
+  "components/studio/catalog-import-panel.tsx",
+  "components/studio/cut-version-dialog.tsx",
+  "components/studio/element-fork-button.tsx",
+  "components/studio/fork-to-edit-button.tsx",
+  "components/studio/import-dialog.tsx",
+  "components/studio/local-packages-list.tsx",
+  "components/studio/package-composition.tsx",
+  "components/studio/package-detail.tsx",
+  "components/studio/packages-list.tsx",
+  "components/studio/publish-dialog.tsx",
+  "components/studio/upstream-divergence-drawer.tsx",
+  "components/studio/upstream-sync-controls.tsx",
   "components/work/work-table.tsx",
 ];
 
@@ -176,14 +196,19 @@ const NATIVE_CHOICE_TYPES: ReadonlySet<string> = new Set(["checkbox", "radio"]);
 const NATIVE_CONTROLS = new Set(["button", "select", "textarea"]);
 const LEGACY_OVERLAYS = new Set(["useModalFocusTrap", "AutoCloseDetails"]);
 const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
-  "components/librarian/librarian-panel.tsx:1064:native-control:<textarea",
-  "components/runs/run-recover-actions.tsx:329:native-control:<input",
-  "components/runs/run-recover-actions.tsx:319:native-control:<input",
-  "components/runs/run-peek-panel.tsx:219:native-control:<button",
-  "components/social/comment-composer.tsx:190:native-control:<textarea",
-  "components/evaluations/study-lab.tsx:597:native-control:<input",
   // Native radio choices keep browser keyboard behavior in the MCP match list.
   "components/board/panels/mcp-bind-dialogs.tsx:177:native-control:<input",
+  // Librarian keeps the native draft caret and keyboard handling.
+  "components/librarian/librarian-panel.tsx:1064:native-control:<textarea",
+  // The mention composer owns caret selection and combobox keyboard events.
+  "components/social/comment-composer.tsx:190:native-control:<textarea",
+  // The responsive Peek keeps its backdrop outside the focusable controls.
+  "components/runs/run-peek-panel.tsx:219:native-control:<button",
+  // Run recovery choices retain the native radio group.
+  "components/runs/run-recover-actions.tsx:319:native-control:<input",
+  "components/runs/run-recover-actions.tsx:329:native-control:<input",
+  // The verdict winner is a labelled native radio group.
+  "components/evaluations/study-lab.tsx:597:native-control:<input",
   // The complete card is a native keyboard disclosure and contains no actions.
   "components/inbox/hitl-card.tsx:110:native-control:<button",
 ]);

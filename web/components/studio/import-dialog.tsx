@@ -2,12 +2,13 @@
 
 import type { ReactElement } from "react";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { ModalSurface } from "@/components/ui/modal";
 import { readApiError } from "@/lib/api-error";
-import { useLatestRef } from "@/lib/use-latest-ref";
 
 export type ImportDialogLabels = {
   title: string;
@@ -105,35 +106,12 @@ export function ImportDialog({
   const [staged, setStaged] = useState<Staged | null>(null);
   const [step, setStep] = useState<Step>({ kind: "pick" });
 
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useLatestRef(onClose);
-
   // Stable per-mount session id used only when no editor session was provided.
   const [ownSession] = useState(() =>
     typeof crypto !== "undefined" && "randomUUID" in crypto
       ? crypto.randomUUID()
       : `imp-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
-
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCloseRef.current();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, []);
 
   function onFolderPick(fileList: FileList | null): void {
     if (!fileList || fileList.length === 0) return;
@@ -279,102 +257,98 @@ export function ImportDialog({
   const busy = step.kind === "previewing" || step.kind === "committing";
 
   return (
-    <div
-      aria-labelledby="import-dialog-title"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      role="dialog"
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-3"
+      busy={busy}
+      closeLabel={labels.cancel}
+      size="lg"
+      title={labels.title}
+      titleId="import-dialog-title"
+      onClose={onClose}
     >
-      <div
-        ref={dialogRef}
-        className="flex max-h-[80vh] w-full max-w-[560px] flex-col rounded-[16px] border border-line bg-paper p-6 shadow-xl"
-      >
-        <h3
-          className="m-0 mb-4 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-mute"
-          id="import-dialog-title"
-        >
-          {labels.title}
-        </h3>
+      {step.kind === "done" ? (
+        <DoneView count={step.count} labels={labels} onClose={onClose} />
+      ) : (
+        <div className="flex min-h-0 flex-col gap-4">
+          {(step.kind === "pick" ||
+            step.kind === "previewing" ||
+            step.kind === "error") && (
+            <Pickers
+              busy={busy}
+              labels={labels}
+              staged={staged}
+              onArchivePick={onArchivePick}
+              onFolderPick={onFolderPick}
+            />
+          )}
 
-        {step.kind === "done" ? (
-          <DoneView count={step.count} labels={labels} onClose={onClose} />
-        ) : (
-          <div className="flex min-h-0 flex-col gap-4">
-            {(step.kind === "pick" ||
-              step.kind === "previewing" ||
-              step.kind === "error") && (
-              <Pickers
-                busy={busy}
-                labels={labels}
-                staged={staged}
-                onArchivePick={onArchivePick}
-                onFolderPick={onFolderPick}
-              />
-            )}
+          {step.kind === "preview" && (
+            <PreviewTree
+              files={step.files}
+              labels={labels}
+              totalBytes={step.totalBytes}
+            />
+          )}
 
-            {step.kind === "preview" && (
-              <PreviewTree
-                files={step.files}
-                labels={labels}
-                totalBytes={step.totalBytes}
-              />
-            )}
+          {step.kind === "error" && (
+            <p
+              className="m-0 rounded-[10px] border border-danger-line bg-danger-soft px-3 py-2 text-[12px] text-danger"
+              data-testid="import-error"
+              role="alert"
+            >
+              {step.message}
+            </p>
+          )}
 
-            {step.kind === "error" && (
-              <p
-                className="m-0 rounded-[10px] border border-danger-line bg-danger-soft px-3 py-2 text-[12px] text-danger"
-                data-testid="import-error"
-                role="alert"
-              >
-                {step.message}
-              </p>
-            )}
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              disabled={busy}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={onClose}
+            >
+              {labels.cancel}
+            </Button>
 
-            <div className="flex items-center justify-end gap-2">
-              <button
-                className="h-9 rounded-[8px] border border-line px-3 text-[12.5px] font-semibold text-ink hover:bg-ivory disabled:opacity-50"
-                disabled={busy}
-                type="button"
-                onClick={onClose}
-              >
-                {labels.cancel}
-              </button>
-
-              {step.kind === "preview" ? (
-                <>
-                  <button
-                    className="h-9 rounded-[8px] border border-line px-3 text-[12.5px] font-semibold text-ink hover:bg-ivory"
-                    type="button"
-                    onClick={() => setStep({ kind: "pick" })}
-                  >
-                    {labels.back}
-                  </button>
-                  <button
-                    className="h-9 rounded-[8px] border border-amber bg-amber px-4 text-[12.5px] font-semibold text-white hover:bg-amber-2 disabled:opacity-50"
-                    data-testid="import-commit"
-                    disabled={step.files.length === 0}
-                    type="button"
-                    onClick={() => void runCommit()}
-                  >
-                    {labels.importBtn}
-                  </button>
-                </>
-              ) : (
-                <button
-                  className="h-9 rounded-[8px] border border-amber bg-amber px-4 text-[12.5px] font-semibold text-white hover:bg-amber-2 disabled:opacity-50"
-                  data-testid="import-preview"
-                  disabled={!staged || busy}
+            {step.kind === "preview" ? (
+              <>
+                <Button
+                  size="sm"
                   type="button"
-                  onClick={() => void runPreview()}
+                  variant="secondary"
+                  onClick={() => setStep({ kind: "pick" })}
                 >
-                  {busy ? labels.importing : labels.previewTitle}
-                </button>
-              )}
-            </div>
+                  {labels.back}
+                </Button>
+                <Button
+                  data-testid="import-commit"
+                  disabled={step.files.length === 0}
+                  size="sm"
+                  type="button"
+                  variant="primary"
+                  onClick={() => void runCommit()}
+                >
+                  {labels.importBtn}
+                </Button>
+              </>
+            ) : (
+              <Button
+                data-testid="import-preview"
+                disabled={!staged || busy}
+                size="sm"
+                type="button"
+                variant="primary"
+                onClick={() => void runPreview()}
+              >
+                {busy ? labels.importing : labels.previewTitle}
+              </Button>
+            )}
           </div>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </ModalSurface>
   );
 }
 
@@ -508,13 +482,9 @@ function DoneView({
         {labels.done.replace("$count", String(count))}
       </p>
       <div className="flex justify-end">
-        <button
-          className="h-9 rounded-[8px] border border-line px-3 text-[12.5px] font-semibold text-ink hover:bg-ivory"
-          type="button"
-          onClick={onClose}
-        >
+        <Button size="sm" type="button" variant="secondary" onClick={onClose}>
           {labels.cancel}
-        </button>
+        </Button>
       </div>
     </div>
   );

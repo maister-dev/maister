@@ -11,6 +11,7 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 
+import { PageHeader } from "@/components/ui/page-header";
 import { LocalPackagesList } from "@/components/studio/local-packages-list";
 import { requireActiveSession } from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
@@ -62,20 +63,19 @@ export default async function StudioLocalPage(): Promise<ReactElement> {
 
   return (
     <div className="w-full">
-      <header className="mb-7">
-        <Link
-          className="mb-4 inline-flex font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
-          href="/studio"
-        >
-          {t("backToStudio")}
-        </Link>
-        <h1 className="m-0 text-[28px] font-semibold leading-[1.1] tracking-[-0.022em] text-ink">
-          {t("localTitle")}
-        </h1>
-        <p className="mt-1.5 max-w-[56ch] text-[13.5px] leading-[1.5] text-mute">
-          {t("localSub")}
-        </p>
-      </header>
+      <PageHeader
+        className="mb-7"
+        eyebrow={
+          <Link
+            className="mb-4 inline-flex font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
+            href="/studio"
+          >
+            {t("backToStudio")}
+          </Link>
+        }
+        subtitle={t("localSub")}
+        title={t("localTitle")}
+      />
 
       <LocalPackagesList
         canManage={user.role !== "viewer"}

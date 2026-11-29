@@ -5,6 +5,7 @@ import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 import pino from "pino";
 
+import { PageHeader } from "@/components/ui/page-header";
 import { PackageDetail } from "@/components/studio/package-detail";
 import {
   getNamedPackageAttachmentIds,
@@ -59,17 +60,19 @@ export default async function StudioPackageDetailPage({
   } = selected;
   const t = await getTranslations("studio");
   const header = (
-    <header className="mb-7">
-      <Link
-        className="mb-4 inline-flex font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
-        href="/studio/packages"
-      >
-        {t("backToPackages")}
-      </Link>
-      <h1 className="m-0 text-[28px] font-semibold leading-[1.1] tracking-[-0.022em] text-ink">
-        {ref}
-      </h1>
-    </header>
+    <PageHeader
+      className="mb-7"
+      eyebrow={
+        <Link
+          className="mb-4 inline-flex font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
+          href="/studio/packages"
+        >
+          {t("backToPackages")}
+        </Link>
+      }
+      subtitle={<></>}
+      title={ref}
+    />
   );
 
   const projects = await getAccessibleProjects(user.id, user.role);
