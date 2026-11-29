@@ -1,10 +1,3 @@
-import {
-  dependencyAttemptStatuses,
-  dependencyKinds,
-  dependencyStages,
-  type ProjectDependencyPin,
-  type DependencyCheckpoint,
-} from "@/lib/project-dependencies/types";
 import type { ProjectAgentProfileSnapshot } from "@/lib/agents/project-instance-profile";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
 import type {
@@ -181,6 +174,13 @@ import {
 } from "drizzle-orm/pg-core";
 
 import {
+  dependencyAttemptStatuses,
+  dependencyKinds,
+  dependencyStages,
+  type ProjectDependencyPin,
+  type DependencyCheckpoint,
+} from "@/lib/project-dependencies/types";
+import {
   companyAgentSnapshotShape,
   companyFlowSnapshotShape,
 } from "@/lib/agents/company-agent-scope-schema";
@@ -215,6 +215,13 @@ import {
   STAND_VERIFICATION_STATES,
 } from "@/lib/stand-operations/operation-types";
 import { PROMPT_OWNER_SHAPES } from "@/lib/execution-host/prompt-owner-contract";
+import {
+  SPACE_IDEMPOTENCY_SCOPES,
+  SPACE_PROJECT_STATUSES,
+  SPACE_REFERENCE_KINDS,
+  SPACE_ROLES,
+  SPACE_STATUSES,
+} from "@/lib/spaces/types";
 import {
   ASSIGNMENT_STATES,
   COMMAND_KINDS,
@@ -643,47 +650,62 @@ export const platformAcpRunners = pgTable(
   }),
 );
 
-export const platformRuntimeSettings = pgTable("platform_runtime_settings", {
-  id: text("id").primaryKey().default("singleton"),
-  defaultRunnerId: text("default_runner_id")
-    .notNull()
-    .references(() => platformAcpRunners.id),
-  webhooksEnabled: boolean("webhooks_enabled").notNull().default(true),
-  autonomousCompletionEnabled: boolean("autonomous_completion_enabled")
-    .notNull()
-    .default(false),
-  autonomousCompletionRevision: integer("autonomous_completion_revision")
-    .notNull()
-    .default(0),
-  // ADR-122 (Project Brain): OpenAI-compatible embedding + distillation provider
-  // config. All nullable. API keys are `env:NAME` references only — never the
-  // raw secret. Changing embedding_model/embedding_dimensions is a reindex
-  // generation, never a schema migration.
-  embeddingBaseUrl: text("embedding_base_url"),
-  embeddingModel: text("embedding_model"),
-  embeddingDimensions: integer("embedding_dimensions"),
-  embeddingApiKeyRef: text("embedding_api_key_ref"),
-  distillBaseUrl: text("distill_base_url"),
-  distillModel: text("distill_model"),
-  distillApiKeyRef: text("distill_api_key_ref"),
-  // ADR-185 (migration 0184): the personal librarian is off until an admin
-  // enables it and names a read-only-capable runner.
-  librarianEnabled: boolean("librarian_enabled").notNull().default(false),
-  librarianRunnerId: text("librarian_runner_id").references(
-    (): AnyPgColumn => platformAcpRunners.id,
-    { onDelete: "set null" },
-  ),
-  workspaceIntegrityMaxSizeMiB: integer("workspace_integrity_max_size_mib"),
-  workspaceIntegrityMaxDurationSeconds: integer("workspace_integrity_max_duration_seconds"),
-  workspaceIntegrityMaxEntries: integer("workspace_integrity_max_entries"),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
-    .notNull()
-    .defaultNow(),
-}, (t) => [
-  check("platform_workspace_integrity_size_range", sql`${t.workspaceIntegrityMaxSizeMiB} BETWEEN 1 AND 8192`),
-  check("platform_workspace_integrity_duration_range", sql`${t.workspaceIntegrityMaxDurationSeconds} BETWEEN 1 AND 240`),
-  check("platform_workspace_integrity_entries_range", sql`${t.workspaceIntegrityMaxEntries} BETWEEN 1 AND 500000`),
-]);
+export const platformRuntimeSettings = pgTable(
+  "platform_runtime_settings",
+  {
+    id: text("id").primaryKey().default("singleton"),
+    defaultRunnerId: text("default_runner_id")
+      .notNull()
+      .references(() => platformAcpRunners.id),
+    webhooksEnabled: boolean("webhooks_enabled").notNull().default(true),
+    autonomousCompletionEnabled: boolean("autonomous_completion_enabled")
+      .notNull()
+      .default(false),
+    autonomousCompletionRevision: integer("autonomous_completion_revision")
+      .notNull()
+      .default(0),
+    // ADR-122 (Project Brain): OpenAI-compatible embedding + distillation provider
+    // config. All nullable. API keys are `env:NAME` references only — never the
+    // raw secret. Changing embedding_model/embedding_dimensions is a reindex
+    // generation, never a schema migration.
+    embeddingBaseUrl: text("embedding_base_url"),
+    embeddingModel: text("embedding_model"),
+    embeddingDimensions: integer("embedding_dimensions"),
+    embeddingApiKeyRef: text("embedding_api_key_ref"),
+    distillBaseUrl: text("distill_base_url"),
+    distillModel: text("distill_model"),
+    distillApiKeyRef: text("distill_api_key_ref"),
+    // ADR-185 (migration 0184): the personal librarian is off until an admin
+    // enables it and names a read-only-capable runner.
+    librarianEnabled: boolean("librarian_enabled").notNull().default(false),
+    librarianRunnerId: text("librarian_runner_id").references(
+      (): AnyPgColumn => platformAcpRunners.id,
+      { onDelete: "set null" },
+    ),
+    workspaceIntegrityMaxSizeMiB: integer("workspace_integrity_max_size_mib"),
+    workspaceIntegrityMaxDurationSeconds: integer(
+      "workspace_integrity_max_duration_seconds",
+    ),
+    workspaceIntegrityMaxEntries: integer("workspace_integrity_max_entries"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      "platform_workspace_integrity_size_range",
+      sql`${t.workspaceIntegrityMaxSizeMiB} BETWEEN 1 AND 8192`,
+    ),
+    check(
+      "platform_workspace_integrity_duration_range",
+      sql`${t.workspaceIntegrityMaxDurationSeconds} BETWEEN 1 AND 240`,
+    ),
+    check(
+      "platform_workspace_integrity_entries_range",
+      sql`${t.workspaceIntegrityMaxEntries} BETWEEN 1 AND 500000`,
+    ),
+  ],
+);
 
 // Platform-scoped MCP capability catalog (M27/T-C2, ADR-067). Admin CRUD mirrors
 // platform_acp_runners (ADR-065). ADR-179: `env`/`headers` are
@@ -3097,7 +3119,9 @@ export const executionHosts = pgTable(
     // E-EH-01: at most one live legacy default.
     uniqLocalActive: uniqueIndex("execution_hosts_local_active_uq")
       .on(t.kind)
-      .where(sql`${t.kind} = 'local_direct' AND ${t.retiredAt} IS NULL AND coalesce(${t.transport}->>'role', 'default') = 'default'`),
+      .where(
+        sql`${t.kind} = 'local_direct' AND ${t.retiredAt} IS NULL AND coalesce(${t.transport}->>'role', 'default') = 'default'`,
+      ),
     kindCheck: check(
       "execution_hosts_kind_check",
       inLiteralList(t.kind, EXECUTION_HOST_KINDS),
@@ -3112,18 +3136,22 @@ export const executionHosts = pgTable(
 export const executionHostLosses = pgTable(
   "execution_host_losses",
   {
-    executionHostId: text("execution_host_id").primaryKey()
+    executionHostId: text("execution_host_id")
+      .primaryKey()
       .references(() => executionHosts.id, { onDelete: "restrict" }),
     hostKey: text("host_key").notNull(),
     observedBootId: text("observed_boot_id").notNull(),
     operatorId: text("operator_id").notNull(),
     isolationEvidenceRef: text("isolation_evidence_ref").notNull(),
     recordedAt: timestamp("recorded_at", { withTimezone: true, mode: "date" })
-      .notNull().defaultNow(),
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
-    evidenceRef: check("execution_host_losses_evidence_ref_check",
-      sql`${t.isolationEvidenceRef} ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{2,159}$'`),
+    evidenceRef: check(
+      "execution_host_losses_evidence_ref_check",
+      sql`${t.isolationEvidenceRef} ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{2,159}$'`,
+    ),
   }),
 );
 
@@ -3521,7 +3549,9 @@ export const executionCommands = pgTable(
     idxAssignment: index("execution_commands_assignment_idx").on(
       t.executionAssignmentId,
     ),
-    uniqWorkspaceMaterialization: uniqueIndex("execution_commands_workspace_materialize_uq")
+    uniqWorkspaceMaterialization: uniqueIndex(
+      "execution_commands_workspace_materialize_uq",
+    )
       .on(t.executionAssignmentId)
       .where(sql`${t.kind} = 'workspace.materialize'`),
     idxReconciliation: index("execution_commands_reconciliation_idx")
@@ -5573,13 +5603,16 @@ export const executionEventSkips = pgTable(
       .defaultNow(),
   },
   (t) => ({
-    ownerShape: check("execution_event_skips_owner_shape_check", sql`(
+    ownerShape: check(
+      "execution_event_skips_owner_shape_check",
+      sql`(
       (${t.reason} = 'workspace_owner_unverified' AND ${t.runId} IS NULL
         AND ${t.workspaceCommandId} IS NOT NULL AND ${t.envelopeSha256} ~ '^[a-f0-9]{64}$'
         AND ${t.envelopeSha256} IS NOT NULL)
       OR (${t.reason} <> 'workspace_owner_unverified' AND ${t.runId} IS NOT NULL
         AND ${t.workspaceCommandId} IS NULL AND ${t.envelopeSha256} IS NULL)
-    )`),
+    )`,
+    ),
     uniqStreamSequence: unique(
       "execution_event_skips_stream_sequence_unique",
     ).on(t.eventStreamId, t.hostSequence),
@@ -6188,7 +6221,9 @@ export const workspaces = pgTable(
     executionWorkspaceId: text("execution_workspace_id"),
     preparationAssignmentId: text("preparation_assignment_id"),
     workspaceGeneration: integer("workspace_generation"),
-    workspaceMaterializationGeneration: integer("workspace_materialization_generation"),
+    workspaceMaterializationGeneration: integer(
+      "workspace_materialization_generation",
+    ),
     workspaceInputDigest: text("workspace_input_digest"),
     rootWorkspaceId: text("root_workspace_id"),
     legacyHostAdoptionIssue: text("legacy_host_adoption_issue", {
@@ -6411,23 +6446,40 @@ export const workspaces = pgTable(
 export const workspaceInputCaptures = pgTable(
   "workspace_input_captures",
   {
-    workspaceId: text("workspace_id").primaryKey()
+    workspaceId: text("workspace_id")
+      .primaryKey()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     originUserId: text("origin_user_id"),
-    files: jsonb("files").$type<readonly { path: string; base64: string; executable?: true }[]>().notNull(),
+    files: jsonb("files")
+      .$type<readonly { path: string; base64: string; executable?: true }[]>()
+      .notNull(),
     contentDigest: text("content_digest").notNull(),
-    requirementProbeCount: integer("requirement_probe_count").default(0).notNull(),
+    requirementProbeCount: integer("requirement_probe_count")
+      .default(0)
+      .notNull(),
     flowSetupRevisionId: text("flow_setup_revision_id"),
   },
   (t) => ({
-    boundedFiles: check("workspace_input_captures_files_check", sql`
+    boundedFiles: check(
+      "workspace_input_captures_files_check",
+      sql`
       CASE WHEN jsonb_typeof(${t.files}) = 'array'
         THEN jsonb_array_length(${t.files}) <= 255 AND octet_length(${t.files}::text) <= 90 * 1024 * 1024
         ELSE false
-      END`),
-    digestShape: check("workspace_input_captures_digest_check", sql`${t.contentDigest} ~ '^[a-f0-9]{64}$'`),
-    boundedProbes: check("workspace_input_captures_probe_count_check", sql`${t.requirementProbeCount} BETWEEN 0 AND 128`),
-    setupRevisionShape: check("workspace_input_captures_setup_revision_check", sql`${t.flowSetupRevisionId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
+      END`,
+    ),
+    digestShape: check(
+      "workspace_input_captures_digest_check",
+      sql`${t.contentDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+    boundedProbes: check(
+      "workspace_input_captures_probe_count_check",
+      sql`${t.requirementProbeCount} BETWEEN 0 AND 128`,
+    ),
+    setupRevisionShape: check(
+      "workspace_input_captures_setup_revision_check",
+      sql`${t.flowSetupRevisionId} ~ '^[A-Za-z0-9_-]{1,128}$'`,
+    ),
   }),
 );
 
@@ -7883,7 +7935,9 @@ export const runContextUsage = pgTable(
     coverageIncomplete: boolean("coverage_incomplete").notNull().default(false),
     activeCompactions: integer("active_compactions").notNull().default(0),
     completedCompactions: integer("completed_compactions").notNull().default(0),
-    compactionRunSequence: bigint("compaction_run_sequence", { mode: "bigint" }),
+    compactionRunSequence: bigint("compaction_run_sequence", {
+      mode: "bigint",
+    }),
   },
   (t) => ({
     scope: unique("run_context_usage_scope_uq")
@@ -8218,7 +8272,9 @@ export const productArtifactRevisions = pgTable(
   "product_artifact_revisions",
   {
     id: text("id").primaryKey(),
-    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
     resultId: text("result_id").notNull(),
     revision: integer("revision").notNull(),
     predecessorId: text("predecessor_id"),
@@ -8230,15 +8286,34 @@ export const productArtifactRevisions = pgTable(
     turnId: text("turn_id").notNull(),
     title: text("title").notNull(),
     objectId: text("object_id").notNull(),
-    artifactId: text("artifact_id").references(() => artifactInstances.id, { onDelete: "set null" }),
-    abandonedAt: timestamp("abandoned_at", { withTimezone: true, mode: "date" }),
-    reconcileAfter: timestamp("reconcile_after", { withTimezone: true, mode: "date" }),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    artifactId: text("artifact_id").references(() => artifactInstances.id, {
+      onDelete: "set null",
+    }),
+    abandonedAt: timestamp("abandoned_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    reconcileAfter: timestamp("reconcile_after", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
-    intent: uniqueIndex("product_artifact_revisions_intent_idx").on(t.runId, t.intentKey),
-    series: uniqueIndex("product_artifact_revisions_series_idx").on(t.runId, t.resultId, t.revision),
-    artifact: uniqueIndex("product_artifact_revisions_artifact_idx").on(t.artifactId),
+    intent: uniqueIndex("product_artifact_revisions_intent_idx").on(
+      t.runId,
+      t.intentKey,
+    ),
+    series: uniqueIndex("product_artifact_revisions_series_idx").on(
+      t.runId,
+      t.resultId,
+      t.revision,
+    ),
+    artifact: uniqueIndex("product_artifact_revisions_artifact_idx").on(
+      t.artifactId,
+    ),
     settlement: check(
       "product_artifact_revisions_settlement_check",
       sql`${t.artifactId} IS NULL OR ${t.abandonedAt} IS NULL`,
@@ -8257,20 +8332,32 @@ export const productArtifactFeedback = pgTable(
   "product_artifact_feedback",
   {
     id: text("id").primaryKey(),
-    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
-    revisionId: text("revision_id").notNull().references(() => productArtifactRevisions.id, { onDelete: "cascade" }),
-    actorId: text("actor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    messageId: text("message_id").notNull().references(() => runMessages.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    revisionId: text("revision_id")
+      .notNull()
+      .references(() => productArtifactRevisions.id, { onDelete: "cascade" }),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => runMessages.id, { onDelete: "cascade" }),
     targetId: text("target_id").notNull(),
     targetLabel: text("target_label").notNull(),
     requestDigest: text("request_digest").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
     revision: index("product_artifact_feedback_revision_idx").on(t.revisionId),
     run: index("product_artifact_feedback_run_idx").on(t.runId),
     actor: index("product_artifact_feedback_actor_idx").on(t.actorId),
-    message: uniqueIndex("product_artifact_feedback_message_idx").on(t.messageId),
+    message: uniqueIndex("product_artifact_feedback_message_idx").on(
+      t.messageId,
+    ),
     shape: check(
       "product_artifact_feedback_shape_check",
       sql`${t.targetId} ~ '^[1-9][0-9]{0,2}$' AND length(${t.targetLabel}) BETWEEN 1 AND 96 AND ${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
@@ -8282,16 +8369,29 @@ export const productTaskMaterials = pgTable(
   "product_task_materials",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
     runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
-    revisionId: text("revision_id").references(() => productArtifactRevisions.id, { onDelete: "set null" }),
+    revisionId: text("revision_id").references(
+      () => productArtifactRevisions.id,
+      { onDelete: "set null" },
+    ),
     kind: text("kind", { enum: ["artifact", "discussion"] }).notNull(),
     fingerprint: text("fingerprint").notNull(),
-    discussion: jsonb("discussion").$type<readonly { id: string; role: "assistant" | "user"; content: string }[]>(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    discussion:
+      jsonb("discussion").$type<
+        readonly { id: string; role: "assistant" | "user"; content: string }[]
+      >(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
-    identity: uniqueIndex("product_task_materials_source_idx").on(t.taskId, t.fingerprint),
+    identity: uniqueIndex("product_task_materials_source_idx").on(
+      t.taskId,
+      t.fingerprint,
+    ),
     run: index("product_task_materials_run_idx").on(t.runId),
     revision: index("product_task_materials_revision_idx").on(t.revisionId),
     payload: check(
@@ -8307,18 +8407,31 @@ export const productTaskMaterialReceipts = pgTable(
   "product_task_material_receipts",
   {
     id: text("id").primaryKey(),
-    actorId: text("actor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
     intentKey: text("intent_key").notNull(),
     requestDigest: text("request_digest").notNull(),
-    taskId: text("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
     materialIds: jsonb("material_ids").$type<readonly string[]>().notNull(),
   },
   (t) => ({
-    identity: uniqueIndex("product_task_material_receipts_intent_idx").on(t.actorId, t.projectId, t.intentKey),
+    identity: uniqueIndex("product_task_material_receipts_intent_idx").on(
+      t.actorId,
+      t.projectId,
+      t.intentKey,
+    ),
     task: index("product_task_material_receipts_task_idx").on(t.taskId),
-    project: index("product_task_material_receipts_project_idx").on(t.projectId),
-    shape: check("product_task_material_receipts_shape_check",
+    project: index("product_task_material_receipts_project_idx").on(
+      t.projectId,
+    ),
+    shape: check(
+      "product_task_material_receipts_shape_check",
       sql`${t.requestDigest} ~ '^[a-f0-9]{64}$' AND jsonb_typeof(${t.materialIds})='array' AND jsonb_array_length(${t.materialIds}) BETWEEN 1 AND 2`,
     ),
   }),
@@ -14606,4 +14719,249 @@ export const agentInstallationRunSources = pgTable(
       .defaultNow(),
   },
   (t) => ({ pk: primaryKey({ columns: [t.runId, t.projectId] }) }),
+);
+
+export const spaces = pgTable(
+  "spaces",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    status: text("status", { enum: SPACE_STATUSES })
+      .notNull()
+      .default("active"),
+    scopeGeneration: integer("scope_generation").notNull().default(1),
+    revision: integer("revision").notNull().default(1),
+    retiredAt: timestamp("retired_at", { withTimezone: true, mode: "date" }),
+    retiredByUserId: text("retired_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    ownerFrozenAt: timestamp("owner_frozen_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    statusUpdatedIdx: index("spaces_status_updated_idx").on(
+      t.status,
+      t.updatedAt.desc(),
+      t.id.desc(),
+    ),
+    statusCheck: check(
+      "spaces_status_check",
+      sql`${t.status} IN ('active','retired')`,
+    ),
+    shapeCheck: check(
+      "spaces_shape_check",
+      sql`(${t.slug} ~ '^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$' AND length(trim(${t.name})) BETWEEN 1 AND 120 AND length(${t.description}) <= 4000 AND ${t.scopeGeneration} >= 1 AND ${t.revision} >= 1 AND ((${t.status} = 'retired') = (${t.retiredAt} IS NOT NULL))) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceMembers = pgTable(
+  "space_members",
+  {
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: SPACE_ROLES }).notNull(),
+    addedByUserId: text("added_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.spaceId, t.userId] }),
+    userIdx: index("space_members_user_idx").on(t.userId, t.spaceId),
+    roleCheck: check(
+      "space_members_role_check",
+      sql`${t.role} IN ('owner','contributor','reader')`,
+    ),
+  }),
+);
+
+export const spaceProjects = pgTable(
+  "space_projects",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    status: text("status", { enum: SPACE_PROJECT_STATUSES })
+      .notNull()
+      .default("active"),
+    roleLabel: text("role_label"),
+    addedByUserId: text("added_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    addedInGeneration: integer("added_in_generation").notNull(),
+    withdrawnAt: timestamp("withdrawn_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    withdrawnByUserId: text("withdrawn_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    spaceProjectUq: unique("space_projects_space_project_uq").on(
+      t.spaceId,
+      t.projectId,
+    ),
+    projectIdx: index("space_projects_project_idx").on(
+      t.projectId,
+      t.spaceId,
+      t.status,
+    ),
+    statusCheck: check(
+      "space_projects_status_check",
+      sql`${t.status} IN ('active','withdrawn')`,
+    ),
+    shapeCheck: check(
+      "space_projects_shape_check",
+      sql`(${t.addedInGeneration} >= 1 AND (${t.roleLabel} IS NULL OR length(trim(${t.roleLabel})) BETWEEN 1 AND 64) AND ((${t.status} = 'withdrawn') = (${t.withdrawnAt} IS NOT NULL))) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceReferences = pgTable(
+  "space_references",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    refKind: text("ref_kind", { enum: SPACE_REFERENCE_KINDS }).notNull(),
+    projectId: text("project_id").references(() => projects.id, {
+      onDelete: "set null",
+    }),
+    targetId: text("target_id").notNull(),
+    targetRevision: integer("target_revision"),
+    targetDigest: text("target_digest"),
+    addedByUserId: text("added_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    spaceIdx: index("space_references_space_idx").on(
+      t.spaceId,
+      t.createdAt.desc(),
+    ),
+    kindCheck: check(
+      "space_references_kind_check",
+      sql`${t.refKind} IN ('knowledge','artifact','discussion','task','external')`,
+    ),
+    shapeCheck: check(
+      "space_references_shape_check",
+      sql`(length(trim(${t.targetId})) BETWEEN 1 AND 256 AND (${t.targetRevision} IS NULL OR ${t.targetRevision} >= 1) AND (${t.targetDigest} IS NULL OR ${t.targetDigest} ~ '^[a-f0-9]{64}$')) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceOrphanRecoveries = pgTable(
+  "space_orphan_recoveries",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    recoveredByAdminId: text("recovered_by_admin_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    grantedOwnerUserId: text("granted_owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    reason: text("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    spaceIdx: index("space_orphan_recoveries_space_idx").on(
+      t.spaceId,
+      t.createdAt.desc(),
+    ),
+    reasonCheck: check(
+      "space_orphan_recoveries_reason_check",
+      sql`length(trim(${t.reason})) BETWEEN 1 AND 2000`,
+    ),
+  }),
+);
+
+export const spaceIdempotencyRecords = pgTable(
+  "space_idempotency_records",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    principalUserId: text("principal_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    spaceId: text("space_id").references(() => spaces.id, {
+      onDelete: "cascade",
+    }),
+    scopeKind: text("scope_kind", { enum: SPACE_IDEMPOTENCY_SCOPES }).notNull(),
+    resourceId: text("resource_id").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    responseStatus: integer("response_status").notNull(),
+    responseJson: jsonb("response_json")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    keyUq: unique("space_idempotency_records_key_uq").on(
+      t.principalUserId,
+      t.scopeKind,
+      t.resourceId,
+      t.idempotencyKey,
+    ),
+    expiresIdx: index("space_idempotency_records_expires_idx").on(t.expiresAt),
+    shapeCheck: check(
+      "space_idempotency_records_shape_check",
+      sql`(${t.scopeKind} IN ('space','discussion','proposal','initiative','review','release_set','release_step','relation') AND length(trim(${t.resourceId})) BETWEEN 1 AND 128 AND ${t.idempotencyKey} ~ '^[A-Za-z0-9._:-]{8,128}$' AND ${t.requestDigest} ~ '^[a-f0-9]{64}$') IS TRUE`,
+    ),
+  }),
 );

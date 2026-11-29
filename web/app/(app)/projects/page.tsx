@@ -14,11 +14,13 @@ import { OnboardingChecklist } from "@/components/portfolio/onboarding-checklist
 import { ProjectCard } from "@/components/portfolio/project-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireActiveSession } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
 import { getDecisionsCount } from "@/lib/queries/decisions";
 import {
   getCrossProjectHitlInbox,
   getPortfolio,
 } from "@/lib/queries/portfolio";
+import { getSpaceChipsByProjectId } from "@/lib/spaces/overview";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("portfolio");
@@ -38,6 +40,14 @@ export default async function PortfolioPage(): Promise<ReactElement> {
     getCrossProjectHitlInbox(user.id, user.role),
     getDecisionsCount(user.id, user.role),
   ]);
+  const spaceChipsByProject =
+    portfolio.projects.length > 0
+      ? await getSpaceChipsByProjectId(
+          getDb(),
+          user,
+          portfolio.projects.map((p) => p.id),
+        )
+      : new Map();
   const isEmpty = portfolio.projects.length === 0;
 
   return (
@@ -115,7 +125,11 @@ export default async function PortfolioPage(): Promise<ReactElement> {
             className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-[18px] [[data-density=compact]_&]:grid-cols-[repeat(auto-fit,minmax(220px,1fr))] [[data-density=compact]_&]:gap-3 [[data-density=list]_&]:grid-cols-1 [[data-density=list]_&]:gap-2"
           >
             {portfolio.projects.map((project) => (
-              <ProjectCard key={project.id} project={project} />
+              <ProjectCard
+                key={project.id}
+                project={project}
+                spaces={spaceChipsByProject.get(project.id)}
+              />
             ))}
             <NewProjectTile canCreate={user.role === "admin"} />
           </section>

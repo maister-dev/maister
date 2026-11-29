@@ -5,6 +5,8 @@ import type {
   ConversationPage,
   ProjectConversation,
 } from "@/lib/product-workspace/conversations";
+import type { SpaceRailGroup } from "@/lib/spaces/overview";
+import type { SpaceClientProjectOption } from "@/lib/spaces/ui-helpers";
 
 import { Button } from "@heroui/react";
 import {
@@ -16,8 +18,9 @@ import {
 } from "@heroicons/react/24/outline";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
+  Suspense,
   useEffect,
   useEffectEvent,
   useRef,
@@ -26,11 +29,16 @@ import {
   useTransition,
 } from "react";
 
+import { CreateSpaceModal } from "@/components/spaces/create-space-modal";
 import {
   changePersonalArchive,
   readProjectConversations,
   readProductRunProject,
 } from "@/lib/product-workspace/actions";
+import {
+  parseSpaceOriginParam,
+  productProjectHref,
+} from "@/lib/product-workspace/navigation";
 
 const minWidth = 200;
 const maxWidth = 340;
@@ -63,9 +71,11 @@ export interface RailwayProject {
 
 function ProjectSection({
   active,
+  fromSpaceId,
   project,
 }: {
   active: boolean;
+  fromSpaceId?: string | null;
   project: RailwayProject;
 }): ReactElement {
   const t = useTranslations("productWorkspace");
@@ -79,7 +89,8 @@ function ProjectSection({
   const [undo, setUndo] = useState<ProjectConversation | null>(null);
   const [busy, startTransition] = useTransition();
   const generation = useRef(0);
-  const href = `/product/projects/${project.slug}`;
+  const basePath = `/product/projects/${project.slug}`;
+  const href = productProjectHref(project.slug, fromSpaceId);
 
   async function load(showArchive: boolean, cursor?: string): Promise<boolean> {
     const current = ++generation.current;
@@ -159,7 +170,7 @@ function ProjectSection({
           )}
         </Button>
         <Link
-          aria-current={pathname === href ? "page" : undefined}
+          aria-current={pathname === basePath && active ? "page" : undefined}
           className="min-w-0 flex-1 truncate font-semibold text-ink"
           href={href}
           prefetch={false}
@@ -170,7 +181,7 @@ function ProjectSection({
           <Link
             aria-label={`${t("newChat")} · ${project.name}`}
             className="px-1 text-mute hover:text-ink"
-            href={`${href}/new`}
+            href={`${basePath}/new`}
             prefetch={false}
           >
             <PlusIcon className="size-4" />
@@ -293,14 +304,157 @@ function ProjectSection({
   );
 }
 
+function SpaceSection({
+  activeFromSpace,
+  activeProjectSlug,
+  runProject,
+  space,
+}: {
+  activeFromSpace: string | null;
+  activeProjectSlug: string | undefined;
+  runProject: { path: string; id: string | null } | null;
+  space: SpaceRailGroup;
+}): ReactElement {
+  const tSpaces = useTranslations("spaces");
+  const pathname = usePathname();
+  const spaceHref = `/product/spaces/${space.id}`;
+  const isSpaceActive =
+    pathname === spaceHref || activeFromSpace === space.id.toLowerCase();
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const open = expanded ?? isSpaceActive;
+
+  return (
+    <li className="min-w-0 rounded-md px-2 py-1">
+      <div className="flex items-center gap-1">
+        <Button
+          aria-expanded={open}
+          aria-label={space.name}
+          className="shrink-0 px-1 text-mute"
+          size="sm"
+          type="button"
+          variant="ghost"
+          onClick={() => setExpanded(!open)}
+        >
+          {open ? (
+            <ChevronDownIcon className="size-3.5" />
+          ) : (
+            <ChevronRightIcon className="size-3.5" />
+          )}
+        </Button>
+        <Link
+          aria-current={pathname === spaceHref ? "page" : undefined}
+          className="min-w-0 flex-1 truncate font-semibold text-ink hover:underline aria-[current=page]:text-amber"
+          href={spaceHref}
+          prefetch={false}
+        >
+          {space.name}
+        </Link>
+        {space.status === "retired" ? (
+          <span className="shrink-0 rounded border border-line bg-ivory px-1 font-mono text-[9px] text-mute">
+            {tSpaces("statusRetired")}
+          </span>
+        ) : null}
+      </div>
+      {open ? (
+        <div className="pl-3 pt-1">
+          {space.projects.length === 0 ? (
+            <p className="px-2 py-1 text-[11px] text-mute">
+              {tSpaces("emptyProjectsInSpace")}
+            </p>
+          ) : (
+            <ul className="grid gap-0.5">
+              {space.projects.map((project) => (
+                <ProjectSection
+                  key={`${space.id}-${project.id}`}
+                  active={
+                    (activeProjectSlug === project.slug &&
+                      activeFromSpace === space.id.toLowerCase()) ||
+                    (runProject?.path === pathname &&
+                      runProject.id === project.id &&
+                      activeFromSpace === space.id.toLowerCase())
+                  }
+                  fromSpaceId={space.id}
+                  project={project}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function FromSpaceReader({
+  onChange,
+}: {
+  onChange: (value: string | null) => void;
+}): null {
+  const searchParams = useSearchParams();
+  const value = parseSpaceOriginParam(
+    searchParams.get("fromSpace") ?? undefined,
+  );
+
+  useEffect(() => {
+    onChange(value);
+  }, [onChange, value]);
+
+  return null;
+}
+
+function SpacesRailSection({
+  activeProjectSlug,
+  mobile,
+  runProject,
+  spaces,
+}: {
+  activeProjectSlug: string | undefined;
+  mobile?: boolean;
+  runProject: { path: string; id: string | null } | null;
+  spaces: readonly SpaceRailGroup[];
+}): ReactElement | null {
+  const [activeFromSpace, setActiveFromSpace] = useState<string | null>(null);
+
+  if (spaces.length === 0) return null;
+
+  return (
+    <>
+      <Suspense fallback={null}>
+        <FromSpaceReader onChange={setActiveFromSpace} />
+      </Suspense>
+      <ul
+        className="mb-1 text-xs text-ink-2"
+        data-testid={mobile ? undefined : "product-spaces-rail"}
+      >
+        {spaces.map((space) => (
+          <SpaceSection
+            key={space.id}
+            activeFromSpace={activeFromSpace}
+            activeProjectSlug={activeProjectSlug}
+            runProject={runProject}
+            space={space}
+          />
+        ))}
+      </ul>
+    </>
+  );
+}
+
 export function ProjectRail({
   projects,
+  spaces = [],
+  canCreateSpace = false,
+  enrollableProjects = [],
   mobile,
 }: {
   projects: readonly RailwayProject[];
+  spaces?: readonly SpaceRailGroup[];
+  canCreateSpace?: boolean;
+  enrollableProjects?: readonly SpaceClientProjectOption[];
   mobile?: boolean;
 }): ReactElement {
   const t = useTranslations("productWorkspace");
+  const tSpaces = useTranslations("spaces");
   const pathname = usePathname();
   const width = useSyncExternalStore(
     subscribeWidth,
@@ -311,6 +465,7 @@ export function ProjectRail({
     path: string;
     id: string | null;
   } | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
   const drag = useRef<{ startX: number; width: number } | null>(null);
   const slug = /^\/(?:product\/)?projects\/([^/]+)(?:\/|$)/.exec(pathname)?.[1];
 
@@ -386,21 +541,63 @@ export function ProjectRail({
           }}
         />
       ) : null}
-      <ul
-        className="text-xs text-ink-2"
-        id={mobile ? undefined : "product-project-rail"}
-      >
-        {projects.map((project) => (
-          <ProjectSection
-            key={project.id}
-            active={
-              slug === project.slug ||
-              (runProject?.path === pathname && runProject.id === project.id)
-            }
-            project={project}
-          />
-        ))}
-      </ul>
+
+      <div id={mobile ? undefined : "product-rail-tree"}>
+        <div className="mb-1 flex items-center justify-between px-2">
+          <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
+            {tSpaces("conversationsHeading")}
+          </span>
+          {canCreateSpace ? (
+            <Button
+              isIconOnly
+              aria-label={tSpaces("createSpace")}
+              className="size-6 min-w-0 p-0 text-mute hover:text-ink"
+              data-testid={
+                mobile
+                  ? "mobile-rail-create-space"
+                  : "desktop-rail-create-space"
+              }
+              size="sm"
+              type="button"
+              variant="ghost"
+              onPress={() => setCreateOpen(true)}
+            >
+              <PlusIcon aria-hidden="true" className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+
+        <SpacesRailSection
+          activeProjectSlug={slug}
+          mobile={mobile}
+          runProject={runProject}
+          spaces={spaces}
+        />
+
+        <ul
+          className="text-xs text-ink-2"
+          id={mobile ? undefined : "product-project-rail"}
+        >
+          {projects.map((project) => (
+            <ProjectSection
+              key={project.id}
+              active={
+                slug === project.slug ||
+                (runProject?.path === pathname && runProject.id === project.id)
+              }
+              project={project}
+            />
+          ))}
+        </ul>
+      </div>
+
+      {canCreateSpace ? (
+        <CreateSpaceModal
+          enrollableProjects={enrollableProjects}
+          isOpen={createOpen}
+          onOpenChange={setCreateOpen}
+        />
+      ) : null}
     </div>
   );
 }

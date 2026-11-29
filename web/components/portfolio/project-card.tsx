@@ -1,4 +1,5 @@
 import type { PortfolioProject } from "@/lib/queries/portfolio";
+import type { VisibleSpaceRef } from "@/lib/queries/visible-projects";
 import type { CSSProperties, ReactElement } from "react";
 
 import {
@@ -17,6 +18,7 @@ import { WorkbenchLifecycleActions } from "@/components/workbench/lifecycle-acti
 
 export interface ProjectCardProps {
   project: PortfolioProject;
+  spaces?: readonly VisibleSpaceRef[];
 }
 
 const ACCENT_VARS: Record<1 | 2 | 3 | 4, CSSProperties> = {
@@ -64,6 +66,7 @@ const wsAgentChip: Record<string, string> = {
 
 export async function ProjectCard({
   project,
+  spaces = [],
 }: ProjectCardProps): Promise<ReactElement> {
   const t = await getTranslations("portfolio");
   const tConfig = await getTranslations("projects.configPersistence");
@@ -86,6 +89,7 @@ export async function ProjectCard({
             <Link
               className="hover:underline"
               href={`/projects/${project.slug}`}
+              prefetch={false}
             >
               {project.name}
             </Link>
@@ -96,6 +100,23 @@ export async function ProjectCard({
           >
             {tConfig(`exportStates.${project.configPersistence.exportState}`)}
           </p>
+          {spaces.length > 0 ? (
+            <div
+              className="mt-1.5 flex flex-wrap gap-1"
+              data-testid="project-card-spaces"
+            >
+              {spaces.map((space) => (
+                <Link
+                  key={space.spaceId}
+                  className="inline-flex items-center rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] font-medium text-ink-2 hover:border-amber hover:text-ink"
+                  href={`/spaces/${space.spaceId}`}
+                  prefetch={false}
+                >
+                  {space.spaceName}
+                </Link>
+              ))}
+            </div>
+          ) : null}
         </div>
         <div className="flex flex-none flex-col items-end gap-1">
           <span
@@ -204,6 +225,7 @@ export async function ProjectCard({
         <Link
           className="mb-3.5 flex cursor-pointer items-center gap-2.5 rounded-[10px] border border-[var(--p-line)] bg-[color-mix(in_oklab,var(--p-soft)_70%,var(--paper))] px-3 py-2.5 transition-[background,transform] hover:translate-x-0.5 hover:bg-[var(--p-soft)]"
           href={`/projects/${project.slug}`}
+          prefetch={false}
         >
           <span className="inline-flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-[var(--p-accent)] font-mono text-[11px] font-extrabold text-white">
             !
@@ -376,6 +398,7 @@ export async function ProjectCard({
         <Link
           className="inline-flex items-center gap-[5px] font-mono text-[10.5px] tracking-[0.04em] text-mute hover:text-ink"
           href={`/projects/${project.slug}`}
+          prefetch={false}
         >
           {t("backlog")} ·{" "}
           <b className="font-semibold text-ink-2">{project.backlogCount}</b>{" "}

@@ -24,11 +24,17 @@ import "server-only";
 import type { GlobalRole, ProjectRole } from "@/lib/db/schema";
 
 import { cache } from "react";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
-import { projectMembers, projects } from "@/lib/db/schema";
+import {
+  projectMembers,
+  projects,
+  spaceMembers,
+  spaceProjects,
+  spaces,
+} from "@/lib/db/schema";
 import { projectRolesForActions, type ProjectAction } from "@/lib/authz";
 
 // FIXME(any): dual drizzle-orm peer-dep variants — matches the handle the
@@ -210,4 +216,104 @@ export async function getVisibleProjectIds(
   const visible = await getVisibleProjects(userId, globalRole, client);
 
   return visible.map((project) => project.id);
+}
+
+export async function filterVisibleProjectsByIds(
+  userId: string,
+  globalRole: GlobalRole,
+  projectIds: readonly string[],
+  client?: VisibleProjectsClient,
+): Promise<VisibleProject[]> {
+  const uniqueIds = [...new Set(projectIds)];
+
+  if (uniqueIds.length === 0) return [];
+
+  const dbClient = client ?? getDb();
+  const columns = { id: projects.id, slug: projects.slug, name: projects.name };
+  const rows =
+    globalRole === "admin"
+      ? await dbClient
+          .select(columns)
+          .from(projects)
+          .where(
+            and(inArray(projects.id, uniqueIds), isNull(projects.archivedAt)),
+          )
+      : await dbClient
+          .select(columns)
+          .from(projects)
+          .innerJoin(projectMembers, eq(projectMembers.projectId, projects.id))
+          .where(
+            and(
+              eq(projectMembers.userId, userId),
+              inArray(projects.id, uniqueIds),
+              isNull(projects.archivedAt),
+            ),
+          );
+
+  return rows as VisibleProject[];
+}
+
+export interface VisibleSpaceRef {
+  spaceId: string;
+  spaceSlug: string;
+  spaceName: string;
+  spaceStatus: "active" | "retired";
+  roleLabel: string | null;
+}
+
+/**
+ * Resolve Spaces visible to `userId` per projectId.
+ * Zero global-admin bypass: membership in `space_members` is strictly required.
+ */
+export async function getVisibleSpacesForProjects(
+  userId: string,
+  projectIds?: readonly string[],
+  client?: VisibleProjectsClient,
+): Promise<Map<string, VisibleSpaceRef[]>> {
+  const result = new Map<string, VisibleSpaceRef[]>();
+  const filterIds =
+    projectIds !== undefined ? [...new Set(projectIds)] : undefined;
+
+  if (filterIds !== undefined && filterIds.length === 0) {
+    return result;
+  }
+
+  const dbClient = client ?? getDb();
+  const rows = await dbClient
+    .select({
+      projectId: spaceProjects.projectId,
+      spaceId: spaces.id,
+      spaceSlug: spaces.slug,
+      spaceName: spaces.name,
+      spaceStatus: spaces.status,
+      roleLabel: spaceProjects.roleLabel,
+    })
+    .from(spaceProjects)
+    .innerJoin(spaces, eq(spaces.id, spaceProjects.spaceId))
+    .innerJoin(
+      spaceMembers,
+      and(eq(spaceMembers.spaceId, spaces.id), eq(spaceMembers.userId, userId)),
+    )
+    .where(
+      and(
+        eq(spaceProjects.status, "active"),
+        filterIds ? inArray(spaceProjects.projectId, filterIds) : undefined,
+      ),
+    )
+    .orderBy(asc(spaces.name), asc(spaces.id));
+
+  for (const row of rows as Array<VisibleSpaceRef & { projectId: string }>) {
+    const list = result.get(row.projectId) ?? [];
+
+    list.push({
+      spaceId: row.spaceId,
+      spaceSlug: row.spaceSlug,
+      spaceName: row.spaceName,
+      spaceStatus: row.spaceStatus,
+      roleLabel: row.roleLabel,
+    });
+    result.set(row.projectId, list);
+  }
+
+  return result;
 }

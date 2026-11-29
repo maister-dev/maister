@@ -153,7 +153,7 @@ flowchart TD
 
     Portfolio --> Board["projects/project-board /projects/SLUG"]
     Board --> ProductWork["projects/product-workspace /product/projects/SLUG — Implemented"]
-    ProductWork --> Spaces["projects/multi-project-spaces /product/spaces/ID + /spaces/ID — Designed"]
+    ProductWork --> Spaces["projects/multi-project-spaces /product/spaces/ID + /spaces/ID — Phase 1 Implemented; Discussions/Initiatives/Matrix Designed"]
     Desk --> Spaces
     Board --> Automations["projects/project-automations /projects/SLUG?tab=automations — Implemented (ADR-139)"]
     Portfolio --> AddProject["projects/add-project /projects/new — admin"]
@@ -204,7 +204,7 @@ flowchart TD
 | [`projects/incoming-requests.md`](projects/incoming-requests.md) | Incoming requests before accepted backlog | `/projects/{slug}?tab=incoming` | Implemented (ADR-198) |
 | [`projects/project-board.md`](projects/project-board.md) | Project board (columns, Markdown task cards, launch, task editing) | `/projects/{slug}` | Implemented |
 | [`projects/product-workspace.md`](projects/product-workspace.md) | Project work, conversations, artifact review and task handoff | `/product`, `/product/projects/{slug}`, `/product/shared/{runId}` | Implemented |
-| [`projects/multi-project-spaces.md`](projects/multi-project-spaces.md) | Multi-project Spaces, shared discussions, initiatives, outcome review, and 2×2 release matrix | `/product/spaces/{spaceId}`, `/product/discussions/{discussionId}`, `/product/initiatives/{initiativeId}`, `/spaces/{spaceId}` | Designed (ADR-229, ADR-230) |
+| [`projects/multi-project-spaces.md`](projects/multi-project-spaces.md) | Multi-project Spaces, shared discussions, initiatives, outcome review, and 2×2 release matrix | `/product/spaces/{spaceId}`, `/product/discussions/{discussionId}`, `/product/initiatives/{initiativeId}`, `/spaces/{spaceId}` | Phase 1 Implemented; discussions, initiatives, review, and release matrix Designed (ADR-229, ADR-230) |
 | [`projects/task-detail.md`](projects/task-detail.md) | Task page: state, next action, result, Run history | `/projects/{slug}/tasks/{number}` | Implemented (ADR-207/204) |
 | [`projects/project-automations.md`](projects/project-automations.md) | Project Automations (one-time task launches, recurring schedules, agent binding links) | `/projects/{slug}?tab=automations` | Implemented (ADR-139) |
 | [`projects/project-mcps-hub.md`](projects/project-mcps-hub.md) | Project MCP hub (3-source list, requirements ledger, match/connect/overlay, test-connection) | `/projects/{slug}?tab=mcps` | Implemented (list + ADR-129 hub) |

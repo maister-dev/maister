@@ -26608,7 +26608,7 @@ paths:
     get:
       tags: [spaces]
       operationId: listSpaces
-      summary: (Designed — ADR-229) List Spaces visible to the active session user
+      summary: (Implemented — ADR-229) List Spaces visible to the active session user
       security: [{ sessionCookie: [] }]
       parameters:
         - name: status
@@ -26632,7 +26632,7 @@ paths:
     post:
       tags: [spaces]
       operationId: createSpace
-      summary: (Designed — ADR-229) Create a Space with the creator as initial owner
+      summary: (Implemented — ADR-229) Create a Space with the creator as initial owner
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceIdempotencyKey"
@@ -26660,7 +26660,7 @@ paths:
     get:
       tags: [spaces]
       operationId: getSpace
-      summary: (Designed — ADR-229) Read Space details and current actor capabilities
+      summary: (Implemented — ADR-229) Read Space details and current actor capabilities
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26673,7 +26673,7 @@ paths:
     patch:
       tags: [spaces]
       operationId: updateSpace
-      summary: (Designed — ADR-229) Update Space metadata, retire, restore, or execute audited orphan-owner recovery under If-Match CAS
+      summary: (Implemented — ADR-229) Update Space metadata, retire, restore, or execute audited orphan-owner recovery under If-Match CAS
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26701,7 +26701,7 @@ paths:
     put:
       tags: [spaces]
       operationId: enrollSpaceProject
-      summary: (Designed — ADR-229) Enroll a project (requires Space owner + project manageMembers)
+      summary: (Implemented — ADR-229) Enroll a project (requires Space owner + project manageMembers)
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26727,7 +26727,7 @@ paths:
     delete:
       tags: [spaces]
       operationId: withdrawSpaceProject
-      summary: (Designed — ADR-229) Withdraw a project from a Space and hold affected pending work
+      summary: (Implemented — ADR-229) Withdraw a project from a Space and hold affected pending work
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26750,7 +26750,7 @@ paths:
     put:
       tags: [spaces]
       operationId: setSpaceMember
-      summary: (Designed — ADR-229) Grant or update an explicit Space role
+      summary: (Implemented — ADR-229) Grant or update an explicit Space role
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26776,7 +26776,7 @@ paths:
     delete:
       tags: [spaces]
       operationId: removeSpaceMember
-      summary: (Designed — ADR-229) Remove an explicit Space member (refuses last active owner)
+      summary: (Implemented — ADR-229) Remove an explicit Space member (refuses last active owner)
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26791,12 +26791,13 @@ paths:
         "403": { $ref: "#/components/responses/SpaceForbidden" }
         "404": { $ref: "#/components/responses/SpaceNotFound" }
         "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
 
   /api/spaces/{spaceId}/references:
     post:
       tags: [spaces]
       operationId: linkSpaceReference
-      summary: (Designed — ADR-229) Link a guarded immutable native reference to a Space
+      summary: (Implemented — ADR-229) Link a guarded immutable native reference to a Space
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26820,7 +26821,7 @@ paths:
     delete:
       tags: [spaces]
       operationId: unlinkSpaceReference
-      summary: (Designed — ADR-229) Remove a Space reference link
+      summary: (Implemented — ADR-229) Remove a Space reference link
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26835,12 +26836,13 @@ paths:
         "403": { $ref: "#/components/responses/SpaceForbidden" }
         "404": { $ref: "#/components/responses/SpaceNotFound" }
         "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
 
   /api/spaces/{spaceId}/overviews:
     get:
       tags: [spaces]
       operationId: getSpaceOverview
-      summary: (Designed — ADR-229) Scope-safe Space work overview grouped by initiative or project
+      summary: (Implemented — ADR-229) Scope-safe Space work overview grouped by initiative or project
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"

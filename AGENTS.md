@@ -199,6 +199,10 @@ runtime-data mount; Stage C owns remote repository/workspace placement.
 | `web/lib/execution-host/events/projection-runtime.ts` | Autonomous canonical projection registry and worker activation |
 | `web/lib/config.ts` | `maister.yaml` v2 loader (zod-validated) |
 | `web/lib/project-config-persistence/` | Reviewed configuration projection, commit/push intents, Git publication and recovery |
+| `web/lib/spaces/` | Phase 1 Space aggregate (`access.ts`, `store.ts`, `overview.ts`, `http.ts`, `schemas.ts`, `types.ts`, `ui-helpers.ts`); Phases 2–6 discussion/proposal/review/release modules remain planned |
+| `web/components/spaces/` | Phase 1 Space UI (`create-space-modal.tsx`, `space-overview.tsx`, `space-manage-panel.tsx`, `space-origin-bar.tsx`, `engineering-space-view.tsx`); Phases 2–6 surfaces remain planned |
+| `web/app/(app)/product/spaces/[spaceId]/` | Product Space overview and management route (Phase 1 Implemented) |
+| `web/app/(app)/spaces/[spaceId]/` | Engineering Space project coordination route (Phase 1 Implemented; release matrix Phases 5–6) |
 | `site/app/[locale]/page.tsx` | Public localized landing page |
 | `site/app/api/github/route.ts` | Validated live GitHub repository widget endpoint |
 | `site-docs/docs.json` | Public Markdown docs navigation, theme, and AI context |

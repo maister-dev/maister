@@ -117,6 +117,8 @@ test.describe("CMSG-08 root client i18n messages (EN / RU)", () => {
         "/knowledge",
         "/settings",
         "/specialist-assignments",
+        `/product/spaces/${fixtures.byKey.spaces.spaceA.id}`,
+        `/spaces/${fixtures.byKey.spaces.spaceA.id}`,
         "/account",
         "/account/password",
       ];

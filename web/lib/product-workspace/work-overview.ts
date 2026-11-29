@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+
 import {
   and,
   desc,
@@ -18,6 +20,7 @@ import {
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
+import * as schema from "@/lib/db/schema";
 import {
   executionAssignments,
   executionHosts,
@@ -37,6 +40,295 @@ const log = pino({
   name: "product-work-overview",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+type WorkOverviewDb = NodePgDatabase<typeof schema>;
+
+export interface ProductWorkEntry {
+  id: string;
+  kind: (typeof runs.$inferSelect)["runKind"];
+  status: (typeof runs.$inferSelect)["status"];
+  task: string | null;
+  taskNumber: number | null;
+  conversationName: string | null;
+  startedAt: Date | null;
+  parent: string | null;
+  agent: string | null;
+  host: string | null;
+  queueReason: string | null;
+  href: string;
+  owner: string | null;
+  progress: ReturnType<typeof buildFlightProgress>;
+}
+
+export interface ProductWorkIntent {
+  id: string;
+  state: (typeof taskLaunchIntents.$inferSelect)["state"];
+  reason: string | null;
+  runId: string | null;
+  task: string;
+  acceptedAt: Date;
+}
+
+export interface ProductWorkOverview {
+  inProgress: ProductWorkEntry[];
+  pending: ProductWorkEntry[];
+  intents: ProductWorkIntent[];
+  working: ProductWorkEntry[];
+}
+
+export async function loadProductWorkOverviewForProjects(
+  db: WorkOverviewDb,
+  viewerId: string,
+  actionableProjectIds: readonly string[],
+): Promise<Map<string, ProductWorkOverview>> {
+  const result = new Map<string, ProductWorkOverview>();
+  const projectIds = [...new Set(actionableProjectIds)];
+
+  for (const projectId of projectIds) {
+    result.set(projectId, {
+      inProgress: [],
+      pending: [],
+      intents: [],
+      working: [],
+    });
+  }
+
+  if (projectIds.length === 0) return result;
+
+  const perProjectCap = 25;
+  const maxBatchRows = Math.min(projectIds.length * perProjectCap * 2, 2500);
+
+  const queryBatchRuns = (scope: SQL) =>
+    db
+      .select({
+        id: runs.id,
+        projectId: runs.projectId,
+        kind: runs.runKind,
+        status: runs.status,
+        node: runs.currentStepId,
+        task: tasks.title,
+        taskNumber: tasks.number,
+        conversationName: scratchRuns.name,
+        startedAt: runs.startedAt,
+        manifest: sql<unknown>`coalesce(${flowRevisions.manifest}, ${flows.manifest})`,
+        parent: runs.parentRunId,
+        agent: sql<
+          string | null
+        >`${runs.agentActivitySnapshot}->>'displayName'`,
+        host: executionHosts.displayName,
+        queueReason: taskLaunchIntents.reason,
+        governed: runDisclosureGovernedSql({
+          id: runs.id,
+          knowledgeAccess: runs.knowledgeAccess,
+          resultContract: runs.resultContract,
+        }),
+      })
+      .from(runs)
+      .leftJoin(
+        tasks,
+        and(eq(tasks.id, runs.taskId), eq(tasks.projectId, runs.projectId)),
+      )
+      .leftJoin(
+        scratchRuns,
+        and(
+          eq(scratchRuns.runId, runs.id),
+          eq(scratchRuns.projectId, runs.projectId),
+        ),
+      )
+      .leftJoin(flows, eq(flows.id, runs.flowId))
+      .leftJoin(flowRevisions, eq(flowRevisions.id, runs.flowRevisionId))
+      .leftJoin(
+        taskLaunchIntents,
+        and(
+          eq(taskLaunchIntents.id, runs.taskLaunchIntentId),
+          eq(taskLaunchIntents.projectId, runs.projectId),
+          eq(taskLaunchIntents.runId, runs.id),
+          eq(taskLaunchIntents.state, "run_bound"),
+        ),
+      )
+      .leftJoin(
+        executionAssignments,
+        and(
+          eq(executionAssignments.id, runs.executionAssignmentId),
+          eq(executionAssignments.state, "active"),
+        ),
+      )
+      .leftJoin(
+        executionHosts,
+        eq(executionHosts.id, executionAssignments.executionHostId),
+      )
+      .where(
+        and(
+          inArray(runs.projectId, projectIds),
+          isNull(runs.companyId),
+          isNull(runs.localPackageId),
+          scope,
+        ),
+      )
+      .orderBy(desc(runs.startedAt), desc(runs.id))
+      .limit(maxBatchRows);
+
+  const [activeRaw, pendingRaw, workingRaw, intentRaw] = await Promise.all([
+    queryBatchRuns(sql`${and(
+      isNotNull(tasks.id),
+      isNull(runs.parentRunId),
+      inArray(runs.status, [
+        "Running",
+        "NeedsInput",
+        "NeedsInputIdle",
+        "HumanWorking",
+        "Waiting",
+        "WaitingOnChildren",
+        "Review",
+        "Crashed",
+      ]),
+    )} AND (${runs.status} <> 'Crashed' OR NOT EXISTS (
+      SELECT 1 FROM runs newer WHERE newer.task_id = ${runs.taskId}
+        AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id})
+    ))`),
+    queryBatchRuns(eq(runs.status, "Pending")),
+    queryBatchRuns(sql`${runs.status} = 'Running' AND
+      (${runs.runKind} <> 'scratch' OR ${scratchRuns.dialogStatus} = 'Running')`),
+    db
+      .select({
+        id: taskLaunchIntents.id,
+        projectId: taskLaunchIntents.projectId,
+        state: taskLaunchIntents.state,
+        reason: taskLaunchIntents.reason,
+        runId: taskLaunchIntents.runId,
+        task: tasks.title,
+        acceptedAt: taskLaunchIntents.acceptedAt,
+      })
+      .from(taskLaunchIntents)
+      .innerJoin(
+        tasks,
+        and(
+          eq(tasks.id, taskLaunchIntents.taskId),
+          eq(tasks.projectId, taskLaunchIntents.projectId),
+        ),
+      )
+      .where(
+        and(
+          inArray(taskLaunchIntents.projectId, projectIds),
+          isNull(taskLaunchIntents.runId),
+          inArray(taskLaunchIntents.state, ["queued", "preparing", "held"]),
+        ),
+      )
+      .orderBy(desc(taskLaunchIntents.acceptedAt), desc(taskLaunchIntents.id))
+      .limit(maxBatchRows),
+  ]);
+
+  const allRuns = [...activeRaw, ...pendingRaw, ...workingRaw];
+  const governedIds = [
+    ...new Set(allRuns.filter((row) => row.governed).map((row) => row.id)),
+  ];
+  const readable = governedIds.length
+    ? await readableKnowledgeRunIds(
+        db,
+        { kind: "user", userId: viewerId },
+        governedIds,
+      )
+    : new Set<string>();
+
+  const filterAndCap = (rows: typeof activeRaw) => {
+    const byProject = new Map<string, typeof activeRaw>();
+
+    for (const row of rows) {
+      if (!row.projectId) continue;
+      if (row.governed && !readable.has(row.id)) continue;
+
+      const list = byProject.get(row.projectId) ?? [];
+
+      if (list.length < perProjectCap) {
+        list.push(row);
+        byProject.set(row.projectId, list);
+      }
+    }
+
+    return byProject;
+  };
+
+  const activeByProj = filterAndCap(activeRaw);
+  const pendingByProj = filterAndCap(pendingRaw);
+  const workingByProj = filterAndCap(workingRaw);
+
+  const visibleRunIds = [
+    ...new Set(
+      [
+        ...[...activeByProj.values()].flat(),
+        ...[...pendingByProj.values()].flat(),
+        ...[...workingByProj.values()].flat(),
+      ].map((r) => r.id),
+    ),
+  ];
+
+  const attempts = visibleRunIds.length
+    ? await db
+        .select({
+          runId: nodeAttempts.runId,
+          nodeId: nodeAttempts.nodeId,
+          attempt: nodeAttempts.attempt,
+          status: nodeAttempts.status,
+          startedAt: nodeAttempts.startedAt,
+          endedAt: nodeAttempts.endedAt,
+          owner: sql<string | null>`coalesce(${users.name}, ${users.email})`,
+        })
+        .from(nodeAttempts)
+        .leftJoin(users, eq(users.id, nodeAttempts.ownerUserId))
+        .where(inArray(nodeAttempts.runId, visibleRunIds))
+        .orderBy(desc(nodeAttempts.attempt))
+    : [];
+
+  const attemptsByRun = new Map<string, typeof attempts>();
+
+  for (const attempt of attempts) {
+    const list = attemptsByRun.get(attempt.runId);
+
+    if (list) list.push(attempt);
+    else attemptsByRun.set(attempt.runId, [attempt]);
+  }
+
+  const projectRows = (rows: typeof activeRaw): ProductWorkEntry[] =>
+    rows.map(
+      ({ manifest, node, projectId: _projectId, governed: _gov, ...row }) => {
+        const currentAttempts = attemptsByRun.get(row.id) ?? [];
+
+        return {
+          ...row,
+          href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
+          owner:
+            currentAttempts.find((attempt) => !attempt.endedAt && attempt.owner)
+              ?.owner ?? null,
+          progress: buildFlightProgress({
+            currentStepId: node,
+            manifest,
+            runStatus: row.status,
+            nodeAttempts: currentAttempts,
+          }),
+        };
+      },
+    );
+
+  for (const intent of intentRaw) {
+    const entry = result.get(intent.projectId);
+
+    if (entry && entry.intents.length < perProjectCap) {
+      const { projectId: _pid, ...rest } = intent;
+
+      entry.intents.push(rest);
+    }
+  }
+
+  for (const projectId of projectIds) {
+    const entry = result.get(projectId)!;
+
+    entry.inProgress = projectRows(activeByProj.get(projectId) ?? []);
+    entry.pending = projectRows(pendingByProj.get(projectId) ?? []);
+    entry.working = projectRows(workingByProj.get(projectId) ?? []);
+  }
+
+  return result;
+}
 
 export async function getProductWorkOverview(projectId: string) {
   const viewer = await requireActiveSession();

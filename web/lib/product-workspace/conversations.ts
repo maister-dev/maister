@@ -1,8 +1,10 @@
 import "server-only";
 
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
-import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -13,6 +15,7 @@ import {
 } from "@/lib/brain/knowledge-run-disclosure";
 import { cursorSignature } from "@/lib/cursor-signature";
 import { getDb } from "@/lib/db/client";
+import * as schema from "@/lib/db/schema";
 import {
   productRunArchives,
   projects,
@@ -221,4 +224,100 @@ export async function getProjectConversations(
   );
 
   return { items, next };
+}
+
+export async function loadProjectConversationSummaries(
+  db: NodePgDatabase<typeof schema>,
+  viewerId: string,
+  readableProjectIds: readonly string[],
+  perProjectLimit = 10,
+): Promise<Map<string, ProjectConversation[]>> {
+  const result = new Map<string, ProjectConversation[]>();
+  const projectIds = [...new Set(readableProjectIds)];
+
+  for (const projectId of projectIds) {
+    result.set(projectId, []);
+  }
+
+  if (projectIds.length === 0 || perProjectLimit < 1) return result;
+
+  const scanCap = Math.min(perProjectLimit * 4, 40);
+  const rows = await db
+    .select({
+      id: runs.id,
+      projectId: runs.projectId,
+      kind: runs.runKind,
+      governed: runDisclosureGovernedSql({
+        id: sql`${runs.id}`,
+        knowledgeAccess: sql`${runs.knowledgeAccess}`,
+        resultContract: sql`${runs.resultContract}`,
+      }),
+      title: sql<string | null>`coalesce(${scratchRuns.name}, ${tasks.title})`,
+      taskNumber: tasks.number,
+      taskKey: projects.taskKey,
+      slug: projects.slug,
+    })
+    .from(runs)
+    .innerJoin(
+      projects,
+      and(eq(runs.projectId, projects.id), isNull(projects.archivedAt)),
+    )
+    .leftJoin(scratchRuns, eq(runs.id, scratchRuns.runId))
+    .leftJoin(
+      tasks,
+      and(
+        eq(tasks.projectId, projects.id),
+        sql`${tasks.id} = COALESCE(${scratchRuns.linkedTaskId}, ${runs.taskId})`,
+      ),
+    )
+    .leftJoin(
+      productRunArchives,
+      and(
+        eq(productRunArchives.runId, runs.id),
+        eq(productRunArchives.userId, viewerId),
+      ),
+    )
+    .where(
+      and(
+        inArray(runs.projectId, projectIds),
+        isNull(runs.companyId),
+        isNull(runs.localPackageId),
+        isNull(productRunArchives.runId),
+      ),
+    )
+    .orderBy(desc(runs.startedAt), desc(runs.id))
+    .limit(projectIds.length * scanCap);
+
+  const governedIds = rows.filter((r) => r.governed).map((r) => r.id);
+  const readable = governedIds.length
+    ? await readableKnowledgeRunIds(
+        db,
+        { kind: "user", userId: viewerId },
+        governedIds,
+      )
+    : new Set<string>();
+
+  for (const row of rows) {
+    if (!row.projectId) continue;
+    if (row.governed && !readable.has(row.id)) continue;
+
+    const list = result.get(row.projectId);
+
+    if (!list || list.length >= perProjectLimit) continue;
+
+    list.push({
+      id: row.id,
+      title: row.title,
+      href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
+      task:
+        row.taskNumber === null
+          ? null
+          : {
+              key: `${row.taskKey}-${row.taskNumber}`,
+              href: `/projects/${row.slug}/tasks/${row.taskNumber}`,
+            },
+    });
+  }
+
+  return result;
 }

@@ -3,6 +3,9 @@ import type {
   LeftRailNavSection,
   RailBadges,
 } from "@/components/chrome/left-rail-nav";
+import type { SpaceRailGroup } from "@/lib/spaces/overview";
+import type { SpaceDiscussionSummary } from "@/lib/spaces/types";
+import type { SpaceClientProjectOption } from "@/lib/spaces/ui-helpers";
 import type { RailwayProject } from "./project-rail";
 
 import { getTranslations } from "next-intl/server";
@@ -14,10 +17,20 @@ import { selectProductRailSections } from "@/components/chrome/left-rail-section
 
 export async function ProductDesktopRail({
   projects,
+  spaces = [],
+  unboundDiscussions = [],
+  archivedDiscussions = [],
+  canCreateSpace = false,
+  enrollableProjects = [],
   sections,
   badges,
 }: {
   projects: readonly RailwayProject[];
+  spaces?: readonly SpaceRailGroup[];
+  unboundDiscussions?: readonly SpaceDiscussionSummary[];
+  archivedDiscussions?: readonly SpaceDiscussionSummary[];
+  canCreateSpace?: boolean;
+  enrollableProjects?: readonly SpaceClientProjectOption[];
   sections: readonly LeftRailNavSection[];
   badges: RailBadges;
 }): Promise<ReactElement> {
@@ -33,7 +46,14 @@ export async function ProductDesktopRail({
         sections={priority}
         variant="expanded"
       />
-      <ProjectRail projects={projects} />
+      <ProjectRail
+        archivedDiscussions={archivedDiscussions}
+        canCreateSpace={canCreateSpace}
+        enrollableProjects={enrollableProjects}
+        projects={projects}
+        spaces={spaces}
+        unboundDiscussions={unboundDiscussions}
+      />
     </aside>
   );
 }
