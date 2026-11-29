@@ -107,9 +107,16 @@ export async function GET(
 
     const db = getDb() as unknown as Db;
     const runRows = await db.select().from(runs).where(eq(runs.id, runId));
-    const run = runRows[0] as { projectId: string } | undefined;
+    const run = runRows[0] as
+      | { projectId: string | null; runKind?: string }
+      | undefined;
 
-    if (!run) {
+    if (
+      !run ||
+      !run.projectId ||
+      run.runKind === "librarian" ||
+      run.runKind === "space_librarian"
+    ) {
       return NextResponse.json(
         { code: "PRECONDITION", message: `run not found: ${runId}` },
         { status: 404 },

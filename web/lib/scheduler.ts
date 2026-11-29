@@ -144,7 +144,7 @@ export type SchedulerPool = "flow" | "agent" | "librarian";
 const POOL_RUN_KINDS: Record<SchedulerPool, string[]> = {
   flow: ["flow", "scratch"],
   agent: ["agent"],
-  librarian: ["librarian"],
+  librarian: ["librarian", "space_librarian"],
 };
 
 const POOL_BY_RUN_KIND = {
@@ -152,6 +152,7 @@ const POOL_BY_RUN_KIND = {
   scratch: "flow",
   agent: "agent",
   librarian: "librarian",
+  space_librarian: "librarian",
 } as const satisfies Record<RunKind, SchedulerPool>;
 
 export function poolForRunKind(runKind: string): SchedulerPool {

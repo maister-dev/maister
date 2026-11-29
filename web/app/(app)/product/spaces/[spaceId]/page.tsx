@@ -12,6 +12,7 @@ import {
   listEnrollableProjects,
   listSpaceCandidateUsers,
 } from "@/lib/spaces/overview";
+import { listSpaceDiscussions } from "@/lib/spaces/conversations";
 import { spaceUuidSchema } from "@/lib/spaces/schemas";
 import { getSpace } from "@/lib/spaces/store";
 
@@ -40,11 +41,18 @@ export default async function ProductSpacePage({
   const db = getDb();
   let workDetails;
   let detail;
+  let discussionsPage;
 
   try {
-    [workDetails, detail] = await Promise.all([
+    [workDetails, detail, discussionsPage] = await Promise.all([
       getSpaceWorkDetails(db, user, spaceId),
       getSpace(db, user, spaceId),
+      listSpaceDiscussions(db, user, {
+        scopeKind: "space",
+        scopeId: spaceId,
+        archived: false,
+        limit: 50,
+      }),
     ]);
   } catch (err) {
     if (isMaisterError(err) && err.code === "PRECONDITION") {
@@ -66,6 +74,7 @@ export default async function ProductSpacePage({
   return (
     <SpaceOverview
       candidateUsers={candidateUsers}
+      discussions={discussionsPage.items}
       enrollableProjects={enrollableProjects}
       groupBy={parseGroupBy(search.groupBy)}
       initialSpace={detail}

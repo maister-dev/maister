@@ -11,6 +11,7 @@ import type {
   SpaceClientUserOption,
 } from "./ui-helpers";
 import type {
+  SpaceDiscussionSummary,
   SpaceOverviewGroupBy,
   SpaceOverviewResponse,
   SpaceProjectSummary,
@@ -18,7 +19,17 @@ import type {
   SpaceStatus,
 } from "./types";
 
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -47,8 +58,18 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-const { projectMembers, projects, spaceMembers, spaceProjects, spaces, users } =
-  schema;
+const {
+  projectMembers,
+  projects,
+  spaceDiscussions,
+  spaceDiscussionViewerStates,
+  spaceMembers,
+  spaceProjects,
+  spaces,
+  users,
+} = schema;
+
+const RAIL_DISCUSSIONS_LIMIT = 20;
 
 export async function getSpaceOverview(
   db: SpaceDb,
@@ -360,6 +381,7 @@ export interface SpaceRailGroup {
   name: string;
   status: SpaceStatus;
   projects: SpaceRailProject[];
+  discussions: readonly SpaceDiscussionSummary[];
 }
 
 export interface RailSpacesNavigation {
@@ -370,7 +392,37 @@ export interface RailSpacesNavigation {
     name: string;
     canStart: boolean;
   }>;
+  unboundDiscussions: readonly SpaceDiscussionSummary[];
+  archivedDiscussions: readonly SpaceDiscussionSummary[];
   canCreateSpace: boolean;
+}
+
+function toRailDiscussionSummary(row: {
+  id: string;
+  scopeKind: "unbound" | "project" | "space";
+  spaceId: string | null;
+  projectId: string | null;
+  title: string;
+  status: "open" | "closed";
+  scopeGeneration: number;
+  contextEpoch: number;
+  lastEventSeq: bigint;
+  archivedAt: Date | null;
+  readThroughSeq: bigint | null;
+}): SpaceDiscussionSummary {
+  return {
+    id: row.id,
+    scopeKind: row.scopeKind,
+    spaceId: row.spaceId,
+    projectId: row.projectId,
+    title: row.title,
+    status: row.status,
+    scopeGeneration: row.scopeGeneration,
+    contextEpoch: row.contextEpoch,
+    lastEventSeq: row.lastEventSeq.toString(),
+    archived: row.archivedAt !== null,
+    readThroughSeq: (row.readThroughSeq ?? 0n).toString(),
+  };
 }
 
 export async function getRailSpacesNavigation(
@@ -415,22 +467,119 @@ export async function getRailSpacesNavigation(
   );
 
   const spaceIds = spaceRows.map((s) => s.id);
-  const linkRows = spaceIds.length
-    ? await db
-        .select({
-          spaceId: spaceProjects.spaceId,
-          projectId: spaceProjects.projectId,
-          roleLabel: spaceProjects.roleLabel,
-        })
-        .from(spaceProjects)
-        .where(
+  const discussionSelect = {
+    id: spaceDiscussions.id,
+    scopeKind: spaceDiscussions.scopeKind,
+    spaceId: spaceDiscussions.spaceId,
+    projectId: spaceDiscussions.projectId,
+    title: spaceDiscussions.title,
+    status: spaceDiscussions.status,
+    scopeGeneration: spaceDiscussions.scopeGeneration,
+    contextEpoch: spaceDiscussions.contextEpoch,
+    lastEventSeq: spaceDiscussions.lastEventSeq,
+    archivedAt: spaceDiscussionViewerStates.archivedAt,
+    readThroughSeq: spaceDiscussionViewerStates.readThroughSeq,
+  };
+
+  const visibleScopeCondition = spaceIds.length
+    ? or(
+        and(
+          eq(spaceDiscussions.scopeKind, "unbound"),
+          eq(spaceDiscussions.ownerUserId, actor.id),
+        ),
+        and(
+          eq(spaceDiscussions.scopeKind, "space"),
+          inArray(spaceDiscussions.spaceId, spaceIds),
+        ),
+      )
+    : and(
+        eq(spaceDiscussions.scopeKind, "unbound"),
+        eq(spaceDiscussions.ownerUserId, actor.id),
+      );
+
+  const [linkRows, spaceDiscussionRows, unboundRows, archivedRows] =
+    await Promise.all([
+      spaceIds.length
+        ? db
+            .select({
+              spaceId: spaceProjects.spaceId,
+              projectId: spaceProjects.projectId,
+              roleLabel: spaceProjects.roleLabel,
+            })
+            .from(spaceProjects)
+            .where(
+              and(
+                inArray(spaceProjects.spaceId, spaceIds),
+                eq(spaceProjects.status, "active"),
+              ),
+            )
+            .orderBy(asc(spaceProjects.createdAt), asc(spaceProjects.projectId))
+        : [],
+      spaceIds.length
+        ? db
+            .select(discussionSelect)
+            .from(spaceDiscussions)
+            .leftJoin(
+              spaceDiscussionViewerStates,
+              and(
+                eq(
+                  spaceDiscussionViewerStates.discussionId,
+                  spaceDiscussions.id,
+                ),
+                eq(spaceDiscussionViewerStates.userId, actor.id),
+              ),
+            )
+            .where(
+              and(
+                eq(spaceDiscussions.scopeKind, "space"),
+                inArray(spaceDiscussions.spaceId, spaceIds),
+                isNull(spaceDiscussionViewerStates.archivedAt),
+              ),
+            )
+            .orderBy(
+              desc(spaceDiscussions.updatedAt),
+              desc(spaceDiscussions.id),
+            )
+            .limit(Math.min(200, spaceIds.length * RAIL_DISCUSSIONS_LIMIT))
+        : [],
+      db
+        .select(discussionSelect)
+        .from(spaceDiscussions)
+        .leftJoin(
+          spaceDiscussionViewerStates,
           and(
-            inArray(spaceProjects.spaceId, spaceIds),
-            eq(spaceProjects.status, "active"),
+            eq(spaceDiscussionViewerStates.discussionId, spaceDiscussions.id),
+            eq(spaceDiscussionViewerStates.userId, actor.id),
           ),
         )
-        .orderBy(asc(spaceProjects.createdAt), asc(spaceProjects.projectId))
-    : [];
+        .where(
+          and(
+            eq(spaceDiscussions.scopeKind, "unbound"),
+            eq(spaceDiscussions.ownerUserId, actor.id),
+            isNull(spaceDiscussionViewerStates.archivedAt),
+          ),
+        )
+        .orderBy(desc(spaceDiscussions.updatedAt), desc(spaceDiscussions.id))
+        .limit(RAIL_DISCUSSIONS_LIMIT),
+      db
+        .select(discussionSelect)
+        .from(spaceDiscussions)
+        .innerJoin(
+          spaceDiscussionViewerStates,
+          and(
+            eq(spaceDiscussionViewerStates.discussionId, spaceDiscussions.id),
+            eq(spaceDiscussionViewerStates.userId, actor.id),
+          ),
+        )
+        .where(
+          and(
+            visibleScopeCondition,
+            isNotNull(spaceDiscussionViewerStates.archivedAt),
+          ),
+        )
+        .orderBy(desc(spaceDiscussions.updatedAt), desc(spaceDiscussions.id))
+        .limit(RAIL_DISCUSSIONS_LIMIT),
+    ]);
 
   const enrolledInAnyVisibleSpace = new Set<string>();
   const projectsBySpace = new Map<string, SpaceRailProject[]>();
@@ -449,12 +598,24 @@ export async function getRailSpacesNavigation(
     projectsBySpace.set(link.spaceId, list);
   }
 
+  const discussionsBySpace = new Map<string, SpaceDiscussionSummary[]>();
+
+  for (const row of spaceDiscussionRows) {
+    if (!row.spaceId) continue;
+    const list = discussionsBySpace.get(row.spaceId) ?? [];
+
+    if (list.length >= RAIL_DISCUSSIONS_LIMIT) continue;
+    list.push(toRailDiscussionSummary(row));
+    discussionsBySpace.set(row.spaceId, list);
+  }
+
   const spaceGroups: SpaceRailGroup[] = spaceRows.map((space) => ({
     id: space.id,
     slug: space.slug,
     name: space.name,
     status: space.status,
     projects: projectsBySpace.get(space.id) ?? [],
+    discussions: discussionsBySpace.get(space.id) ?? [],
   }));
 
   const standaloneProjects = visibleProjects
@@ -464,6 +625,8 @@ export async function getRailSpacesNavigation(
   return {
     spaces: spaceGroups,
     standaloneProjects,
+    unboundDiscussions: unboundRows.map(toRailDiscussionSummary),
+    archivedDiscussions: archivedRows.map(toRailDiscussionSummary),
     canCreateSpace: hasActiveGlobalRole(actor, "member"),
   };
 }

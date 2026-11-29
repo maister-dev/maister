@@ -1,6 +1,11 @@
 import { z } from "zod";
 
 import {
+  SPACE_DISCUSSION_MAX_REFS,
+  SPACE_DISCUSSION_SCOPE_KINDS,
+  SPACE_DISCUSSION_TARGET_SCOPE_KINDS,
+  SPACE_DISCUSSION_TURN_ACTIONS,
+  SPACE_DISCUSSION_USER_BODY_MAX,
   SPACE_MAX_ACTIVE_PROJECTS,
   SPACE_OVERVIEW_GROUP_BY,
   SPACE_REFERENCE_KINDS,
@@ -15,6 +20,7 @@ export const SPACE_CURSOR_REGEX = /^[A-Za-z0-9_-]{1,256}$/;
 export const SPACE_IF_MATCH_REGEX = /^"?[1-9][0-9]{0,9}"?$/;
 export const SPACE_IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9._:-]{8,128}$/;
 export const SPACE_DIGEST_REGEX = /^[a-f0-9]{64}$/;
+export const SPACE_SEQ_REGEX = /^(0|[1-9][0-9]{0,18})$/;
 
 export const spaceUuidSchema = z.string().uuid();
 
@@ -142,3 +148,140 @@ export const spaceOverviewQuerySchema = z
     cursor: z.string().regex(SPACE_CURSOR_REGEX).optional(),
   })
   .strict();
+
+export const spaceSeqSchema = z
+  .string()
+  .regex(SPACE_SEQ_REGEX, "Invalid sequence number");
+
+export const spaceDiscussionTitleSchema = postgresTextSchema
+  .min(1)
+  .max(200)
+  .regex(/\S/, "Discussion title must not be blank");
+
+export const spaceDiscussionMessageBodySchema = postgresTextSchema
+  .min(1)
+  .max(SPACE_DISCUSSION_USER_BODY_MAX)
+  .regex(/\S/, "Message body must not be blank");
+
+const queryBooleanSchema = z
+  .union([z.boolean(), z.enum(["true", "false"])])
+  .transform((value) =>
+    typeof value === "boolean" ? value : value === "true",
+  );
+
+export const listSpaceDiscussionsQuerySchema = z
+  .object({
+    scopeKind: z.enum(SPACE_DISCUSSION_SCOPE_KINDS).optional(),
+    scopeId: spaceUuidSchema.optional(),
+    archived: queryBooleanSchema.default(false),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    cursor: z.string().regex(SPACE_CURSOR_REGEX).optional(),
+  })
+  .strict();
+
+export const spaceDiscussionCreateBodySchema = z
+  .object({
+    scopeKind: z.enum(SPACE_DISCUSSION_SCOPE_KINDS),
+    spaceId: spaceUuidSchema.nullable().optional(),
+    projectId: spaceUuidSchema.nullable().optional(),
+    title: spaceDiscussionTitleSchema.optional(),
+    initialMessage: spaceDiscussionMessageBodySchema.optional(),
+    selectedProjectIds: z
+      .array(spaceUuidSchema)
+      .max(SPACE_MAX_ACTIVE_PROJECTS)
+      .optional(),
+  })
+  .strict();
+
+export type SpaceDiscussionCreateBody = z.infer<
+  typeof spaceDiscussionCreateBodySchema
+>;
+
+export const spaceDiscussionViewerStateBodySchema = z
+  .object({
+    expectedRevision: z.number().int().min(1).max(2_147_483_647),
+    archived: z.boolean().optional(),
+    readThroughSeq: spaceSeqSchema.optional(),
+  })
+  .strict();
+
+export type SpaceDiscussionViewerStateBody = z.infer<
+  typeof spaceDiscussionViewerStateBodySchema
+>;
+
+export const spaceDiscussionBindPreviewBodySchema = z
+  .object({
+    targetScopeKind: z.enum(SPACE_DISCUSSION_TARGET_SCOPE_KINDS),
+    targetScopeId: spaceUuidSchema,
+  })
+  .strict();
+
+export type SpaceDiscussionBindPreviewBody = z.infer<
+  typeof spaceDiscussionBindPreviewBodySchema
+>;
+
+export const spaceDiscussionBindConfirmBodySchema = z
+  .object({
+    previewToken: postgresTextSchema.min(16).max(512),
+    expectedScopeGeneration: z.number().int().min(1).max(2_147_483_647),
+  })
+  .strict();
+
+export type SpaceDiscussionBindConfirmBody = z.infer<
+  typeof spaceDiscussionBindConfirmBodySchema
+>;
+
+export const listSpaceDiscussionMessagesQuerySchema = z
+  .object({
+    afterSeq: spaceSeqSchema.optional(),
+    beforeSeq: spaceSeqSchema.optional(),
+    anchorMessageId: spaceUuidSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+
+export const spaceDiscussionMessageCreateBodySchema = z
+  .object({
+    expectedScopeGeneration: z.number().int().min(1).max(2_147_483_647),
+    body: spaceDiscussionMessageBodySchema,
+    clientMessageId: postgresTextSchema.min(1).max(128).optional(),
+    selectedProjectIds: z
+      .array(spaceUuidSchema)
+      .max(SPACE_MAX_ACTIVE_PROJECTS)
+      .optional(),
+    refProjectIds: z
+      .array(spaceUuidSchema)
+      .max(SPACE_DISCUSSION_MAX_REFS)
+      .optional(),
+    refTaskIds: z
+      .array(spaceUuidSchema)
+      .max(SPACE_DISCUSSION_MAX_REFS)
+      .optional(),
+    invokeLibrarian: z.boolean().default(true),
+  })
+  .strict();
+
+export type SpaceDiscussionMessageCreateBody = z.infer<
+  typeof spaceDiscussionMessageCreateBodySchema
+>;
+
+export const spaceDiscussionTurnActionBodySchema = z
+  .object({
+    action: z.enum(SPACE_DISCUSSION_TURN_ACTIONS),
+    expectedAttemptId: spaceUuidSchema,
+    expectedStatus: z
+      .enum([
+        "queued",
+        "running",
+        "failed",
+        "cancelled",
+        "timed_out",
+        "stale_scope",
+      ])
+      .optional(),
+  })
+  .strict();
+
+export type SpaceDiscussionTurnActionBody = z.infer<
+  typeof spaceDiscussionTurnActionBodySchema
+>;

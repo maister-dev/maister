@@ -35,6 +35,7 @@ import {
   librarianTurns,
   nodeAttempts,
   runs,
+  spaceDiscussionTurns,
   agentTurns,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -50,6 +51,7 @@ export {
 export type {
   FlowCreateOwner,
   SessionCreateOwner,
+  SpaceDiscussionCreateOwner,
   ConsensusCreateOwner,
   ScratchCreateOwner,
   GateChatCreateOwner,
@@ -120,6 +122,8 @@ export function createOperationKey(owner: SessionCreateOwner): string {
     return `agent-create:${owner.turnId}:${owner.promptOrdinal}`;
   if (owner.variant === "librarian")
     return `librarian-create:${owner.turnId}:${owner.promptOrdinal}`;
+  if (owner.variant === "space_discussion")
+    return `space-discussion-create:${owner.turnId}:${owner.promptOrdinal}`;
 
   return owner.variant === "node"
     ? `flow-create:node:${owner.nodeAttemptId}:${owner.promptOrdinal}`
@@ -316,6 +320,22 @@ export async function lockCreateOwner(
       // within that attempt replaces a refused resume.
       input.owner.promptOrdinal >= (turn.startAttempts - 1) * 2 &&
       input.owner.promptOrdinal <= (turn.startAttempts - 1) * 2 + 1
+    );
+  }
+  if (input.owner.variant === "space_discussion") {
+    const [turn] = await tx
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, input.owner.turnId))
+      .for("update");
+
+    return (
+      run?.runKind === "space_librarian" &&
+      run.status === "Running" &&
+      turn?.runId === run.id &&
+      turn.discussionId === input.owner.discussionId &&
+      turn.status === "running" &&
+      input.owner.promptOrdinal === 0
     );
   }
   if (input.owner.variant === "agent") {

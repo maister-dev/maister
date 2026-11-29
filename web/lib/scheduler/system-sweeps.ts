@@ -520,6 +520,22 @@ export async function runSystemSweep(
   }
 
   try {
+    const { reconcileSpaceDiscussionTurns } =
+      await import("@/lib/spaces/scoped-turns");
+    const spaceTurns = await reconcileSpaceDiscussionTurns(getDb());
+
+    if (spaceTurns.timedOut + spaceTurns.staleScoped > 0) {
+      log.warn(spaceTurns, "system_sweep space discussion turns reconciled");
+    }
+  } catch (err) {
+    const message = errorMessage(err);
+
+    errors.push(`space discussion turn sweep failed: ${message}`);
+    bundleErrors.push(`space discussion turn sweep failed: ${message}`);
+    log.error({ err: message }, "system_sweep space discussion turns threw");
+  }
+
+  try {
     const { runLibrarianRetention } = await import("@/lib/librarian/retention");
 
     librarianRetention = await runLibrarianRetention();

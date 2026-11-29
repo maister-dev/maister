@@ -25,33 +25,40 @@ export type TokenAuditInput = {
   method: string;
   result: "ok" | "error";
   statusCode: number;
-  // ADR-186: delegated-authority attribution, set for librarian tokens only.
+  // ADR-186 / ADR-229: delegated-authority attribution for librarian / space_librarian tokens.
   onBehalfOfUserId?: string | null;
   librarianTurnId?: string | null;
+  spaceDiscussionTurnId?: string | null;
   operationId?: string | null;
 };
 
-// The identity half of every audit row a token request writes. A librarian
-// token additionally names the human it acted for and the turn that issued it,
-// so a route never has to remember to add them.
+// The identity half of every audit row a token request writes. A librarian or
+// space_librarian token additionally names the human it acted for and the turn
+// that issued it, so a route never has to remember to add them.
 export function tokenAuditIdentity(
   actor: Pick<TokenActor, "tokenId" | "actorLabel" | "ownerUserId"> & {
     tokenKind: string;
     librarianTurnId?: string | null;
+    spaceDiscussionTurnId?: string | null;
   },
 ): {
   tokenId: string;
   actorLabel: string;
   onBehalfOfUserId: string | null;
   librarianTurnId: string | null;
+  spaceDiscussionTurnId: string | null;
 } {
   const librarian = actor.tokenKind === "librarian";
+  const spaceLibrarian = actor.tokenKind === "space_librarian";
 
   return {
     tokenId: actor.tokenId,
     actorLabel: actor.actorLabel,
-    onBehalfOfUserId: librarian ? actor.ownerUserId : null,
+    onBehalfOfUserId: librarian || spaceLibrarian ? actor.ownerUserId : null,
     librarianTurnId: librarian ? (actor.librarianTurnId ?? null) : null,
+    spaceDiscussionTurnId: spaceLibrarian
+      ? (actor.spaceDiscussionTurnId ?? null)
+      : null,
   };
 }
 
@@ -73,6 +80,7 @@ export async function recordTokenAudit(
     status_code: input.statusCode,
     on_behalf_of_user_id: input.onBehalfOfUserId ?? null,
     librarian_turn_id: input.librarianTurnId ?? null,
+    space_discussion_turn_id: input.spaceDiscussionTurnId ?? null,
     operation_id: input.operationId ?? null,
   });
 }

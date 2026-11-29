@@ -299,7 +299,24 @@ async function refuseGlobalOwnerAction(
   const action = projectActionForScope(opts.scopeLabel);
   let decision: "allow" | "forbidden" | "hidden" = "hidden";
 
-  if (
+  if (actor.tokenKind === "space_librarian" && actor.ownerUserId) {
+    // ADR-229 (SDS-06): a space_librarian turn may ONLY touch projects in its
+    // snapshotted selectedProjectIds subset, AND the owner must STILL hold the
+    // live project read action on that project. Unselected projects answer 404.
+    const selected = actor.spaceDiscussionSelectedProjectIds ?? [];
+
+    if (selected.includes(projectId)) {
+      try {
+        await requireProjectActionForUser(actor.ownerUserId, projectId, action);
+        decision = "allow";
+      } catch (err) {
+        if (!isMaisterError(err)) throw err;
+        decision = "hidden";
+      }
+    } else {
+      decision = "hidden";
+    }
+  } else if (
     (actor.tokenKind === "user" || actor.tokenKind === "librarian") &&
     actor.ownerUserId
   ) {
@@ -513,6 +530,9 @@ export async function handleExt(
     // is a statement that the route is part of the owner's business-work
     // surface; human-only and coordinator routes never set it.
     admitLibrarian?: boolean;
+    // ADR-229: a space_librarian token is refused by default unless the route
+    // explicitly opts in AND serves a read-only GET/HEAD request.
+    admitSpaceLibrarian?: boolean;
     installation?: InstallationExtAdapter;
     // ADR-186: how a project-less librarian token finds the project a
     // resource-addressed route acts in (the run's project, for example). Other
@@ -579,6 +599,44 @@ export async function handleExt(
         code: "UNAUTHORIZED",
         message: "this endpoint does not admit a librarian token",
         details: { reason: "librarian_not_admitted" },
+      },
+      { status: 403 },
+    );
+  }
+
+  if (
+    actor.tokenKind === "space_librarian" &&
+    (!opts.admitSpaceLibrarian ||
+      (req.method !== "GET" && req.method !== "HEAD"))
+  ) {
+    await recordRequiredTokenAudit(
+      {
+        ...tokenAuditIdentity(actor),
+        projectId: auditProjectId,
+        scopeUsed: opts.scopeLabel,
+        endpoint: opts.endpoint,
+        method: opts.method,
+        result: "error",
+        statusCode: 403,
+      },
+      d,
+    );
+    log.warn(
+      {
+        turnId: actor.spaceDiscussionTurnId,
+        endpoint: opts.endpoint,
+        scope: opts.scopeLabel,
+        method: req.method,
+        decision: "not_admitted",
+      },
+      "space_librarian token refused on a route that does not admit it",
+    );
+
+    return NextResponse.json(
+      {
+        code: "UNAUTHORIZED",
+        message: "this endpoint does not admit a space_librarian token",
+        details: { reason: "space_librarian_not_admitted" },
       },
       { status: 403 },
     );
@@ -655,7 +713,7 @@ export async function handleExt(
 
   const resolveProjectId =
     opts.resolveProjectId ??
-    (actor.tokenKind === "librarian"
+    (actor.tokenKind === "librarian" || actor.tokenKind === "space_librarian"
       ? opts.resolveLibrarianProjectId
       : undefined);
 

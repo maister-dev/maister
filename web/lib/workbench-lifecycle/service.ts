@@ -2848,9 +2848,13 @@ async function loadLifecycleContext(runId: string): Promise<LifecycleContext> {
     .where(eq(runs.id, runId));
   const found = runRows[0];
 
-  // ADR-185: a librarian run is its owner's conversation, never a workbench
-  // target — to every lifecycle route it does not exist.
-  if (!found || found.runKind === "librarian") {
+  // ADR-185 / ADR-229: librarian and space_librarian runs are conversation
+  // turns, never workbench targets — to every lifecycle route they do not exist.
+  if (
+    !found ||
+    found.runKind === "librarian" ||
+    found.runKind === "space_librarian"
+  ) {
     // C29: an unknown run is a 404 at every family-A route, not a 409.
     throw new MaisterError("PRECONDITION", `run not found: ${runId}`, {
       details: { reason: "run_not_found" },

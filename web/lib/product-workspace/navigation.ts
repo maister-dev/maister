@@ -4,6 +4,8 @@ const engineeringProject = /^\/projects\/(?!new$)([^/]+)$/;
 const productProject = /^\/product\/projects\/([^/]+)(?:\/requests\/[^/]+)?$/;
 const engineeringSpace = /^\/spaces\/([^/]+)$/;
 const productSpace = /^\/product\/spaces\/([^/]+)$/;
+const productDiscussion = /^\/product\/discussions\/([^/]+)$/;
+const productInitiative = /^\/product\/initiatives\/([^/]+)$/;
 const uuidRegex =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -14,7 +16,9 @@ export function workspacePresentation(
   if (
     pathname === "/product" ||
     productProject.test(pathname) ||
-    productSpace.test(pathname)
+    productSpace.test(pathname) ||
+    productDiscussion.test(pathname) ||
+    productInitiative.test(pathname)
   ) {
     return "product";
   }

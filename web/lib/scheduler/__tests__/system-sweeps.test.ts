@@ -117,6 +117,12 @@ vi.mock("@/lib/gc/agent-materialization-gc", () => ({
 vi.mock("@/lib/runs/sync-recovery", () => ({
   runSyncRecoverySweep: runSyncRecoverySweepMock,
 }));
+vi.mock("@/lib/spaces/scoped-turns", () => ({
+  reconcileSpaceDiscussionTurns: vi.fn(async () => ({
+    timedOut: 0,
+    errors: 0,
+  })),
+}));
 vi.mock("@/lib/runs/flow-pr-conflict", () => ({
   runFlowPrConflictSweep: async () => undefined,
 }));

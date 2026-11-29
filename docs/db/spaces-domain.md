@@ -2,7 +2,7 @@
 
 Tables for Multi-project Spaces, scoped Product discussions, isolated `space_librarian` turns, proposal/initiative confirmation, outcome review, release qualification, and target-scoped release rollout ([ADR-229](../decisions.md#adr-229), [ADR-230](../decisions.md#adr-230)).
 
-> **Status: Partially Implemented (`0420_spaces_core` Implemented; `0421`–`0426` Designed).** Additive main-lineage migrations `0420`–`0426` follow `0419_rework_claim_failed_crashed` ([`erd.dbml`](erd.dbml) follows `web/lib/db/schema.ts` and updates as each phase lands). Shared tables (`users`, `projects`, `tasks`, `task_relations`, `runs`, `execution_commands`, `project_tokens`, `token_audit_log`, `package_installs`, `project_package_attachments`, `domain_events`) keep their native ownership and gain only additive nullable columns or enum variants where explicitly stated.
+> **Status: Partially Implemented (`0420`–`0422` Implemented; `0423`–`0426` Designed).** Additive main-lineage migrations `0420`–`0426` follow `0419_rework_claim_failed_crashed` ([`erd.dbml`](erd.dbml) follows `web/lib/db/schema.ts` and updates as each phase lands). Shared tables (`users`, `projects`, `tasks`, `task_relations`, `runs`, `execution_commands`, `project_tokens`, `token_audit_log`, `package_installs`, `project_package_attachments`, `domain_events`) keep their native ownership and gain only additive nullable columns or enum variants where explicitly stated.
 
 ## Spaces, membership, discussions, and scoped runtime (`0420`–`0422`)
 
@@ -86,7 +86,7 @@ erDiagram
 | `space_release_*` | `targets` per Space `<= 100`; `steps` per release set `1..50`; `observation.summary` `<= 4000`; `evidence_json` `<= 32768` bytes; `Idempotency-Key` `8..128` (`^[A-Za-z0-9._:-]+$`) | SQL `CHECK`, Zod, OpenAPI |
 | Retention | `space_discussion_events` `90` days (older cursor emits `discussion.reset`); ephemeral `space_librarian` artifacts `30` days; initiatives/decisions/observations retained for Space lifetime | GC sweeper + SSE cursor check |
 
-## Migration slot specifications (`0420` Implemented; `0421`–`0426` Designed)
+## Migration slot specifications (`0420`–`0422` Implemented; `0423`–`0426` Designed)
 
 ### `0420_spaces_core.sql` (`T04` — Implemented)
 

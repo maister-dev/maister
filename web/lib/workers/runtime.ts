@@ -25,6 +25,7 @@ import { librarianPromptOwners } from "@/lib/librarian/prompt-owner";
 import { scratchPromptOwners } from "@/lib/scratch-runs/prompt-owner";
 import { syncPromptOwners } from "@/lib/runs/sync-prompt-owner";
 import { gateChatPromptOwners } from "@/lib/services/gate-chat-prompt-owner";
+import { spaceDiscussionPromptOwners } from "@/lib/spaces/scoped-turns";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
 
 // The composition root for the four durable workers, reached ONLY from
@@ -54,6 +55,7 @@ export function createProductionPromptOwnerRegistries(): readonly PromptOwnerReg
     syncPromptOwners,
     gateChatPromptOwners,
     librarianPromptOwners,
+    spaceDiscussionPromptOwners,
   ];
 }
 

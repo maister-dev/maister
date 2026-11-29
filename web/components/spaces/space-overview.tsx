@@ -2,7 +2,12 @@
 
 import type { ReactElement } from "react";
 import type { SpaceWorkDetails } from "@/lib/spaces/overview";
-import type { SpaceDetail, SpaceOverviewGroupBy } from "@/lib/spaces/types";
+import type {
+  SpaceDetail,
+  SpaceDiscussionCreateResult,
+  SpaceDiscussionSummary,
+  SpaceOverviewGroupBy,
+} from "@/lib/spaces/types";
 import type {
   SpaceClientProjectOption,
   SpaceClientUserOption,
@@ -12,6 +17,7 @@ import {
   AdjustmentsHorizontalIcon,
   ArrowPathIcon,
   ArrowTopRightOnSquareIcon,
+  ChatBubbleLeftRightIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   FolderIcon,
@@ -21,7 +27,7 @@ import { Button, Input } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 
 import { SpaceManagePanel } from "./space-manage-panel";
 
@@ -32,6 +38,7 @@ import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 export interface SpaceOverviewProps {
   workDetails: SpaceWorkDetails;
   initialSpace: SpaceDetail;
+  discussions?: readonly SpaceDiscussionSummary[];
   groupBy: SpaceOverviewGroupBy;
   isGlobalAdmin: boolean;
   enrollableProjects: readonly SpaceClientProjectOption[];
@@ -41,6 +48,7 @@ export interface SpaceOverviewProps {
 export function SpaceOverview({
   workDetails,
   initialSpace,
+  discussions = [],
   groupBy,
   isGlobalAdmin,
   enrollableProjects,
@@ -60,6 +68,12 @@ export function SpaceOverview({
   }
 
   const [manageOpen, setManageOpen] = useState(false);
+  const [discussionsOpen, setDiscussionsOpen] = useState(true);
+  const [creatingDiscussion, setCreatingDiscussion] = useState(false);
+  const [discussionErrorKey, setDiscussionErrorKey] = useState<string | null>(
+    null,
+  );
+  const createDiscussionKeyRef = useRef<string | null>(null);
   const [recoveryUserId, setRecoveryUserId] = useState("");
   const [recoveryReason, setRecoveryReason] = useState("");
   const [recoveryBusy, setRecoveryBusy] = useState(false);
@@ -70,9 +84,57 @@ export function SpaceOverview({
     space.canEdit ||
     space.canManageMembers ||
     (workDetails.memberRole === "owner" && !space.ownerFrozen);
+  const canStartDiscussion =
+    space.status === "active" &&
+    (workDetails.memberRole === "owner" ||
+      workDetails.memberRole === "contributor");
   const activeSpaceProjects = space.projects.filter(
     (project) => project.status === "active",
   );
+
+  async function handleNewDiscussion(): Promise<void> {
+    if (!canStartDiscussion || creatingDiscussion) return;
+    setCreatingDiscussion(true);
+    setDiscussionErrorKey(null);
+    createDiscussionKeyRef.current ??= crypto.randomUUID();
+
+    try {
+      const res = await fetch("/api/space-discussions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": createDiscussionKeyRef.current,
+        },
+        body: JSON.stringify({
+          scopeKind: "space",
+          spaceId: space.id,
+        }),
+      });
+
+      if (!res.ok) {
+        const parsed = await readSpaceApiErrorKey(res);
+
+        if (parsed.key === "errors.idempotency_payload_mismatch") {
+          createDiscussionKeyRef.current = null;
+        }
+        setDiscussionErrorKey(parsed.key);
+
+        return;
+      }
+
+      const created = (await res.json()) as SpaceDiscussionCreateResult;
+
+      createDiscussionKeyRef.current = null;
+      startTransition(() => {
+        router.push(`/product/discussions/${created.discussion.id}`);
+        router.refresh();
+      });
+    } catch {
+      setDiscussionErrorKey("errors.generic");
+    } finally {
+      setCreatingDiscussion(false);
+    }
+  }
 
   function changeGroupBy(next: SpaceOverviewGroupBy): void {
     if (next === groupBy) return;
@@ -225,6 +287,24 @@ export function SpaceOverview({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canStartDiscussion ? (
+            <Button
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-2"
+              data-testid="space-new-discussion-btn"
+              isDisabled={creatingDiscussion || pending}
+              size="sm"
+              type="button"
+              onPress={() => void handleNewDiscussion()}
+            >
+              <ChatBubbleLeftRightIcon
+                aria-hidden="true"
+                className="size-3.5"
+              />
+              {creatingDiscussion
+                ? t("discussions.creating")
+                : t("discussions.newSpaceDiscussion")}
+            </Button>
+          ) : null}
           <Link
             className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink hover:bg-ivory"
             href={`/spaces/${space.id}`}
@@ -530,6 +610,79 @@ export function SpaceOverview({
           ))}
         </section>
       )}
+
+      {discussionErrorKey ? (
+        <p
+          className="m-0 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-xs text-amber"
+          role="alert"
+        >
+          {t(discussionErrorKey)}
+        </p>
+      ) : null}
+
+      <section
+        aria-label={t("discussions.sectionTitle")}
+        className="rounded-xl border border-line bg-paper p-4"
+        data-testid="space-discussions-section"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            aria-expanded={discussionsOpen}
+            className="inline-flex items-center gap-1.5 px-1 text-sm font-semibold text-ink"
+            size="sm"
+            type="button"
+            variant="ghost"
+            onPress={() => setDiscussionsOpen((open) => !open)}
+          >
+            {discussionsOpen ? (
+              <ChevronDownIcon aria-hidden="true" className="size-4" />
+            ) : (
+              <ChevronRightIcon aria-hidden="true" className="size-4" />
+            )}
+            <ChatBubbleLeftRightIcon
+              aria-hidden="true"
+              className="size-4 text-mute"
+            />
+            <span>{t("discussions.sectionTitle")}</span>
+            <span className="rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] text-ink-2">
+              {discussions.length}
+            </span>
+          </Button>
+        </div>
+        {discussionsOpen ? (
+          discussions.length === 0 ? (
+            <p className="m-0 mt-2 text-xs text-mute">
+              {t("discussions.emptyInSpace")}
+            </p>
+          ) : (
+            <ul className="m-0 mt-2 grid gap-2 p-0">
+              {discussions.map((discussion) => (
+                <li
+                  key={discussion.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-soft px-3 py-2 text-xs"
+                >
+                  <Link
+                    className="inline-flex min-w-0 flex-1 items-center gap-2 font-medium text-ink hover:underline"
+                    href={`/product/discussions/${discussion.id}`}
+                    prefetch={false}
+                  >
+                    <ChatBubbleLeftRightIcon
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-mute"
+                    />
+                    <span className="truncate">{discussion.title}</span>
+                  </Link>
+                  {discussion.status === "closed" ? (
+                    <span className="rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] text-mute">
+                      {t("discussions.statusClosed")}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )
+        ) : null}
+      </section>
 
       <section
         aria-label={t("referencesTitle")}

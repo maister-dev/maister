@@ -2,7 +2,7 @@ import "server-only";
 
 import type { TokenKind } from "@/lib/tokens/issue";
 
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import {
   requireCompanyRunCredentialOwner,
@@ -15,8 +15,17 @@ import * as schemaModule from "@/lib/db/schema";
 import { hashToken, safeEqualHex, tokenPrefix } from "@/lib/tokens/secret";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { librarianTurns, projectTokens, users } =
-  schemaModule as unknown as Record<string, any>;
+const {
+  librarianTurns,
+  projects,
+  projectTokens,
+  spaceDiscussions,
+  spaceDiscussionTurns,
+  spaceMembers,
+  spaceProjects,
+  spaces,
+  users,
+} = schemaModule as unknown as Record<string, any>;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 type Db = any;
@@ -59,6 +68,10 @@ export type TokenActor = {
   // ADR-186: the librarian turn a `librarian` token was minted for; absent or
   // null for every other kind.
   librarianTurnId?: string | null;
+  // ADR-229: the Space discussion turn and selected project subset a
+  // `space_librarian` token was minted for; absent/null for every other kind.
+  spaceDiscussionTurnId?: string | null;
+  spaceDiscussionSelectedProjectIds?: readonly string[];
 };
 
 // Compatibility decoder for fully unstamped legacy ephemeral credentials.
@@ -137,10 +150,14 @@ export async function verifyToken(
   )
     throw new TokenAuthError("invalid");
 
-  // ADR-186: a librarian token acts for its owner, so it inherits the user
-  // token's per-request owner checks — deactivation or a pending password
-  // change refuses the next request of an in-flight turn.
-  if (tokenKind === "user" || tokenKind === "librarian") {
+  // ADR-186 / ADR-229: librarian and space_librarian tokens act for their
+  // owner, so they inherit the user token's per-request owner checks —
+  // deactivation or a pending password change refuses the next request.
+  if (
+    tokenKind === "user" ||
+    tokenKind === "librarian" ||
+    tokenKind === "space_librarian"
+  ) {
     if (ownerUserId === null) {
       throw new TokenAuthError("owner-unavailable", "token owner unavailable", {
         tokenId: row.id,
@@ -187,6 +204,173 @@ export async function verifyToken(
         projectId: null,
       });
     }
+  }
+
+  // ADR-229: a space_librarian turn token is valid ONLY while its turn is
+  // running, its discussion's scope_generation still matches, and (for Space
+  // discussions) the owner is still a member of the active Space and selected
+  // projects are still enrolled.
+  let spaceDiscussionSelectedProjectIds: readonly string[] | undefined;
+
+  if (tokenKind === "space_librarian") {
+    if (
+      typeof row.space_discussion_turn_id !== "string" ||
+      row.space_discussion_turn_id.length === 0
+    ) {
+      throw new TokenAuthError("revoked", "space discussion turn is missing", {
+        tokenId: row.id,
+        projectId: null,
+      });
+    }
+
+    const turnRows = await d
+      .select({
+        turnStatus: spaceDiscussionTurns.status,
+        turnScopeGeneration: spaceDiscussionTurns.scopeGeneration,
+        requestedByUserId: spaceDiscussionTurns.requestedByUserId,
+        selectedProjectIds: spaceDiscussionTurns.selectedProjectIds,
+        discussionScopeKind: spaceDiscussions.scopeKind,
+        discussionStatus: spaceDiscussions.status,
+        discussionScopeGeneration: spaceDiscussions.scopeGeneration,
+        discussionSpaceId: spaceDiscussions.spaceId,
+        discussionProjectId: spaceDiscussions.projectId,
+        discussionOwnerUserId: spaceDiscussions.ownerUserId,
+      })
+      .from(spaceDiscussionTurns)
+      .innerJoin(
+        spaceDiscussions,
+        eq(spaceDiscussions.id, spaceDiscussionTurns.discussionId),
+      )
+      .where(eq(spaceDiscussionTurns.id, row.space_discussion_turn_id))
+      .limit(1);
+    const turnRow = turnRows[0];
+
+    if (
+      !turnRow ||
+      turnRow.turnStatus !== "running" ||
+      turnRow.discussionStatus !== "open" ||
+      turnRow.requestedByUserId !== ownerUserId ||
+      turnRow.discussionScopeGeneration !== turnRow.turnScopeGeneration
+    ) {
+      throw new TokenAuthError(
+        "revoked",
+        "space discussion turn is not running or scope changed",
+        {
+          tokenId: row.id,
+          projectId: null,
+        },
+      );
+    }
+
+    const selected: string[] = Array.isArray(turnRow.selectedProjectIds)
+      ? turnRow.selectedProjectIds.filter(
+          (id: unknown): id is string => typeof id === "string",
+        )
+      : [];
+
+    if (turnRow.discussionScopeKind === "space") {
+      if (!turnRow.discussionSpaceId) {
+        throw new TokenAuthError("revoked", "space discussion lost its space", {
+          tokenId: row.id,
+          projectId: null,
+        });
+      }
+
+      const [spaceRow] = await d
+        .select({ status: spaces.status, retiredAt: spaces.retiredAt })
+        .from(spaces)
+        .where(eq(spaces.id, turnRow.discussionSpaceId))
+        .limit(1);
+
+      if (!spaceRow || spaceRow.status !== "active" || spaceRow.retiredAt) {
+        throw new TokenAuthError("revoked", "space is no longer active", {
+          tokenId: row.id,
+          projectId: null,
+        });
+      }
+
+      const [memberRow] = await d
+        .select({ role: spaceMembers.role })
+        .from(spaceMembers)
+        .where(
+          and(
+            eq(spaceMembers.spaceId, turnRow.discussionSpaceId),
+            eq(spaceMembers.userId, ownerUserId),
+          ),
+        )
+        .limit(1);
+
+      if (!memberRow) {
+        throw new TokenAuthError(
+          "owner-unavailable",
+          "space membership revoked",
+          {
+            tokenId: row.id,
+            projectId: null,
+          },
+        );
+      }
+
+      if (selected.length > 0) {
+        const activeEnrolled = await d
+          .select({ projectId: spaceProjects.projectId })
+          .from(spaceProjects)
+          .where(
+            and(
+              eq(spaceProjects.spaceId, turnRow.discussionSpaceId),
+              eq(spaceProjects.status, "active"),
+              inArray(spaceProjects.projectId, selected),
+            ),
+          );
+        const enrolledSet = new Set(
+          activeEnrolled.map((entry: { projectId: string }) => entry.projectId),
+        );
+
+        if (selected.some((projectId) => !enrolledSet.has(projectId))) {
+          throw new TokenAuthError(
+            "revoked",
+            "selected project withdrawn from space",
+            {
+              tokenId: row.id,
+              projectId: null,
+            },
+          );
+        }
+      }
+    } else if (turnRow.discussionScopeKind === "unbound") {
+      if (turnRow.discussionOwnerUserId !== ownerUserId) {
+        throw new TokenAuthError(
+          "owner-unavailable",
+          "discussion owner mismatch",
+          {
+            tokenId: row.id,
+            projectId: null,
+          },
+        );
+      }
+    } else if (turnRow.discussionScopeKind === "project") {
+      if (!turnRow.discussionProjectId) {
+        throw new TokenAuthError("revoked", "discussion project missing", {
+          tokenId: row.id,
+          projectId: null,
+        });
+      }
+
+      const [projectRow] = await d
+        .select({ id: projects.id, archivedAt: projects.archivedAt })
+        .from(projects)
+        .where(eq(projects.id, turnRow.discussionProjectId))
+        .limit(1);
+
+      if (!projectRow || projectRow.archivedAt) {
+        throw new TokenAuthError("revoked", "discussion project unavailable", {
+          tokenId: row.id,
+          projectId: null,
+        });
+      }
+    }
+
+    spaceDiscussionSelectedProjectIds = selected;
   }
 
   const companyId: string | null = row.company_id ?? null;
@@ -299,18 +483,29 @@ export async function verifyToken(
         ? `agent:${agentId}`
         : tokenKind === "librarian"
           ? `librarian:${ownerUserId}`
-          : `token:${row.name}`,
+          : tokenKind === "space_librarian"
+            ? `space_librarian:${ownerUserId}`
+            : `token:${row.name}`,
     scopes: (row.scopes as string[]) ?? ["*"],
     boundRunId: hasRunBinding
       ? row.bound_run_id
       : parseBoundRunId(row.name ?? ""),
     librarianTurnId:
       tokenKind === "librarian" ? (row.librarian_turn_id ?? null) : null,
+    spaceDiscussionTurnId:
+      tokenKind === "space_librarian"
+        ? (row.space_discussion_turn_id ?? null)
+        : null,
+    ...(tokenKind === "space_librarian"
+      ? { spaceDiscussionSelectedProjectIds }
+      : {}),
   };
 }
 
 export function actorUserIdForToken(actor: TokenActor): string | null {
-  return actor.tokenKind === "user" || actor.tokenKind === "librarian"
+  return actor.tokenKind === "user" ||
+    actor.tokenKind === "librarian" ||
+    actor.tokenKind === "space_librarian"
     ? actor.ownerUserId
     : null;
 }
@@ -329,7 +524,9 @@ export function socialActorForToken(
   }
 
   if (
-    (actor.tokenKind === "user" || actor.tokenKind === "librarian") &&
+    (actor.tokenKind === "user" ||
+      actor.tokenKind === "librarian" ||
+      actor.tokenKind === "space_librarian") &&
     actor.ownerUserId
   ) {
     return { type: "user", id: actor.ownerUserId };

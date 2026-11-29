@@ -77,6 +77,29 @@ export const LIBRARIAN_TOOLSET = [
   "relation_remove",
 ] as const;
 
+// ADR-229: strict read-only discovery/source subset for scoped Space Librarian
+// turns (`run_kind = 'space_librarian'`, `token_kind = 'space_librarian'`).
+// Mirrored by web/lib/spaces/toolset.ts and drift-checked in unit tests.
+// Mutating, launch, HITL, personal-librarian, and vault tools are excluded.
+export const SPACE_LIBRARIAN_TOOLSET = [
+  "project_list",
+  "project_get",
+  "task_list",
+  "task_get",
+  "task_search",
+  "comment_list",
+  "relation_list",
+  "run_get",
+  "run_activity",
+  "readiness_get",
+  "memory_recall",
+  "knowledge_search",
+  "knowledge_get",
+  "knowledge_evidence",
+  "knowledge_witness_get",
+  "knowledge_conflicts",
+] as const;
+
 const projectRunExcluded = [
   "project_list",
   "project_get",
@@ -93,6 +116,7 @@ export const TOOLSETS = {
   "product-artifact": ["product_artifact_publish"],
   company: COMPANY_FLOW_TOOL_CONTRACT.map((tool) => tool.name),
   librarian: LIBRARIAN_TOOLSET,
+  "space-librarian": SPACE_LIBRARIAN_TOOLSET,
   installation: installationToolNames(Object.keys(INSTALLATION_SCOPE_TOOLS)),
   "personal-knowledge": [
     ...PERSONAL_KNOWLEDGE_TOOLS,

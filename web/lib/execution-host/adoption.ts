@@ -18,6 +18,7 @@ import {
   localPackages,
   projects,
   runs,
+  spaceDiscussionTurns,
   specialistWork,
   workspaces,
 } from "@/lib/db/schema";
@@ -107,10 +108,15 @@ export function workspaceSpecFor(
       : {};
   const base = { runId: run.id, projectSlug: project.slug, ...mounts };
 
-  if (run.runKind === "librarian") {
-    // ADR-185: an empty per-conversation directory under the reserved slug.
+  if (run.runKind === "librarian" || run.runKind === "space_librarian") {
+    // ADR-185 / ADR-229: an empty isolated directory under the reserved slug.
     if (!input.librarianWorkdir)
-      throw missingWorkspace(run.id, "librarian conversation");
+      throw missingWorkspace(
+        run.id,
+        run.runKind === "space_librarian"
+          ? "space discussion turn"
+          : "librarian conversation",
+      );
 
     return { ...base, kind: "directory", path: input.librarianWorkdir };
   }
@@ -311,6 +317,51 @@ export async function loadWorkspaceSpecInput(
       },
       ephemeralReadOnlyCheckoutExists: false,
       librarianWorkdir,
+    };
+  }
+
+  if (run.runKind === "space_librarian") {
+    // ADR-229: a space_librarian run has no project; its discussion turn owns
+    // an isolated empty directory under the reserved `_librarian` runtime slug.
+    const [turn] = await db
+      .select({
+        id: spaceDiscussionTurns.id,
+        discussionId: spaceDiscussionTurns.discussionId,
+      })
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.runId, runId))
+      .limit(1);
+
+    if (!turn) throw missingWorkspace(runId, "space discussion turn");
+    const { LIBRARIAN_PROJECT_SLUG } = await import("@/lib/librarian/workspace");
+    const { ensureSpaceLibrarianWorkspace } = await import(
+      "@/lib/spaces/toolset"
+    );
+    const spaceWorkdir = await ensureSpaceLibrarianWorkspace(
+      turn.discussionId,
+      turn.id,
+    );
+
+    return {
+      run: {
+        id: run.id,
+        runKind: run.runKind,
+        agentWorkspace: run.agentWorkspace,
+        localPackageId: null,
+        contextMounts: null,
+        rootRunId: null,
+        workspaceMode: null,
+      },
+      project: { slug: LIBRARIAN_PROJECT_SLUG, repoPath: spaceWorkdir },
+      workspace: null,
+      localPackage: null,
+      agentPaths: {
+        workdir: spaceWorkdir,
+        readOnlyWorkdir: spaceWorkdir,
+        sharedWorktree: null,
+      },
+      ephemeralReadOnlyCheckoutExists: false,
+      librarianWorkdir: spaceWorkdir,
     };
   }
 

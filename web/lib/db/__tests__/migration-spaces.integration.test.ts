@@ -82,6 +82,11 @@ beforeAll(async () => {
   );
 
   await applyMainMigration(database.db, "0420_spaces_core");
+  await applyMainMigration(database.db, "0421_space_discussions");
+  await applyMainMigration(
+    database.db,
+    "0422_space_discussion_turns_and_runtime",
+  );
 }, 180_000);
 
 afterAll(async () => {
@@ -218,5 +223,69 @@ describe("0420_spaces_core populated upgrade & constraints (V08 / SPC-11)", () =
     );
 
     expect(remainingLinks).toEqual([]);
+  });
+
+  it("enforces CHECK, UNIQUE, and partial-unique constraints on 0421-0422 discussion and runtime tables", async () => {
+    const discId = randomUUID();
+    const msgId = randomUUID();
+
+    // Invalid scope arm (unbound without owner_user_id) rejected by CHECK 23514.
+    await expect(
+      database.pool.query(
+        `INSERT INTO space_discussions (id, scope_kind, title)
+         VALUES ($1, 'unbound', 'Missing owner')`,
+        [randomUUID()],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+
+    await database.pool.query(
+      `INSERT INTO space_discussions (id, scope_kind, owner_user_id, title, created_by_user_id)
+       VALUES ($1, 'unbound', $2, 'Valid Unbound', $2)`,
+      [discId, ownerUserId],
+    );
+
+    await database.pool.query(
+      `INSERT INTO space_discussion_messages
+       (id, discussion_id, seq, role, author_user_id, scope_generation, context_epoch, body)
+       VALUES ($1, $2, 1, 'user', $3, 1, 1, 'Hello')`,
+      [msgId, discId, ownerUserId],
+    );
+
+    // Partial unique enforces at most one queued/running turn per discussion.
+    const turnId1 = randomUUID();
+
+    await database.pool.query(
+      `INSERT INTO space_discussion_turns
+       (id, discussion_id, trigger_message_id, attempt_seq, requested_by_user_id, status, scope_generation, context_epoch)
+       VALUES ($1, $2, $3, 1, $4, 'queued', 1, 1)`,
+      [turnId1, discId, msgId, ownerUserId],
+    );
+
+    await expect(
+      database.pool.query(
+        `INSERT INTO space_discussion_turns
+         (id, discussion_id, trigger_message_id, attempt_seq, requested_by_user_id, status, scope_generation, context_epoch)
+         VALUES ($1, $2, $3, 2, $4, 'running', 1, 1)`,
+        [randomUUID(), discId, msgId, ownerUserId],
+      ),
+    ).rejects.toMatchObject({ code: "23505" });
+
+    // runs_space_librarian_shape_check rejects persistent=true for space_librarian.
+    await expect(
+      database.pool.query(
+        `INSERT INTO runs (id, run_kind, status, persistent, created_by_user_id, agent_workspace, flow_version)
+         VALUES ($1, 'space_librarian', 'Running', true, $2, 'none', 'space_librarian')`,
+        [randomUUID(), ownerUserId],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+
+    // project_tokens_space_librarian_check requires space_discussion_turn_id and expiry.
+    await expect(
+      database.pool.query(
+        `INSERT INTO project_tokens (id, name, token_kind, owner_user_id, prefix, token_hash, scopes)
+         VALUES ($1, 'space-librarian-turn:bad', 'space_librarian', $2, 'mst_bad1', $3, '["projects:read"]'::jsonb)`,
+        [randomUUID(), ownerUserId, "b".repeat(64)],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
   });
 });

@@ -1,0 +1,2897 @@
+import "server-only";
+
+import type { ProjectAction, SessionUser } from "@/lib/authz";
+import type {
+  SpaceDiscussionBindConfirmBody,
+  SpaceDiscussionBindPreviewBody,
+  SpaceDiscussionCreateBody,
+  SpaceDiscussionMessageCreateBody,
+  SpaceDiscussionViewerStateBody,
+} from "./schemas";
+import type {
+  SpaceDiscussionBindPreviewDTO,
+  SpaceDiscussionBindReceiptDTO,
+  SpaceDiscussionChangeKind,
+  SpaceDiscussionCitation,
+  SpaceDiscussionCreateResult,
+  SpaceDiscussionDetail,
+  SpaceDiscussionEventType,
+  SpaceDiscussionMessageDTO,
+  SpaceDiscussionMessagePage,
+  SpaceDiscussionPage,
+  SpaceDiscussionScopeKind,
+  SpaceDiscussionSummary,
+  SpaceDiscussionTargetScopeKind,
+  SpaceDiscussionTurnDTO,
+  SpaceDiscussionTurnResult,
+  SpaceDiscussionViewerStateDTO,
+  SpaceDiscussionVisibilityRef,
+  SpaceRole,
+} from "./types";
+
+import { randomBytes } from "node:crypto";
+
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
+import pino from "pino";
+
+import {
+  assertActiveSpaceActorInTx,
+  assertSpaceWritable,
+  evaluateSpaceReferenceAccess,
+  isProjectVisibleToActorInTx,
+  lockSpaceUsersShareInOrder,
+  requireSpaceRole,
+  type SpaceDb,
+  type SpaceRow,
+} from "./access";
+import { decodeSpaceCursor, encodeSpaceCursor } from "./http";
+import { SPACE_SEQ_REGEX, spaceUuidSchema } from "./schemas";
+import {
+  SPACE_DISCUSSION_MAX_CITATIONS,
+  SPACE_LIBRARIAN_DAILY_TURNS_PER_USER,
+  SPACE_LIBRARIAN_MAX_CONCURRENT_TURNS_PER_USER,
+  SPACE_MAX_ACTIVE_DISCUSSIONS,
+} from "./types";
+
+import { hasActiveGlobalRole, projectRolesForActions } from "@/lib/authz";
+import { isUniqueViolation, redactQueryError } from "@/lib/db/pg-error";
+import * as schema from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { contentDigest, sha256 } from "@/lib/evaluations/digest";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+
+const log = pino({
+  name: "spaces:conversations",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+const {
+  projectMembers,
+  projects,
+  spaceDiscussionBindPreviews,
+  spaceDiscussionBindReceipts,
+  spaceDiscussionEvents,
+  spaceDiscussionMessages,
+  spaceDiscussions,
+  spaceDiscussionTurns,
+  spaceDiscussionTurnSources,
+  spaceDiscussionViewerStates,
+  spaceIdempotencyRecords,
+  spaceMembers,
+  spaceProjects,
+  spaceReferences,
+  spaces,
+  tasks,
+  users,
+} = schema;
+
+const BIND_PREVIEW_TTL_MS = 10 * 60 * 1000;
+const IDEMPOTENCY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ACTIVE_TURN_STATUSES = ["queued", "running"] as const;
+
+type DiscussionRow = typeof spaceDiscussions.$inferSelect;
+type MessageRow = typeof spaceDiscussionMessages.$inferSelect;
+type TurnRow = typeof spaceDiscussionTurns.$inferSelect;
+type ViewerStateRow = typeof spaceDiscussionViewerStates.$inferSelect;
+
+export function discussionNotFound(): MaisterError {
+  return new MaisterError("PRECONDITION", "Discussion not found");
+}
+
+async function runDiscussionTx<T>(
+  db: SpaceDb,
+  fn: (tx: SpaceDb) => Promise<T>,
+): Promise<T> {
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+
+      return await fn(tx);
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+}
+
+async function hasProjectActionInTx(
+  tx: SpaceDb,
+  projectId: string,
+  viewer: Pick<SessionUser, "id" | "role">,
+  actions: readonly ProjectAction[],
+): Promise<boolean> {
+  const [project] = await tx
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)));
+
+  if (!project) return false;
+  if (viewer.role === "admin") return true;
+
+  const allowedRoles = projectRolesForActions(actions);
+  const [member] = await tx
+    .select({ id: projectMembers.id })
+    .from(projectMembers)
+    .where(
+      and(
+        eq(projectMembers.projectId, projectId),
+        eq(projectMembers.userId, viewer.id),
+        inArray(projectMembers.role, allowedRoles),
+      ),
+    );
+
+  return member !== undefined;
+}
+
+function toDiscussionSummary(
+  row: DiscussionRow,
+  viewerState?: Pick<ViewerStateRow, "archivedAt" | "readThroughSeq"> | null,
+): SpaceDiscussionSummary {
+  return {
+    id: row.id,
+    scopeKind: row.scopeKind,
+    spaceId: row.spaceId ?? null,
+    projectId: row.projectId ?? null,
+    title: row.title,
+    status: row.status,
+    scopeGeneration: row.scopeGeneration,
+    contextEpoch: row.contextEpoch,
+    lastEventSeq: row.lastEventSeq.toString(),
+    archived:
+      viewerState?.archivedAt !== null && viewerState?.archivedAt !== undefined,
+    readThroughSeq: (viewerState?.readThroughSeq ?? 0n).toString(),
+  };
+}
+
+function toTurnDTO(row: TurnRow): SpaceDiscussionTurnDTO {
+  return {
+    turnId: row.id,
+    discussionId: row.discussionId,
+    attemptSeq: row.attemptSeq,
+    retriedFromTurnId: row.retriedFromTurnId ?? null,
+    status: row.status,
+    scopeGeneration: row.scopeGeneration,
+    contextEpoch: row.contextEpoch,
+    errorReason: row.errorReason ?? null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function deriveDiscussionTitle(
+  title: string | undefined,
+  initialMessage: string | undefined,
+): string {
+  const trimmedTitle = title?.trim();
+
+  if (trimmedTitle && trimmedTitle.length > 0) {
+    return trimmedTitle;
+  }
+
+  const trimmedMessage = initialMessage?.trim().replace(/\s+/g, " ");
+
+  if (trimmedMessage && trimmedMessage.length > 0) {
+    return trimmedMessage.slice(0, 80);
+  }
+
+  return "New discussion";
+}
+
+function parsePositiveIntRevision(value: string | null): number | null {
+  if (value === null || !/^[1-9][0-9]*$/.test(value)) {
+    return null;
+  }
+
+  const parsed = Number.parseInt(value, 10);
+
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+}
+
+function parseSeqParam(raw: string, label: string): bigint {
+  if (!SPACE_SEQ_REGEX.test(raw)) {
+    throw new MaisterError("CONFIG", `Invalid ${label}`, {
+      details: { reason: "invalid_cursor" },
+    });
+  }
+
+  return BigInt(raw);
+}
+
+async function lockProjectsShareInOrder(
+  tx: SpaceDb,
+  projectIds: readonly string[],
+): Promise<string[]> {
+  const sorted = [...new Set(projectIds.filter((id) => id.length > 0))].sort();
+
+  if (sorted.length === 0) return [];
+
+  const rows = await tx
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(inArray(projects.id, sorted), isNull(projects.archivedAt)))
+    .orderBy(asc(projects.id))
+    .for("share");
+
+  return rows.map((row) => row.id);
+}
+
+async function listReadableActiveSpaceProjectIdsInTx(
+  tx: SpaceDb,
+  spaceId: string,
+  viewer: Pick<SessionUser, "id" | "role">,
+  forShare: boolean,
+): Promise<string[]> {
+  const enrolled = await tx
+    .select({ projectId: spaceProjects.projectId })
+    .from(spaceProjects)
+    .where(
+      and(
+        eq(spaceProjects.spaceId, spaceId),
+        eq(spaceProjects.status, "active"),
+      ),
+    )
+    .orderBy(asc(spaceProjects.projectId));
+
+  const candidateIds = enrolled.map((row) => row.projectId);
+
+  if (candidateIds.length === 0) return [];
+
+  const activeProjectIds = forShare
+    ? await lockProjectsShareInOrder(tx, candidateIds)
+    : (
+        await tx
+          .select({ id: projects.id })
+          .from(projects)
+          .where(
+            and(
+              inArray(projects.id, candidateIds),
+              isNull(projects.archivedAt),
+            ),
+          )
+          .orderBy(asc(projects.id))
+      ).map((row) => row.id);
+
+  if (activeProjectIds.length === 0) return [];
+  if (viewer.role === "admin") return activeProjectIds;
+
+  const memberships = await tx
+    .select({ projectId: projectMembers.projectId })
+    .from(projectMembers)
+    .where(
+      and(
+        eq(projectMembers.userId, viewer.id),
+        inArray(projectMembers.projectId, activeProjectIds),
+      ),
+    )
+    .orderBy(asc(projectMembers.projectId));
+
+  const memberSet = new Set(memberships.map((row) => row.projectId));
+
+  return activeProjectIds.filter((id) => memberSet.has(id));
+}
+
+export async function authorizeDiscussionAccessInTx(
+  tx: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  opts: {
+    forUpdate?: boolean;
+    requireWrite?: boolean;
+    requireBind?: boolean;
+  } = {},
+): Promise<{
+  discussion: DiscussionRow;
+  space: SpaceRow | null;
+  spaceRole: SpaceRole | null;
+  canSend: boolean;
+  canBind: boolean;
+  authorizedProjectIds: string[];
+}> {
+  if (!spaceUuidSchema.safeParse(discussionId).success) {
+    throw discussionNotFound();
+  }
+
+  let space: SpaceRow | null = null;
+  let discussion: DiscussionRow | undefined;
+
+  if (opts.forUpdate) {
+    const [probe] = await tx
+      .select({
+        id: spaceDiscussions.id,
+        spaceId: spaceDiscussions.spaceId,
+      })
+      .from(spaceDiscussions)
+      .where(eq(spaceDiscussions.id, discussionId));
+
+    if (!probe) {
+      throw discussionNotFound();
+    }
+
+    // Global lock order: users FOR SHARE -> spaces FOR UPDATE -> space_discussions FOR UPDATE -> projects FOR SHARE.
+    const lockedUsers = await lockSpaceUsersShareInOrder(tx, [viewer.id]);
+    const liveViewer = lockedUsers.get(viewer.id);
+
+    if (
+      !liveViewer ||
+      liveViewer.accountStatus !== "active" ||
+      liveViewer.mustChangePassword
+    ) {
+      await assertActiveSpaceActorInTx(tx, viewer.id);
+    }
+
+    if (probe.spaceId) {
+      const [lockedSpace] = await tx
+        .select()
+        .from(spaces)
+        .where(eq(spaces.id, probe.spaceId))
+        .for("update");
+
+      space = lockedSpace ?? null;
+    }
+
+    const [lockedDiscussion] = await tx
+      .select()
+      .from(spaceDiscussions)
+      .where(eq(spaceDiscussions.id, discussionId))
+      .for("update");
+
+    discussion = lockedDiscussion;
+
+    if (!discussion) {
+      throw discussionNotFound();
+    }
+
+    if (discussion.spaceId !== probe.spaceId) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Discussion scope changed concurrently",
+        { details: { reason: "scope_generation_mismatch" } },
+      );
+    }
+  } else {
+    const [row] = await tx
+      .select()
+      .from(spaceDiscussions)
+      .where(eq(spaceDiscussions.id, discussionId));
+
+    discussion = row;
+
+    if (!discussion) {
+      throw discussionNotFound();
+    }
+
+    if (discussion.spaceId) {
+      const [spaceRow] = await tx
+        .select()
+        .from(spaces)
+        .where(eq(spaces.id, discussion.spaceId));
+
+      space = spaceRow ?? null;
+    }
+  }
+
+  let spaceRole: SpaceRole | null = null;
+  let canSend = false;
+  let canBind = false;
+  let authorizedProjectIds: string[] = [];
+
+  if (discussion.scopeKind === "unbound") {
+    // Global admin does NOT implicitly see another user's unbound discussion.
+    if (discussion.ownerUserId !== viewer.id) {
+      throw discussionNotFound();
+    }
+
+    const isActiveMember = hasActiveGlobalRole(viewer, "member");
+
+    canSend = discussion.status === "open" && isActiveMember;
+    canBind = discussion.status === "open" && isActiveMember;
+  } else if (discussion.scopeKind === "project") {
+    if (!discussion.projectId) {
+      throw discussionNotFound();
+    }
+
+    if (opts.forUpdate) {
+      const lockedProjects = await lockProjectsShareInOrder(tx, [
+        discussion.projectId,
+      ]);
+
+      if (lockedProjects.length === 0) {
+        throw discussionNotFound();
+      }
+    }
+
+    const visible = await isProjectVisibleToActorInTx(
+      tx,
+      discussion.projectId,
+      viewer,
+    );
+
+    if (!visible) {
+      throw discussionNotFound();
+    }
+
+    const canWrite = await hasProjectActionInTx(
+      tx,
+      discussion.projectId,
+      viewer,
+      ["createTask"],
+    );
+
+    canSend =
+      discussion.status === "open" &&
+      canWrite &&
+      viewer.accountStatus === "active" &&
+      !viewer.mustChangePassword;
+    canBind = false;
+    authorizedProjectIds = [discussion.projectId];
+  } else {
+    // scopeKind === "space"
+    if (!discussion.spaceId || !space) {
+      throw discussionNotFound();
+    }
+
+    const [member] = await tx
+      .select({ role: spaceMembers.role })
+      .from(spaceMembers)
+      .where(
+        and(
+          eq(spaceMembers.spaceId, discussion.spaceId),
+          eq(spaceMembers.userId, viewer.id),
+        ),
+      );
+
+    // Global admin without explicit space_members row gets existence-safe 404.
+    if (!member) {
+      throw discussionNotFound();
+    }
+
+    spaceRole = member.role;
+    const isSpaceActive = space.status === "active" && space.retiredAt === null;
+
+    canSend =
+      discussion.status === "open" &&
+      isSpaceActive &&
+      (member.role === "owner" || member.role === "contributor");
+    canBind = false;
+    authorizedProjectIds = await listReadableActiveSpaceProjectIdsInTx(
+      tx,
+      space.id,
+      viewer,
+      Boolean(opts.forUpdate),
+    );
+  }
+
+  if (opts.requireBind) {
+    if (discussion.scopeKind !== "unbound") {
+      throw new MaisterError("CONFLICT", "Discussion is already bound", {
+        details: { reason: "scope_generation_mismatch" },
+      });
+    }
+
+    if (!canBind) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Insufficient authority to bind this discussion",
+      );
+    }
+  }
+
+  if (opts.requireWrite) {
+    if (space && (space.status === "retired" || space.retiredAt !== null)) {
+      throw new MaisterError("CONFLICT", "Space is retired", {
+        details: { reason: "space_retired" },
+      });
+    }
+
+    if (discussion.status !== "open") {
+      throw new MaisterError("CONFLICT", "Discussion is closed", {
+        details: { reason: "stale_scope" },
+      });
+    }
+
+    if (!canSend) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Insufficient permission to send messages in this discussion",
+      );
+    }
+  }
+
+  return {
+    discussion,
+    space,
+    spaceRole,
+    canSend,
+    canBind,
+    authorizedProjectIds,
+  };
+}
+
+export async function emitSpaceDiscussionEventInTx(
+  tx: SpaceDb,
+  discussion: {
+    id: string;
+    scopeGeneration: number;
+    contextEpoch: number;
+    lastEventSeq: bigint;
+  },
+  event: {
+    eventType: SpaceDiscussionEventType;
+    changeKind?: SpaceDiscussionChangeKind | null;
+    entityId?: string | null;
+  },
+): Promise<bigint> {
+  const now = new Date();
+  const [updated] = await tx
+    .update(spaceDiscussions)
+    .set({
+      lastEventSeq: sql`${spaceDiscussions.lastEventSeq} + 1`,
+      updatedAt: now,
+    })
+    .where(eq(spaceDiscussions.id, discussion.id))
+    .returning({ lastEventSeq: spaceDiscussions.lastEventSeq });
+
+  const nextSeq = updated ? updated.lastEventSeq : discussion.lastEventSeq + 1n;
+
+  await tx.insert(spaceDiscussionEvents).values({
+    discussionId: discussion.id,
+    seq: nextSeq,
+    eventType: event.eventType,
+    changeKind: event.changeKind ?? null,
+    entityId: event.entityId ?? null,
+    scopeGeneration: discussion.scopeGeneration,
+    contextEpoch: discussion.contextEpoch,
+    occurredAt: now,
+  });
+
+  return nextSeq;
+}
+
+async function checkTurnCapsInTx(
+  tx: SpaceDb,
+  actorId: string,
+  now: Date,
+): Promise<void> {
+  const windowStart = new Date(now.getTime() - DAILY_WINDOW_MS);
+
+  const [dailyRow] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(spaceDiscussionTurns)
+    .where(
+      and(
+        eq(spaceDiscussionTurns.requestedByUserId, actorId),
+        gte(spaceDiscussionTurns.createdAt, windowStart),
+      ),
+    );
+
+  if ((dailyRow?.count ?? 0) >= SPACE_LIBRARIAN_DAILY_TURNS_PER_USER) {
+    throw new MaisterError(
+      "BUDGET_EXCEEDED",
+      "Daily Space Librarian turn budget exceeded",
+      { details: { reason: "space_librarian_daily_cap" } },
+    );
+  }
+
+  const [concurrentRow] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(spaceDiscussionTurns)
+    .where(
+      and(
+        eq(spaceDiscussionTurns.requestedByUserId, actorId),
+        inArray(spaceDiscussionTurns.status, [...ACTIVE_TURN_STATUSES]),
+      ),
+    );
+
+  if (
+    (concurrentRow?.count ?? 0) >= SPACE_LIBRARIAN_MAX_CONCURRENT_TURNS_PER_USER
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Maximum concurrent Space Librarian turns reached for this user",
+      { details: { reason: "turn_in_progress" } },
+    );
+  }
+}
+
+async function validateScopedReferencesInTx(
+  tx: SpaceDb,
+  actor: SessionUser,
+  scope: {
+    scopeKind: SpaceDiscussionScopeKind;
+    spaceId: string | null;
+    projectId: string | null;
+  },
+  authorizedProjectIds: readonly string[],
+  input: {
+    selectedProjectIds?: readonly string[];
+    refProjectIds?: readonly string[];
+    refTaskIds?: readonly string[];
+  },
+): Promise<{
+  effectiveSelectedProjectIds: string[];
+  visibilityRefs: SpaceDiscussionVisibilityRef[];
+}> {
+  const dedupSelected = input.selectedProjectIds
+    ? [...new Set(input.selectedProjectIds)].sort()
+    : undefined;
+  const dedupRefProjects = input.refProjectIds
+    ? [...new Set(input.refProjectIds)].sort()
+    : [];
+  const dedupRefTasks = input.refTaskIds
+    ? [...new Set(input.refTaskIds)].sort()
+    : [];
+
+  const authorizedSet = new Set(authorizedProjectIds);
+  const projectIdsToValidate = new Set<string>([
+    ...(dedupSelected ?? []),
+    ...dedupRefProjects,
+  ]);
+
+  let foundTasks: { id: string; projectId: string }[] = [];
+
+  if (dedupRefTasks.length > 0) {
+    foundTasks = await tx
+      .select({ id: tasks.id, projectId: tasks.projectId })
+      .from(tasks)
+      .where(inArray(tasks.id, dedupRefTasks));
+
+    if (foundTasks.length !== dedupRefTasks.length) {
+      throw discussionNotFound();
+    }
+
+    for (const taskRow of foundTasks) {
+      projectIdsToValidate.add(taskRow.projectId);
+    }
+  }
+
+  if (scope.scopeKind === "space") {
+    for (const pid of projectIdsToValidate) {
+      if (!authorizedSet.has(pid)) {
+        throw discussionNotFound();
+      }
+    }
+  } else if (scope.scopeKind === "project") {
+    for (const pid of projectIdsToValidate) {
+      if (pid !== scope.projectId || !authorizedSet.has(pid)) {
+        throw discussionNotFound();
+      }
+    }
+  } else {
+    // scopeKind === "unbound": every referenced/selected project must exist, be non-archived, and be readable by actor.
+    for (const pid of projectIdsToValidate) {
+      const visible = await isProjectVisibleToActorInTx(tx, pid, actor);
+
+      if (!visible) {
+        throw discussionNotFound();
+      }
+    }
+  }
+
+  const visibilityRefs: SpaceDiscussionVisibilityRef[] = [];
+
+  for (const pid of dedupRefProjects) {
+    visibilityRefs.push({
+      sourceKind: "board",
+      projectId: pid,
+      sourceId: pid,
+      sourceRevision: null,
+    });
+  }
+
+  const taskById = new Map(foundTasks.map((t) => [t.id, t]));
+
+  for (const taskId of dedupRefTasks) {
+    const taskRow = taskById.get(taskId);
+
+    if (taskRow) {
+      visibilityRefs.push({
+        sourceKind: "board",
+        projectId: taskRow.projectId,
+        sourceId: taskRow.id,
+        sourceRevision: null,
+      });
+    }
+  }
+
+  if (visibilityRefs.length > SPACE_DISCUSSION_MAX_CITATIONS) {
+    throw new MaisterError(
+      "CONFIG",
+      `Too many message references (maximum ${SPACE_DISCUSSION_MAX_CITATIONS})`,
+    );
+  }
+
+  const effectiveSelectedProjectIds =
+    dedupSelected !== undefined
+      ? dedupSelected
+      : scope.scopeKind === "project" && scope.projectId
+        ? [scope.projectId]
+        : [];
+
+  return { effectiveSelectedProjectIds, visibilityRefs };
+}
+
+async function evaluateVisibilityRefAccessInTx(
+  tx: SpaceDb,
+  viewer: Pick<SessionUser, "id" | "role">,
+  ref: SpaceDiscussionVisibilityRef,
+): Promise<boolean> {
+  if (ref.sourceKind === "board") {
+    if (!ref.projectId) return false;
+
+    return hasProjectActionInTx(tx, ref.projectId, viewer, ["readBoard"]);
+  }
+
+  if (ref.sourceKind === "repo_file") {
+    if (!ref.projectId) return false;
+
+    return hasProjectActionInTx(tx, ref.projectId, viewer, ["readRepoFiles"]);
+  }
+
+  if (ref.sourceKind === "brain") {
+    return evaluateSpaceReferenceAccess(tx, viewer, {
+      refKind: "knowledge",
+      projectId: ref.projectId,
+      targetId: ref.sourceId,
+      targetRevision: parsePositiveIntRevision(ref.sourceRevision),
+    });
+  }
+
+  if (ref.sourceKind === "artifact") {
+    return evaluateSpaceReferenceAccess(tx, viewer, {
+      refKind: "artifact",
+      projectId: ref.projectId,
+      targetId: ref.sourceId,
+      targetRevision: parsePositiveIntRevision(ref.sourceRevision),
+    });
+  }
+
+  if (ref.sourceKind === "discussion") {
+    return evaluateSpaceReferenceAccess(tx, viewer, {
+      refKind: "discussion",
+      projectId: ref.projectId,
+      targetId: ref.sourceId,
+      targetRevision: null,
+    });
+  }
+
+  // ref.sourceKind === "reference"
+  if (spaceUuidSchema.safeParse(ref.sourceId).success) {
+    const [spaceRef] = await tx
+      .select()
+      .from(spaceReferences)
+      .where(eq(spaceReferences.id, ref.sourceId));
+
+    if (spaceRef) {
+      return evaluateSpaceReferenceAccess(tx, viewer, {
+        refKind: spaceRef.refKind,
+        projectId: spaceRef.projectId,
+        targetId: spaceRef.targetId,
+        targetRevision: spaceRef.targetRevision,
+      });
+    }
+  }
+
+  if (ref.projectId) {
+    return hasProjectActionInTx(tx, ref.projectId, viewer, ["readBoard"]);
+  }
+
+  return false;
+}
+
+async function projectMessageForViewerInTx(
+  tx: SpaceDb,
+  viewer: Pick<SessionUser, "id" | "role">,
+  discussion: Pick<DiscussionRow, "ownerUserId" | "createdByUserId">,
+  msg: MessageRow,
+): Promise<SpaceDiscussionMessageDTO> {
+  const base = {
+    id: msg.id,
+    discussionId: msg.discussionId,
+    seq: msg.seq.toString(),
+    role: msg.role,
+    authorUserId: msg.authorUserId ?? null,
+    turnId: msg.turnId ?? null,
+    scopeGeneration: msg.scopeGeneration,
+    contextEpoch: msg.contextEpoch,
+    createdAt: msg.createdAt.toISOString(),
+  };
+
+  const isBindRestrictedOwner =
+    msg.authorUserId !== null
+      ? msg.authorUserId === viewer.id
+      : discussion.ownerUserId === viewer.id ||
+        discussion.createdByUserId === viewer.id;
+
+  if (msg.restrictedOnBind && !isBindRestrictedOwner) {
+    return {
+      ...base,
+      body: "",
+      restricted: true,
+      citations: [],
+    };
+  }
+
+  const refs = Array.isArray(msg.visibilityRefs)
+    ? msg.visibilityRefs.slice(0, SPACE_DISCUSSION_MAX_CITATIONS)
+    : [];
+
+  if (refs.length === 0) {
+    return {
+      ...base,
+      body: msg.body,
+      restricted: false,
+      citations: [],
+    };
+  }
+
+  const citations: SpaceDiscussionCitation[] = [];
+  let anyInaccessible = false;
+
+  for (const ref of refs) {
+    const available = await evaluateVisibilityRefAccessInTx(tx, viewer, ref);
+
+    if (available) {
+      citations.push({
+        sourceKind: ref.sourceKind,
+        projectId: ref.projectId ?? null,
+        sourceId: ref.sourceId,
+        sourceRevision: ref.sourceRevision ?? null,
+        available: true,
+      });
+    } else {
+      anyInaccessible = true;
+      citations.push({
+        sourceKind: ref.sourceKind,
+        projectId: null,
+        sourceId: "restricted",
+        sourceRevision: null,
+        available: false,
+      });
+    }
+  }
+
+  if (anyInaccessible) {
+    return {
+      ...base,
+      body: "",
+      restricted: true,
+      citations,
+    };
+  }
+
+  return {
+    ...base,
+    body: msg.body,
+    restricted: false,
+    citations,
+  };
+}
+
+export async function listSpaceDiscussions(
+  db: SpaceDb,
+  viewer: SessionUser,
+  query: {
+    scopeKind?: SpaceDiscussionScopeKind;
+    scopeId?: string;
+    archived?: boolean;
+    limit?: number;
+    cursor?: string;
+  } = {},
+): Promise<SpaceDiscussionPage> {
+  const limit = query.limit ?? 50;
+
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new MaisterError("CONFIG", "Invalid discussion page limit");
+  }
+
+  if (query.scopeId !== undefined && !query.scopeKind) {
+    throw new MaisterError(
+      "CONFIG",
+      "scopeKind is required when scopeId is provided",
+    );
+  }
+
+  if (
+    query.scopeId !== undefined &&
+    !spaceUuidSchema.safeParse(query.scopeId).success
+  ) {
+    throw discussionNotFound();
+  }
+
+  const archived = query.archived ?? false;
+  const cursorScope = `space-discussions:${query.scopeKind ?? "all"}:${query.scopeId ?? "all"}:${archived ? "archived" : "active"}`;
+  const decoded =
+    query.cursor !== undefined
+      ? decodeSpaceCursor(query.cursor, viewer.id, cursorScope)
+      : null;
+
+  return runDiscussionTx(db, async (tx) => {
+    if (query.scopeId !== undefined) {
+      if (query.scopeKind === "unbound") {
+        if (query.scopeId !== viewer.id) {
+          throw discussionNotFound();
+        }
+      } else if (query.scopeKind === "project") {
+        const visible = await isProjectVisibleToActorInTx(
+          tx,
+          query.scopeId,
+          viewer,
+        );
+
+        if (!visible) {
+          throw discussionNotFound();
+        }
+      } else if (query.scopeKind === "space") {
+        const [spaceRow] = await tx
+          .select({ id: spaces.id })
+          .from(spaces)
+          .where(eq(spaces.id, query.scopeId));
+        const [member] = await tx
+          .select({ role: spaceMembers.role })
+          .from(spaceMembers)
+          .where(
+            and(
+              eq(spaceMembers.spaceId, query.scopeId),
+              eq(spaceMembers.userId, viewer.id),
+            ),
+          );
+
+        if (!spaceRow || !member) {
+          throw discussionNotFound();
+        }
+      }
+    }
+
+    const unboundPredicate = and(
+      eq(spaceDiscussions.scopeKind, "unbound"),
+      eq(spaceDiscussions.ownerUserId, viewer.id),
+    );
+
+    const projectVisibleSql =
+      viewer.role === "admin"
+        ? sql`EXISTS (
+            SELECT 1 FROM projects p
+            WHERE p.id = ${spaceDiscussions.projectId}
+              AND p.archived_at IS NULL
+          )`
+        : sql`EXISTS (
+            SELECT 1 FROM projects p
+            INNER JOIN project_members pm ON pm.project_id = p.id
+            WHERE p.id = ${spaceDiscussions.projectId}
+              AND p.archived_at IS NULL
+              AND pm.user_id = ${viewer.id}
+          )`;
+
+    const projectPredicate = and(
+      eq(spaceDiscussions.scopeKind, "project"),
+      query.scopeId
+        ? eq(spaceDiscussions.projectId, query.scopeId)
+        : projectVisibleSql,
+    );
+
+    const spacePredicate = and(
+      eq(spaceDiscussions.scopeKind, "space"),
+      query.scopeId
+        ? eq(spaceDiscussions.spaceId, query.scopeId)
+        : sql`EXISTS (
+            SELECT 1 FROM space_members sm
+            WHERE sm.space_id = ${spaceDiscussions.spaceId}
+              AND sm.user_id = ${viewer.id}
+          )`,
+    );
+
+    const scopePredicate =
+      query.scopeKind === "unbound"
+        ? unboundPredicate
+        : query.scopeKind === "project"
+          ? projectPredicate
+          : query.scopeKind === "space"
+            ? spacePredicate
+            : or(unboundPredicate, projectPredicate, spacePredicate);
+
+    const archivedPredicate = archived
+      ? isNotNull(spaceDiscussionViewerStates.archivedAt)
+      : isNull(spaceDiscussionViewerStates.archivedAt);
+
+    const rows = await tx
+      .select({
+        discussion: spaceDiscussions,
+        archivedAt: spaceDiscussionViewerStates.archivedAt,
+        readThroughSeq: spaceDiscussionViewerStates.readThroughSeq,
+        sortAt: sql<string>`to_char(${spaceDiscussions.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      })
+      .from(spaceDiscussions)
+      .leftJoin(
+        spaceDiscussionViewerStates,
+        and(
+          eq(spaceDiscussionViewerStates.discussionId, spaceDiscussions.id),
+          eq(spaceDiscussionViewerStates.userId, viewer.id),
+        ),
+      )
+      .where(
+        and(
+          scopePredicate,
+          archivedPredicate,
+          decoded
+            ? sql`(${spaceDiscussions.updatedAt}, ${spaceDiscussions.id}) < (${decoded.at}::timestamptz, ${decoded.id})`
+            : undefined,
+        ),
+      )
+      .orderBy(desc(spaceDiscussions.updatedAt), desc(spaceDiscussions.id))
+      .limit(limit + 1);
+
+    const hasMore = rows.length > limit;
+    const pageRows = rows.slice(0, limit);
+    const items = pageRows.map((row) =>
+      toDiscussionSummary(row.discussion, {
+        archivedAt: row.archivedAt,
+        readThroughSeq: row.readThroughSeq ?? 0n,
+      }),
+    );
+    const last = pageRows.at(-1);
+    const nextCursor =
+      hasMore && last
+        ? encodeSpaceCursor(
+            viewer.id,
+            cursorScope,
+            last.sortAt,
+            last.discussion.id,
+          )
+        : null;
+
+    return { items, nextCursor };
+  });
+}
+
+export async function createSpaceDiscussion(
+  db: SpaceDb,
+  actor: SessionUser,
+  idempotencyKey: string,
+  input: SpaceDiscussionCreateBody,
+  opts: { onTurnQueued?: (turnId: string) => void } = {},
+): Promise<SpaceDiscussionCreateResult> {
+  if (input.scopeKind === "unbound") {
+    if (input.spaceId || input.projectId) {
+      throw new MaisterError(
+        "CONFIG",
+        "Unbound discussion must not specify spaceId or projectId",
+      );
+    }
+
+    if (!hasActiveGlobalRole(actor, "member")) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Creating a discussion requires an active member or admin account",
+      );
+    }
+  } else if (input.scopeKind === "project") {
+    if (!input.projectId || input.spaceId) {
+      throw new MaisterError(
+        "CONFIG",
+        "Project discussion requires projectId and must not specify spaceId",
+      );
+    }
+  } else {
+    if (!input.spaceId || input.projectId) {
+      throw new MaisterError(
+        "CONFIG",
+        "Space discussion requires spaceId and must not specify projectId",
+      );
+    }
+  }
+
+  const normalizedSelectedProjects = input.selectedProjectIds
+    ? [...new Set(input.selectedProjectIds)].sort()
+    : undefined;
+  const requestDigest = contentDigest({
+    scopeKind: input.scopeKind,
+    spaceId: input.spaceId ?? null,
+    projectId: input.projectId ?? null,
+    title: input.title ?? null,
+    initialMessage: input.initialMessage ?? null,
+    selectedProjectIds: normalizedSelectedProjects ?? null,
+  });
+
+  const outcome = await runDiscussionTx(db, async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`space-discussion-create:${actor.id}:${idempotencyKey}`}, 0))`,
+    );
+
+    const now = new Date();
+    const [existingIdem] = await tx
+      .select()
+      .from(spaceIdempotencyRecords)
+      .where(
+        and(
+          eq(spaceIdempotencyRecords.principalUserId, actor.id),
+          eq(spaceIdempotencyRecords.scopeKind, "discussion"),
+          eq(spaceIdempotencyRecords.resourceId, "create"),
+          eq(spaceIdempotencyRecords.idempotencyKey, idempotencyKey),
+        ),
+      );
+
+    if (existingIdem) {
+      if (existingIdem.expiresAt > now) {
+        if (existingIdem.requestDigest !== requestDigest) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Idempotency-Key reused with a different request payload",
+            { details: { reason: "idempotency_payload_mismatch" } },
+          );
+        }
+
+        const saved =
+          existingIdem.responseJson as unknown as SpaceDiscussionCreateResult;
+
+        await authorizeDiscussionAccessInTx(tx, actor, saved.discussion.id);
+
+        return { result: saved, queuedTurnId: null as string | null };
+      }
+
+      await tx
+        .delete(spaceIdempotencyRecords)
+        .where(eq(spaceIdempotencyRecords.id, existingIdem.id));
+    }
+
+    const liveActor = await assertActiveSpaceActorInTx(tx, actor.id);
+    let authorizedProjectIds: string[] = [];
+
+    if (input.scopeKind === "unbound") {
+      if (liveActor.role !== "member" && liveActor.role !== "admin") {
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Creating a discussion requires an active member or admin account",
+        );
+      }
+    } else if (input.scopeKind === "space") {
+      const { space } = await requireSpaceRole(
+        tx,
+        input.spaceId!,
+        actor.id,
+        "contributor",
+        { forUpdate: true },
+      );
+
+      assertSpaceWritable(space);
+
+      const [countRow] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(spaceDiscussions)
+        .where(
+          and(
+            eq(spaceDiscussions.spaceId, space.id),
+            eq(spaceDiscussions.status, "open"),
+          ),
+        );
+
+      if ((countRow?.count ?? 0) >= SPACE_MAX_ACTIVE_DISCUSSIONS) {
+        throw new MaisterError(
+          "CONFLICT",
+          `A Space supports at most ${SPACE_MAX_ACTIVE_DISCUSSIONS} active discussions`,
+        );
+      }
+
+      authorizedProjectIds = await listReadableActiveSpaceProjectIdsInTx(
+        tx,
+        space.id,
+        actor,
+        true,
+      );
+    } else {
+      // scopeKind === "project"
+      const granted = await lockProjectWriteGrant(
+        tx,
+        input.projectId!,
+        actor.id,
+        ["createTask"],
+      );
+
+      if (!granted) {
+        const visible = await isProjectVisibleToActorInTx(
+          tx,
+          input.projectId!,
+          actor,
+        );
+
+        if (!visible) {
+          throw discussionNotFound();
+        }
+
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Project write permission is required to create a discussion",
+        );
+      }
+
+      authorizedProjectIds = [input.projectId!];
+    }
+
+    let effectiveSelectedProjectIds: string[] = [];
+
+    if (input.initialMessage !== undefined) {
+      const validated = await validateScopedReferencesInTx(
+        tx,
+        actor,
+        {
+          scopeKind: input.scopeKind,
+          spaceId: input.spaceId ?? null,
+          projectId: input.projectId ?? null,
+        },
+        authorizedProjectIds,
+        { selectedProjectIds: normalizedSelectedProjects },
+      );
+
+      effectiveSelectedProjectIds = validated.effectiveSelectedProjectIds;
+      await checkTurnCapsInTx(tx, actor.id, now);
+    }
+
+    const derivedTitle = deriveDiscussionTitle(
+      input.title,
+      input.initialMessage,
+    );
+
+    const [inserted] = await tx
+      .insert(spaceDiscussions)
+      .values({
+        scopeKind: input.scopeKind,
+        spaceId: input.scopeKind === "space" ? input.spaceId! : null,
+        projectId: input.scopeKind === "project" ? input.projectId! : null,
+        ownerUserId: input.scopeKind === "unbound" ? actor.id : null,
+        title: derivedTitle,
+        status: "open",
+        scopeGeneration: 1,
+        contextEpoch: 1,
+        lastEventSeq: 0n,
+        revision: 1,
+        createdByUserId: actor.id,
+      })
+      .returning();
+
+    let messageDto: SpaceDiscussionMessageDTO | null = null;
+    let turnDto: SpaceDiscussionTurnDTO | null = null;
+    let queuedTurnId: string | null = null;
+    let latestEventSeq = inserted.lastEventSeq;
+
+    if (input.initialMessage !== undefined) {
+      const [insertedMsg] = await tx
+        .insert(spaceDiscussionMessages)
+        .values({
+          discussionId: inserted.id,
+          seq: 1n,
+          role: "user",
+          authorUserId: actor.id,
+          scopeGeneration: inserted.scopeGeneration,
+          contextEpoch: inserted.contextEpoch,
+          body: input.initialMessage,
+          visibilityRefs: [],
+          restrictedOnBind: false,
+        })
+        .returning();
+
+      const [insertedTurn] = await tx
+        .insert(spaceDiscussionTurns)
+        .values({
+          discussionId: inserted.id,
+          triggerMessageId: insertedMsg.id,
+          attemptSeq: 1,
+          requestedByUserId: actor.id,
+          status: "queued",
+          scopeGeneration: inserted.scopeGeneration,
+          contextEpoch: inserted.contextEpoch,
+          selectedProjectIds: effectiveSelectedProjectIds,
+        })
+        .returning();
+
+      latestEventSeq = await emitSpaceDiscussionEventInTx(
+        tx,
+        {
+          id: inserted.id,
+          scopeGeneration: inserted.scopeGeneration,
+          contextEpoch: inserted.contextEpoch,
+          lastEventSeq: latestEventSeq,
+        },
+        {
+          eventType: "discussion.changed",
+          changeKind: "message_created",
+          entityId: insertedMsg.id,
+        },
+      );
+
+      latestEventSeq = await emitSpaceDiscussionEventInTx(
+        tx,
+        {
+          id: inserted.id,
+          scopeGeneration: inserted.scopeGeneration,
+          contextEpoch: inserted.contextEpoch,
+          lastEventSeq: latestEventSeq,
+        },
+        {
+          eventType: "discussion.changed",
+          changeKind: "turn_started",
+          entityId: insertedTurn.id,
+        },
+      );
+
+      messageDto = {
+        id: insertedMsg.id,
+        discussionId: insertedMsg.discussionId,
+        seq: insertedMsg.seq.toString(),
+        role: insertedMsg.role,
+        authorUserId: insertedMsg.authorUserId ?? null,
+        turnId: insertedMsg.turnId ?? null,
+        scopeGeneration: insertedMsg.scopeGeneration,
+        contextEpoch: insertedMsg.contextEpoch,
+        body: insertedMsg.body,
+        restricted: false,
+        citations: [],
+        createdAt: insertedMsg.createdAt.toISOString(),
+      };
+      turnDto = toTurnDTO(insertedTurn);
+      queuedTurnId = insertedTurn.id;
+    }
+
+    const summary = toDiscussionSummary({
+      ...inserted,
+      lastEventSeq: latestEventSeq,
+    });
+    const result: SpaceDiscussionCreateResult = {
+      discussion: summary,
+      activeTurn: turnDto,
+      currentProposalId: null,
+      canSend: true,
+      canBind: input.scopeKind === "unbound",
+      message: messageDto,
+      turn: turnDto,
+    };
+
+    await tx.insert(spaceIdempotencyRecords).values({
+      principalUserId: actor.id,
+      spaceId: inserted.spaceId ?? null,
+      scopeKind: "discussion",
+      resourceId: "create",
+      idempotencyKey,
+      requestDigest,
+      responseStatus: 201,
+      responseJson: result as unknown as Record<string, unknown>,
+      expiresAt: new Date(now.getTime() + IDEMPOTENCY_TTL_MS),
+    });
+
+    log.info(
+      {
+        discussionId: inserted.id,
+        scopeKind: inserted.scopeKind,
+        actorId: actor.id,
+        hasInitialTurn: queuedTurnId !== null,
+      },
+      "space discussion created",
+    );
+
+    return { result, queuedTurnId };
+  });
+
+  if (outcome.queuedTurnId) {
+    opts.onTurnQueued?.(outcome.queuedTurnId);
+  }
+
+  return outcome.result;
+}
+
+export async function getSpaceDiscussion(
+  db: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+): Promise<SpaceDiscussionDetail> {
+  return runDiscussionTx(db, async (tx) => {
+    const { discussion, canSend, canBind } =
+      await authorizeDiscussionAccessInTx(tx, viewer, discussionId);
+
+    const [viewerState] = await tx
+      .select()
+      .from(spaceDiscussionViewerStates)
+      .where(
+        and(
+          eq(spaceDiscussionViewerStates.discussionId, discussion.id),
+          eq(spaceDiscussionViewerStates.userId, viewer.id),
+        ),
+      );
+
+    const [activeTurn] = await tx
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(
+        and(
+          eq(spaceDiscussionTurns.discussionId, discussion.id),
+          inArray(spaceDiscussionTurns.status, [...ACTIVE_TURN_STATUSES]),
+        ),
+      )
+      .limit(1);
+
+    return {
+      discussion: toDiscussionSummary(discussion, viewerState),
+      activeTurn: activeTurn ? toTurnDTO(activeTurn) : null,
+      currentProposalId: null,
+      canSend,
+      canBind,
+    };
+  });
+}
+
+export async function listSpaceDiscussionMessages(
+  db: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  query: {
+    afterSeq?: string;
+    beforeSeq?: string;
+    anchorMessageId?: string;
+    limit?: number;
+  } = {},
+): Promise<SpaceDiscussionMessagePage> {
+  const limit = query.limit ?? 50;
+
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new MaisterError("CONFIG", "Invalid messages page limit");
+  }
+
+  if (
+    query.anchorMessageId !== undefined &&
+    !spaceUuidSchema.safeParse(query.anchorMessageId).success
+  ) {
+    throw new MaisterError("CONFIG", "Invalid anchorMessageId", {
+      details: { reason: "invalid_cursor" },
+    });
+  }
+
+  const afterSeq =
+    query.afterSeq !== undefined
+      ? parseSeqParam(query.afterSeq, "afterSeq")
+      : undefined;
+  const beforeSeq =
+    query.beforeSeq !== undefined
+      ? parseSeqParam(query.beforeSeq, "beforeSeq")
+      : undefined;
+
+  return runDiscussionTx(db, async (tx) => {
+    const { discussion } = await authorizeDiscussionAccessInTx(
+      tx,
+      viewer,
+      discussionId,
+    );
+
+    let orderedRows: MessageRow[] = [];
+    let hasMoreBefore = false;
+    let hasMoreAfter = false;
+
+    if (query.anchorMessageId !== undefined) {
+      const [anchorRow] = await tx
+        .select()
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            eq(spaceDiscussionMessages.id, query.anchorMessageId),
+          ),
+        );
+
+      if (!anchorRow) {
+        throw discussionNotFound();
+      }
+
+      const beforeRows = await tx
+        .select()
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            lt(spaceDiscussionMessages.seq, anchorRow.seq),
+          ),
+        )
+        .orderBy(desc(spaceDiscussionMessages.seq))
+        .limit(limit);
+
+      const afterRows = await tx
+        .select()
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            gt(spaceDiscussionMessages.seq, anchorRow.seq),
+          ),
+        )
+        .orderBy(asc(spaceDiscussionMessages.seq))
+        .limit(limit);
+
+      const beforeQuota = Math.floor((limit - 1) / 2);
+      const afterQuota = limit - 1 - beforeQuota;
+      let takeBefore = Math.min(beforeRows.length, beforeQuota);
+      let takeAfter = Math.min(afterRows.length, afterQuota);
+      let remaining = limit - 1 - takeBefore - takeAfter;
+
+      if (remaining > 0) {
+        const extraAfter = Math.min(remaining, afterRows.length - takeAfter);
+
+        takeAfter += extraAfter;
+        remaining -= extraAfter;
+      }
+
+      if (remaining > 0) {
+        const extraBefore = Math.min(remaining, beforeRows.length - takeBefore);
+
+        takeBefore += extraBefore;
+      }
+
+      hasMoreBefore = beforeRows.length > takeBefore;
+      hasMoreAfter = afterRows.length > takeAfter;
+      orderedRows = [
+        ...beforeRows.slice(0, takeBefore).reverse(),
+        anchorRow,
+        ...afterRows.slice(0, takeAfter),
+      ];
+    } else if (afterSeq !== undefined && beforeSeq !== undefined) {
+      const rows = await tx
+        .select()
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            gt(spaceDiscussionMessages.seq, afterSeq),
+            lt(spaceDiscussionMessages.seq, beforeSeq),
+          ),
+        )
+        .orderBy(asc(spaceDiscussionMessages.seq))
+        .limit(limit + 1);
+
+      orderedRows = rows.slice(0, limit);
+      const [earlier] = await tx
+        .select({ id: spaceDiscussionMessages.id })
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            lte(spaceDiscussionMessages.seq, afterSeq),
+          ),
+        )
+        .limit(1);
+
+      hasMoreBefore = earlier !== undefined;
+
+      if (rows.length > limit) {
+        hasMoreAfter = true;
+      } else {
+        const [later] = await tx
+          .select({ id: spaceDiscussionMessages.id })
+          .from(spaceDiscussionMessages)
+          .where(
+            and(
+              eq(spaceDiscussionMessages.discussionId, discussion.id),
+              gte(spaceDiscussionMessages.seq, beforeSeq),
+            ),
+          )
+          .limit(1);
+
+        hasMoreAfter = later !== undefined;
+      }
+    } else if (afterSeq !== undefined) {
+      const rows = await tx
+        .select()
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            gt(spaceDiscussionMessages.seq, afterSeq),
+          ),
+        )
+        .orderBy(asc(spaceDiscussionMessages.seq))
+        .limit(limit + 1);
+
+      hasMoreAfter = rows.length > limit;
+      orderedRows = rows.slice(0, limit);
+
+      const [earlier] = await tx
+        .select({ id: spaceDiscussionMessages.id })
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            lte(spaceDiscussionMessages.seq, afterSeq),
+          ),
+        )
+        .limit(1);
+
+      hasMoreBefore = earlier !== undefined;
+    } else if (beforeSeq !== undefined) {
+      const rows = await tx
+        .select()
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            lt(spaceDiscussionMessages.seq, beforeSeq),
+          ),
+        )
+        .orderBy(desc(spaceDiscussionMessages.seq))
+        .limit(limit + 1);
+
+      hasMoreBefore = rows.length > limit;
+      orderedRows = rows.slice(0, limit).reverse();
+
+      const [later] = await tx
+        .select({ id: spaceDiscussionMessages.id })
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            gte(spaceDiscussionMessages.seq, beforeSeq),
+          ),
+        )
+        .limit(1);
+
+      hasMoreAfter = later !== undefined;
+    } else {
+      const rows = await tx
+        .select()
+        .from(spaceDiscussionMessages)
+        .where(eq(spaceDiscussionMessages.discussionId, discussion.id))
+        .orderBy(desc(spaceDiscussionMessages.seq))
+        .limit(limit + 1);
+
+      hasMoreBefore = rows.length > limit;
+      hasMoreAfter = false;
+      orderedRows = rows.slice(0, limit).reverse();
+    }
+
+    const items: SpaceDiscussionMessageDTO[] = [];
+
+    for (const msg of orderedRows) {
+      items.push(
+        await projectMessageForViewerInTx(tx, viewer, discussion, msg),
+      );
+    }
+
+    return {
+      items,
+      streamWatermarkSeq: discussion.lastEventSeq.toString(),
+      hasMoreBefore,
+      hasMoreAfter,
+    };
+  });
+}
+
+export async function updateSpaceDiscussionViewerState(
+  db: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  input: SpaceDiscussionViewerStateBody,
+): Promise<SpaceDiscussionViewerStateDTO> {
+  const parsedReadThrough =
+    input.readThroughSeq !== undefined
+      ? parseSeqParam(input.readThroughSeq, "readThroughSeq")
+      : undefined;
+
+  return runDiscussionTx(db, async (tx) => {
+    await assertActiveSpaceActorInTx(tx, viewer.id);
+    const { discussion } = await authorizeDiscussionAccessInTx(
+      tx,
+      viewer,
+      discussionId,
+    );
+
+    const now = new Date();
+    const [existing] = await tx
+      .select()
+      .from(spaceDiscussionViewerStates)
+      .where(
+        and(
+          eq(spaceDiscussionViewerStates.discussionId, discussion.id),
+          eq(spaceDiscussionViewerStates.userId, viewer.id),
+        ),
+      )
+      .for("update");
+
+    if (!existing) {
+      if (input.expectedRevision !== 1) {
+        throw new MaisterError("CONFLICT", "Viewer state revision conflict", {
+          details: { reason: "stale_revision", currentRevision: 1 },
+        });
+      }
+
+      const archivedAt = input.archived === true ? now : null;
+      const readThroughSeq = parsedReadThrough ?? 0n;
+
+      try {
+        const [inserted] = await tx
+          .insert(spaceDiscussionViewerStates)
+          .values({
+            discussionId: discussion.id,
+            userId: viewer.id,
+            archivedAt,
+            readThroughSeq,
+            revision: 2,
+            updatedAt: now,
+          })
+          .returning();
+
+        return {
+          discussionId: inserted.discussionId,
+          archived: inserted.archivedAt !== null,
+          readThroughSeq: inserted.readThroughSeq.toString(),
+          revision: inserted.revision,
+        };
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          throw new MaisterError("CONFLICT", "Viewer state revision conflict", {
+            details: { reason: "stale_revision", currentRevision: 2 },
+          });
+        }
+
+        throw err;
+      }
+    }
+
+    if (existing.revision !== input.expectedRevision) {
+      throw new MaisterError("CONFLICT", "Viewer state revision conflict", {
+        details: {
+          reason: "stale_revision",
+          currentRevision: existing.revision,
+        },
+      });
+    }
+
+    const nextArchivedAt =
+      input.archived === undefined
+        ? existing.archivedAt
+        : input.archived
+          ? (existing.archivedAt ?? now)
+          : null;
+
+    // Monotonic readThroughSeq: never moves backward.
+    const nextReadThroughSeq =
+      parsedReadThrough === undefined
+        ? existing.readThroughSeq
+        : parsedReadThrough > existing.readThroughSeq
+          ? parsedReadThrough
+          : existing.readThroughSeq;
+
+    const [updated] = await tx
+      .update(spaceDiscussionViewerStates)
+      .set({
+        archivedAt: nextArchivedAt,
+        readThroughSeq: nextReadThroughSeq,
+        revision: existing.revision + 1,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(spaceDiscussionViewerStates.discussionId, discussion.id),
+          eq(spaceDiscussionViewerStates.userId, viewer.id),
+        ),
+      )
+      .returning();
+
+    return {
+      discussionId: updated.discussionId,
+      archived: updated.archivedAt !== null,
+      readThroughSeq: updated.readThroughSeq.toString(),
+      revision: updated.revision,
+    };
+  });
+}
+
+interface TargetAudienceEvaluation {
+  targetAudienceGeneration: number;
+  newlyAdmittedUserCount: number;
+  targetProjectIds: Set<string>;
+  audienceMembers: Array<{ userId: string; globalRole: string }>;
+}
+
+async function evaluateBindTargetInTx(
+  tx: SpaceDb,
+  actor: SessionUser,
+  targetScopeKind: SpaceDiscussionTargetScopeKind,
+  targetScopeId: string,
+  options: { alreadyLockedSpace?: SpaceRow | null } = {},
+): Promise<TargetAudienceEvaluation> {
+  if (!spaceUuidSchema.safeParse(targetScopeId).success) {
+    throw discussionNotFound();
+  }
+
+  if (targetScopeKind === "space") {
+    let space = options.alreadyLockedSpace ?? null;
+
+    if (!space) {
+      const [row] = await tx
+        .select()
+        .from(spaces)
+        .where(eq(spaces.id, targetScopeId));
+
+      space = row ?? null;
+    }
+
+    const [actorMember] = await tx
+      .select({ role: spaceMembers.role })
+      .from(spaceMembers)
+      .where(
+        and(
+          eq(spaceMembers.spaceId, targetScopeId),
+          eq(spaceMembers.userId, actor.id),
+        ),
+      );
+
+    if (!space || !actorMember) {
+      throw discussionNotFound();
+    }
+
+    if (actorMember.role !== "owner" && actorMember.role !== "contributor") {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Binding to a Space requires contributor or owner role",
+      );
+    }
+
+    assertSpaceWritable(space);
+
+    const [activeDiscussionsRow] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(spaceDiscussions)
+      .where(
+        and(
+          eq(spaceDiscussions.spaceId, space.id),
+          eq(spaceDiscussions.status, "open"),
+        ),
+      );
+
+    if ((activeDiscussionsRow?.count ?? 0) >= SPACE_MAX_ACTIVE_DISCUSSIONS) {
+      throw new MaisterError(
+        "CONFLICT",
+        `A Space supports at most ${SPACE_MAX_ACTIVE_DISCUSSIONS} active discussions`,
+      );
+    }
+
+    const members = await tx
+      .select({
+        userId: spaceMembers.userId,
+        spaceRole: spaceMembers.role,
+        globalRole: users.role,
+      })
+      .from(spaceMembers)
+      .innerJoin(users, eq(users.id, spaceMembers.userId))
+      .where(
+        and(
+          eq(spaceMembers.spaceId, space.id),
+          eq(users.accountStatus, "active"),
+          eq(users.mustChangePassword, false),
+        ),
+      )
+      .orderBy(asc(spaceMembers.userId));
+
+    const fingerprint = `space:${space.id}:${space.scopeGeneration}:${members
+      .map((m) => `${m.userId}:${m.spaceRole}`)
+      .join(",")}`;
+    const targetAudienceGeneration =
+      1 + Number.parseInt(sha256(fingerprint).slice(0, 7), 16);
+
+    const enrolledProjects = await tx
+      .select({ projectId: spaceProjects.projectId })
+      .from(spaceProjects)
+      .innerJoin(
+        projects,
+        and(
+          eq(projects.id, spaceProjects.projectId),
+          isNull(projects.archivedAt),
+        ),
+      )
+      .where(
+        and(
+          eq(spaceProjects.spaceId, space.id),
+          eq(spaceProjects.status, "active"),
+        ),
+      );
+
+    return {
+      targetAudienceGeneration,
+      newlyAdmittedUserCount: members.filter((m) => m.userId !== actor.id)
+        .length,
+      targetProjectIds: new Set(enrolledProjects.map((p) => p.projectId)),
+      audienceMembers: members.map((m) => ({
+        userId: m.userId,
+        globalRole: m.globalRole,
+      })),
+    };
+  }
+
+  // targetScopeKind === "project"
+  const [project] = await tx
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, targetScopeId), isNull(projects.archivedAt)));
+
+  if (!project) {
+    throw discussionNotFound();
+  }
+
+  const canWrite = await hasProjectActionInTx(tx, targetScopeId, actor, [
+    "createTask",
+  ]);
+
+  if (!canWrite) {
+    const visible = await isProjectVisibleToActorInTx(tx, targetScopeId, actor);
+
+    if (!visible) {
+      throw discussionNotFound();
+    }
+
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Binding to a project requires write permission",
+    );
+  }
+
+  const directMembers = await tx
+    .select({
+      userId: projectMembers.userId,
+      projectRole: projectMembers.role,
+      globalRole: users.role,
+    })
+    .from(projectMembers)
+    .innerJoin(users, eq(users.id, projectMembers.userId))
+    .where(
+      and(
+        eq(projectMembers.projectId, targetScopeId),
+        eq(users.accountStatus, "active"),
+        eq(users.mustChangePassword, false),
+      ),
+    );
+
+  const globalAdmins = await tx
+    .select({
+      userId: users.id,
+      globalRole: users.role,
+    })
+    .from(users)
+    .where(
+      and(
+        eq(users.role, "admin"),
+        eq(users.accountStatus, "active"),
+        eq(users.mustChangePassword, false),
+      ),
+    );
+
+  const audienceMap = new Map<
+    string,
+    { userId: string; roleTag: string; globalRole: string }
+  >();
+
+  for (const row of directMembers) {
+    audienceMap.set(row.userId, {
+      userId: row.userId,
+      roleTag: row.projectRole,
+      globalRole: row.globalRole,
+    });
+  }
+
+  for (const admin of globalAdmins) {
+    if (!audienceMap.has(admin.userId)) {
+      audienceMap.set(admin.userId, {
+        userId: admin.userId,
+        roleTag: "global_admin",
+        globalRole: admin.globalRole,
+      });
+    }
+  }
+
+  const sortedAudience = [...audienceMap.values()].sort((a, b) =>
+    a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0,
+  );
+  const fingerprint = `project:${targetScopeId}:${sortedAudience
+    .map((m) => `${m.userId}:${m.roleTag}`)
+    .join(",")}`;
+  const targetAudienceGeneration =
+    1 + Number.parseInt(sha256(fingerprint).slice(0, 7), 16);
+
+  return {
+    targetAudienceGeneration,
+    newlyAdmittedUserCount: sortedAudience.filter((m) => m.userId !== actor.id)
+      .length,
+    targetProjectIds: new Set([targetScopeId]),
+    audienceMembers: sortedAudience.map((m) => ({
+      userId: m.userId,
+      globalRole: m.globalRole,
+    })),
+  };
+}
+
+async function analyzeBindTranscriptInTx(
+  tx: SpaceDb,
+  discussionId: string,
+  target: TargetAudienceEvaluation,
+): Promise<{
+  watermarkSeq: bigint;
+  restrictedMessageIds: string[];
+  eligibleMessageIdsDigest: string;
+}> {
+  const messages = await tx
+    .select()
+    .from(spaceDiscussionMessages)
+    .where(eq(spaceDiscussionMessages.discussionId, discussionId))
+    .orderBy(asc(spaceDiscussionMessages.seq));
+
+  const watermarkSeq =
+    messages.length > 0 ? messages[messages.length - 1].seq : 0n;
+
+  const turnIds = [
+    ...new Set(
+      messages
+        .map((m) => m.turnId)
+        .filter((id): id is string => id !== null && id.length > 0),
+    ),
+  ];
+
+  const turnsWithPrivateContext = new Set<string>();
+
+  if (turnIds.length > 0) {
+    const turnRows = await tx
+      .select({
+        id: spaceDiscussionTurns.id,
+        selectedProjectIds: spaceDiscussionTurns.selectedProjectIds,
+      })
+      .from(spaceDiscussionTurns)
+      .where(inArray(spaceDiscussionTurns.id, turnIds));
+
+    const sourceRows = await tx
+      .select({ turnId: spaceDiscussionTurnSources.turnId })
+      .from(spaceDiscussionTurnSources)
+      .where(inArray(spaceDiscussionTurnSources.turnId, turnIds));
+
+    for (const row of sourceRows) {
+      turnsWithPrivateContext.add(row.turnId);
+    }
+
+    for (const turn of turnRows) {
+      const selected = Array.isArray(turn.selectedProjectIds)
+        ? turn.selectedProjectIds
+        : [];
+
+      if (selected.some((pid) => !target.targetProjectIds.has(pid))) {
+        turnsWithPrivateContext.add(turn.id);
+      }
+    }
+  }
+
+  // Preload project membership for non-admin target audience members on target projects
+  // so board refs inside a Space that aren't universally readable by every Space member are restricted on bind.
+  const nonAdminAudienceIds = target.audienceMembers
+    .filter((m) => m.globalRole !== "admin")
+    .map((m) => m.userId);
+  const projectMemberSetByProject = new Map<string, Set<string>>();
+
+  if (nonAdminAudienceIds.length > 0 && target.targetProjectIds.size > 0) {
+    const memberships = await tx
+      .select({
+        projectId: projectMembers.projectId,
+        userId: projectMembers.userId,
+      })
+      .from(projectMembers)
+      .where(
+        and(
+          inArray(projectMembers.projectId, [...target.targetProjectIds]),
+          inArray(projectMembers.userId, nonAdminAudienceIds),
+        ),
+      );
+
+    for (const row of memberships) {
+      const set = projectMemberSetByProject.get(row.projectId) ?? new Set();
+
+      set.add(row.userId);
+      projectMemberSetByProject.set(row.projectId, set);
+    }
+  }
+
+  const restrictedMessageIds: string[] = [];
+  const restrictedSet = new Set<string>();
+
+  for (const msg of messages) {
+    let restrict = msg.restrictedOnBind;
+
+    if (!restrict && msg.role === "assistant") {
+      if (msg.turnId && turnsWithPrivateContext.has(msg.turnId)) {
+        restrict = true;
+      }
+    }
+
+    const refs = Array.isArray(msg.visibilityRefs) ? msg.visibilityRefs : [];
+
+    if (!restrict && refs.length > 0) {
+      for (const ref of refs) {
+        if (
+          !ref.projectId ||
+          !target.targetProjectIds.has(ref.projectId) ||
+          ref.sourceKind !== "board"
+        ) {
+          restrict = true;
+          break;
+        }
+
+        const membersOfProject = projectMemberSetByProject.get(ref.projectId);
+
+        if (
+          nonAdminAudienceIds.some(
+            (uid) => !(membersOfProject?.has(uid) ?? false),
+          )
+        ) {
+          restrict = true;
+          break;
+        }
+      }
+    }
+
+    if (restrict) {
+      restrictedMessageIds.push(msg.id);
+      restrictedSet.add(msg.id);
+    }
+  }
+
+  const eligibleMessageIdsDigest = contentDigest(
+    messages.map((m) => ({
+      id: m.id,
+      seq: m.seq.toString(),
+      restricted: restrictedSet.has(m.id),
+    })),
+  );
+
+  return { watermarkSeq, restrictedMessageIds, eligibleMessageIdsDigest };
+}
+
+export async function previewSpaceDiscussionBind(
+  db: SpaceDb,
+  actor: SessionUser,
+  discussionId: string,
+  input: SpaceDiscussionBindPreviewBody,
+): Promise<SpaceDiscussionBindPreviewDTO> {
+  return runDiscussionTx(db, async (tx) => {
+    await assertActiveSpaceActorInTx(tx, actor.id);
+    const { discussion } = await authorizeDiscussionAccessInTx(
+      tx,
+      actor,
+      discussionId,
+      { requireBind: true },
+    );
+
+    const [activeTurn] = await tx
+      .select({ id: spaceDiscussionTurns.id })
+      .from(spaceDiscussionTurns)
+      .where(
+        and(
+          eq(spaceDiscussionTurns.discussionId, discussion.id),
+          inArray(spaceDiscussionTurns.status, [...ACTIVE_TURN_STATUSES]),
+        ),
+      )
+      .limit(1);
+
+    if (activeTurn) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Cannot preview binding while a turn is active",
+        { details: { reason: "turn_active" } },
+      );
+    }
+
+    const target = await evaluateBindTargetInTx(
+      tx,
+      actor,
+      input.targetScopeKind,
+      input.targetScopeId,
+    );
+    const analysis = await analyzeBindTranscriptInTx(tx, discussion.id, target);
+
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + BIND_PREVIEW_TTL_MS);
+    const previewToken = randomBytes(32).toString("base64url");
+    const tokenDigest = sha256(previewToken);
+
+    await tx.insert(spaceDiscussionBindPreviews).values({
+      discussionId: discussion.id,
+      actorUserId: actor.id,
+      oldScopeGeneration: discussion.scopeGeneration,
+      targetScopeKind: input.targetScopeKind,
+      targetScopeId: input.targetScopeId,
+      targetAudienceGeneration: target.targetAudienceGeneration,
+      watermarkSeq: analysis.watermarkSeq,
+      eligibleMessageIdsDigest: analysis.eligibleMessageIdsDigest,
+      tokenDigest,
+      expiresAt,
+    });
+
+    return {
+      previewToken,
+      oldScopeGeneration: discussion.scopeGeneration,
+      targetScopeKind: input.targetScopeKind,
+      targetScopeId: input.targetScopeId,
+      targetAudienceGeneration: target.targetAudienceGeneration,
+      watermarkSeq: analysis.watermarkSeq.toString(),
+      newlyAdmittedUserCount: target.newlyAdmittedUserCount,
+      restrictedMessageCount: analysis.restrictedMessageIds.length,
+      expiresAt: expiresAt.toISOString(),
+    };
+  });
+}
+
+export async function confirmSpaceDiscussionBind(
+  db: SpaceDb,
+  actor: SessionUser,
+  discussionId: string,
+  idempotencyKey: string,
+  input: SpaceDiscussionBindConfirmBody,
+): Promise<SpaceDiscussionBindReceiptDTO> {
+  if (!spaceUuidSchema.safeParse(discussionId).success) {
+    throw discussionNotFound();
+  }
+
+  const tokenDigest = sha256(input.previewToken);
+  const requestDigest = contentDigest({
+    discussionId,
+    tokenDigest,
+    expectedScopeGeneration: input.expectedScopeGeneration,
+  });
+
+  return runDiscussionTx(db, async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`space-discussion-bind:${actor.id}:${discussionId}:${idempotencyKey}`}, 0))`,
+    );
+
+    const now = new Date();
+    const resourceId = `bind:${discussionId}`;
+    const [existingIdem] = await tx
+      .select()
+      .from(spaceIdempotencyRecords)
+      .where(
+        and(
+          eq(spaceIdempotencyRecords.principalUserId, actor.id),
+          eq(spaceIdempotencyRecords.scopeKind, "discussion"),
+          eq(spaceIdempotencyRecords.resourceId, resourceId),
+          eq(spaceIdempotencyRecords.idempotencyKey, idempotencyKey),
+        ),
+      );
+
+    if (existingIdem) {
+      if (existingIdem.expiresAt > now) {
+        if (existingIdem.requestDigest !== requestDigest) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Idempotency-Key reused with a different request payload",
+            { details: { reason: "idempotency_payload_mismatch" } },
+          );
+        }
+
+        await authorizeDiscussionAccessInTx(tx, actor, discussionId);
+
+        return existingIdem.responseJson as unknown as SpaceDiscussionBindReceiptDTO;
+      }
+
+      await tx
+        .delete(spaceIdempotencyRecords)
+        .where(eq(spaceIdempotencyRecords.id, existingIdem.id));
+    }
+
+    // Probe preview to acquire locks in strict global order:
+    // users FOR SHARE -> target spaces FOR UPDATE -> space_discussions FOR UPDATE.
+    const [probePreview] = await tx
+      .select({
+        id: spaceDiscussionBindPreviews.id,
+        targetScopeKind: spaceDiscussionBindPreviews.targetScopeKind,
+        targetScopeId: spaceDiscussionBindPreviews.targetScopeId,
+      })
+      .from(spaceDiscussionBindPreviews)
+      .where(eq(spaceDiscussionBindPreviews.tokenDigest, tokenDigest));
+
+    await assertActiveSpaceActorInTx(tx, actor.id);
+
+    let lockedTargetSpace: SpaceRow | null = null;
+
+    if (probePreview?.targetScopeKind === "space") {
+      const [spaceRow] = await tx
+        .select()
+        .from(spaces)
+        .where(eq(spaces.id, probePreview.targetScopeId))
+        .for("update");
+
+      lockedTargetSpace = spaceRow ?? null;
+    }
+
+    const { discussion } = await authorizeDiscussionAccessInTx(
+      tx,
+      actor,
+      discussionId,
+      { forUpdate: true },
+    );
+
+    if (discussion.scopeKind !== "unbound") {
+      throw new MaisterError("CONFLICT", "Discussion is already bound", {
+        details: { reason: "scope_generation_mismatch" },
+      });
+    }
+
+    if (discussion.scopeGeneration !== input.expectedScopeGeneration) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Discussion scope generation mismatch",
+        { details: { reason: "scope_generation_mismatch" } },
+      );
+    }
+
+    const [activeTurn] = await tx
+      .select({ id: spaceDiscussionTurns.id })
+      .from(spaceDiscussionTurns)
+      .where(
+        and(
+          eq(spaceDiscussionTurns.discussionId, discussion.id),
+          inArray(spaceDiscussionTurns.status, [...ACTIVE_TURN_STATUSES]),
+        ),
+      )
+      .limit(1);
+
+    if (activeTurn) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Cannot confirm binding while a turn is active",
+        { details: { reason: "turn_active" } },
+      );
+    }
+
+    const [preview] = await tx
+      .select()
+      .from(spaceDiscussionBindPreviews)
+      .where(eq(spaceDiscussionBindPreviews.tokenDigest, tokenDigest))
+      .for("update");
+
+    if (
+      !preview ||
+      preview.discussionId !== discussion.id ||
+      preview.actorUserId !== actor.id ||
+      preview.consumedAt !== null ||
+      preview.expiresAt <= now ||
+      preview.oldScopeGeneration !== discussion.scopeGeneration
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Bind preview token is invalid, expired, or already consumed",
+        { details: { reason: "stale_revision" } },
+      );
+    }
+
+    const liveTarget = await evaluateBindTargetInTx(
+      tx,
+      actor,
+      preview.targetScopeKind,
+      preview.targetScopeId,
+      { alreadyLockedSpace: lockedTargetSpace },
+    );
+
+    if (
+      liveTarget.targetAudienceGeneration !== preview.targetAudienceGeneration
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Target audience changed since bind preview",
+        { details: { reason: "audience_changed" } },
+      );
+    }
+
+    const liveAnalysis = await analyzeBindTranscriptInTx(
+      tx,
+      discussion.id,
+      liveTarget,
+    );
+
+    if (
+      liveAnalysis.watermarkSeq !== preview.watermarkSeq ||
+      liveAnalysis.eligibleMessageIdsDigest !== preview.eligibleMessageIdsDigest
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Discussion transcript changed since bind preview",
+        { details: { reason: "stale_revision" } },
+      );
+    }
+
+    const newScopeGeneration = discussion.scopeGeneration + 1;
+    const newContextEpoch = discussion.contextEpoch + 1;
+
+    await tx
+      .update(spaceDiscussions)
+      .set({
+        scopeKind: preview.targetScopeKind,
+        spaceId:
+          preview.targetScopeKind === "space" ? preview.targetScopeId : null,
+        projectId:
+          preview.targetScopeKind === "project" ? preview.targetScopeId : null,
+        scopeGeneration: newScopeGeneration,
+        contextEpoch: newContextEpoch,
+        revision: discussion.revision + 1,
+        updatedAt: now,
+      })
+      .where(eq(spaceDiscussions.id, discussion.id));
+
+    if (liveAnalysis.restrictedMessageIds.length > 0) {
+      await tx
+        .update(spaceDiscussionMessages)
+        .set({ restrictedOnBind: true })
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            inArray(
+              spaceDiscussionMessages.id,
+              liveAnalysis.restrictedMessageIds,
+            ),
+          ),
+        );
+    }
+
+    const [receiptRow] = await tx
+      .insert(spaceDiscussionBindReceipts)
+      .values({
+        discussionId: discussion.id,
+        previewId: preview.id,
+        actorUserId: actor.id,
+        oldScopeKind: "unbound",
+        oldScopeGeneration: discussion.scopeGeneration,
+        newScopeKind: preview.targetScopeKind,
+        newScopeId: preview.targetScopeId,
+        newScopeGeneration,
+        watermarkSeq: liveAnalysis.watermarkSeq,
+        restrictedCount: liveAnalysis.restrictedMessageIds.length,
+      })
+      .returning();
+
+    await tx
+      .update(spaceDiscussionBindPreviews)
+      .set({ consumedAt: now })
+      .where(eq(spaceDiscussionBindPreviews.id, preview.id));
+
+    await emitSpaceDiscussionEventInTx(
+      tx,
+      {
+        id: discussion.id,
+        scopeGeneration: newScopeGeneration,
+        contextEpoch: newContextEpoch,
+        lastEventSeq: discussion.lastEventSeq,
+      },
+      {
+        eventType: "discussion.changed",
+        changeKind: "scope_updated",
+        entityId: receiptRow.id,
+      },
+    );
+
+    const receipt: SpaceDiscussionBindReceiptDTO = {
+      discussionId: discussion.id,
+      newScopeKind: preview.targetScopeKind,
+      newScopeId: preview.targetScopeId,
+      newScopeGeneration,
+      restrictedMessageCount: liveAnalysis.restrictedMessageIds.length,
+    };
+
+    await tx.insert(spaceIdempotencyRecords).values({
+      principalUserId: actor.id,
+      spaceId:
+        preview.targetScopeKind === "space" ? preview.targetScopeId : null,
+      scopeKind: "discussion",
+      resourceId,
+      idempotencyKey,
+      requestDigest,
+      responseStatus: 200,
+      responseJson: receipt as unknown as Record<string, unknown>,
+      expiresAt: new Date(now.getTime() + IDEMPOTENCY_TTL_MS),
+    });
+
+    log.info(
+      {
+        discussionId: discussion.id,
+        actorId: actor.id,
+        newScopeKind: preview.targetScopeKind,
+        newScopeId: preview.targetScopeId,
+        newScopeGeneration,
+        restrictedMessageCount: liveAnalysis.restrictedMessageIds.length,
+      },
+      "space discussion bound",
+    );
+
+    return receipt;
+  });
+}
+
+export async function appendSpaceDiscussionMessage(
+  db: SpaceDb,
+  actor: SessionUser,
+  discussionId: string,
+  idempotencyKey: string,
+  input: SpaceDiscussionMessageCreateBody,
+  opts: { onTurnQueued?: (turnId: string) => void } = {},
+): Promise<SpaceDiscussionTurnResult> {
+  if (!spaceUuidSchema.safeParse(discussionId).success) {
+    throw discussionNotFound();
+  }
+
+  const normalizedSelectedProjects = input.selectedProjectIds
+    ? [...new Set(input.selectedProjectIds)].sort()
+    : undefined;
+  const normalizedRefProjects = input.refProjectIds
+    ? [...new Set(input.refProjectIds)].sort()
+    : [];
+  const normalizedRefTasks = input.refTaskIds
+    ? [...new Set(input.refTaskIds)].sort()
+    : [];
+  const invokeLibrarian = input.invokeLibrarian ?? true;
+
+  const requestDigest = contentDigest({
+    discussionId,
+    expectedScopeGeneration: input.expectedScopeGeneration,
+    body: input.body,
+    clientMessageId: input.clientMessageId ?? null,
+    selectedProjectIds: normalizedSelectedProjects ?? null,
+    refProjectIds: normalizedRefProjects,
+    refTaskIds: normalizedRefTasks,
+    invokeLibrarian,
+  });
+
+  const outcome = await runDiscussionTx(db, async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`space-discussion-msg:${actor.id}:${discussionId}:${idempotencyKey}`}, 0))`,
+    );
+
+    const now = new Date();
+    const resourceId = `msg:${discussionId}`;
+    const [existingIdem] = await tx
+      .select()
+      .from(spaceIdempotencyRecords)
+      .where(
+        and(
+          eq(spaceIdempotencyRecords.principalUserId, actor.id),
+          eq(spaceIdempotencyRecords.scopeKind, "discussion"),
+          eq(spaceIdempotencyRecords.resourceId, resourceId),
+          eq(spaceIdempotencyRecords.idempotencyKey, idempotencyKey),
+        ),
+      );
+
+    if (existingIdem) {
+      if (existingIdem.expiresAt > now) {
+        if (existingIdem.requestDigest !== requestDigest) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Idempotency-Key reused with a different request payload",
+            { details: { reason: "idempotency_payload_mismatch" } },
+          );
+        }
+
+        await authorizeDiscussionAccessInTx(tx, actor, discussionId);
+
+        return {
+          result:
+            existingIdem.responseJson as unknown as SpaceDiscussionTurnResult,
+          queuedTurnId: null as string | null,
+        };
+      }
+
+      await tx
+        .delete(spaceIdempotencyRecords)
+        .where(eq(spaceIdempotencyRecords.id, existingIdem.id));
+    }
+
+    const { discussion, space, canSend, authorizedProjectIds } =
+      await authorizeDiscussionAccessInTx(tx, actor, discussionId, {
+        forUpdate: true,
+      });
+
+    if (input.clientMessageId) {
+      const [existingMsg] = await tx
+        .select()
+        .from(spaceDiscussionMessages)
+        .where(
+          and(
+            eq(spaceDiscussionMessages.discussionId, discussion.id),
+            eq(spaceDiscussionMessages.authorUserId, actor.id),
+            eq(spaceDiscussionMessages.clientMessageId, input.clientMessageId),
+          ),
+        );
+
+      if (existingMsg) {
+        if (existingMsg.body !== input.body) {
+          throw new MaisterError(
+            "CONFLICT",
+            "clientMessageId already used with a different message body",
+            { details: { reason: "idempotency_payload_mismatch" } },
+          );
+        }
+
+        const [existingTurn] = await tx
+          .select()
+          .from(spaceDiscussionTurns)
+          .where(
+            and(
+              eq(spaceDiscussionTurns.discussionId, discussion.id),
+              eq(spaceDiscussionTurns.triggerMessageId, existingMsg.id),
+            ),
+          )
+          .orderBy(asc(spaceDiscussionTurns.attemptSeq))
+          .limit(1);
+
+        const existingMessageDto = await projectMessageForViewerInTx(
+          tx,
+          actor,
+          discussion,
+          existingMsg,
+        );
+        const replayResult: SpaceDiscussionTurnResult = {
+          message: existingMessageDto,
+          turn: existingTurn ? toTurnDTO(existingTurn) : null,
+        };
+
+        await tx.insert(spaceIdempotencyRecords).values({
+          principalUserId: actor.id,
+          spaceId: discussion.spaceId ?? null,
+          scopeKind: "discussion",
+          resourceId,
+          idempotencyKey,
+          requestDigest,
+          responseStatus: 202,
+          responseJson: replayResult as unknown as Record<string, unknown>,
+          expiresAt: new Date(now.getTime() + IDEMPOTENCY_TTL_MS),
+        });
+
+        return { result: replayResult, queuedTurnId: null as string | null };
+      }
+    }
+
+    if (discussion.scopeGeneration !== input.expectedScopeGeneration) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Discussion scope generation mismatch",
+        { details: { reason: "scope_generation_mismatch" } },
+      );
+    }
+
+    if (space && (space.status === "retired" || space.retiredAt !== null)) {
+      throw new MaisterError("CONFLICT", "Space is retired", {
+        details: { reason: "space_retired" },
+      });
+    }
+
+    if (discussion.status !== "open") {
+      throw new MaisterError("CONFLICT", "Discussion is closed", {
+        details: { reason: "stale_scope" },
+      });
+    }
+
+    if (!canSend) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Insufficient permission to send messages in this discussion",
+      );
+    }
+
+    const { effectiveSelectedProjectIds, visibilityRefs } =
+      await validateScopedReferencesInTx(
+        tx,
+        actor,
+        {
+          scopeKind: discussion.scopeKind,
+          spaceId: discussion.spaceId ?? null,
+          projectId: discussion.projectId ?? null,
+        },
+        authorizedProjectIds,
+        {
+          selectedProjectIds: normalizedSelectedProjects,
+          refProjectIds: normalizedRefProjects,
+          refTaskIds: normalizedRefTasks,
+        },
+      );
+
+    if (invokeLibrarian) {
+      const [activeTurn] = await tx
+        .select({ id: spaceDiscussionTurns.id })
+        .from(spaceDiscussionTurns)
+        .where(
+          and(
+            eq(spaceDiscussionTurns.discussionId, discussion.id),
+            inArray(spaceDiscussionTurns.status, [...ACTIVE_TURN_STATUSES]),
+          ),
+        )
+        .limit(1);
+
+      if (activeTurn) {
+        throw new MaisterError(
+          "CONFLICT",
+          "A Space Librarian turn is already in progress for this discussion",
+          { details: { reason: "turn_in_progress" } },
+        );
+      }
+
+      await checkTurnCapsInTx(tx, actor.id, now);
+    }
+
+    const [maxSeqRow] = await tx
+      .select({
+        maxSeq: sql<string>`COALESCE(MAX(${spaceDiscussionMessages.seq}), 0)::text`,
+      })
+      .from(spaceDiscussionMessages)
+      .where(eq(spaceDiscussionMessages.discussionId, discussion.id));
+
+    const nextSeq = BigInt(maxSeqRow?.maxSeq ?? "0") + 1n;
+
+    const [insertedMsg] = await tx
+      .insert(spaceDiscussionMessages)
+      .values({
+        discussionId: discussion.id,
+        seq: nextSeq,
+        role: "user",
+        authorUserId: actor.id,
+        scopeGeneration: discussion.scopeGeneration,
+        contextEpoch: discussion.contextEpoch,
+        body: input.body,
+        visibilityRefs,
+        restrictedOnBind: false,
+        clientMessageId: input.clientMessageId ?? null,
+      })
+      .returning();
+
+    let latestEventSeq = await emitSpaceDiscussionEventInTx(
+      tx,
+      {
+        id: discussion.id,
+        scopeGeneration: discussion.scopeGeneration,
+        contextEpoch: discussion.contextEpoch,
+        lastEventSeq: discussion.lastEventSeq,
+      },
+      {
+        eventType: "discussion.changed",
+        changeKind: "message_created",
+        entityId: insertedMsg.id,
+      },
+    );
+
+    let turnDto: SpaceDiscussionTurnDTO | null = null;
+    let queuedTurnId: string | null = null;
+
+    if (invokeLibrarian) {
+      let insertedTurn: TurnRow;
+
+      try {
+        const [row] = await tx
+          .insert(spaceDiscussionTurns)
+          .values({
+            discussionId: discussion.id,
+            triggerMessageId: insertedMsg.id,
+            attemptSeq: 1,
+            requestedByUserId: actor.id,
+            status: "queued",
+            scopeGeneration: discussion.scopeGeneration,
+            contextEpoch: discussion.contextEpoch,
+            selectedProjectIds: effectiveSelectedProjectIds,
+          })
+          .returning();
+
+        insertedTurn = row;
+      } catch (err) {
+        if (isUniqueViolation(err, "space_discussion_turns_one_active_uq")) {
+          throw new MaisterError(
+            "CONFLICT",
+            "A Space Librarian turn is already in progress for this discussion",
+            { details: { reason: "turn_in_progress" } },
+          );
+        }
+
+        throw err;
+      }
+
+      await emitSpaceDiscussionEventInTx(
+        tx,
+        {
+          id: discussion.id,
+          scopeGeneration: discussion.scopeGeneration,
+          contextEpoch: discussion.contextEpoch,
+          lastEventSeq: latestEventSeq,
+        },
+        {
+          eventType: "discussion.changed",
+          changeKind: "turn_started",
+          entityId: insertedTurn.id,
+        },
+      );
+
+      turnDto = toTurnDTO(insertedTurn);
+      queuedTurnId = insertedTurn.id;
+    }
+
+    const citations: SpaceDiscussionCitation[] = visibilityRefs.map((ref) => ({
+      sourceKind: ref.sourceKind,
+      projectId: ref.projectId ?? null,
+      sourceId: ref.sourceId,
+      sourceRevision: ref.sourceRevision ?? null,
+      available: true,
+    }));
+
+    const messageDto: SpaceDiscussionMessageDTO = {
+      id: insertedMsg.id,
+      discussionId: insertedMsg.discussionId,
+      seq: insertedMsg.seq.toString(),
+      role: insertedMsg.role,
+      authorUserId: insertedMsg.authorUserId ?? null,
+      turnId: insertedMsg.turnId ?? null,
+      scopeGeneration: insertedMsg.scopeGeneration,
+      contextEpoch: insertedMsg.contextEpoch,
+      body: insertedMsg.body,
+      restricted: false,
+      citations,
+      createdAt: insertedMsg.createdAt.toISOString(),
+    };
+
+    const result: SpaceDiscussionTurnResult = {
+      message: messageDto,
+      turn: turnDto,
+    };
+
+    await tx.insert(spaceIdempotencyRecords).values({
+      principalUserId: actor.id,
+      spaceId: discussion.spaceId ?? null,
+      scopeKind: "discussion",
+      resourceId,
+      idempotencyKey,
+      requestDigest,
+      responseStatus: 202,
+      responseJson: result as unknown as Record<string, unknown>,
+      expiresAt: new Date(now.getTime() + IDEMPOTENCY_TTL_MS),
+    });
+
+    log.info(
+      {
+        discussionId: discussion.id,
+        messageId: insertedMsg.id,
+        seq: insertedMsg.seq.toString(),
+        actorId: actor.id,
+        turnId: queuedTurnId,
+      },
+      "space discussion message appended",
+    );
+
+    return { result, queuedTurnId };
+  });
+
+  if (outcome.queuedTurnId) {
+    opts.onTurnQueued?.(outcome.queuedTurnId);
+  }
+
+  return outcome.result;
+}

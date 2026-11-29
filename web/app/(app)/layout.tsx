@@ -76,7 +76,16 @@ export default async function AppLayout({
         getRailSpacesNavigation(getDb(), sessionUser),
         listEnrollableProjects(getDb(), sessionUser),
       ])
-    : [{ spaces: [], standaloneProjects: [], canCreateSpace: false }, []];
+    : [
+        {
+          spaces: [],
+          standaloneProjects: [],
+          unboundDiscussions: [],
+          archivedDiscussions: [],
+          canCreateSpace: false,
+        },
+        [],
+      ];
   const railProjects = [...railSpacesNav.standaloneProjects].sort((a, b) =>
     a.name.localeCompare(b.name),
   );
@@ -185,10 +194,12 @@ export default async function AppLayout({
           sessionUser ? (
             <ProjectRail
               mobile
+              archivedDiscussions={railSpacesNav.archivedDiscussions}
               canCreateSpace={railSpacesNav.canCreateSpace}
               enrollableProjects={enrollableProjects}
               projects={railProjects}
               spaces={railSpacesNav.spaces}
+              unboundDiscussions={railSpacesNav.unboundDiscussions}
             />
           ) : undefined
         }
@@ -219,12 +230,14 @@ export default async function AppLayout({
           preference={mode}
           product={
             <ProductDesktopRail
+              archivedDiscussions={railSpacesNav.archivedDiscussions}
               badges={railBadges}
               canCreateSpace={railSpacesNav.canCreateSpace}
               enrollableProjects={enrollableProjects}
               projects={railProjects}
               sections={railSections}
               spaces={railSpacesNav.spaces}
+              unboundDiscussions={railSpacesNav.unboundDiscussions}
             />
           }
         />

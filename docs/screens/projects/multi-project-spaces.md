@@ -1,8 +1,8 @@
 # Multi-project Spaces
 
-**Status:** Phase 1 Implemented (`/product/spaces/{spaceId}`, `/spaces/{spaceId}` project view, `Conversations` rail Space groups, Create/Manage Space, `?fromSpace=`, and Desk/Portfolio/Board Space chips); discussions, initiatives, review, and 2×2 release matrix remain Designed ([ADR-229](../../decisions.md#adr-229), [ADR-230](../../decisions.md#adr-230)).
-**Routes:** `/product/spaces/{spaceId}` (Implemented), `/spaces/{spaceId}` (Phase 1 Implemented; matrix Designed), `/product/discussions/{discussionId}` (Designed), `/product/initiatives/{initiativeId}` (Designed), plus Space links/chips on `/`, `/projects`, and `/product/projects/{slug}?fromSpace={spaceId}` (Implemented).
-**Source components:** `web/components/spaces/*` (Phase 1 Implemented), `web/components/product-workspace/*` (Implemented); `web/components/librarian/*` Space extensions remain Designed.
+**Status:** Phases 1–2 Implemented (`/product/spaces/{spaceId}`, `/spaces/{spaceId}` project view, `/product/discussions/{discussionId}`, `Conversations` rail Space/Unbound/Archive groups, Create/Manage Space, `?fromSpace=`, Desk/Portfolio/Board Space chips, and Librarian panel context routing); initiatives, review, and 2×2 release matrix remain Designed ([ADR-229](../../decisions.md#adr-229), [ADR-230](../../decisions.md#adr-230)).
+**Routes:** `/product/spaces/{spaceId}` (Implemented), `/spaces/{spaceId}` (Phase 1 Implemented; matrix Designed), `/product/discussions/{discussionId}` (Implemented), `/product/initiatives/{initiativeId}` (Designed), plus Space links/chips on `/`, `/projects`, and `/product/projects/{slug}?fromSpace={spaceId}` (Implemented).
+**Source components:** `web/components/spaces/*` (Phases 1–2 Implemented), `web/components/product-workspace/*` (Implemented), `web/components/librarian/*` Space extensions (Implemented).
 
 ## JTBD
 

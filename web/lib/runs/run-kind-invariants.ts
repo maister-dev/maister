@@ -32,6 +32,7 @@ const RUN_KIND_INVARIANTS = {
   agent: assertAgentRunInvariant,
   scratch: assertScratchRunInvariant,
   librarian: assertLibrarianRunInvariant,
+  space_librarian: assertSpaceLibrarianRunInvariant,
 } satisfies Record<RunKind, (input: RunKindInvariantInput) => void>;
 
 export function assertRunKindInvariant(input: RunKindInvariantInput): void {
@@ -46,19 +47,19 @@ export function withProjectRunKind<
 }
 
 /** Every run kind that can belong to a project. */
-export type ProjectRunKind = Exclude<RunKind, "librarian">;
+export type ProjectRunKind = Exclude<RunKind, "librarian" | "space_librarian">;
 
 /** A row read through a project (`runs.project_id = …` or an inner join to
- * `projects`) can never be a librarian run: `runs_librarian_shape_check` keeps
- * its `project_id` NULL. Reaching the throw means that invariant broke. */
+ * `projects`) can never be a librarian or space_librarian run: their shape
+ * checks keep `project_id` NULL. Reaching the throw means that invariant broke. */
 export function asProjectRunKind(
   kind: RunKind,
   runId?: string,
 ): ProjectRunKind {
-  if (kind === "librarian")
+  if (kind === "librarian" || kind === "space_librarian")
     throw new MaisterError(
       "CONFIG",
-      `run ${runId ?? "?"} is a librarian run on a project-scoped path`,
+      `run ${runId ?? "?"} is a ${kind} run on a project-scoped path`,
     );
 
   return kind;
@@ -169,6 +170,23 @@ function assertLibrarianRunInvariant(input: RunKindInvariantInput): void {
     throw new MaisterError(
       "CONFIG",
       "librarian run requires flowVersion=librarian",
+    );
+  }
+}
+
+// ADR-229: a space_librarian run executes one isolated scoped Space discussion turn.
+function assertSpaceLibrarianRunInvariant(input: RunKindInvariantInput): void {
+  if (input.taskId || input.flowId || input.flowRevisionId || input.agentId) {
+    throw new MaisterError(
+      "CONFIG",
+      "space_librarian run must not store taskId, flowId, flowRevisionId or agentId",
+    );
+  }
+
+  if (input.flowVersion !== "space_librarian") {
+    throw new MaisterError(
+      "CONFIG",
+      "space_librarian run requires flowVersion=space_librarian",
     );
   }
 }

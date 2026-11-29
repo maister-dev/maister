@@ -351,10 +351,10 @@ export async function projectTranscriptEvent(
 
   if (!run)
     throw new ExecutionEventProjectionError("transcript run is missing", true);
-  // ADR-185 / ADR-167 amendment: a librarian's transcript is its conversation
-  // (`librarian_messages`); its live tokens ride the run stream's canonical
-  // events. A second copy in `run_messages` would outlive a history clear.
-  if (run.kind === "librarian") return false;
+  // ADR-185 / ADR-229: a librarian or space_librarian transcript belongs to
+  // its conversation (`librarian_messages` / `space_discussion_messages`), not
+  // `run_messages`.
+  if (run.kind === "librarian" || run.kind === "space_librarian") return false;
   if (
     (event.eventType === "session.exited" ||
       event.eventType === "session.crashed") &&
@@ -1254,7 +1254,7 @@ async function projectTranscriptBatch(
     onProgress(firstRelevant);
     throw new ExecutionEventProjectionError("transcript run is missing", true);
   }
-  if (run.kind === "librarian") {
+  if (run.kind === "librarian" || run.kind === "space_librarian") {
     onProgress(events[events.length - 1]!);
 
     return events.length;

@@ -1,6 +1,6 @@
 # Space discussions
 
-**Status:** Designed ([ADR-229](../decisions/adr-229.md)). Traceable requirements and test ownership live in the [Multi-project Spaces traceability matrix](multi-project-spaces-traceability.md).
+**Status:** Phase 2 Implemented (`0421`–`0422` durable discussions, idle-only bind preview/confirm, isolated `space_librarian` turns, source-gated reads, pointer-only SSE stream, and shared Product/Librarian UI); inline proposal drafts (`0423`) remain Designed ([ADR-229](../decisions/adr-229.md)). Traceable requirements and test ownership live in the [Multi-project Spaces traceability matrix](multi-project-spaces-traceability.md).
 
 ## Purpose
 

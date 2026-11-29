@@ -1,0 +1,1134 @@
+import type { SessionUser } from "@/lib/authz";
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { ExecutionHosts } from "@/lib/execution-host/client";
+import type { SpaceDb } from "../access";
+
+import { randomUUID } from "node:crypto";
+
+import { eq, sql } from "drizzle-orm";
+import { NextRequest, NextResponse } from "next/server";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
+import {
+  runs,
+  spaceDiscussionEvents,
+  spaceDiscussionMessages,
+  spaceDiscussions,
+  spaceDiscussionTurnSources,
+  spaceDiscussionTurns,
+  tokenAuditLog,
+} from "@/lib/db/schema";
+import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import {
+  createFakeExecutionHost,
+  fakeExecutionHosts,
+  type FakeExecutionHost,
+} from "@/test-support/fake-execution-host";
+import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { seedLibrarianPlatform } from "@/test-support/librarian-seed";
+import {
+  startMainAndBrainPostgresTestDb,
+  type StartedPostgresTestDb,
+} from "@/test-support/pg-container";
+
+let database: StartedPostgresTestDb;
+let mockedSessionUser: SessionUser | null = null;
+let fake: FakeExecutionHost;
+let hosts: ExecutionHosts;
+
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => database.db,
+}));
+
+vi.mock("@/lib/authz", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/authz")>();
+
+  return {
+    ...actual,
+    requireActiveSession: vi.fn(async () => {
+      if (!mockedSessionUser) {
+        const { MaisterError } = await import("@/lib/errors");
+
+        throw new MaisterError("UNAUTHENTICATED", "Not signed in");
+      }
+
+      return mockedSessionUser;
+    }),
+  };
+});
+
+let createSpace: typeof import("../store").createSpace;
+let setSpaceMember: typeof import("../store").setSpaceMember;
+let removeSpaceMember: typeof import("../store").removeSpaceMember;
+let withdrawSpaceProject: typeof import("../store").withdrawSpaceProject;
+let issueSpaceLibrarianTurnToken: typeof import("../turn-authority").issueSpaceLibrarianTurnToken;
+let revokeSpaceLibrarianTurnToken: typeof import("../turn-authority").revokeSpaceLibrarianTurnToken;
+let dispatchSpaceDiscussionTurn: typeof import("../scoped-turns").dispatchSpaceDiscussionTurn;
+let actOnSpaceDiscussionTurn: typeof import("../scoped-turns").actOnSpaceDiscussionTurn;
+let failSpaceDiscussionTurnForHostLoss: typeof import("../scoped-turns").failSpaceDiscussionTurnForHostLoss;
+let reconcileSpaceDiscussionTurns: typeof import("../scoped-turns").reconcileSpaceDiscussionTurns;
+let settleSpaceDiscussionTurnInTx: typeof import("../scoped-turns").settleSpaceDiscussionTurnInTx;
+let spaceLibrarianAllowedToolNames: typeof import("../toolset").spaceLibrarianAllowedToolNames;
+let issueToken: typeof import("@/lib/tokens/issue").issueToken;
+let verifyToken: typeof import("@/lib/tokens/verify").verifyToken;
+let handleExt: typeof import("@/lib/tokens/ext-handler").handleExt;
+let handleKnowledgeExt: typeof import("@/lib/brain/knowledge-ext").handleKnowledgeExt;
+let projectTranscriptEvent: typeof import("@/lib/execution-host/events/transcript-projector").projectTranscriptEvent;
+let authorizeRuntimeObjectActor: typeof import("@/lib/execution-host/runtime-object-access").authorizeRuntimeObjectActor;
+let authorizeRuntimeObjectContentActor: typeof import("@/lib/execution-host/runtime-object-access").authorizeRuntimeObjectContentActor;
+let getRunStreamRoute: typeof import("@/app/api/runs/[runId]/stream/route").GET;
+let getRunTranscriptRoute: typeof import("@/app/api/runs/[runId]/transcript/route").GET;
+let getRunArtifactsRoute: typeof import("@/app/api/runs/[runId]/artifacts/route").GET;
+
+async function insertUser(
+  role: "admin" | "member" | "viewer" = "member",
+  name?: string,
+): Promise<SessionUser> {
+  const id = randomUUID();
+  const email = `${id}@example.test`;
+  const displayName = name ?? `User ${id.slice(0, 6)}`;
+
+  await database.pool.query(
+    `INSERT INTO users (id, email, name, role, account_status, must_change_password)
+     VALUES ($1, $2, $3, $4, 'active', false)`,
+    [id, email, displayName, role],
+  );
+
+  return {
+    id,
+    role,
+    accountStatus: "active",
+    mustChangePassword: false,
+    email,
+    name: displayName,
+  };
+}
+
+async function addProjectMember(
+  projectId: string,
+  userId: string,
+  role: "owner" | "admin" | "member" | "viewer" = "member",
+): Promise<void> {
+  await database.pool.query(
+    `INSERT INTO project_members (id, project_id, user_id, role)
+     VALUES ($1, $2, $3, $4)`,
+    [randomUUID(), projectId, userId, role],
+  );
+}
+
+async function removeProjectMember(
+  projectId: string,
+  userId: string,
+): Promise<void> {
+  await database.pool.query(
+    `DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`,
+    [projectId, userId],
+  );
+}
+
+async function insertTask(
+  projectId: string,
+  number: number,
+  title: string,
+): Promise<string> {
+  const id = randomUUID();
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status)
+     VALUES ($1, $2, $3, $4, $5, 'Backlog')`,
+    [id, projectId, number, title, `Prompt for ${title}`],
+  );
+
+  return id;
+}
+
+async function seedSpaceDiscussionWithTurn(input: {
+  spaceId: string;
+  actorId: string;
+  title?: string;
+  userBody: string;
+  selectedProjectIds: string[];
+  scopeGeneration?: number;
+  priorMessages?: Array<{
+    seq: bigint;
+    role: "user" | "assistant";
+    authorUserId: string | null;
+    body: string;
+    restrictedOnBind?: boolean;
+    visibilityRefs?: Array<{
+      sourceKind:
+        | "board"
+        | "brain"
+        | "repo_file"
+        | "artifact"
+        | "discussion"
+        | "reference";
+      projectId: string | null;
+      sourceId: string;
+      sourceRevision: string | null;
+    }>;
+  }>;
+}): Promise<{
+  discussionId: string;
+  triggerMessageId: string;
+  turnId: string;
+}> {
+  const discussionId = randomUUID();
+  const scopeGeneration = input.scopeGeneration ?? 1;
+
+  await database.db.insert(spaceDiscussions).values({
+    id: discussionId,
+    scopeKind: "space",
+    spaceId: input.spaceId,
+    projectId: null,
+    ownerUserId: null,
+    title: input.title ?? "Scoped discussion",
+    status: "open",
+    scopeGeneration,
+    contextEpoch: 1,
+    lastEventSeq: 0n,
+    revision: 1,
+    createdByUserId: input.actorId,
+  });
+
+  let maxSeq = 0n;
+
+  for (const prior of input.priorMessages ?? []) {
+    await database.db.insert(spaceDiscussionMessages).values({
+      id: randomUUID(),
+      discussionId,
+      seq: prior.seq,
+      role: prior.role,
+      authorUserId: prior.authorUserId,
+      scopeGeneration,
+      contextEpoch: 1,
+      body: prior.body,
+      visibilityRefs: prior.visibilityRefs ?? [],
+      restrictedOnBind: prior.restrictedOnBind ?? false,
+    });
+    if (prior.seq > maxSeq) maxSeq = prior.seq;
+  }
+
+  const triggerMessageId = randomUUID();
+  const triggerSeq = maxSeq + 1n;
+
+  await database.db.insert(spaceDiscussionMessages).values({
+    id: triggerMessageId,
+    discussionId,
+    seq: triggerSeq,
+    role: "user",
+    authorUserId: input.actorId,
+    scopeGeneration,
+    contextEpoch: 1,
+    body: input.userBody,
+    visibilityRefs: [],
+    restrictedOnBind: false,
+  });
+
+  const turnId = randomUUID();
+
+  await database.db.insert(spaceDiscussionTurns).values({
+    id: turnId,
+    discussionId,
+    triggerMessageId,
+    attemptSeq: 1,
+    requestedByUserId: input.actorId,
+    status: "queued",
+    scopeGeneration,
+    contextEpoch: 1,
+    selectedProjectIds: input.selectedProjectIds,
+  });
+
+  return { discussionId, triggerMessageId, turnId };
+}
+
+beforeAll(async () => {
+  vi.stubEnv("AUTH_SECRET", "space-scoped-turns-secret");
+  database = await startMainAndBrainPostgresTestDb({
+    databaseName: "space_scoped_turns_it",
+    poolMax: 10,
+  });
+
+  await seedLibrarianPlatform(database.db as never);
+
+  ({ createSpace, setSpaceMember, removeSpaceMember, withdrawSpaceProject } =
+    await import("../store"));
+  ({ issueSpaceLibrarianTurnToken, revokeSpaceLibrarianTurnToken } =
+    await import("../turn-authority"));
+  ({
+    dispatchSpaceDiscussionTurn,
+    actOnSpaceDiscussionTurn,
+    failSpaceDiscussionTurnForHostLoss,
+    reconcileSpaceDiscussionTurns,
+    settleSpaceDiscussionTurnInTx,
+  } = await import("../scoped-turns"));
+  ({ spaceLibrarianAllowedToolNames } = await import("../toolset"));
+  ({ issueToken } = await import("@/lib/tokens/issue"));
+  ({ verifyToken } = await import("@/lib/tokens/verify"));
+  ({ handleExt } = await import("@/lib/tokens/ext-handler"));
+  ({ handleKnowledgeExt } = await import("@/lib/brain/knowledge-ext"));
+  ({ projectTranscriptEvent } =
+    await import("@/lib/execution-host/events/transcript-projector"));
+  ({ authorizeRuntimeObjectActor, authorizeRuntimeObjectContentActor } =
+    await import("@/lib/execution-host/runtime-object-access"));
+  ({ GET: getRunStreamRoute } =
+    await import("@/app/api/runs/[runId]/stream/route"));
+  ({ GET: getRunTranscriptRoute } =
+    await import("@/app/api/runs/[runId]/transcript/route"));
+  ({ GET: getRunArtifactsRoute } =
+    await import("@/app/api/runs/[runId]/artifacts/route"));
+}, 240_000);
+
+beforeEach(async () => {
+  resetResolverForTests();
+  mockedSessionUser = null;
+  fake = createFakeExecutionHost();
+  hosts = (
+    await fakeExecutionHosts(database.db as unknown as ExecutionDb, { fake })
+  ).hosts;
+  fake.setStreamEvents([
+    {
+      type: "session.update",
+      sessionId: "fake",
+      monotonicId: 1,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Grounded answer from A+B." },
+      },
+    },
+  ]);
+});
+
+afterEach(() => {
+  mockedSessionUser = null;
+});
+
+afterAll(async () => {
+  await database?.stop();
+  vi.unstubAllEnvs();
+});
+
+describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T09 / SDS-04..07)", () => {
+  it("runs an isolated space_librarian turn on A+B only (excluding C and hidden messages) and enforces /api/runs/* 404 guards", async () => {
+    const owner = await insertUser("member", "Alice");
+    const otherUser = await insertUser("member", "Bob");
+    const globalAdmin = await insertUser("admin", "Root Admin");
+
+    const projA = await seedProjectRow(database.db as never, {
+      slug: "alpha-svc",
+    });
+    const projB = await seedProjectRow(database.db as never, {
+      slug: "beta-svc",
+    });
+    const projC = await seedProjectRow(database.db as never, {
+      slug: "secret-gamma",
+    });
+
+    await addProjectMember(projA.id, owner.id, "owner");
+    await addProjectMember(projB.id, owner.id, "owner");
+    await addProjectMember(projC.id, owner.id, "owner");
+
+    await insertTask(projA.id, 1, "Alpha API schema");
+    await insertTask(projB.id, 2, "Beta consumer retry");
+    await insertTask(projC.id, 3, "TOP_SECRET_GAMMA_TASK");
+
+    const space = await createSpace(
+      database.db as unknown as SpaceDb,
+      owner,
+      "idem-space-ab-0001",
+      {
+        slug: "scoped-ab-space",
+        name: "Scoped AB Space",
+        projectIds: [projA.id, projB.id, projC.id],
+      },
+    );
+
+    const { discussionId, turnId } = await seedSpaceDiscussionWithTurn({
+      spaceId: space.id,
+      actorId: owner.id,
+      userBody: "Summarize Alpha and Beta integration",
+      selectedProjectIds: [projA.id, projB.id],
+      priorMessages: [
+        {
+          seq: 1n,
+          role: "user",
+          authorUserId: otherUser.id,
+          body: "PRIVATE_PREBIND_NOTE_SHOULD_NOT_LEAK",
+          restrictedOnBind: true,
+        },
+        {
+          seq: 2n,
+          role: "assistant",
+          authorUserId: null,
+          body: "GAMMA_DERIVED_MESSAGE_SHOULD_NOT_LEAK",
+          visibilityRefs: [
+            {
+              sourceKind: "board",
+              projectId: projC.id,
+              sourceId: projC.id,
+              sourceRevision: null,
+            },
+          ],
+        },
+        {
+          seq: 3n,
+          role: "user",
+          authorUserId: owner.id,
+          body: "Visible Alpha context note",
+          visibilityRefs: [
+            {
+              sourceKind: "board",
+              projectId: projA.id,
+              sourceId: projA.id,
+              sourceRevision: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const settled = await dispatchSpaceDiscussionTurn(
+      database.db as unknown as SpaceDb,
+      turnId,
+      { hosts },
+    );
+
+    expect(settled).not.toBeNull();
+    expect(settled?.status).toBe("completed");
+    expect(settled?.responseMessageId).toBeTruthy();
+    expect(settled?.runId).toBeTruthy();
+
+    // 1. Inspect created ACP session payload: strict space-librarian MCP toolset & L1 profile.
+    const createCall = fake.callsOf("createSession")[0];
+
+    expect(createCall).toBeDefined();
+    const createPayload = createCall!.envelope!.payload as {
+      mcpServers?: Array<{ env?: Record<string, string> }>;
+      enforcementProfile?: { tools?: { allow?: string[] } };
+    };
+
+    expect(createPayload.mcpServers?.[0]?.env?.MAISTER_MCP_TOOLSET).toBe(
+      "space-librarian",
+    );
+    expect(createPayload.enforcementProfile?.tools?.allow).toEqual(
+      spaceLibrarianAllowedToolNames(),
+    );
+
+    // 2. Inspect prompt: includes A & B and visible message, strictly excludes C & hidden messages.
+    const promptCall = fake.callsOf("sendPrompt")[0];
+
+    expect(promptCall).toBeDefined();
+    const promptText = (promptCall!.envelope!.payload as { prompt: string })
+      .prompt;
+
+    expect(promptText).toContain("Alpha API schema");
+    expect(promptText).toContain("Beta consumer retry");
+    expect(promptText).toContain("Visible Alpha context note");
+    expect(promptText).not.toContain("TOP_SECRET_GAMMA_TASK");
+    expect(promptText).not.toContain("secret-gamma");
+    expect(promptText).not.toContain("PRIVATE_PREBIND_NOTE_SHOULD_NOT_LEAK");
+    expect(promptText).not.toContain("GAMMA_DERIVED_MESSAGE_SHOULD_NOT_LEAK");
+
+    // 3. Verify Run shape, persisted sources, assistant message, events, and token revocation.
+    const [runRow] = await database.db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, settled!.runId!));
+
+    expect(runRow.runKind).toBe("space_librarian");
+    expect(runRow.projectId).toBeNull();
+    expect(runRow.persistent).toBe(false);
+    expect(runRow.agentWorkspace).toBe("none");
+    expect(runRow.flowVersion).toBe("space_librarian");
+    expect(runRow.status).toBe("Done");
+
+    const sources = await database.db
+      .select()
+      .from(spaceDiscussionTurnSources)
+      .where(eq(spaceDiscussionTurnSources.turnId, turnId));
+
+    expect(sources.some((s) => s.projectId === projA.id)).toBe(true);
+    expect(sources.some((s) => s.projectId === projB.id)).toBe(true);
+    expect(sources.some((s) => s.projectId === projC.id)).toBe(false);
+
+    const [assistantMsg] = await database.db
+      .select()
+      .from(spaceDiscussionMessages)
+      .where(eq(spaceDiscussionMessages.id, settled!.responseMessageId!));
+
+    expect(assistantMsg.role).toBe("assistant");
+    expect(assistantMsg.body).toBe("Grounded answer from A+B.");
+    expect(assistantMsg.visibilityRefs.length).toBeGreaterThan(0);
+
+    const events = await database.db
+      .select()
+      .from(spaceDiscussionEvents)
+      .where(eq(spaceDiscussionEvents.discussionId, discussionId));
+
+    expect(events.map((e) => e.changeKind)).toEqual(
+      expect.arrayContaining(["message_created", "turn_settled"]),
+    );
+
+    // Ephemeral turn token MUST be revoked after settlement.
+    const tokRows = await database.pool.query(
+      `SELECT revoked_at, token_kind FROM project_tokens WHERE space_discussion_turn_id = $1`,
+      [turnId],
+    );
+
+    expect(tokRows.rows).toHaveLength(1);
+    expect(tokRows.rows[0].token_kind).toBe("space_librarian");
+    expect(tokRows.rows[0].revoked_at).not.toBeNull();
+
+    // 4. Transcript projector skips space_librarian runs (zero run_messages rows).
+    const projected = await projectTranscriptEvent(
+      database.db as unknown as ExecutionDb,
+      {
+        id: randomUUID(),
+        executionHostId: "host-1",
+        executionAssignmentId: "assign-1",
+        assignmentEpoch: 1,
+        runId: runRow.id,
+        hostSessionId: "sess-1",
+        runSequence: 1n,
+        hostSequence: 1n,
+        eventType: "session.update",
+        payload: {
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "should not project" },
+          },
+        },
+        occurredAt: new Date(),
+        ingestedAt: new Date(),
+      } as never,
+    );
+
+    expect(projected).toBe(false);
+
+    // 5. Generic /api/runs/[runId]/* endpoints MUST refuse space_librarian even for global admin & creator (SDS-05)!
+    for (const caller of [globalAdmin, owner]) {
+      mockedSessionUser = caller;
+      const runId = runRow.id;
+
+      const streamRes = await getRunStreamRoute(
+        new NextRequest(`http://localhost:3000/api/runs/${runId}/stream`),
+        { params: Promise.resolve({ runId }) },
+      );
+
+      expect(streamRes.status).toBe(404);
+
+      const transcriptRes = await getRunTranscriptRoute(
+        new NextRequest(`http://localhost:3000/api/runs/${runId}/transcript`),
+        { params: Promise.resolve({ runId }) },
+      );
+
+      expect(transcriptRes.status).toBe(404);
+
+      const pagedTranscriptRes = await getRunTranscriptRoute(
+        new NextRequest(
+          `http://localhost:3000/api/runs/${runId}/transcript?limit=10`,
+        ),
+        { params: Promise.resolve({ runId }) },
+      );
+
+      expect(pagedTranscriptRes.status).toBe(404);
+
+      const artifactsRes = await getRunArtifactsRoute(
+        new Request(`http://localhost:3000/api/runs/${runId}/artifacts`),
+        { params: Promise.resolve({ runId }) },
+      );
+
+      expect(artifactsRes.status).toBe(404);
+
+      const fakeRuntimeObj = {
+        object: { runId },
+        projectId: null,
+        companyId: null,
+        localPackageId: null,
+        createdByUserId: owner.id,
+        executionHost: {} as never,
+      } as never;
+
+      await expect(
+        authorizeRuntimeObjectActor(fakeRuntimeObj, caller.id),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "runtime_object_not_found" },
+      });
+
+      await expect(
+        authorizeRuntimeObjectContentActor(fakeRuntimeObj, caller.id),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "runtime_object_not_found" },
+      });
+    }
+  });
+
+  it("enforces token isolation, A+B subset boundary on handleExt/handleKnowledgeExt, and PG launch-origin trigger", async () => {
+    const owner = await insertUser("member", "Token Owner");
+    const projA = await seedProjectRow(database.db as never, {
+      slug: "tok-proj-a",
+    });
+    const projB = await seedProjectRow(database.db as never, {
+      slug: "tok-proj-b",
+    });
+    const projC = await seedProjectRow(database.db as never, {
+      slug: "tok-proj-c",
+    });
+
+    await addProjectMember(projA.id, owner.id, "owner");
+    await addProjectMember(projB.id, owner.id, "owner");
+    await addProjectMember(projC.id, owner.id, "owner");
+
+    const space = await createSpace(
+      database.db as unknown as SpaceDb,
+      owner,
+      "idem-space-tok-0001",
+      {
+        slug: "token-isolation-space",
+        name: "Token Isolation Space",
+        projectIds: [projA.id, projB.id, projC.id],
+      },
+    );
+
+    const { discussionId, turnId } = await seedSpaceDiscussionWithTurn({
+      spaceId: space.id,
+      actorId: owner.id,
+      userBody: "Check token isolation",
+      selectedProjectIds: [projA.id, projB.id],
+    });
+
+    // Human issuance path refuses space_librarian.
+    await expect(
+      issueToken(
+        {
+          projectId: null,
+          name: "bad-kind",
+          tokenKind: "space_librarian",
+          ownerUserId: owner.id,
+        },
+        database.db,
+      ),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+
+    // Minter refuses wildcard or mutating scopes.
+    await expect(
+      issueSpaceLibrarianTurnToken(database.db, {
+        turnId,
+        discussionId,
+        ownerUserId: owner.id,
+        expiresAt: new Date(Date.now() + 60_000),
+        scopes: ["*"],
+      }),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+
+    await expect(
+      issueSpaceLibrarianTurnToken(database.db, {
+        turnId,
+        discussionId,
+        ownerUserId: owner.id,
+        expiresAt: new Date(Date.now() + 60_000),
+        scopes: ["tasks:create"],
+      }),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+
+    // Mint valid token while turn is running.
+    await database.db
+      .update(spaceDiscussionTurns)
+      .set({ status: "running", startedAt: new Date() })
+      .where(eq(spaceDiscussionTurns.id, turnId));
+
+    const issued = await issueSpaceLibrarianTurnToken(database.db, {
+      turnId,
+      discussionId,
+      ownerUserId: owner.id,
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+
+    const verified = await verifyToken(issued.secret, database.db);
+
+    expect(verified.tokenKind).toBe("space_librarian");
+    expect(verified.actorLabel).toBe(`space_librarian:${owner.id}`);
+    expect(verified.spaceDiscussionTurnId).toBe(turnId);
+    expect(verified.spaceDiscussionSelectedProjectIds).toEqual([
+      projA.id,
+      projB.id,
+    ]);
+
+    // Default-DENY on handleExt without admitSpaceLibrarian.
+    const deniedRes = await handleExt(
+      new Request(
+        "http://localhost:3000/api/v1/ext/projects/tok-proj-a/tasks",
+        {
+          method: "GET",
+          headers: { authorization: `Bearer ${issued.secret}` },
+        },
+      ),
+      {
+        slug: "tok-proj-a",
+        scopeLabel: "tasks:read",
+        endpoint: "GET /api/v1/ext/projects/[slug]/tasks",
+        method: "GET",
+        admitLibrarian: true, // NOT admitSpaceLibrarian!
+        db: database.db,
+      },
+      async () => NextResponse.json({ ok: true }),
+    );
+
+    expect(deniedRes.status).toBe(403);
+
+    // Default-DENY on mutating method even if admitSpaceLibrarian: true.
+    const postDeniedRes = await handleExt(
+      new Request(
+        "http://localhost:3000/api/v1/ext/projects/tok-proj-a/tasks",
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${issued.secret}` },
+        },
+      ),
+      {
+        slug: "tok-proj-a",
+        scopeLabel: "tasks:read",
+        endpoint: "POST /api/v1/ext/projects/[slug]/tasks",
+        method: "POST",
+        admitSpaceLibrarian: true,
+        db: database.db,
+      },
+      async () => NextResponse.json({ ok: true }),
+    );
+
+    expect(postDeniedRes.status).toBe(403);
+
+    // Opted-in GET allows A & B, refuses C with existence-safe 404!
+    for (const slug of ["tok-proj-a", "tok-proj-b"]) {
+      const okRes = await handleExt(
+        new Request(`http://localhost:3000/api/v1/ext/projects/${slug}/tasks`, {
+          method: "GET",
+          headers: { authorization: `Bearer ${issued.secret}` },
+        }),
+        {
+          slug,
+          scopeLabel: "tasks:read",
+          endpoint: "GET /api/v1/ext/projects/[slug]/tasks",
+          method: "GET",
+          admitSpaceLibrarian: true,
+          db: database.db,
+        },
+        async () => NextResponse.json({ ok: true, slug }),
+      );
+
+      expect(okRes.status).toBe(200);
+    }
+
+    const projCRes = await handleExt(
+      new Request(
+        "http://localhost:3000/api/v1/ext/projects/tok-proj-c/tasks",
+        {
+          method: "GET",
+          headers: { authorization: `Bearer ${issued.secret}` },
+        },
+      ),
+      {
+        slug: "tok-proj-c",
+        scopeLabel: "tasks:read",
+        endpoint: "GET /api/v1/ext/projects/[slug]/tasks",
+        method: "GET",
+        admitSpaceLibrarian: true,
+        db: database.db,
+      },
+      async () => NextResponse.json({ ok: true }),
+    );
+
+    expect(projCRes.status).toBe(404);
+
+    // Audit log recorded space_discussion_turn_id.
+    const auditRows = await database.db
+      .select()
+      .from(tokenAuditLog)
+      .where(eq(tokenAuditLog.space_discussion_turn_id, turnId));
+
+    expect(auditRows.length).toBeGreaterThanOrEqual(4);
+
+    // Knowledge ext: refuses company or unselected project C with 404, allows selected A.
+    const kCRes = await handleKnowledgeExt(
+      new Request(
+        `http://localhost:3000/api/v1/ext/knowledge?ownerKind=project&ownerId=${projC.id}`,
+        {
+          method: "GET",
+          headers: { authorization: `Bearer ${issued.secret}` },
+        },
+      ),
+      "knowledge:read",
+      "GET /api/v1/ext/knowledge",
+      async () => NextResponse.json({ items: [], nextCursor: null }),
+      { librarian: "read" },
+    );
+
+    expect(kCRes.status).toBe(404);
+
+    const kARes = await handleKnowledgeExt(
+      new Request(
+        `http://localhost:3000/api/v1/ext/knowledge?ownerKind=project&ownerId=${projA.id}`,
+        {
+          method: "GET",
+          headers: { authorization: `Bearer ${issued.secret}` },
+        },
+      ),
+      "knowledge:read",
+      "GET /api/v1/ext/knowledge",
+      async () => NextResponse.json({ items: [], nextCursor: null }),
+      { librarian: "read" },
+    );
+
+    expect(kARes.status).toBe(200);
+
+    // PostgreSQL trigger `guard_task_launch_token_origin` refuses space_librarian tokens!
+    const taskId = await insertTask(projA.id, 99, "Launch trigger test");
+
+    await expect(
+      database.pool.query(
+        `INSERT INTO task_launch_intents (
+           id, project_id, task_id, state, source_kind, actor_user_id, actor_token_id,
+           idempotency_key, request_digest, effective_snapshot
+         ) VALUES ($1, $2, $3, 'pending', 'manual_api', $4, $5, $6, $7, '{}'::jsonb)`,
+        [
+          randomUUID(),
+          projA.id,
+          taskId,
+          owner.id,
+          issued.tokenId,
+          `idem-${randomUUID()}`,
+          "a".repeat(64),
+        ],
+      ),
+    ).rejects.toThrow(/token_kind|space_librarian|launch/i);
+
+    // Revoking owner's project A grant mid-turn immediately blocks reading A via handleExt.
+    await removeProjectMember(projA.id, owner.id);
+    const revokedARes = await handleExt(
+      new Request(
+        "http://localhost:3000/api/v1/ext/projects/tok-proj-a/tasks",
+        {
+          method: "GET",
+          headers: { authorization: `Bearer ${issued.secret}` },
+        },
+      ),
+      {
+        slug: "tok-proj-a",
+        scopeLabel: "tasks:read",
+        endpoint: "GET /api/v1/ext/projects/[slug]/tasks",
+        method: "GET",
+        admitSpaceLibrarian: true,
+        db: database.db,
+      },
+      async () => NextResponse.json({ ok: true }),
+    );
+
+    expect(revokedARes.status).toBe(404);
+
+    // Withdrawing selected project B from Space fails verifyToken!
+    await withdrawSpaceProject(
+      database.db as unknown as SpaceDb,
+      owner,
+      space.id,
+      projB.id,
+      space.revision,
+    );
+    await expect(verifyToken(issued.secret, database.db)).rejects.toMatchObject(
+      { kind: "revoked" },
+    );
+
+    await revokeSpaceLibrarianTurnToken(database.db, turnId);
+  });
+
+  it("fences mid-turn scope_generation drift (stale_scope) and mid-turn source grant revocation (source_access_revoked)", async () => {
+    const owner = await insertUser("member", "Fence Owner");
+    const coOwner = await insertUser("member", "Co-Owner");
+    const projA = await seedProjectRow(database.db as never, {
+      slug: "fence-proj-a",
+    });
+
+    await addProjectMember(projA.id, owner.id, "owner");
+    await addProjectMember(projA.id, coOwner.id, "owner");
+
+    const space = await createSpace(
+      database.db as unknown as SpaceDb,
+      owner,
+      "idem-space-fence-0001",
+      {
+        slug: "fence-space",
+        name: "Fence Space",
+        projectIds: [projA.id],
+      },
+    );
+
+    await setSpaceMember(
+      database.db as unknown as SpaceDb,
+      owner,
+      space.id,
+      coOwner.id,
+      space.revision,
+      { role: "owner" },
+    );
+
+    // Case 1: scope_generation bumps mid-turn -> settles as stale_scope with NO assistant message!
+    const { discussionId: disc1, turnId: turn1 } =
+      await seedSpaceDiscussionWithTurn({
+        spaceId: space.id,
+        actorId: owner.id,
+        userBody: "Will go stale",
+        selectedProjectIds: [projA.id],
+      });
+
+    await database.db
+      .update(spaceDiscussionTurns)
+      .set({ status: "running", startedAt: new Date() })
+      .where(eq(spaceDiscussionTurns.id, turn1));
+
+    await database.db
+      .update(spaceDiscussions)
+      .set({ scopeGeneration: 2 })
+      .where(eq(spaceDiscussions.id, disc1));
+
+    const staleSettled = await database.db.transaction((tx) =>
+      settleSpaceDiscussionTurnInTx(tx as unknown as SpaceDb, {
+        turnId: turn1,
+        outcome: { status: "completed", reply: "SHOULD NOT BE WRITTEN" },
+      }),
+    );
+
+    expect(staleSettled?.status).toBe("stale_scope");
+    expect(staleSettled?.responseMessageId).toBeNull();
+
+    const staleMsgs = await database.db
+      .select()
+      .from(spaceDiscussionMessages)
+      .where(eq(spaceDiscussionMessages.discussionId, disc1));
+
+    expect(staleMsgs.filter((m) => m.role === "assistant")).toHaveLength(0);
+
+    const staleEvents = await database.db
+      .select()
+      .from(spaceDiscussionEvents)
+      .where(eq(spaceDiscussionEvents.discussionId, disc1));
+
+    expect(staleEvents.some((e) => e.eventType === "discussion.reset")).toBe(
+      true,
+    );
+
+    // Case 2: actor removed from space_members mid-turn -> settles as failed (source_access_revoked) with NO assistant message!
+    const { turnId: turn2 } = await seedSpaceDiscussionWithTurn({
+      spaceId: space.id,
+      actorId: owner.id,
+      userBody: "Will lose access",
+      selectedProjectIds: [projA.id],
+    });
+
+    await database.db
+      .update(spaceDiscussionTurns)
+      .set({ status: "running", startedAt: new Date() })
+      .where(eq(spaceDiscussionTurns.id, turn2));
+
+    const latestSpace = await database.pool.query(
+      `SELECT revision FROM spaces WHERE id = $1`,
+      [space.id],
+    );
+
+    await removeSpaceMember(
+      database.db as unknown as SpaceDb,
+      coOwner,
+      space.id,
+      owner.id,
+      Number(latestSpace.rows[0].revision),
+    );
+
+    const revokedSettled = await database.db.transaction((tx) =>
+      settleSpaceDiscussionTurnInTx(tx as unknown as SpaceDb, {
+        turnId: turn2,
+        outcome: { status: "completed", reply: "SHOULD NOT BE WRITTEN" },
+      }),
+    );
+
+    expect(revokedSettled?.status).toBe("failed");
+    expect(revokedSettled?.responseMessageId).toBeNull();
+
+    const [turn2Row] = await database.db
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, turn2));
+
+    expect(turn2Row.errorReason).toBe("source_access_revoked");
+  });
+
+  it("supports cancel, retry (with idempotency + CAS), host-loss recovery, and deadline reconciliation", async () => {
+    const owner = await insertUser("member", "Action Owner");
+    const projA = await seedProjectRow(database.db as never, {
+      slug: "act-proj-a",
+    });
+
+    await addProjectMember(projA.id, owner.id, "owner");
+
+    const space = await createSpace(
+      database.db as unknown as SpaceDb,
+      owner,
+      "idem-space-act-0001",
+      {
+        slug: "action-space",
+        name: "Action Space",
+        projectIds: [projA.id],
+      },
+    );
+
+    const { discussionId, turnId } = await seedSpaceDiscussionWithTurn({
+      spaceId: space.id,
+      actorId: owner.id,
+      userBody: "Cancel then retry me",
+      selectedProjectIds: [projA.id],
+    });
+
+    // Cancel queued turn.
+    const cancelled = await actOnSpaceDiscussionTurn(
+      database.db as unknown as SpaceDb,
+      owner,
+      discussionId,
+      turnId,
+      "idem-cancel-0001",
+      { action: "cancel", expectedAttemptId: turnId, expectedStatus: "queued" },
+    );
+
+    expect(cancelled.status).toBe("cancelled");
+
+    // Idempotent replay with same key & payload returns same DTO.
+    const replayed = await actOnSpaceDiscussionTurn(
+      database.db as unknown as SpaceDb,
+      owner,
+      discussionId,
+      turnId,
+      "idem-cancel-0001",
+      { action: "cancel", expectedAttemptId: turnId, expectedStatus: "queued" },
+    );
+
+    expect(replayed.turnId).toBe(turnId);
+    expect(replayed.status).toBe("cancelled");
+
+    // Retry creates attemptSeq 2 and invokes dispatch hook.
+    const dispatchedIds: string[] = [];
+    const retried = await actOnSpaceDiscussionTurn(
+      database.db as unknown as SpaceDb,
+      owner,
+      discussionId,
+      turnId,
+      "idem-retry-0001",
+      {
+        action: "retry",
+        expectedAttemptId: turnId,
+        expectedStatus: "cancelled",
+      },
+      {
+        dispatch: (id) => {
+          dispatchedIds.push(id);
+        },
+      },
+    );
+
+    expect(retried.attemptSeq).toBe(2);
+    expect(retried.retriedFromTurnId).toBe(turnId);
+    expect(retried.status).toBe("queued");
+    expect(dispatchedIds).toEqual([retried.turnId]);
+
+    // Reconcile overdue running turn -> timed_out.
+    await database.db
+      .update(spaceDiscussionTurns)
+      .set({
+        status: "running",
+        startedAt: new Date(Date.now() - 20 * 60_000),
+        deadlineAt: new Date(Date.now() - 10 * 60_000),
+      })
+      .where(eq(spaceDiscussionTurns.id, retried.turnId));
+
+    const sweep = await reconcileSpaceDiscussionTurns(
+      database.db as unknown as SpaceDb,
+    );
+
+    expect(sweep.timedOut).toBeGreaterThanOrEqual(1);
+
+    const [timedOutRow] = await database.db
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, retried.turnId));
+
+    expect(timedOutRow.status).toBe("timed_out");
+
+    // Host-loss recovery fails a running space_librarian run cleanly.
+    const { turnId: hostLossTurnId } = await seedSpaceDiscussionWithTurn({
+      spaceId: space.id,
+      actorId: owner.id,
+      userBody: "Host dies mid-turn",
+      selectedProjectIds: [projA.id],
+    });
+    const hostLossRunId = randomUUID();
+
+    await database.db.insert(runs).values({
+      id: hostLossRunId,
+      runKind: "space_librarian",
+      projectId: null,
+      taskId: null,
+      flowId: null,
+      flowRevisionId: null,
+      flowVersion: "space_librarian",
+      flowRevision: "manual",
+      status: "Running",
+      persistent: false,
+      createdByUserId: owner.id,
+      agentWorkspace: "none",
+      startedAt: new Date(),
+    });
+    await database.db
+      .update(spaceDiscussionTurns)
+      .set({
+        status: "running",
+        runId: hostLossRunId,
+        startedAt: new Date(),
+      })
+      .where(eq(spaceDiscussionTurns.id, hostLossTurnId));
+
+    const hostLossOutcome = await failSpaceDiscussionTurnForHostLoss(
+      database.db as unknown as SpaceDb,
+      hostLossRunId,
+    );
+
+    expect(hostLossOutcome).toBe("failed");
+
+    const [failedTurn] = await database.db
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, hostLossTurnId));
+
+    expect(failedTurn.status).toBe("failed");
+    expect(failedTurn.errorReason).toBe("host_lost");
+
+    const [failedRun] = await database.db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, hostLossRunId));
+
+    expect(failedRun.status).toBe("Failed");
+
+    // Sanity check: confirm SQL count for this turn's events.
+    const evCount = await database.db.execute(
+      sql`SELECT count(*)::int AS c FROM space_discussion_events WHERE entity_id = ${hostLossTurnId}`,
+    );
+
+    expect(Number(evCount.rows[0].c)).toBeGreaterThanOrEqual(1);
+  });
+});

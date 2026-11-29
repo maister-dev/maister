@@ -6,19 +6,24 @@ import type {
   ProjectConversation,
 } from "@/lib/product-workspace/conversations";
 import type { SpaceRailGroup } from "@/lib/spaces/overview";
+import type {
+  SpaceDiscussionCreateResult,
+  SpaceDiscussionSummary,
+} from "@/lib/spaces/types";
 import type { SpaceClientProjectOption } from "@/lib/spaces/ui-helpers";
 
 import { Button } from "@heroui/react";
 import {
   ArchiveBoxIcon,
   ArrowUturnLeftIcon,
+  ChatBubbleLeftRightIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   PlusIcon,
 } from "@heroicons/react/24/outline";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Suspense,
   useEffect,
@@ -39,6 +44,7 @@ import {
   parseSpaceOriginParam,
   productProjectHref,
 } from "@/lib/product-workspace/navigation";
+import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 
 const minWidth = 200;
 const maxWidth = 340;
@@ -305,11 +311,13 @@ function ProjectSection({
 }
 
 function SpaceSection({
+  activeDiscussionId,
   activeFromSpace,
   activeProjectSlug,
   runProject,
   space,
 }: {
+  activeDiscussionId: string | undefined;
   activeFromSpace: string | null;
   activeProjectSlug: string | undefined;
   runProject: { path: string; id: string | null } | null;
@@ -318,8 +326,16 @@ function SpaceSection({
   const tSpaces = useTranslations("spaces");
   const pathname = usePathname();
   const spaceHref = `/product/spaces/${space.id}`;
+  const hasActiveDiscussion = Boolean(
+    activeDiscussionId &&
+    space.discussions.some(
+      (discussion) => discussion.id === activeDiscussionId,
+    ),
+  );
   const isSpaceActive =
-    pathname === spaceHref || activeFromSpace === space.id.toLowerCase();
+    pathname === spaceHref ||
+    activeFromSpace === space.id.toLowerCase() ||
+    hasActiveDiscussion;
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const open = expanded ?? isSpaceActive;
 
@@ -356,7 +372,38 @@ function SpaceSection({
         ) : null}
       </div>
       {open ? (
-        <div className="pl-3 pt-1">
+        <div className="space-y-1 pl-3 pt-1">
+          {space.discussions.length > 0 ? (
+            <ul className="grid gap-0.5">
+              {space.discussions.map((discussion) => {
+                const href = `/product/discussions/${discussion.id}`;
+
+                return (
+                  <li key={discussion.id} className="min-w-0">
+                    <Link
+                      aria-current={
+                        activeDiscussionId === discussion.id
+                          ? "page"
+                          : undefined
+                      }
+                      className="flex min-w-0 items-center gap-1.5 rounded px-2 py-1 text-ink-2 hover:bg-ivory/60 hover:text-ink aria-[current=page]:bg-ivory aria-[current=page]:font-semibold aria-[current=page]:text-ink"
+                      href={href}
+                      prefetch={false}
+                      title={discussion.title}
+                    >
+                      <ChatBubbleLeftRightIcon
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-mute"
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        {discussion.title}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
           {space.projects.length === 0 ? (
             <p className="px-2 py-1 text-[11px] text-mute">
               {tSpaces("emptyProjectsInSpace")}
@@ -403,11 +450,13 @@ function FromSpaceReader({
 }
 
 function SpacesRailSection({
+  activeDiscussionId,
   activeProjectSlug,
   mobile,
   runProject,
   spaces,
 }: {
+  activeDiscussionId: string | undefined;
   activeProjectSlug: string | undefined;
   mobile?: boolean;
   runProject: { path: string; id: string | null } | null;
@@ -429,6 +478,7 @@ function SpacesRailSection({
         {spaces.map((space) => (
           <SpaceSection
             key={space.id}
+            activeDiscussionId={activeDiscussionId}
             activeFromSpace={activeFromSpace}
             activeProjectSlug={activeProjectSlug}
             runProject={runProject}
@@ -440,15 +490,227 @@ function SpacesRailSection({
   );
 }
 
+function UnboundDiscussionsSection({
+  activeDiscussionId,
+  canCreateUnbound,
+  discussions,
+  mobile,
+}: {
+  activeDiscussionId: string | undefined;
+  canCreateUnbound: boolean;
+  discussions: readonly SpaceDiscussionSummary[];
+  mobile?: boolean;
+}): ReactElement | null {
+  const tSpaces = useTranslations("spaces");
+  const router = useRouter();
+  const [creating, setCreating] = useState(false);
+  const [errorKey, setErrorKey] = useState<string | null>(null);
+  const [, startTransition] = useTransition();
+
+  if (!canCreateUnbound && discussions.length === 0) return null;
+
+  async function createUnbound(): Promise<void> {
+    if (creating) return;
+    setCreating(true);
+    setErrorKey(null);
+
+    try {
+      const res = await fetch("/api/space-discussions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": crypto.randomUUID(),
+        },
+        body: JSON.stringify({ scopeKind: "unbound" }),
+      });
+
+      if (!res.ok) {
+        const parsed = await readSpaceApiErrorKey(res);
+
+        setErrorKey(parsed.key);
+
+        return;
+      }
+
+      const created = (await res.json()) as SpaceDiscussionCreateResult;
+
+      startTransition(() => {
+        router.push(`/product/discussions/${created.discussion.id}`);
+        router.refresh();
+      });
+    } catch {
+      setErrorKey("errors.generic");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  return (
+    <section
+      aria-label={tSpaces("discussions.unboundHeading")}
+      className="mt-2 border-t border-line-soft pt-2"
+      data-testid={mobile ? undefined : "product-unbound-rail"}
+    >
+      <div className="mb-1 flex items-center justify-between gap-1 px-2">
+        <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
+          {tSpaces("discussions.unboundHeading")}
+        </span>
+        {canCreateUnbound ? (
+          <Button
+            aria-label={tSpaces("discussions.newUnbound")}
+            className="h-6 min-w-0 gap-1 px-1.5 text-[11px] text-mute hover:text-ink"
+            data-testid={
+              mobile
+                ? "mobile-new-unbound-discussion-btn"
+                : "new-unbound-discussion-btn"
+            }
+            isDisabled={creating}
+            size="sm"
+            type="button"
+            variant="ghost"
+            onPress={() => void createUnbound()}
+          >
+            <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="truncate">{tSpaces("discussions.newShort")}</span>
+          </Button>
+        ) : null}
+      </div>
+      {errorKey ? (
+        <p className="px-2 py-1 text-[11px] text-amber" role="alert">
+          {tSpaces(errorKey)}
+        </p>
+      ) : null}
+      {discussions.length > 0 ? (
+        <ul className="grid gap-0.5 px-1 text-xs text-ink-2">
+          {discussions.map((discussion) => {
+            const href = `/product/discussions/${discussion.id}`;
+
+            return (
+              <li key={discussion.id} className="min-w-0">
+                <Link
+                  aria-current={
+                    activeDiscussionId === discussion.id ? "page" : undefined
+                  }
+                  className="flex min-w-0 items-center gap-1.5 rounded px-2 py-1 hover:bg-ivory/60 hover:text-ink aria-[current=page]:bg-ivory aria-[current=page]:font-semibold aria-[current=page]:text-ink"
+                  href={href}
+                  prefetch={false}
+                  title={discussion.title}
+                >
+                  <ChatBubbleLeftRightIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-mute"
+                  />
+                  <span className="min-w-0 flex-1 truncate">
+                    {discussion.title}
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+function ArchivedDiscussionsFooter({
+  activeDiscussionId,
+  discussions,
+  mobile,
+}: {
+  activeDiscussionId: string | undefined;
+  discussions: readonly SpaceDiscussionSummary[];
+  mobile?: boolean;
+}): ReactElement {
+  const tSpaces = useTranslations("spaces");
+  const hasActiveArchived = Boolean(
+    activeDiscussionId &&
+    discussions.some((discussion) => discussion.id === activeDiscussionId),
+  );
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const open = expanded ?? hasActiveArchived;
+
+  return (
+    <section
+      aria-label={tSpaces("discussions.archiveHeading")}
+      className="mt-2 border-t border-line-soft pt-2"
+      data-testid={mobile ? undefined : "product-discussions-archive"}
+    >
+      <Button
+        aria-expanded={open}
+        className="flex w-full items-center justify-between px-2 py-1 text-left font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
+        size="sm"
+        type="button"
+        variant="ghost"
+        onPress={() => setExpanded(!open)}
+      >
+        <span className="inline-flex items-center gap-1">
+          {open ? (
+            <ChevronDownIcon aria-hidden="true" className="size-3" />
+          ) : (
+            <ChevronRightIcon aria-hidden="true" className="size-3" />
+          )}
+          <ArchiveBoxIcon aria-hidden="true" className="size-3" />
+          {tSpaces("discussions.archiveHeading")}
+        </span>
+        {discussions.length > 0 ? (
+          <span className="rounded bg-ivory px-1 font-mono text-[10px] text-ink-2">
+            {discussions.length}
+          </span>
+        ) : null}
+      </Button>
+      {open ? (
+        discussions.length === 0 ? (
+          <p className="px-3 py-1 text-[11px] text-mute">
+            {tSpaces("discussions.archiveEmpty")}
+          </p>
+        ) : (
+          <ul className="mt-1 grid gap-0.5 px-1 text-xs text-ink-2">
+            {discussions.map((discussion) => {
+              const href = `/product/discussions/${discussion.id}`;
+
+              return (
+                <li key={discussion.id} className="min-w-0">
+                  <Link
+                    aria-current={
+                      activeDiscussionId === discussion.id ? "page" : undefined
+                    }
+                    className="flex min-w-0 items-center gap-1.5 rounded px-2 py-1 text-mute hover:bg-ivory/60 hover:text-ink aria-[current=page]:bg-ivory aria-[current=page]:font-semibold aria-[current=page]:text-ink"
+                    href={href}
+                    prefetch={false}
+                    title={discussion.title}
+                  >
+                    <ArchiveBoxIcon
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0"
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      {discussion.title}
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )
+      ) : null}
+    </section>
+  );
+}
+
 export function ProjectRail({
   projects,
   spaces = [],
+  unboundDiscussions = [],
+  archivedDiscussions = [],
   canCreateSpace = false,
   enrollableProjects = [],
   mobile,
 }: {
   projects: readonly RailwayProject[];
   spaces?: readonly SpaceRailGroup[];
+  unboundDiscussions?: readonly SpaceDiscussionSummary[];
+  archivedDiscussions?: readonly SpaceDiscussionSummary[];
   canCreateSpace?: boolean;
   enrollableProjects?: readonly SpaceClientProjectOption[];
   mobile?: boolean;
@@ -468,6 +730,9 @@ export function ProjectRail({
   const [createOpen, setCreateOpen] = useState(false);
   const drag = useRef<{ startX: number; width: number } | null>(null);
   const slug = /^\/(?:product\/)?projects\/([^/]+)(?:\/|$)/.exec(pathname)?.[1];
+  const activeDiscussionId = /^\/product\/discussions\/([^/]+)$/.exec(
+    pathname,
+  )?.[1];
 
   useEffect(() => {
     const runId = /^\/(?:runs|scratch-runs)\/([^/]+)(?:\/|$)/.exec(
@@ -568,6 +833,7 @@ export function ProjectRail({
         </div>
 
         <SpacesRailSection
+          activeDiscussionId={activeDiscussionId}
           activeProjectSlug={slug}
           mobile={mobile}
           runProject={runProject}
@@ -589,6 +855,19 @@ export function ProjectRail({
             />
           ))}
         </ul>
+
+        <UnboundDiscussionsSection
+          activeDiscussionId={activeDiscussionId}
+          canCreateUnbound={canCreateSpace}
+          discussions={unboundDiscussions}
+          mobile={mobile}
+        />
+
+        <ArchivedDiscussionsFooter
+          activeDiscussionId={activeDiscussionId}
+          discussions={archivedDiscussions}
+          mobile={mobile}
+        />
       </div>
 
       {canCreateSpace ? (

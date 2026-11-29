@@ -2,6 +2,7 @@
 
 import type { ReactElement, ReactNode } from "react";
 
+import { usePathname } from "next/navigation";
 import {
   createContext,
   useCallback,
@@ -21,10 +22,39 @@ import {
 export type LibrarianIndicatorState =
   "none" | "running" | "unread" | "action_required";
 
+export type LibrarianRouteContext =
+  | { mode: "personal" }
+  | { mode: "space_discussion"; discussionId: string }
+  | { mode: "space_new"; spaceId: string };
+
+const ROUTE_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function resolveLibrarianRouteContext(
+  pathname: string | null | undefined,
+): LibrarianRouteContext {
+  if (!pathname) return { mode: "personal" };
+
+  const discussionMatch = /^\/product\/discussions\/([^/]+)$/.exec(pathname);
+
+  if (discussionMatch && ROUTE_UUID_RE.test(discussionMatch[1])) {
+    return { mode: "space_discussion", discussionId: discussionMatch[1] };
+  }
+
+  const spaceMatch = /^\/product\/spaces\/([^/]+)$/.exec(pathname);
+
+  if (spaceMatch && ROUTE_UUID_RE.test(spaceMatch[1])) {
+    return { mode: "space_new", spaceId: spaceMatch[1] };
+  }
+
+  return { mode: "personal" };
+}
+
 type LibrarianContextValue = {
   ownerId: string;
   open: boolean;
   indicator: LibrarianIndicatorState;
+  routeContext: LibrarianRouteContext;
   /** Bumped on conversation or settings changes; the open panel refetches. */
   changeTick: number;
   accessTick: number;
@@ -87,6 +117,11 @@ export function LibrarianProvider({
   initialIndicator: LibrarianIndicatorState;
   children: ReactNode;
 }): ReactElement {
+  const pathname = usePathname();
+  const routeContext = useMemo(
+    () => resolveLibrarianRouteContext(pathname),
+    [pathname],
+  );
   const [open, setOpen] = useState(false);
   const [indicator, setIndicator] =
     useState<LibrarianIndicatorState>(initialIndicator);
@@ -262,6 +297,7 @@ export function LibrarianProvider({
       ownerId,
       open,
       indicator,
+      routeContext,
       changeTick,
       accessTick,
       hostComposerVisible: hostComposers > 0,
@@ -277,6 +313,7 @@ export function LibrarianProvider({
       ownerId,
       open,
       indicator,
+      routeContext,
       changeTick,
       accessTick,
       hostComposers,

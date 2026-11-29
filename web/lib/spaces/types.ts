@@ -150,3 +150,243 @@ export interface SpaceOverviewResponse {
 export interface SpaceOkResult {
   ok: true;
 }
+
+export const SPACE_DISCUSSION_SCOPE_KINDS = [
+  "unbound",
+  "project",
+  "space",
+] as const;
+export type SpaceDiscussionScopeKind =
+  (typeof SPACE_DISCUSSION_SCOPE_KINDS)[number];
+
+export const SPACE_DISCUSSION_TARGET_SCOPE_KINDS = [
+  "project",
+  "space",
+] as const;
+export type SpaceDiscussionTargetScopeKind =
+  (typeof SPACE_DISCUSSION_TARGET_SCOPE_KINDS)[number];
+
+export const SPACE_DISCUSSION_STATUSES = ["open", "closed"] as const;
+export type SpaceDiscussionStatus = (typeof SPACE_DISCUSSION_STATUSES)[number];
+
+export const SPACE_DISCUSSION_MESSAGE_ROLES = [
+  "user",
+  "assistant",
+  "system",
+] as const;
+export type SpaceDiscussionMessageRole =
+  (typeof SPACE_DISCUSSION_MESSAGE_ROLES)[number];
+
+export const SPACE_DISCUSSION_TURN_STATUSES = [
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+  "timed_out",
+  "stale_scope",
+] as const;
+export type SpaceDiscussionTurnStatus =
+  (typeof SPACE_DISCUSSION_TURN_STATUSES)[number];
+
+export const SPACE_DISCUSSION_SOURCE_KINDS = [
+  "board",
+  "repo_file",
+  "brain",
+  "artifact",
+  "discussion",
+  "reference",
+] as const;
+export type SpaceDiscussionSourceKind =
+  (typeof SPACE_DISCUSSION_SOURCE_KINDS)[number];
+
+export const SPACE_DISCUSSION_EVENT_TYPES = [
+  "discussion.changed",
+  "discussion.reset",
+] as const;
+export type SpaceDiscussionEventType =
+  (typeof SPACE_DISCUSSION_EVENT_TYPES)[number];
+
+export const SPACE_DISCUSSION_CHANGE_KINDS = [
+  "message_created",
+  "turn_started",
+  "turn_settled",
+  "proposal_updated",
+  "initiative_confirmed",
+  "scope_updated",
+  "access_revoked",
+] as const;
+export type SpaceDiscussionChangeKind =
+  (typeof SPACE_DISCUSSION_CHANGE_KINDS)[number];
+
+export const SPACE_DISCUSSION_RESET_REASONS = [
+  "resume_unavailable",
+  "access_changed",
+  "cursor_expired",
+  "scope_resync",
+  "context_reset",
+] as const;
+export type SpaceDiscussionResetReason =
+  (typeof SPACE_DISCUSSION_RESET_REASONS)[number];
+
+export const SPACE_DISCUSSION_TURN_ACTIONS = ["retry", "cancel"] as const;
+export type SpaceDiscussionTurnAction =
+  (typeof SPACE_DISCUSSION_TURN_ACTIONS)[number];
+
+export const SPACE_MAX_ACTIVE_DISCUSSIONS = 50;
+export const SPACE_DISCUSSION_USER_BODY_MAX = 20_000;
+export const SPACE_DISCUSSION_ASSISTANT_BODY_MAX = 60_000;
+export const SPACE_DISCUSSION_MAX_REFS = 20;
+export const SPACE_DISCUSSION_MAX_CITATIONS = 40;
+export const SPACE_LIBRARIAN_MAX_CONCURRENT_TURNS_PER_USER = 3;
+export const SPACE_LIBRARIAN_TURN_MAX_MINUTES = 10;
+export const SPACE_LIBRARIAN_CONTEXT_MAX_CHARS = 60_000;
+export const SPACE_LIBRARIAN_DAILY_TURNS_PER_USER = 200;
+export const SPACE_LIBRARIAN_EVENT_RETENTION_DAYS = 90;
+
+export interface SpaceDiscussionVisibilityRef {
+  sourceKind: SpaceDiscussionSourceKind;
+  projectId: string | null;
+  sourceId: string;
+  sourceRevision: string | null;
+  restrictionClass?: string;
+}
+
+export interface SpaceDiscussionSummary {
+  id: string;
+  scopeKind: SpaceDiscussionScopeKind;
+  spaceId: string | null;
+  projectId: string | null;
+  title: string;
+  status: SpaceDiscussionStatus;
+  scopeGeneration: number;
+  contextEpoch: number;
+  lastEventSeq: string;
+  archived: boolean;
+  readThroughSeq: string;
+}
+
+export interface SpaceDiscussionPage {
+  items: SpaceDiscussionSummary[];
+  nextCursor: string | null;
+}
+
+export interface SpaceDiscussionTurnDTO {
+  turnId: string;
+  discussionId: string;
+  attemptSeq: number;
+  retriedFromTurnId: string | null;
+  status: SpaceDiscussionTurnStatus;
+  scopeGeneration: number;
+  contextEpoch: number;
+  errorReason: string | null;
+  createdAt: string;
+}
+
+export interface SpaceDiscussionCitation {
+  sourceKind: SpaceDiscussionSourceKind;
+  projectId: string | null;
+  sourceId: string;
+  sourceRevision: string | null;
+  available: boolean;
+}
+
+export interface SpaceDiscussionMessageDTO {
+  id: string;
+  discussionId: string;
+  seq: string;
+  role: SpaceDiscussionMessageRole;
+  authorUserId: string | null;
+  turnId: string | null;
+  scopeGeneration: number;
+  contextEpoch: number;
+  body: string;
+  restricted: boolean;
+  citations: SpaceDiscussionCitation[];
+  createdAt: string;
+}
+
+export interface SpaceDiscussionMessagePage {
+  items: SpaceDiscussionMessageDTO[];
+  streamWatermarkSeq: string;
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+}
+
+export interface SpaceDiscussionDetail {
+  discussion: SpaceDiscussionSummary;
+  activeTurn: SpaceDiscussionTurnDTO | null;
+  currentProposalId: string | null;
+  canSend: boolean;
+  canBind: boolean;
+}
+
+export interface SpaceDiscussionCreateResult extends SpaceDiscussionDetail {
+  message: SpaceDiscussionMessageDTO | null;
+  turn: SpaceDiscussionTurnDTO | null;
+}
+
+export interface SpaceDiscussionViewerStateDTO {
+  discussionId: string;
+  archived: boolean;
+  readThroughSeq: string;
+  revision: number;
+}
+
+export interface SpaceDiscussionBindPreviewDTO {
+  previewToken: string;
+  oldScopeGeneration: number;
+  targetScopeKind: SpaceDiscussionTargetScopeKind;
+  targetScopeId: string;
+  targetAudienceGeneration: number;
+  watermarkSeq: string;
+  newlyAdmittedUserCount: number;
+  restrictedMessageCount: number;
+  expiresAt: string;
+}
+
+export interface SpaceDiscussionBindReceiptDTO {
+  discussionId: string;
+  newScopeKind: SpaceDiscussionTargetScopeKind;
+  newScopeId: string;
+  newScopeGeneration: number;
+  restrictedMessageCount: number;
+}
+
+export interface SpaceDiscussionTurnResult {
+  message: SpaceDiscussionMessageDTO;
+  turn: SpaceDiscussionTurnDTO | null;
+}
+
+export interface SpaceDiscussionChangedFrame {
+  type: "discussion.changed";
+  id: string;
+  discussionId: string;
+  spaceId: string | null;
+  changeKind: SpaceDiscussionChangeKind;
+  entityId: string | null;
+  scopeGeneration: number;
+  contextEpoch: number;
+  occurredAt: string;
+}
+
+export interface SpaceDiscussionResetFrame {
+  type: "discussion.reset";
+  id: string;
+  discussionId: string;
+  spaceId: string | null;
+  reason: SpaceDiscussionResetReason;
+  scopeGeneration: number;
+  contextEpoch: number;
+  occurredAt: string;
+}
+
+export interface SpaceDiscussionHeartbeatFrame {
+  type: "discussion.heartbeat";
+  occurredAt: string;
+}
+
+export type SpaceDiscussionStreamFrame =
+  | SpaceDiscussionChangedFrame
+  | SpaceDiscussionResetFrame
+  | SpaceDiscussionHeartbeatFrame;
