@@ -205,10 +205,29 @@ test.describe("P0-5 consensus inbox evidence", () => {
   });
 
   test.afterAll(async () => {
-    await pool.query("DELETE FROM runs WHERE parent_run_id = $1", [ids.run]);
-    await pool.query("DELETE FROM runs WHERE id = $1", [ids.run]);
-    await pool.query("DELETE FROM tasks WHERE id = $1", [ids.task]);
-    await pool.end();
+    const client = await pool.connect();
+
+    try {
+      await client.query("BEGIN");
+      // Coordinate with the projection worker, which claims consumer rows
+      // before it updates their runs.
+      await client.query(
+        "DELETE FROM execution_event_consumers WHERE run_id = ANY($1::text[])",
+        [[ids.run, ids.partialChild, ids.unavailableChild, ids.completeChild]],
+      );
+      await client.query("DELETE FROM runs WHERE parent_run_id = $1", [
+        ids.run,
+      ]);
+      await client.query("DELETE FROM runs WHERE id = $1", [ids.run]);
+      await client.query("DELETE FROM tasks WHERE id = $1", [ids.task]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+      await pool.end();
+    }
   });
 
   test("English inbox renders slots, causes, technical failures and downloads", async ({

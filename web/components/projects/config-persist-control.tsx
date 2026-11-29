@@ -4,7 +4,6 @@ import type { ReactElement } from "react";
 import type { ConfigWorkflow } from "@/lib/project-config-persistence/contracts";
 
 import { useEffect, useState } from "react";
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 
 import { ConfigPersistDialog } from "./config-persist-dialog";
@@ -12,6 +11,8 @@ import {
   useConfigPersistence,
   useConfigStatus,
 } from "./use-config-persistence";
+
+import { Button } from "@/components/ui/button";
 
 type AvailableOperation = Extract<
   ConfigWorkflow["operation"],
@@ -148,7 +149,6 @@ export function ConfigPersistControl({
               : ""}
           </p>
           <Button
-            className="rounded border border-line px-2.5 py-1 text-xs font-semibold"
             data-testid="config-persist-open"
             type="button"
             onPress={() =>
@@ -162,7 +162,6 @@ export function ConfigPersistControl({
           {dismissible ? (
             <Button
               aria-label={t("workflow.dismiss")}
-              className="rounded border border-line px-2 py-1 text-xs"
               type="button"
               onPress={() => {
                 window.localStorage.setItem(key, condition);

@@ -3,6 +3,7 @@
 import type { FieldRecipeProps } from "@/components/ui/primitives";
 import type {
   FocusEventHandler,
+  InputHTMLAttributes,
   KeyboardEventHandler,
   ReactElement,
   ReactNode,
@@ -71,7 +72,9 @@ export interface TextFieldProps extends SharedFieldProps {
   min?: number;
   max?: number;
   step?: number;
+  inputMode?: InputHTMLAttributes<HTMLInputElement>["inputMode"];
   inputRef?: Ref<HTMLInputElement>;
+  onFocus?: FocusEventHandler<HTMLInputElement>;
   autoFocus?: boolean;
   startContent?: ReactNode;
   endContent?: ReactNode;
@@ -90,6 +93,7 @@ export function TextField({
   font = "mono",
   id,
   inputClassName,
+  inputMode,
   inputRef,
   invalid,
   isDisabled,
@@ -104,6 +108,7 @@ export function TextField({
   name,
   onBlur,
   onChange,
+  onFocus,
   onKeyDown,
   placeholder,
   readOnly,
@@ -142,6 +147,7 @@ export function TextField({
             })
       }
       id={id}
+      inputMode={inputMode}
       list={list}
       max={max}
       maxLength={maxLength}
@@ -150,6 +156,7 @@ export function TextField({
       placeholder={placeholder}
       spellCheck={spellCheck}
       step={step}
+      onFocus={onFocus}
     />
   );
 

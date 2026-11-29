@@ -197,9 +197,9 @@ test("E2E-CPC-02: review precedes first commit, cancellation is inert and the Se
     .locator("summary")
     .filter({ hasText: /maister\.yaml/ })
     .click();
-  await expect(dialog.getByTestId("config-persist-diff")).toHaveValue(
-    /\+schemaVersion: 2/,
-  );
+  await expect(
+    dialog.getByTestId("config-persist-diff").getByRole("textbox"),
+  ).toHaveValue(/\+schemaVersion: 2/);
   await expect(dialog.getByTestId("config-persist-diff-view")).toContainText(
     "schemaVersion: 2",
   );
@@ -322,9 +322,9 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
     .locator("summary")
     .filter({ hasText: /maister\.yaml/ })
     .click();
-  await expect(dialog.getByTestId("config-persist-diff")).toHaveValue(
-    /Changed after review/,
-  );
+  await expect(
+    dialog.getByTestId("config-persist-diff").getByRole("textbox"),
+  ).toHaveValue(/Changed after review/);
 
   const base = `**/api/projects/${slug}/persist-config`;
   let serverFinished!: () => void;

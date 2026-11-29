@@ -384,7 +384,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
 
 ### Phase 3: Project Board, Tabs, Task Detail, Agent Detail & Evaluations
 
-- [ ] **Task 8a (`B5a` / `UIB-12`): Migrate Project Board, HITL, Tokens & Config-Persist Surfaces (`/projects/[slug]`)** (depends on 0c, 0d)
+- [x] **Task 8a (`B5a` / `UIB-12`): Migrate Project Board, HITL, Tokens & Config-Persist Surfaces (`/projects/[slug]`)** (depends on 0c, 0d)
   - **Goal:** Eliminate all 6 button radii (`0/4/6/10/18px/full`) and 8 heights on the board surface, fix 15+ `text-white` dark-mode contrast defects, and migrate `token-actions` & `new-task-modal` onto `ModalSurface`.
   - **RED → GREEN:**
     - **RED:** Add B5a files to `MIGRATED_B_SCOPE_FILES`; extend `token-actions.test.ts` (or add `token-actions.dom.test.ts`) for `ModalSurface` Escape/focus-restore from inner control.
@@ -398,6 +398,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 12 components above, `web/components/board/__tests__/*`, `b-scope-compliance.test.ts`, `docs/screens/projects/project-board.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `ConfirmDialog` busy-lock, feedback toasts, and `role="alert"` error banners.
   - **Verification:** `vitest` (`components/board`, `components/projects`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{m11b-takeover,m17-hitl-hybrid,consensus-resolution,plan-review-decisions,social-board,m16-external-operations}.spec.ts`.
+  - **Evidence:** Compliance and project token focus-restore checks recorded RED and passed. Focused tests passed (563 in 58 files), with clean touched ESLint, TypeScript and documentation links. The six specified Chromium specs passed across two runs, including consensus EN/RU, M17, takeover, external operations, plan review and social Board. New-task focus and failed-draft retention plus CPC-02 through CPC-04 passed against the production build.
 <!-- Commit checkpoint: PR #8 (B5a Project Board & HITL/Token/Config) -->
 
 - [ ] **Task 8b (`B5b` / `UIB-13`): Migrate Project Tabs & Modals — Members, Automations, MCP, Git, Agents-Attach, Dependencies & Packages** (depends on 0c, 0d, 0e)

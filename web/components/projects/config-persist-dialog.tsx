@@ -9,16 +9,14 @@ import type { ConfigPersistenceController } from "./use-config-persistence";
 
 import { useMemo, useState } from "react";
 import { DiffModeEnum, DiffView } from "@git-diff-view/react";
-import { Button, TextArea } from "@heroui/react";
 import { useTranslations } from "next-intl";
 
+import { TextareaField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useTheme } from "@/lib/theme";
 
 import "@git-diff-view/react/styles/diff-view.css";
-
-const buttonClass =
-  "rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50";
 
 export function ConfigPersistDialog({
   controller: c,
@@ -93,7 +91,6 @@ export function ConfigPersistDialog({
           ) : null}
           {error ? <p>{t("statusUnavailable")}</p> : null}
           <Button
-            className={buttonClass}
             isDisabled={c.busy}
             type="button"
             onPress={() => void c.refreshObservation()}
@@ -102,7 +99,6 @@ export function ConfigPersistDialog({
           </Button>
           {operation && c.receipt?.operationId !== operation.operationId ? (
             <Button
-              className={buttonClass}
               isDisabled={c.busy}
               type="button"
               onPress={() => void c.readReceipt(operation.operationId)}
@@ -132,7 +128,6 @@ export function ConfigPersistDialog({
           ) : null}
           <ConfigPersistDiff diff={c.preview.diff} label={t("diff")} />
           <Button
-            className={buttonClass}
             data-testid="config-persist-confirm"
             isDisabled={c.busy}
             type="button"
@@ -192,7 +187,6 @@ export function ConfigPersistDialog({
       ) : null}
       {needsRecovery ? (
         <Button
-          className={buttonClass}
           isDisabled={c.busy}
           type="button"
           onPress={() => void c.recover()}
@@ -206,7 +200,6 @@ export function ConfigPersistDialog({
       !uncertainPush &&
       !c.pushReview ? (
         <Button
-          className={buttonClass}
           data-testid="config-push-review"
           isDisabled={c.busy}
           type="button"
@@ -230,14 +223,13 @@ export function ConfigPersistDialog({
           <p className="break-all font-mono text-xs">
             {t("remoteBase")}: {c.pushReview.remoteBase ?? t("unborn")}
           </p>
-          <TextArea
+          <TextareaField
             readOnly
             aria-label={t("outgoing")}
-            className="w-full font-mono text-xs"
+            inputClassName="text-xs"
             value={c.pushReview.outgoingShas.join("\n") || t("pushUpToDate")}
           />
           <Button
-            className={buttonClass}
             data-testid="config-push-confirm"
             isDisabled={c.busy}
             type="button"
@@ -253,7 +245,6 @@ export function ConfigPersistDialog({
       !uncertainPush &&
       c.preview?.kind !== "ready" ? (
         <Button
-          className={buttonClass}
           data-testid="config-persist-refresh"
           type="button"
           onPress={() => void c.freshPreview()}
@@ -262,7 +253,6 @@ export function ConfigPersistDialog({
         </Button>
       ) : null}
       <Button
-        className={buttonClass}
         data-testid="config-persist-close"
         isDisabled={c.busy}
         type="button"
@@ -311,11 +301,11 @@ function ConfigPersistDiff({
       <details onToggle={(event) => setShowExact(event.currentTarget.open)}>
         <summary className="cursor-pointer text-sm">{label}</summary>
         {showExact ? (
-          <TextArea
+          <TextareaField
             readOnly
             aria-label={label}
-            className="min-h-64 w-full resize-y rounded border border-line p-3 font-mono text-xs"
-            data-testid="config-persist-diff"
+            inputClassName="min-h-64 resize-y text-xs"
+            testId="config-persist-diff"
             value={diff}
           />
         ) : null}

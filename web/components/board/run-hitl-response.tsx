@@ -20,9 +20,9 @@ import type {
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
-import { Button } from "@heroui/react";
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
 
+import { Button } from "@/components/ui/button";
 import { flowQuestionAgent } from "@/lib/hitl-response-contract";
 import {
   HitlDecisionControls,
@@ -952,10 +952,10 @@ export function RunHitlResponse({
             !sessionEnded ? (
               <Button
                 ref={storedActionRef}
-                className="border-amber bg-amber font-mono text-xs font-semibold text-white"
                 isDisabled={busy || pending}
                 size="sm"
                 type="button"
+                variant="primary"
                 onClick={() =>
                   void post(retryPayload as Record<string, unknown>)
                 }
@@ -967,10 +967,9 @@ export function RunHitlResponse({
             {reconciling ? (
               <Button
                 ref={storedActionRef}
-                className="border-line bg-paper font-mono text-xs font-semibold text-ink-2"
                 size="sm"
                 type="button"
-                variant="outline"
+                variant="secondary"
                 onClick={() => router.refresh()}
               >
                 <ArrowPathIcon aria-hidden="true" className="size-4" />
@@ -1114,23 +1113,25 @@ export function RunHitlResponse({
               {pendingReviewRework.preview.feedback.payload}
             </pre>
             <div className="flex items-center justify-end gap-2">
-              <button
-                className="rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold text-mute hover:border-mute hover:text-ink-2 disabled:opacity-50"
+              <Button
                 disabled={busy}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => setPendingReviewRework(null)}
               >
                 {t("reviewPreviewCancel")}
-              </button>
-              <button
-                className="rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-50"
+              </Button>
+              <Button
                 data-testid="review-feedback-preview-confirm"
                 disabled={busy}
+                size="sm"
                 type="button"
+                variant="primary"
                 onClick={confirmReviewRework}
               >
                 {t("reviewPreviewConfirm")}
-              </button>
+              </Button>
             </div>
           </div>
         </ConfirmDialog>
@@ -1146,23 +1147,25 @@ export function RunHitlResponse({
           onClose={() => setConfirmingBudgetAbandon(false)}
         >
           <div className="flex items-center justify-end gap-2">
-            <button
-              className="rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold text-mute hover:border-mute hover:text-ink-2 disabled:opacity-50"
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setConfirmingBudgetAbandon(false)}
             >
               {t("cancel")}
-            </button>
-            <button
-              className="rounded-lg border border-danger-line bg-danger-soft px-3.5 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-danger hover:bg-paper disabled:opacity-50"
+            </Button>
+            <Button
               data-testid="budget-drop-confirm-submit"
               disabled={busy}
+              size="sm"
               type="button"
+              variant="danger-soft"
               onClick={confirmBudgetAbandon}
             >
               {t("budgetAbandon")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

@@ -5,6 +5,7 @@ import type { ReactElement, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 
+import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/navigation/tabs";
 
 type Layout = "board" | "swimlanes" | "list";
@@ -61,16 +62,12 @@ export function BoardTools({
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
           {filters.map((f) => (
-            <button
+            <Button
               key={f.id}
               aria-pressed={activeFilter === f.id}
-              className={clsx(
-                "inline-flex items-center gap-[5px] rounded-full border px-2.5 py-[5px] font-mono text-[10.5px] tracking-[0.04em]",
-                activeFilter === f.id
-                  ? "border-ink bg-ink text-paper"
-                  : "border-line bg-paper text-mute hover:border-mute hover:text-ink-2",
-              )}
+              size="sm"
               type="button"
+              variant={activeFilter === f.id ? "primary" : "secondary"}
               onClick={() =>
                 setActiveFilter((cur) => (cur === f.id ? null : f.id))
               }
@@ -79,7 +76,7 @@ export function BoardTools({
               <b
                 className={clsx(
                   "font-semibold",
-                  activeFilter === f.id ? "text-paper" : "text-ink",
+                  activeFilter === f.id ? "text-on-amber" : "text-ink",
                 )}
               >
                 {f.value}
@@ -93,7 +90,7 @@ export function BoardTools({
               >
                 ▾
               </span>
-            </button>
+            </Button>
           ))}
         </div>
         <div className="flex items-center gap-2.5 font-mono text-[10.5px] tracking-[0.02em] text-mute">

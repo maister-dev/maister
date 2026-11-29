@@ -260,10 +260,10 @@ describe("HitlDecisionControls — pure HITL response rendering (M17 P4)", () =>
       expect(html).toContain("Avoids expanding the implementation work.");
       expect(html).toContain("Answer blockers first");
       expect(html).toMatch(
-        /<button[^>]*disabled[^>]*>run\.decisionApprove<\/button>/,
+        /<button[^>]*\sdisabled=""[^>]*>run\.decisionApprove<\/button>/,
       );
       expect(html).toMatch(
-        /<button(?![^>]*disabled)[^>]*>run\.decisionRework<\/button>/,
+        /<button(?![^>]*\sdisabled="")[^>]*>run\.decisionRework<\/button>/,
       );
     });
 
@@ -531,11 +531,12 @@ describe("HitlDecisionControls — pure HITL response rendering (M17 P4)", () =>
     it("renders a textarea for a json field and an input for the others", () => {
       const html = render({ kind: "form", schema: jsonSchema });
 
-      expect(html).toContain('<textarea class="min-h-[80px]');
-      expect(html).toContain('id="hitl-form-field-payload"');
-      // The sibling string field keeps the single-line input.
-      expect(html).toContain('id="hitl-form-field-title" placeholder');
-      expect(html).toContain('type="text"');
+      expect(html).toMatch(
+        /<textarea[^>]*\bid="hitl-form-field-payload"[^>]*>/u,
+      );
+      expect(html).toMatch(
+        /<input(?=[^>]*\bid="hitl-form-field-title")(?=[^>]*\btype="text")[^>]*>/u,
+      );
     });
 
     it("shows the parsed-as-JSON hint when the value is valid JSON", () => {
@@ -661,7 +662,7 @@ describe("HitlDecisionControls — pure HITL response rendering (M17 P4)", () =>
         disabled: true,
       });
 
-      expect(html).toContain("disabled");
+      expect(html).toContain(' disabled=""');
     });
 
     it("does not disable buttons when disabled is false", () => {
@@ -675,8 +676,9 @@ describe("HitlDecisionControls — pure HITL response rendering (M17 P4)", () =>
 
       // The disabled attribute should not be present on buttons.
       const buttonCount = (html.match(/<button[^>]*>/g) || []).length;
-      const disabledCount = (html.match(/<button[^>]*disabled[^>]*>/g) || [])
-        .length;
+      const disabledCount = (
+        html.match(/<button[^>]*\sdisabled=""[^>]*>/g) || []
+      ).length;
 
       expect(disabledCount).toBe(0);
       expect(buttonCount).toBeGreaterThan(0);
@@ -779,9 +781,11 @@ describe("HitlDecisionControls — review gate panel (ADR-072 Task 13)", () => {
         labels: PANEL_LABELS,
       });
 
-      expect(buttonTagFor(html, "run.decisionRework")).toContain("disabled");
+      expect(buttonTagFor(html, "run.decisionRework")).toContain(
+        ' disabled=""',
+      );
       expect(buttonTagFor(html, "run.sendBackWithComments")).toContain(
-        "disabled",
+        ' disabled=""',
       );
       expect(html).toContain("rework limit reached: all 2 review visits used");
     });
@@ -794,7 +798,7 @@ describe("HitlDecisionControls — review gate panel (ADR-072 Task 13)", () => {
       });
 
       expect(buttonTagFor(html, "run.decisionApprove")).not.toContain(
-        "disabled",
+        ' disabled=""',
       );
     });
 
@@ -806,10 +810,10 @@ describe("HitlDecisionControls — review gate panel (ADR-072 Task 13)", () => {
       });
 
       expect(buttonTagFor(html, "run.decisionRework")).not.toContain(
-        "disabled",
+        ' disabled=""',
       );
       expect(buttonTagFor(html, "run.sendBackWithComments")).not.toContain(
-        "disabled",
+        ' disabled=""',
       );
       expect(html).not.toContain("rework limit reached");
     });
@@ -822,7 +826,7 @@ describe("HitlDecisionControls — review gate panel (ADR-072 Task 13)", () => {
       });
 
       expect(buttonTagFor(html, "run.decisionRework")).not.toContain(
-        "disabled",
+        ' disabled=""',
       );
     });
   });
@@ -838,7 +842,7 @@ describe("HitlDecisionControls — review gate panel (ADR-072 Task 13)", () => {
 
       expect(html).toContain("2 open threads stay unresolved on approve");
       expect(buttonTagFor(html, "run.decisionApprove")).not.toContain(
-        "disabled",
+        ' disabled=""',
       );
     });
 
@@ -1124,8 +1128,8 @@ describe("HitlDecisionControls — budget_breach card", () => {
       disabled: true,
     });
 
-    expect(buttonTagFor(html, "Raise &amp; resume")).toContain("disabled");
-    expect(buttonTagFor(html, ">Discard<")).toContain("disabled");
+    expect(buttonTagFor(html, "Raise &amp; resume")).toContain(' disabled=""');
+    expect(buttonTagFor(html, ">Discard<")).toContain(' disabled=""');
   });
 });
 
@@ -1258,9 +1262,9 @@ describe("HitlDecisionControls — consensus resolution card (M41)", () => {
       comments: "Resolve with Planner A.",
     });
 
-    expect(buttonTagFor(blankHtml, "Use resolution")).toContain("disabled");
+    expect(buttonTagFor(blankHtml, "Use resolution")).toContain(' disabled=""');
     expect(buttonTagFor(filledHtml, "Use resolution")).not.toContain(
-      "disabled",
+      ' disabled=""',
     );
   });
 
@@ -1451,7 +1455,7 @@ describe("HitlDecisionControls — consensus P0-5 evidence", () => {
     expect(html).toContain('data-testid="consensus-unavailable-draft-2"');
     expect(html).toContain("Use draft 3");
     expect(openingTag(html, "consensus-pick-draft-3")).not.toContain(
-      "disabled",
+      ' disabled=""',
     );
     expect(html).not.toContain("Draft unavailable.");
   });
@@ -1554,10 +1558,10 @@ describe("HitlDecisionControls — consensus P0-5 evidence", () => {
     });
 
     expect(openingTag(html, "consensus-pick-draft-1")).not.toContain(
-      "disabled",
+      ' disabled=""',
     );
     expect(openingTag(html, "consensus-pick-draft-2")).not.toContain(
-      "disabled",
+      ' disabled=""',
     );
     expect(html).not.toContain('data-testid="consensus-escalation"');
     expect(html).toContain("scope");
@@ -1699,8 +1703,8 @@ describe("HitlDecisionControls — hook_trip card (M40)", () => {
       disabled: true,
     });
 
-    expect(buttonTagFor(html, ">Resume<")).toContain("disabled");
-    expect(buttonTagFor(html, ">Abort<")).toContain("disabled");
+    expect(buttonTagFor(html, ">Resume<")).toContain(' disabled=""');
+    expect(buttonTagFor(html, ">Abort<")).toContain(' disabled=""');
   });
 });
 

@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 import { readFakeGhState } from "./_seed/fake-gh";
 import {
@@ -392,10 +393,11 @@ test.describe("Manual task admission through the real browser and controlled pro
       .fill(
         "Add the controlled documentation proof, verify it with the blocking check, and obtain human review before PR delivery.",
       );
-    await page
-      .getByRole("dialog")
-      .getByLabel("Flow")
-      .selectOption(fixture.flowId);
+    await chooseSelectOption(
+      page.getByRole("dialog"),
+      /Flow$/u,
+      fixture.flowRef,
+    );
     const createdResponse = page.waitForResponse(
       (response) =>
         response.url().endsWith(`/api/projects/${fixture.slug}/tasks`) &&

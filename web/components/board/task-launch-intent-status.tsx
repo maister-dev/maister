@@ -4,11 +4,11 @@ import type { ReactElement } from "react";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 
 import { ArrowPathIcon, XMarkIcon } from "@heroicons/react/24/outline";
-import { Button } from "@heroui/react";
 import { useEffect, useRef } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
 import { useSharedAttentionStream } from "@/components/attention/attention-stream-provider";
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
 import { taskLaunchReasonKey } from "@/lib/tasks/launch-reason";
@@ -242,7 +242,7 @@ export function TaskLaunchIntentStatus({
             isDisabled={busy}
             size="sm"
             type="button"
-            variant="outline"
+            variant="secondary"
             onClick={() => void onRetryRequest()}
           >
             <ArrowPathIcon aria-hidden="true" className="size-4" />
@@ -254,7 +254,7 @@ export function TaskLaunchIntentStatus({
             isDisabled={busy}
             size="sm"
             type="button"
-            variant="outline"
+            variant="secondary"
             onClick={() => void onRefresh()}
           >
             <ArrowPathIcon aria-hidden="true" className="size-4" />
@@ -266,7 +266,7 @@ export function TaskLaunchIntentStatus({
             isDisabled={busy}
             size="sm"
             type="button"
-            variant="outline"
+            variant="secondary"
             onClick={() => void onCancel()}
           >
             <XMarkIcon aria-hidden="true" className="size-4 text-rose-600" />
@@ -303,7 +303,7 @@ export function TaskLaunchIntentStatus({
             isDisabled={busy}
             size="sm"
             type="button"
-            variant="outline"
+            variant="secondary"
             onClick={onNewLaunch}
           >
             {t("admission.newLaunch")}

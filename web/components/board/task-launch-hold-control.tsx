@@ -7,10 +7,11 @@ import {
   CheckIcon,
   ExclamationTriangleIcon,
 } from "@heroicons/react/24/outline";
-import { Button } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
+
+import { Button } from "@/components/ui/button";
 
 /** Resolving an independent hold is a separate human decision, never a launch or an accepted assessment. */
 export function TaskLaunchHoldControl({
@@ -88,7 +89,7 @@ export function TaskLaunchHoldControl({
           isDisabled={busy || pending}
           size="sm"
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={() => (reviewing ? void resolveHold() : setReviewing(true))}
         >
           <CheckIcon aria-hidden="true" className="size-4" />

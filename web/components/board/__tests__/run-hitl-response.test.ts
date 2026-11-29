@@ -103,11 +103,13 @@ describe("RunHitlResponse — review gate panel wiring (ADR-072 Task 13)", () =>
       schema: { ...REVIEW_SCHEMA, maxLoops: 1, gateAttempt: 2 },
     });
 
-    expect(buttonTagFor(html, "run.decisionRework")).toContain("disabled");
+    expect(buttonTagFor(html, "run.decisionRework")).toContain(' disabled=""');
     expect(buttonTagFor(html, "run.sendBackWithComments")).toContain(
-      "disabled",
+      ' disabled=""',
     );
-    expect(buttonTagFor(html, "run.decisionApprove")).not.toContain("disabled");
+    expect(buttonTagFor(html, "run.decisionApprove")).not.toContain(
+      ' disabled=""',
+    );
     expect(html).toContain("run.reviewReworkExhausted");
   });
 
@@ -116,7 +118,9 @@ describe("RunHitlResponse — review gate panel wiring (ADR-072 Task 13)", () =>
       schema: { ...REVIEW_SCHEMA, maxLoops: 2, gateAttempt: 2 },
     });
 
-    expect(buttonTagFor(html, "run.decisionRework")).not.toContain("disabled");
+    expect(buttonTagFor(html, "run.decisionRework")).not.toContain(
+      ' disabled=""',
+    );
     expect(html).not.toContain("run.reviewReworkExhausted");
   });
 
@@ -128,7 +132,9 @@ describe("RunHitlResponse — review gate panel wiring (ADR-072 Task 13)", () =>
     expect(html).toContain("run.reviewOpenCount");
     expect(html).toContain("run.reviewOutdatedCount");
     expect(html).toContain("run.reviewApproveOpenWarn");
-    expect(buttonTagFor(html, "run.decisionApprove")).not.toContain("disabled");
+    expect(buttonTagFor(html, "run.decisionApprove")).not.toContain(
+      ' disabled=""',
+    );
   });
 
   it("renders no badges and no warn without reviewCounts (board/inbox consumers)", () => {
@@ -178,8 +184,10 @@ describe("RunHitlResponse — budget breach staged controls", () => {
       ],
     });
 
-    expect(buttonTagFor(html, "run.budgetRaiseResume")).toContain("disabled");
-    expect(buttonTagFor(html, "run.budgetAbandon")).toContain("disabled");
+    expect(buttonTagFor(html, "run.budgetRaiseResume")).toContain(
+      ' disabled=""',
+    );
+    expect(buttonTagFor(html, "run.budgetAbandon")).toContain(' disabled=""');
     expect(html).toContain('data-testid="budget-claim-stage"');
   });
 });
