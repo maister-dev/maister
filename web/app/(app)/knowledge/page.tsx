@@ -3,13 +3,14 @@ import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
 import Link from "next/link";
-import { Button } from "@heroui/react";
 import { getTranslations } from "next-intl/server";
 
+import { SearchField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import {
   KnowledgeHeader,
   KnowledgeOwner,
-  knowledgeFieldClass,
   knowledgePanelClass,
 } from "@/components/brain/knowledge-view";
 import { requireActiveSession } from "@/lib/authz";
@@ -72,96 +73,78 @@ export default async function KnowledgePage({
         className={`${knowledgePanelClass} mb-5 grid items-end gap-3 sm:grid-cols-3 lg:grid-cols-4`}
         method="get"
       >
-        <label className="text-sm sm:col-span-2">
-          {t("search")}
-          <input
-            className={`${knowledgeFieldClass} mt-1`}
-            defaultValue={input.q}
-            maxLength={2000}
-            name="q"
-            type="search"
-          />
-        </label>
-        <label className="text-sm">
-          {t("owner")}
-          <select
-            aria-label={t("owner")}
-            className={`${knowledgeFieldClass} mt-1`}
-            defaultValue={input.owner ? knowledgeOwnerValue(input.owner) : ""}
-            name="owner"
-          >
-            <option value="">{t("allAccessible")}</option>
-            {owners.map((owner) => (
-              <option key={owner.value} value={owner.value}>
-                {owner.projectName ?? t("company")}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t("kind")}
-          <select
-            aria-label={t("kind")}
-            className={`${knowledgeFieldClass} mt-1`}
-            defaultValue={input.kind ?? ""}
-            name="kind"
-          >
-            <option value="">{t("allKinds")}</option>
-            {KNOWLEDGE_KINDS.map((kind) => (
-              <option key={kind} value={kind}>
-                {t(`kindValue.${kind}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t("confirmation")}
-          <select
-            aria-label={t("confirmation")}
-            className={`${knowledgeFieldClass} mt-1`}
-            defaultValue={input.confirmation ?? ""}
-            name="confirmation"
-          >
-            <option value="">{t("allStates")}</option>
-            {["unconfirmed", "confirmed", "revoked"].map((state) => (
-              <option key={state} value={state}>
-                {t(`state.${state}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t("freshness")}
-          <select
-            aria-label={t("freshness")}
-            className={`${knowledgeFieldClass} mt-1`}
-            defaultValue={input.freshness ?? ""}
-            name="freshness"
-          >
-            <option value="">{t("allStates")}</option>
-            {["current", "stale", "unknown"].map((state) => (
-              <option key={state} value={state}>
-                {t(`state.${state}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t("conflicts")}
-          <select
-            aria-label={t("conflicts")}
-            className={`${knowledgeFieldClass} mt-1`}
-            defaultValue={input.conflict ?? ""}
-            name="conflict"
-          >
-            <option value="">{t("allStates")}</option>
-            {["unresolved", "resolved"].map((state) => (
-              <option key={state} value={state}>
-                {t(`state.${state}`)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SearchField
+          defaultValue={input.q}
+          label={t("search")}
+          maxLength={2000}
+          name="q"
+          size="sm"
+        />
+        <SelectField
+          aria-label={t("owner")}
+          defaultValue={input.owner ? knowledgeOwnerValue(input.owner) : ""}
+          name="owner"
+          options={[
+            { value: "", label: t("allAccessible") },
+            ...owners.map((owner) => ({
+              value: String(owner.value),
+              label: owner.projectName ?? t("company"),
+            })),
+          ]}
+          size="sm"
+        />
+        <SelectField
+          aria-label={t("kind")}
+          defaultValue={input.kind ?? ""}
+          name="kind"
+          options={[
+            { value: "", label: t("allKinds") },
+            ...KNOWLEDGE_KINDS.map((kind) => ({
+              value: String(kind),
+              label: t(`kindValue.${kind}`),
+            })),
+          ]}
+          size="sm"
+        />
+        <SelectField
+          aria-label={t("confirmation")}
+          defaultValue={input.confirmation ?? ""}
+          name="confirmation"
+          options={[
+            { value: "", label: t("allStates") },
+            ...["unconfirmed", "confirmed", "revoked"].map((state) => ({
+              value: String(state),
+              label: t(`state.${state}`),
+            })),
+          ]}
+          size="sm"
+        />
+        <SelectField
+          aria-label={t("freshness")}
+          defaultValue={input.freshness ?? ""}
+          name="freshness"
+          options={[
+            { value: "", label: t("allStates") },
+            ...["current", "stale", "unknown"].map((state) => ({
+              value: String(state),
+              label: t(`state.${state}`),
+            })),
+          ]}
+          size="sm"
+        />
+        <SelectField
+          aria-label={t("conflicts")}
+          defaultValue={input.conflict ?? ""}
+          name="conflict"
+          options={[
+            { value: "", label: t("allStates") },
+            ...["unresolved", "resolved"].map((state) => ({
+              value: String(state),
+              label: t(`state.${state}`),
+            })),
+          ]}
+          size="sm"
+        />
         <Button type="submit" variant="secondary">
           {t("searchAction")}
         </Button>

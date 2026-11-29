@@ -497,7 +497,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** RED recorded the missing outcome guards, modal and Scratch selector regressions. All 341 focused Runs, Scratch, Brain and Librarian cases passed together, including preserved multipart file submission and exact resolve/signal outcomes. Scoped lint and TypeScript passed. All ten production Chromium spec groups passed across runs, including both languages of Peek, the interrupt, evidence-filter and payload flows, transcript restoration, waits, gate chat, and Scratch launch and composer.
 <!-- Commit checkpoint: PR #13 (B9 Runs & Scratch) -->
 
-- [ ] **Task 13 (`B10` / `UIB-18`): Migrate Knowledge (`#23–#32`), Project Brain, Company Grants & Librarian** (depends on 0c, 0d, 0e)
+- [x] **Task 13 (`B10` / `UIB-18`): Migrate Knowledge (`#23–#32`), Project Brain, Company Grants & Librarian** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B10 files to `MIGRATED_B_SCOPE_FILES`; create `web/components/librarian/__tests__/librarian-memory-dialog.dom.test.ts` and `web/components/brain/__tests__/knowledge-proposal-form.dom.test.ts` testing `ModalSurface` Escape/focus-restore from inner control, proposal form submission, and `SelectField` GET-form query serialization.
     - **GREEN:**
@@ -513,6 +513,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 18 files above, tests & E2E specs above, `b-scope-compliance.test.ts`, 4 docs above.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `ConfirmDialog` busy-lock and accessible error/status regions in proposal review, grant revocation, and librarian turns.
   - **Verification:** `vitest` (`components/brain`, `components/librarian`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; `CI=true pnpm validate:docs:all`; targeted E2E `e2e/{company-brain,inbox,librarian-panel}.spec.ts`.
+  - **Evidence:** The source guard and new dialog/form cases were red before migration. All 59 focused cases passed, including portaled Escape and focus restoration, native FormData, localized missing owner/principal/target feedback with zero mutations, and exact valid payloads. TypeScript, touched ESLint, and the complete docs gate passed. Isolated production Chromium passed all Company Brain, Inbox, and Librarian cases across the initial run and localized correction and administrator grant reruns.
 <!-- Commit checkpoint: PR #14 (B10 Knowledge, Brain & Librarian) -->
 
 - [ ] **Task 14a (`B11a` / `UIB-19`): Migrate Studio Packages, Composition, Catalog & Package Sources** (depends on 0c, 0d, 0e)

@@ -13,6 +13,8 @@ import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+
 type CardActions = {
   busyCardId: string | null;
   onDecide: (card: LibrarianCardView, decision: "accept" | "reject") => void;
@@ -167,10 +169,11 @@ function Card({
       ) : null}
       {pending && card.available ? (
         <div className="mt-2 flex gap-2">
-          <button
-            className={`rounded-md px-2.5 py-1 text-[11px] font-semibold text-paper disabled:opacity-50 ${card.action === "run_discard" ? "bg-red-700" : "bg-ink"}`}
+          <Button
             disabled={busyCardId !== null}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => onDecide(card, "accept")}
           >
             {t(
@@ -178,15 +181,16 @@ function Card({
                 ? "cardConfirmDiscard"
                 : "cardAccept",
             )}
-          </button>
-          <button
-            className="rounded-md border border-line px-2.5 py-1 text-[11px] disabled:opacity-50"
+          </Button>
+          <Button
             disabled={busyCardId !== null}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => onDecide(card, "reject")}
           >
             {t("cardReject")}
-          </button>
+          </Button>
         </div>
       ) : null}
     </li>
@@ -376,29 +380,33 @@ export function LibrarianWork({
       data-testid="librarian-linked-work"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <button
+        <Button
           aria-expanded={collection === "actions" || collection === "tasks"}
-          className="font-semibold underline"
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={(event) => {
-            opener.current = event.currentTarget;
+            if (event.currentTarget instanceof HTMLButtonElement)
+              opener.current = event.currentTarget;
             select("actions");
           }}
         >
           {t("title")}
-        </button>
+        </Button>
         {attention.count > 0 ? (
-          <button
+          <Button
             aria-expanded={collection === "attention"}
-            className="font-semibold text-amber underline"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={(event) => {
-              opener.current = event.currentTarget;
+              if (event.currentTarget instanceof HTMLButtonElement)
+                opener.current = event.currentTarget;
               select("attention");
             }}
           >
             {t("attention", { count: attention.count })}
-          </button>
+          </Button>
         ) : null}
         {currentWork.length > 0 ? (
           <details className="min-w-0">
@@ -436,24 +444,21 @@ export function LibrarianWork({
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-line p-2">
             <nav aria-label={t("title")} className="flex gap-2 text-xs">
               {(["actions", "tasks", "attention"] as const).map((option) => (
-                <button
+                <Button
                   key={option}
                   aria-pressed={collection === option}
-                  className="rounded border border-line px-1.5 py-1"
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => option !== collection && select(option)}
                 >
                   {option === "attention" ? t("attentionTab") : t(option)}
-                </button>
+                </Button>
               ))}
             </nav>
-            <button
-              className="px-1 text-xs underline"
-              type="button"
-              onClick={close}
-            >
+            <Button size="sm" type="button" variant="secondary" onClick={close}>
               {t("close")}
-            </button>
+            </Button>
           </div>
           <div
             className="min-h-0 overflow-y-auto overscroll-contain p-2"
@@ -490,14 +495,16 @@ export function LibrarianWork({
               </p>
             )}
             {page?.nextCursor ? (
-              <button
-                className="mt-2 text-xs underline"
+              <Button
+                className="mt-2"
                 disabled={loadingMore}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => void more()}
               >
                 {t("more")}
-              </button>
+              </Button>
             ) : null}
           </div>
         </section>

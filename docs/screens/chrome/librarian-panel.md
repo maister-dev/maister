@@ -85,7 +85,7 @@ flowchart TD
 content, non-modal, and the page reflows beside it. From `md` to `xl` it opens
 as a modal sheet over the page; below `md` it takes the full screen. At a 390 px
 viewport nothing overflows horizontally and Send stays visible. Modal modes trap
-focus (`useModalFocusTrap`) and follow the shared ✕ / Esc / backdrop close
+focus (`useModalA11y` for the responsive drawer and `ModalSurface` for the memory dialog) and follow the shared ✕ / Esc / backdrop close
 ([popup conventions](../README.md#shared-popup--density-conventions)); the docked
 mode does not trap focus. An expanded reading mode widens the same conversation
 for long statements — it is not a second conversation or route.

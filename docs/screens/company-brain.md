@@ -9,6 +9,8 @@ Status: Implemented locally; cross-surface and full runtime qualification remain
 Source: `web/app/(app)/knowledge/`, `web/components/brain/knowledge-*`,
 `web/components/brain/company-grant-*`.
 
+Knowledge filters keep their GET parameters. The proposal owner, grant principal, and memory promotion destination must be selected from their current choices before submission.
+
 ## Knowledge workspace
 
 [Linked mockups](../../.ai-factory/designs/knowledge-management.html) cover Records, the selected review, decision outcomes, the owner-aware vault catalog, note comparison and promotion. Use the scope and example-state controls to exercise accessible and unavailable selections. The production screen uses the existing HeroUI controls and i18n catalogs.

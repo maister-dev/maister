@@ -228,6 +228,7 @@ export function TextField({
 }
 
 export interface SearchFieldProps extends SharedFieldProps {
+  maxLength?: number;
   clearLabel?: string;
   onClear?: () => void;
   onSubmit?: (value: string) => void;
@@ -251,6 +252,7 @@ export function SearchField({
   isInvalid,
   isRequired,
   label,
+  maxLength,
   name,
   onBlur,
   onChange,
@@ -315,6 +317,7 @@ export function SearchField({
               ? `min-w-0 flex-1 bg-transparent p-0 ps-0 pe-0 text-[inherit] text-ink outline-none placeholder:text-mute ${inputClassName}`
               : "min-w-0 flex-1 bg-transparent p-0 ps-0 pe-0 text-[inherit] text-ink outline-none placeholder:text-mute"
           }
+          maxLength={maxLength}
           placeholder={placeholder}
           spellCheck={spellCheck}
         />

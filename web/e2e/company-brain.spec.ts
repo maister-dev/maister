@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { expect, test, type Page } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 import { createE2EDbPool } from "./_seed/db";
 
@@ -160,19 +161,20 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
       .getByRole("link", { name: "Предложить исправление", exact: true })
       .click();
     await page
-      .getByLabel("Утверждение", { exact: true })
+      .getByRole("textbox", { name: "Утверждение", exact: true })
       .fill(`${assertion}: corrected`);
     const retained = page.getByRole("checkbox", { name: new RegExp(missing) });
 
     await expect(retained).toBeChecked();
-    await retained.uncheck();
+    await retained.press("Space");
+    await expect(retained).not.toBeChecked();
     await page
       .getByRole("button", { name: "Отправить предложение", exact: true })
       .click();
     await expect(page.getByRole("main").getByRole("alert")).toHaveText(
       "Проверьте обязательные поля и ссылки на доказательства.",
     );
-    await retained.check();
+    await retained.press("Space");
     const source = await page.request.post("/api/knowledge/sources", {
       data: {
         owner: { kind: "project", projectId },
@@ -288,11 +290,13 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
         .getByRole("link", { name: "Предложить исправление", exact: true })
         .click();
       await page
-        .getByLabel("Утверждение", { exact: true })
+        .getByRole("textbox", { name: "Утверждение", exact: true })
         .fill(`${assertion}: ${relation}`);
       await reference.fill(witnessId);
       await inspect.click();
-      await page.getByLabel("Связь доказательства").selectOption(relation);
+      await chooseSelectOption(page, /Связь доказательства/u, {
+        value: relation,
+      });
       const submission = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
@@ -559,16 +563,23 @@ test("E2E-CBU-01 an administrator explicitly enables company knowledge and revie
   await surface
     .getByRole("link", { name: "Grant access", exact: true })
     .click();
-  await page
-    .getByLabel("Principal", { exact: true })
-    .selectOption(`user:${users.admin.id}`);
+  await chooseSelectOption(surface, "Principal", {
+    value: `user:${users.admin.id}`,
+  });
   for (const action of [
     "Read knowledge",
     "Propose knowledge",
     "Review knowledge",
     "Confirm knowledge",
-  ])
-    await surface.getByLabel(action, { exact: true }).check();
+  ]) {
+    const checkbox = surface.getByRole("checkbox", {
+      name: action,
+      exact: true,
+    });
+
+    await checkbox.press("Space");
+    await expect(checkbox).toBeChecked();
+  }
   await surface
     .getByRole("button", { name: "Grant access", exact: true })
     .click();
@@ -581,17 +592,23 @@ test("E2E-CBU-01 an administrator explicitly enables company knowledge and revie
     .getByRole("link", { name: "Propose knowledge", exact: true })
     .click();
   await surface.getByLabel("Title", { exact: true }).fill(title);
-  await surface.getByLabel("Assertion", { exact: true }).fill(source);
+  await surface
+    .getByRole("textbox", { name: "Assertion", exact: true })
+    .fill(source);
   await page
     .getByLabel("Source title", { exact: true })
     .fill("Configured maintenance runbook");
   await surface
     .getByLabel("Captured source text", { exact: true })
     .fill(source);
-  const ownerSelection = surface.getByLabel("Ownership", { exact: true });
+  const ownerSelection = surface.getByRole("button", {
+    name: /Ownership$/u,
+  });
 
-  await ownerSelection.selectOption({ label: "Company" });
-  await expect(ownerSelection).toHaveValue(/^c:/);
+  await chooseSelectOption(page, ownerSelection, "Company");
+  await expect(
+    surface.locator('input[type="hidden"][name="owner"]'),
+  ).toHaveValue(/^c:/u);
   const originalProposalUrl = await submitKnowledgeProposal(
     page,
     "Submit proposal",
@@ -671,7 +688,7 @@ test("E2E-CBU-01 an administrator explicitly enables company knowledge and revie
   await surface
     .getByRole("link", { name: "Open current record", exact: true })
     .click();
-  await surface.getByLabel("Use this supporting witness").check();
+  await surface.getByLabel("Use this supporting witness").press("Space");
   await page
     .getByLabel("Confirmation reason", { exact: true })
     .fill("Confirm against the original available source witness");
@@ -701,7 +718,9 @@ test("E2E-CBU-01 an administrator explicitly enables company knowledge and revie
     .click();
   const corrected = `${source} Preserve its original version witness.`;
 
-  await surface.getByLabel("Утверждение", { exact: true }).fill(corrected);
+  await surface
+    .getByRole("textbox", { name: "Утверждение", exact: true })
+    .fill(corrected);
   await submitKnowledgeProposal(page, "Отправить предложение");
 
   await expect(
@@ -747,7 +766,9 @@ test("E2E-CBU-01 an administrator explicitly enables company knowledge and revie
     surface.getByRole("link", { name: "Открыть текущую запись", exact: true }),
   ).toBeVisible();
   await page.goto(recordUrl);
-  await surface.getByLabel("Использовать этот подтверждающий источник").check();
+  await surface
+    .getByLabel("Использовать этот подтверждающий источник")
+    .press("Space");
   await surface
     .getByLabel("Обоснование подтверждения", { exact: true })
     .fill("Проверен исходный доступный свидетель содержимого.");
@@ -835,10 +856,10 @@ test("K11 issues an account token with independently selected review and vault s
     .getByRole("checkbox", {
       name: "Settle authorized knowledge and vault reviews",
     })
-    .check();
+    .press("Space");
   await dialog
     .getByRole("checkbox", { name: "Read accessible agent memory" })
-    .check();
+    .press("Space");
   const receipt = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/account/tokens") &&

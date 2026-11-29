@@ -5,6 +5,7 @@ import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
+import { PageHeader } from "@/components/ui/page-header";
 import {
   KnowledgeDate,
   knowledgePanelClass,
@@ -52,24 +53,21 @@ export default async function CompanyGrantsPage({
 
   return (
     <>
-      <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-[28px] font-semibold tracking-[-0.025em] text-ink">
-            {t("grantTitle")}
-          </h1>
-          <p className="mt-2 max-w-[70ch] text-sm text-mute">
-            {t("grantSubtitle")}
-          </p>
-        </div>
-        <nav className="flex gap-4 text-sm">
-          <Link className="underline" href="/knowledge">
-            {t("records")}
-          </Link>
-          <Link className="underline" href="/settings/company-grants/new">
-            {t("grantAccess")}
-          </Link>
-        </nav>
-      </header>
+      <PageHeader
+        actions={
+          <nav className="flex gap-4 text-sm">
+            <Link className="underline" href="/knowledge">
+              {t("records")}
+            </Link>
+            <Link className="underline" href="/settings/company-grants/new">
+              {t("grantAccess")}
+            </Link>
+          </nav>
+        }
+        className="mb-6"
+        subtitle={t("grantSubtitle")}
+        title={t("grantTitle")}
+      />
       {page.items.length === 0 ? (
         <p className={`${knowledgePanelClass} text-sm text-mute`}>
           {t("noGrants")}

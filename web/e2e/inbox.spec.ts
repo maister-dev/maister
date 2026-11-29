@@ -4,6 +4,7 @@ import { test, expect } from "@playwright/test";
 
 import { generateToken } from "../lib/tokens/secret";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 import { withE2EDb } from "./_seed/db";
 
@@ -285,9 +286,11 @@ test("AV-04 applies a webhook run's pending note through Inbox while the amber c
   await vault
     .getByRole("button", { name: "Предложить на основе заметки" })
     .click();
-  await vault.getByLabel("Назначение и тип предложения").selectOption({
-    label: "Inbox vault fixture · Изменение проекта",
-  });
+  await chooseSelectOption(
+    vault,
+    /Назначение и тип предложения/u,
+    "Inbox vault fixture · Изменение проекта",
+  );
   const title = "Project knowledge from the reviewed note";
 
   await vault.getByLabel("Заголовок предложения").fill(title);

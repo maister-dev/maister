@@ -10,14 +10,8 @@ import Link from "next/link";
 import { getTranslations, getFormatter } from "next-intl/server";
 
 import { PageHeader } from "@/components/ui/page-header";
-import { fieldRecipe } from "@/components/ui/primitives";
 
 export const knowledgePanelClass = "rounded-xl border border-line bg-paper p-5";
-export const knowledgeFieldClass = fieldRecipe({
-  className: "block",
-  font: "sans",
-  size: "md",
-});
 
 export async function KnowledgeHeader({
   title,

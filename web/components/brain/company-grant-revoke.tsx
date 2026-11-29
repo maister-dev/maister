@@ -3,7 +3,6 @@
 import type { ReactElement } from "react";
 import type { KnowledgeDelivery } from "./knowledge-client";
 
-import { Button } from "@heroui/react";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -14,6 +13,8 @@ import {
   knowledgeClientErrorKey,
 } from "./knowledge-client";
 
+import { TextareaField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import { knowledgeMutationReceiptSchema } from "@/lib/brain/knowledge-write-types";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
@@ -80,19 +81,16 @@ export function CompanyGrantRevoke({
           titleId={`company-grant-revoke-title-${grantId}`}
           onClose={() => setOpen(false)}
         >
-          <label className="block text-sm">
-            {t("grantReason")}
-            <textarea
-              required
-              aria-label={t("grantReason")}
-              className="mt-1 block w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink"
-              disabled={busy}
-              maxLength={2000}
-              rows={3}
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-            />
-          </label>
+          <TextareaField
+            required
+            aria-label={t("grantReason")}
+            disabled={busy}
+            maxLength={2000}
+            rows={3}
+            size="sm"
+            value={reason}
+            onChange={(nextValue) => setReason(nextValue)}
+          />
           {error ? (
             <p className="text-sm text-danger" role="alert">
               {error}

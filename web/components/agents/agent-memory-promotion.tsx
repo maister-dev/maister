@@ -24,6 +24,10 @@ type Receipt = Readonly<{
   proposalHref: string;
 }>;
 
+function targetValue(target: MemoryPromotionTarget): string {
+  return `${target.kind}:${target.ownerKind}:${target.ownerId}`;
+}
+
 export function AgentMemoryPromotion({
   api,
   note,
@@ -36,15 +40,22 @@ export function AgentMemoryPromotion({
   const t = useTranslations("agentVault");
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState("");
+  const [targetError, setTargetError] = useState(false);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>();
   const [failure, setFailure] = useState<"conflict" | "promotionFailed">();
-  const chosen = selection === "" ? undefined : targets[Number(selection)];
+  const chosen = targets.find((target) => targetValue(target) === selection);
 
   async function submit() {
-    if (!chosen || busy) return;
+    if (busy) return;
+    if (!chosen) {
+      setTargetError(true);
+
+      return;
+    }
+    setTargetError(false);
     setBusy(true);
     setFailure(undefined);
     const command =
@@ -109,17 +120,19 @@ export function AgentMemoryPromotion({
       <SelectField
         required
         disabled={busy}
+        errorMessage={targetError ? t("choosePromotionTarget") : undefined}
         label={t("promotionTarget")}
         options={[
           { value: "", label: t("choosePromotionTarget") },
-          ...targets.map((target, index) => ({
-            value: String(index),
+          ...targets.map((target) => ({
+            value: targetValue(target),
             label: `${target.label} · ${t(target.kind === "brain" ? "promoteBrain" : "promoteKnowledge")}`,
           })),
         ]}
         value={selection}
         onChange={(value) => {
           setSelection(value);
+          setTargetError(false);
           setBody(undefined);
         }}
       />
@@ -151,7 +164,7 @@ export function AgentMemoryPromotion({
       {failure ? <p role="alert">{t(failure)}</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button
-          isDisabled={!chosen || busy || failure === "conflict"}
+          isDisabled={busy || failure === "conflict"}
           isPending={busy}
           size="sm"
           type="submit"

@@ -3,13 +3,13 @@ import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
 import Link from "next/link";
-import { Button } from "@heroui/react";
 import { getTranslations } from "next-intl/server";
 
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import {
   KnowledgeHeader,
   KnowledgeOwner,
-  knowledgeFieldClass,
   knowledgePanelClass,
 } from "@/components/brain/knowledge-view";
 import { requireActiveSession } from "@/lib/authz";
@@ -64,38 +64,32 @@ export default async function KnowledgeProposalsPage({
         className={`${knowledgePanelClass} mb-5 flex flex-wrap items-end gap-3`}
         method="get"
       >
-        <label className="text-sm">
-          {t("owner")}
-          <select
-            aria-label={t("owner")}
-            className={`${knowledgeFieldClass} mt-1`}
-            defaultValue={input.owner ? knowledgeOwnerValue(input.owner) : ""}
-            name="owner"
-          >
-            <option value="">{t("allAccessible")}</option>
-            {owners.map((owner) => (
-              <option key={owner.value} value={owner.value}>
-                {owner.projectName ?? t("company")}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t("publication")}
-          <select
-            aria-label={t("publication")}
-            className={`${knowledgeFieldClass} mt-1`}
-            defaultValue={input.status ?? ""}
-            name="status"
-          >
-            <option value="">{t("allStates")}</option>
-            {["pending", "accepted", "rejected"].map((state) => (
-              <option key={state} value={state}>
-                {t(`state.${state}`)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          aria-label={t("owner")}
+          defaultValue={input.owner ? knowledgeOwnerValue(input.owner) : ""}
+          name="owner"
+          options={[
+            { value: "", label: t("allAccessible") },
+            ...owners.map((owner) => ({
+              value: String(owner.value),
+              label: owner.projectName ?? t("company"),
+            })),
+          ]}
+          size="sm"
+        />
+        <SelectField
+          aria-label={t("publication")}
+          defaultValue={input.status ?? ""}
+          name="status"
+          options={[
+            { value: "", label: t("allStates") },
+            ...["pending", "accepted", "rejected"].map((state) => ({
+              value: String(state),
+              label: t(`state.${state}`),
+            })),
+          ]}
+          size="sm"
+        />
         <Button type="submit" variant="secondary">
           {t("filter")}
         </Button>

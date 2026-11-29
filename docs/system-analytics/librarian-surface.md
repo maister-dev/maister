@@ -139,7 +139,7 @@ flowchart LR
 - **LUI-02:** The panel MUST be mounted in `(app)/layout.tsx`, navigation and collapse MUST preserve conversation, draft and scroll, and reload MUST restore messages and pending operations, enforced by `librarian-panel.tsx` (Implemented).
 - **LUI-03:** The panel MUST be docked non-modal at ≥ `xl`, a modal sheet at `md`–`xl` and full screen below `md`, and at 390 px it MUST show no horizontal overflow with Send visible, enforced by the panel's breakpoint layout (Implemented).
 - **LUI-04:** A message MUST store its subject at send time, and a route change MUST NEVER retarget a queued message or a pending card, enforced by `librarian_messages.subject` written in `appendOwnerMessage` (Implemented).
-- **LUI-05:** Opening MUST focus the composer, closing MUST restore focus to the invoker, and modal modes MUST trap focus, enforced by `useModalFocusTrap` (Implemented).
+- **LUI-05:** Opening MUST focus the composer, closing MUST restore focus to the invoker, and modal modes MUST trap focus, enforced by `useModalA11y` for the responsive drawer and `ModalSurface` for the memory dialog (Implemented).
 - **LUI-06:** Arriving messages MUST NEVER move a reader who scrolled up, and a jump-to-latest control MUST appear, enforced by the panel's message list (Implemented).
 - **LUI-07:** "Stop response" and "Stop run" MUST be distinct named controls, and every disabled control MUST state its reason, enforced by the panel composer and card controls (Implemented).
 - **LUI-08:** Every string in the `librarian` namespace MUST exist in EN and RU with distinct copy, enforced by `web/messages/en.json` and `web/messages/ru.json` (Implemented).
