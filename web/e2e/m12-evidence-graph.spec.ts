@@ -32,6 +32,7 @@ import path from "node:path";
 import { Pool } from "pg";
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { createE2EDbPool } from "./_seed/db";
 
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
@@ -246,19 +247,8 @@ test("UX-03C/D evidence filters fit artifacts and the board readiness badge trac
     ).toBeVisible();
   }
 
-  // Change both native selects before a navigation can commit.
-  await page.evaluate(() => {
-    for (const value of ["artifact", "current"]) {
-      const select = document.querySelector<HTMLSelectElement>(
-        `select:has(option[value="${value}"])`,
-      );
-
-      if (!select) throw new Error(`Evidence filter for ${value} is missing`);
-
-      select.value = value;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-  });
+  await chooseSelectOption(page, /Kind/u, { value: "artifact" });
+  await chooseSelectOption(page, /State/u, { value: "current" });
   await expect(page).toHaveURL(/kind=artifact.*state=current/);
   const canvas = page.getByTestId("evidence-graph").locator(".react-flow");
 
@@ -305,10 +295,7 @@ test("UX-03C/D evidence filters fit artifacts and the board readiness badge trac
   await expect(canvas).toHaveClass(/dark/);
   await expect(viewport).toHaveAttribute("style", manualCamera!);
   const evidencePane = page.getByTestId("evidence-pane");
-  const state = evidencePane.getByRole("combobox", {
-    name: "State",
-    exact: true,
-  });
+  const state = evidencePane.getByRole("button", { name: /State/u });
 
   // (3a) Simulate rework → stale: impl-diff validity=stale + gate status=failed.
   await withDb(async (pool) => {
@@ -372,7 +359,7 @@ test("UX-03C/D evidence filters fit artifacts and the board readiness badge trac
     await expect(runStatus).toContainText("Running", { timeout: 15_000 });
     await expect(page.getByTestId("evidence-empty")).toBeVisible();
     await expect(page).toHaveURL(staleUrl);
-    await expect.soft(state).toHaveValue("stale");
+    await expectSelectedOption(evidencePane, state, "stale");
 
     await liveUpdate("stale", "NeedsInput");
     await expect(runStatus).toContainText("NeedsInput", { timeout: 15_000 });
@@ -385,7 +372,7 @@ test("UX-03C/D evidence filters fit artifacts and the board readiness badge trac
     await expect(page).toHaveURL(graphUrl);
     await page.goBack();
     await expect(page).toHaveURL(staleUrl);
-    await expect(state).toHaveValue("stale");
+    await expectSelectedOption(evidencePane, state, "stale");
 
     // The board card now shows the unified readiness badge. T15: a failed
     // blocking gate dominates the rollup, so the badge reads "Failed".

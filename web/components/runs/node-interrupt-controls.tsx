@@ -8,10 +8,12 @@ import {
   PlayIcon,
   StopIcon,
 } from "@heroicons/react/24/outline";
-import clsx from "clsx";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { TextareaField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 
 export type NodeInterruptOptionId =
@@ -116,31 +118,25 @@ export function NodeInterruptControls({
   }
 
   const byId = Object.fromEntries(options.map((o) => [o.optionId, o]));
+
   // The server's default is the primary button (ADR-183 amendment 2026-09-28:
   // `resume` for a host-paused node).
-  const tone = (optionId: NodeInterruptOptionId, other: string): string =>
-    optionId === defaultOptionId
-      ? "border-amber bg-amber text-white hover:bg-amber-2"
-      : other;
-  const buttonBase =
-    "inline-flex w-max items-center gap-1.5 rounded-lg border px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em]";
-
   function optionButton(
     optionId: NodeInterruptOptionId,
     label: string,
-    tone: string,
   ): ReactElement {
     const opt = byId[optionId];
     const off = disabled || opt?.enabled === false;
     const Icon = ICONS[optionId];
 
     return (
-      <button
+      <Button
         aria-label={label}
-        className={clsx(buttonBase, tone, off && "opacity-60")}
         disabled={off}
+        size="sm"
         title={opt?.disabledReason ?? undefined}
         type="button"
+        variant={optionId === defaultOptionId ? "primary" : "secondary"}
         onClick={() => requestRespond(optionId)}
       >
         <Icon aria-hidden className="size-4" />
@@ -150,7 +146,7 @@ export function NodeInterruptControls({
             {t("default")}
           </span>
         ) : null}
-      </button>
+      </Button>
     );
   }
 
@@ -165,91 +161,65 @@ export function NodeInterruptControls({
           : t("interrupted", { node: interruptedNodeId })}
       </p>
 
-      <label className="flex flex-col gap-1">
-        <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-mute">
-          {t("correctionLabel")}
-        </span>
-        <textarea
-          className="min-h-[72px] rounded-[6px] border border-line-soft bg-paper px-2 py-1 font-mono text-[11px] text-ink-2"
-          maxLength={4000}
-          placeholder={t("correctionPlaceholder")}
-          value={correction}
-          onChange={(e) => setCorrection(e.currentTarget.value)}
-        />
-      </label>
+      <TextareaField
+        label={t("correctionLabel")}
+        maxLength={4000}
+        placeholder={t("correctionPlaceholder")}
+        size="sm"
+        value={correction}
+        onChange={(nextValue) => setCorrection(nextValue)}
+      />
 
-      <label className="flex flex-col gap-1">
-        <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-mute">
-          {t("workspacePolicyLabel")}
-        </span>
-        <select
-          className="w-max rounded-[6px] border border-line-soft bg-paper px-2 py-1 font-mono text-[11px] text-ink-2"
-          value={workspacePolicy}
-          onChange={(e) =>
-            setWorkspacePolicy(
-              e.currentTarget.value as NodeInterruptWorkspacePolicy,
-            )
-          }
-        >
-          <option value="keep">{t("policyKeep")}</option>
-          <option value="rewind-to-node-checkpoint">{t("policyRewind")}</option>
-          <option value="fresh-attempt">{t("policyFresh")}</option>
-        </select>
-      </label>
+      <SelectField
+        label={t("workspacePolicyLabel")}
+        options={[
+          { value: "keep", label: t("policyKeep") },
+          { value: "rewind-to-node-checkpoint", label: t("policyRewind") },
+          { value: "fresh-attempt", label: t("policyFresh") },
+        ]}
+        size="sm"
+        value={workspacePolicy}
+        onChange={(nextValue) =>
+          setWorkspacePolicy(nextValue as NodeInterruptWorkspacePolicy)
+        }
+      />
 
       <div className="flex flex-wrap items-center gap-2">
-        {optionButton(
-          "restart_node",
-          t("restartNode"),
-          tone(
-            "restart_node",
-            "border-line bg-paper text-ink-2 hover:text-ink",
-          ),
-        )}
-        {optionButton(
-          "resume",
-          t("resume"),
-          tone("resume", "border-line bg-paper text-ink-2 hover:text-ink"),
-        )}
-        {optionButton(
-          "stop",
-          t("stop"),
-          tone("stop", "border-line bg-paper text-mute hover:text-ink-2"),
-        )}
+        {optionButton("restart_node", t("restartNode"))}
+        {optionButton("resume", t("resume"))}
+        {optionButton("stop", t("stop"))}
       </div>
 
       {/* Progressive disclosure: the rarer jump-back lives behind a toggle so
           the one-click default stays the obvious action. */}
       {byId.restart_from?.enabled && restartTargets.length > 0 ? (
         <div className="flex flex-col gap-2">
-          <button
-            className="w-max font-mono text-[11px] text-mute underline hover:text-ink-2"
+          <Button
+            className="w-max"
+            size="sm"
             type="button"
+            variant="ghost"
             onClick={() => setShowRestartFrom((v) => !v)}
           >
             {showRestartFrom ? t("hideRestartFrom") : t("showRestartFrom")}
-          </button>
+          </Button>
           {showRestartFrom ? (
             <div className="flex flex-wrap items-center gap-2">
-              <select
+              <SelectField
                 aria-label={t("targetLabel")}
-                className="rounded-[6px] border border-line-soft bg-paper px-2 py-1 font-mono text-[11px] text-ink-2"
-                value={targetNodeId}
-                onChange={(e) => setTargetNodeId(e.currentTarget.value)}
-              >
-                {restartTargets.map((target) => (
-                  <option key={target.nodeId} value={target.nodeId}>
-                    {target.recommended
+                options={[
+                  ...restartTargets.map((target) => ({
+                    value: String(target.nodeId),
+                    label: target.recommended
                       ? t("targetRecommended", { node: target.nodeId })
-                      : target.nodeId}
-                  </option>
-                ))}
-              </select>
-              {optionButton(
-                "restart_from",
-                t("restartFrom"),
-                "border-line bg-paper text-ink-2 hover:text-ink",
-              )}
+                      : target.nodeId,
+                  })),
+                ]}
+                size="sm"
+                value={targetNodeId}
+                onChange={(nextValue) => setTargetNodeId(nextValue)}
+              />
+              {optionButton("restart_from", t("restartFrom"))}
             </div>
           ) : null}
         </div>
@@ -296,23 +266,25 @@ export function NodeInterruptControls({
           onClose={() => setPendingConfirm(null)}
         >
           <div className="flex items-center justify-end gap-2">
-            <button
-              className="rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold text-mute hover:border-mute hover:text-ink-2 disabled:opacity-50"
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setPendingConfirm(null)}
             >
               {t("confirmCancel")}
-            </button>
-            <button
-              className="rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-50"
+            </Button>
+            <Button
               data-testid="node-interrupt-confirm-accept"
               disabled={busy}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => respond(pendingConfirm)}
             >
               {t("confirmAccept")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

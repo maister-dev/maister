@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
 
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 
 test.describe.configure({ timeout: 120_000 });
@@ -118,7 +119,7 @@ test("W09/W10 exposes the server's wait controls in a localized run detail", asy
 
     await expect(card.getByRole("heading")).toHaveText("Waiting for build");
     await expect(
-      card.getByRole("combobox", { name: "Wait action" }),
+      card.getByRole("button", { name: /Wait action/u }),
     ).toBeVisible();
 
     await context.addCookies([
@@ -135,15 +136,13 @@ test("W09/W10 exposes the server's wait controls in a localized run detail", asy
     if (await openInspector.isVisible()) await openInspector.click();
     card = page.getByRole("region", { name: "Ожидание Flow" });
     await expect(card.getByRole("heading")).toHaveText("Ожидание: build");
-    await card
-      .getByRole("combobox", { name: "Действие с ожиданием" })
-      .selectOption("deliver_signal");
-    await expect(
-      card.getByRole("combobox", { name: "Исход" }).getByRole("option"),
-    ).toHaveText(["success"]);
-    await card
-      .getByRole("combobox", { name: "Действие с ожиданием" })
-      .selectOption("cancel");
+    await chooseSelectOption(card, /Действие с ожиданием/u, {
+      value: "deliver_signal",
+    });
+    await expectSelectedOption(card, /Исход/u, "success");
+    await chooseSelectOption(card, /Действие с ожиданием/u, {
+      value: "cancel",
+    });
     await card
       .getByRole("textbox", { name: "Причина" })
       .fill("Проверка отменена оператором");
@@ -205,7 +204,7 @@ test("W09/W10 exposes the server's wait controls in a localized run detail", asy
       graph.getByText("Ожидание: build", { exact: true }),
     ).toHaveCount(0);
     await expect(
-      card.getByRole("combobox", { name: "Действие с ожиданием" }),
+      card.getByRole("button", { name: /Действие с ожиданием/u }),
     ).toHaveCount(0);
   } finally {
     await withE2EDb((db) =>

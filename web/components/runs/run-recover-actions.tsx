@@ -8,8 +8,8 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
-import clsx from "clsx";
 
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { recoverHttpToUiState } from "@/lib/runs/recover-ui";
@@ -241,12 +241,12 @@ export function RunRecoverActions({
     <div className="flex flex-col gap-3" data-testid="run-recover-actions">
       <div className="flex flex-wrap items-center gap-2">
         {canRecover ? (
-          <button
-            className={clsx(
-              "inline-flex w-max items-center gap-1.5 rounded-lg border border-accent-4 bg-accent-4-soft px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-accent-4 hover:bg-[color-mix(in_oklab,var(--accent-4-soft)_70%,var(--paper))]",
-            )}
+          <Button
+            className="w-max"
             data-testid="recover-button"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               setError(null);
               setChoice({ kind: "keep" });
@@ -257,20 +257,22 @@ export function RunRecoverActions({
               <ArrowPathIcon aria-hidden className="size-3.5" />
             ) : null}
             {actionLabel}
-          </button>
+          </Button>
         ) : null}
         {canDiscard ? (
-          <button
-            className="inline-flex w-max items-center rounded-lg border border-line bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2"
+          <Button
+            className="w-max"
             data-testid="discard-button"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               setError(null);
               setDialog("discard");
             }}
           >
             {t("discard")}
-          </button>
+          </Button>
         ) : null}
       </div>
 
@@ -316,6 +318,7 @@ export function RunRecoverActions({
               <label className="flex items-start gap-2 text-sm">
                 <input
                   checked={choice.kind === "keep"}
+                  className="accent-amber"
                   name="restart-workspace"
                   type="radio"
                   onChange={keepWorkspace}
@@ -325,6 +328,7 @@ export function RunRecoverActions({
               <label className="flex items-start gap-2 text-sm">
                 <input
                   checked={choice.kind !== "keep"}
+                  className="accent-amber"
                   disabled={!checkpointAvailable}
                   name="restart-workspace"
                   type="radio"
@@ -343,13 +347,14 @@ export function RunRecoverActions({
           {choice.kind === "unavailable" ? (
             <div className="grid gap-2 text-sm">
               <p role="alert">{t("restartPreviewUnavailable")}</p>
-              <button
-                className="w-fit underline"
+              <Button
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => void previewCheckpoint()}
               >
                 {t("restartPreviewRetry")}
-              </button>
+              </Button>
             </div>
           ) : null}
           {choice.kind === "checkpoint" ? (
@@ -402,26 +407,25 @@ export function RunRecoverActions({
             </p>
           ) : null}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className="rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-mute hover:border-mute hover:text-ink-2"
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={close}
             >
               {t("cancel")}
-            </button>
-            <button
-              className={clsx(
-                "rounded-lg border border-accent-4 bg-accent-4-soft px-3.5 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-accent-4 hover:bg-[color-mix(in_oklab,var(--accent-4-soft)_70%,var(--paper))]",
-                busy && "opacity-60",
-              )}
+            </Button>
+            <Button
               data-testid="recover-confirm-submit"
               disabled={
                 busy ||
                 choice.kind === "loading" ||
                 choice.kind === "unavailable"
               }
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => void recover()}
             >
               {busy
@@ -429,7 +433,7 @@ export function RunRecoverActions({
                 : choice.kind === "checkpoint"
                   ? t("restartRestoreSubmit")
                   : actionLabel}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}
@@ -454,26 +458,25 @@ export function RunRecoverActions({
             </p>
           ) : null}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className="rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-mute hover:border-mute hover:text-ink-2"
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={close}
             >
               {t("cancel")}
-            </button>
-            <button
-              className={clsx(
-                "rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2",
-                busy && "opacity-60",
-              )}
+            </Button>
+            <Button
               data-testid="discard-confirm-submit"
               disabled={busy}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => void discard()}
             >
               {busy ? t("discarding") : t("discard")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

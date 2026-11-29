@@ -26,6 +26,9 @@ import { useEffect, useState, useTransition } from "react";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { CheckoutContext } from "@/components/runs/checkout-context";
+import { Button } from "@/components/ui/button";
+import { buttonRecipe } from "@/components/ui/primitives";
+import { TextareaField } from "@/components/ui/text-field";
 import { readApiError } from "@/lib/api-error";
 
 // ADR-160: the copyable remediation a non-fast-forward refusal carries. The
@@ -489,30 +492,24 @@ export function RunContinuationActions({
     }
   }
 
-  const buttonBase =
-    "inline-flex w-max items-center gap-1.5 rounded-lg border px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em]";
-
   if (!claimed) {
     const disabledText = localizedDisabledReason();
 
     return (
       <div className="flex flex-col gap-2">
-        <button
+        <Button
           aria-label={t("takeForRework")}
-          className={clsx(
-            buttonBase,
-            "border-accent-4 bg-accent-4-soft text-accent-4 hover:bg-[color-mix(in_oklab,var(--accent-4-soft)_70%,var(--paper))]",
-            (disabled || !reworkClaimAvailable) && "opacity-60",
-          )}
           data-testid="rework-claim-btn"
           disabled={disabled || !reworkClaimAvailable}
           title={disabledText ?? undefined}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => void post("claim")}
         >
           <HandRaisedIcon aria-hidden className="size-4" />
           {activeAction === "claim" ? t("working") : t("takeForRework")}
-        </button>
+        </Button>
         {!reworkClaimAvailable && disabledText ? (
           <p className="font-mono text-[11px] text-mute">{disabledText}</p>
         ) : null}
@@ -585,7 +582,7 @@ export function RunContinuationActions({
               <div className="flex flex-wrap items-center gap-2">
                 {gitPanelTreeHref ? (
                   <Link
-                    className="inline-flex items-center gap-1 rounded-[6px] border border-line bg-ivory px-2.5 py-1 font-mono text-[10.5px] font-semibold text-ink-2 hover:text-ink"
+                    className={buttonRecipe({ size: "sm", variant: "secondary" })}
                     href={gitPanelTreeHref}
                   >
                     <ArrowTopRightOnSquareIcon
@@ -597,7 +594,7 @@ export function RunContinuationActions({
                 ) : null}
                 {gitPanelPublishHref ? (
                   <Link
-                    className="inline-flex items-center gap-1 rounded-[6px] border border-line bg-ivory px-2.5 py-1 font-mono text-[10.5px] font-semibold text-ink-2 hover:text-ink"
+                    className={buttonRecipe({ size: "sm", variant: "secondary" })}
                     href={gitPanelPublishHref}
                   >
                     <ArrowTopRightOnSquareIcon
@@ -626,7 +623,7 @@ export function RunContinuationActions({
                   >
                     <input
                       checked={selectedMode === "complete_node"}
-                      className="mt-0.5"
+                      className="mt-0.5 accent-amber"
                       disabled={disabled || !canCompleteNode}
                       id={`rework-mode-complete-${runId}`}
                       name={`rework-mode-${runId}`}
@@ -657,7 +654,7 @@ export function RunContinuationActions({
                   <div className="flex items-start gap-2 rounded-[8px] border border-line-soft bg-paper px-2.5 py-2">
                     <input
                       checked={selectedMode === "restart_node"}
-                      className="mt-0.5"
+                      className="mt-0.5 accent-amber"
                       disabled={disabled}
                       id={`rework-mode-restart-${runId}`}
                       name={`rework-mode-${runId}`}
@@ -698,6 +695,7 @@ export function RunContinuationActions({
                 </legend>
                 <label className="flex items-center gap-2 font-mono text-[11px] text-ink-2">
                   <input
+                    className="accent-amber"
                     checked={sourceKind === "published"}
                     disabled={disabled}
                     name={`rework-source-${runId}`}
@@ -718,6 +716,7 @@ export function RunContinuationActions({
                 </label>
                 <label className="flex items-center gap-2 font-mono text-[11px] text-ink-2">
                   <input
+                    className="accent-amber"
                     checked={sourceKind === "handoff"}
                     disabled={disabled}
                     name={`rework-source-${runId}`}
@@ -737,57 +736,46 @@ export function RunContinuationActions({
               </fieldset>
             ) : null}
 
-            <label className="flex flex-col gap-1">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-                {t("summaryLabel")}
-              </span>
-              <textarea
-                className="min-h-[60px] rounded-[6px] border border-line-soft bg-paper px-2.5 py-1.5 font-mono text-[11px] text-ink placeholder:text-mute"
-                data-testid="rework-summary-input"
-                disabled={disabled}
-                maxLength={16384}
-                placeholder={t("summaryPlaceholder")}
-                rows={2}
-                value={summary}
-                onChange={(e) => {
-                  setSummary(e.target.value);
-                  setConfirmEmptyCommits(false);
-                }}
-              />
-            </label>
+            <TextareaField
+              disabled={disabled}
+              label={t("summaryLabel")}
+              maxLength={16384}
+              placeholder={t("summaryPlaceholder")}
+              rows={2}
+              testId="rework-summary-input"
+              value={summary}
+              onChange={(value) => {
+                setSummary(value);
+                setConfirmEmptyCommits(false);
+              }}
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <Button
               aria-label={t("returnToFlow")}
-              className={clsx(
-                buttonBase,
-                "border-amber bg-amber text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-                disabled && "opacity-60",
-              )}
               data-testid="rework-return-btn"
               disabled={disabled}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => void post("return")}
             >
               <ArrowUturnLeftIcon aria-hidden className="size-4" />
               {activeAction === "return" ? t("working") : t("returnToFlow")}
-            </button>
-            <button
+            </Button>
+            <Button
               aria-label={releaseLabel}
-              className={clsx(
-                buttonBase,
-                "border-line bg-paper text-mute hover:text-ink-2",
-                disabled && "opacity-60",
-              )}
               data-testid="rework-release-btn"
               disabled={disabled}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setReleaseDialogOpen(true)}
             >
               <XMarkIcon aria-hidden className="size-4" />
               {activeAction === "release" ? t("working") : releaseLabel}
-            </button>
+            </Button>
           </div>
         </>
       ) : (
@@ -806,21 +794,18 @@ export function RunContinuationActions({
           titleId={`rework-release-title-${runId}`}
           onClose={() => setReleaseDialogOpen(false)}
         >
-          <button
-            className={clsx(
-              buttonBase,
-              "border-line bg-paper text-ink hover:bg-ivory",
-              busy && "opacity-60",
-            )}
+          <Button
             data-testid="rework-release-confirm-btn"
             disabled={busy}
+            size="sm"
             type="button"
+            variant="danger"
             onClick={() => void post("release")}
           >
             {activeAction === "release"
               ? t("working")
               : t("confirmReleaseAccept")}
-          </button>
+          </Button>
         </ConfirmDialog>
       ) : null}
 
@@ -842,35 +827,29 @@ export function RunContinuationActions({
             {t("emptyCommitsBody")}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              className={clsx(
-                buttonBase,
-                "border-amber bg-amber text-white hover:bg-amber-2",
-                disabled && "opacity-60",
-              )}
+            <Button
               data-testid="rework-empty-commits-confirm-btn"
               disabled={disabled}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => void post("return", { allowEmptyCommits: true })}
             >
               <ArrowUturnLeftIcon aria-hidden className="size-3.5" />
               {activeAction === "return"
                 ? t("working")
                 : t("emptyCommitsConfirm")}
-            </button>
-            <button
-              className={clsx(
-                buttonBase,
-                "border-line bg-paper text-mute hover:text-ink-2",
-                disabled && "opacity-60",
-              )}
+            </Button>
+            <Button
               disabled={disabled}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setConfirmEmptyCommits(false)}
             >
               <XMarkIcon aria-hidden className="size-3.5" />
               {t("emptyCommitsCancel")}
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}
@@ -892,10 +871,12 @@ export function RunContinuationActions({
           <pre className="overflow-x-auto rounded-[6px] border border-line-soft bg-paper p-2 font-mono text-[10.5px] text-ink-2">
             {[nonFf.command, ...nonFf.instructions].join("\n")}
           </pre>
-          <button
+          <Button
             aria-label={t("copyInstructions")}
-            className="inline-flex w-max items-center gap-1.5 rounded-[6px] border border-line bg-paper px-2 py-1 font-mono text-[10px] uppercase tracking-[0.06em] text-mute hover:text-ink-2"
+            className="w-max"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() =>
               void copy([nonFf.command, ...nonFf.instructions].join("\n"))
             }
@@ -906,7 +887,7 @@ export function RunContinuationActions({
               <ClipboardDocumentIcon aria-hidden className="size-3.5" />
             )}
             {t("copyInstructions")}
-          </button>
+          </Button>
         </div>
       ) : null}
 

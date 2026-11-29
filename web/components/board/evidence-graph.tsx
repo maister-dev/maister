@@ -18,10 +18,11 @@ import type {
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Background, Handle, Position, ReactFlow } from "@xyflow/react";
-import { Chip } from "@heroui/react";
 
+import { SelectField } from "@/components/ui/select-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { ClearFiltersButton } from "@/components/filters/clear-filters-button";
-import { fieldRecipe } from "@/components/ui/primitives";
 import {
   artifactKindLabel,
   kindLabel,
@@ -35,7 +36,6 @@ import {
   useGraphViewportLabels,
 } from "@/components/graphs/graph-viewport-controls";
 import { useTheme } from "@/lib/theme";
-import { useModalA11y } from "@/components/use-modal-a11y";
 import { ResultPayload } from "@/components/workbench/artifact-result-preview";
 
 import "@xyflow/react/dist/style.css";
@@ -61,24 +61,22 @@ export interface EvidenceGraphProps {
   results: RunResultsAndChecks;
 }
 
-type ChipColor = "default" | "success" | "warning" | "danger" | "accent";
-
-function colorForState(state: string | null): ChipColor {
+function toneForState(state: string | null): StatusChipTone {
   switch (state) {
     case "current":
     case "passed":
     case "Succeeded":
-      return "success";
+      return "good";
     case "stale":
-      return "warning";
+      return "attention";
     case "failed":
     case "Failed":
       return "danger";
     case "superseded":
     case "skipped":
-      return "default";
+      return "muted";
     default:
-      return "accent";
+      return "info";
   }
 }
 
@@ -124,12 +122,12 @@ function makeEvidenceNodeView(
         onKeyDown={openable ? onKeyDown : undefined}
       >
         <Handle position={Position.Left} type="target" />
-        <Chip color={colorForState(d.state)} size="sm" variant="soft">
+        <StatusChip casing="normal" size="sm" tone={toneForState(d.state)}>
           <span className="font-mono text-[11px]">
             {label}
             {state ? ` · ${state}` : ""}
           </span>
-        </Chip>
+        </StatusChip>
         <Handle position={Position.Right} type="source" />
       </div>
     );
@@ -272,8 +270,6 @@ export default function EvidenceGraph({
     [openArtifact],
   );
 
-  const selectClass = fieldRecipe({ className: "w-auto", size: "sm" });
-
   return (
     <div className="flex flex-col gap-3">
       <div
@@ -283,62 +279,44 @@ export default function EvidenceGraph({
             : "hidden"
         }
       >
-        <label className="flex items-center gap-1.5">
-          <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-mute">
-            {labels.filterNode}
-          </span>
-          <select
-            aria-label={labels.filterNode}
-            className={selectClass}
-            value={nodeFilter ?? ""}
-            onChange={(event) => setFilters({ node: event.target.value })}
-          >
-            <option value="">{labels.filterAny}</option>
-            {nodeOptions.map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          aria-label={labels.filterNode}
+          options={[
+            { value: "", label: labels.filterAny },
+            ...nodeOptions.map((o) => ({ value: String(o), label: o })),
+          ]}
+          size="sm"
+          value={nodeFilter ?? ""}
+          onChange={(nextValue) => setFilters({ node: nextValue })}
+        />
 
-        <label className="flex items-center gap-1.5">
-          <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-mute">
-            {labels.filterKind}
-          </span>
-          <select
-            aria-label={labels.filterKind}
-            className={selectClass}
-            value={kindFilter ?? ""}
-            onChange={(event) => setFilters({ kind: event.target.value })}
-          >
-            <option value="">{labels.filterAny}</option>
-            {kindOptions.map((o) => (
-              <option key={o} value={o}>
-                {kindLabel(o as EvidenceNodeKind, labels)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          aria-label={labels.filterKind}
+          options={[
+            { value: "", label: labels.filterAny },
+            ...kindOptions.map((o) => ({
+              value: String(o),
+              label: kindLabel(o as EvidenceNodeKind, labels),
+            })),
+          ]}
+          size="sm"
+          value={kindFilter ?? ""}
+          onChange={(nextValue) => setFilters({ kind: nextValue })}
+        />
 
-        <label className="flex items-center gap-1.5">
-          <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-mute">
-            {labels.filterState}
-          </span>
-          <select
-            aria-label={labels.filterState}
-            className={selectClass}
-            value={stateFilter ?? ""}
-            onChange={(event) => setFilters({ state: event.target.value })}
-          >
-            <option value="">{labels.filterAny}</option>
-            {stateOptions.map((o) => (
-              <option key={o} value={o}>
-                {stateLabel(o, labels)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          aria-label={labels.filterState}
+          options={[
+            { value: "", label: labels.filterAny },
+            ...stateOptions.map((o) => ({
+              value: String(o),
+              label: stateLabel(o, labels),
+            })),
+          ]}
+          size="sm"
+          value={stateFilter ?? ""}
+          onChange={(nextValue) => setFilters({ state: nextValue })}
+        />
         {evidenceItem ? (
           <span className="max-w-full break-words rounded border border-line px-2 py-1 font-mono text-xs text-ink">
             {labels.filterItem}
@@ -500,50 +478,18 @@ function PayloadModal({
   labels: EvidenceGraphLabels;
   onClose: () => void;
 }): ReactElement {
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useModalA11y(dialogRef, onClose);
-
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <button
-        aria-label={labels.close}
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.45)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby="evidence-payload-title"
-        aria-modal="true"
-        className="relative flex max-h-[88vh] w-full max-w-[680px] flex-col overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]"
-        role="dialog"
-      >
-        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
-          <h2
-            className="m-0 truncate font-mono text-[13px] font-bold tracking-[-0.01em] text-ink"
-            id="evidence-payload-title"
-          >
-            {labels.openPayload}
-          </h2>
-          <button
-            aria-label={labels.close}
-            className="font-mono text-[14px] text-mute hover:text-ink"
-            type="button"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
-
-        <div
-          className="overflow-y-auto overscroll-contain px-5 py-5"
-          data-testid="artifact-payload"
-        >
-          <ResultPayload item={item} runId={runId} />
-        </div>
+    <ModalSurface
+      isOpen
+      closeLabel={labels.close}
+      size="xl"
+      title={labels.openPayload}
+      titleId="evidence-payload-title"
+      onClose={onClose}
+    >
+      <div data-testid="artifact-payload">
+        <ResultPayload item={item} runId={runId} />
       </div>
-    </div>
+    </ModalSurface>
   );
 }

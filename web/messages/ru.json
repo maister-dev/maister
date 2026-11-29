@@ -129,6 +129,7 @@
     "resultData": "Данные результата",
     "action": "Действие с ожиданием",
     "chooseAction": "Выберите действие",
+    "invalidOutcome": "Выберите доступный результат.",
     "chooseOutcome": "Исход",
     "newDeadline": "Новый срок",
     "headSha": "SHA коммита HEAD",

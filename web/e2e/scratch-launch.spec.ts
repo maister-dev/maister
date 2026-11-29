@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { countRows } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -51,16 +52,14 @@ test("scratch launch controls render, while a launch precondition (existing bran
     // assertion also rides out the async "Loading launch options…" phase.
     const form = page.locator("main");
 
-    await expect(form.getByLabel("Project")).toHaveValue(fx.projectId, {
-      timeout: 15_000,
-    });
-    await expect(form.getByLabel("Base branch")).toHaveValue("main");
+    await expectSelectedOption(form, "Project", fx.projectId);
+    await expectSelectedOption(form, "Base branch", "main");
     await expect(form.getByLabel("Branch name")).toHaveValue("");
 
-    await expect(form.getByLabel("Runner")).toHaveValue(fx.runnerId);
+    await expectSelectedOption(form, "Runner", fx.runnerId);
 
-    await form.getByLabel("Work mode").selectOption("plan_first");
-    await form.getByLabel("Reasoning effort").selectOption("extra");
+    await chooseSelectOption(form, /Work mode/u, { value: "plan_first" });
+    await chooseSelectOption(form, /Reasoning effort/u, { value: "extra" });
 
     await form.getByLabel("Workspace name").fill("Existing branch");
     await form.getByLabel("Branch name").fill(branchName);

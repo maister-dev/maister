@@ -184,13 +184,13 @@ describe("NodeInterruptControls — irreversible actions confirm first", () => {
 // server's default, not always restart_node.
 describe("NodeInterruptControls — the default option is the primary button", () => {
   function buttonClass(html: string, label: string): string {
-    const match = html.match(
-      new RegExp(`<button aria-label="${label}" class="([^"]*)"`),
-    );
+    const markup = html
+      .match(/<button\b[^>]*>/gu)
+      ?.find((button) => button.includes(`aria-label="${label}"`));
 
-    expect(match).not.toBeNull();
+    expect(markup).toBeDefined();
 
-    return match![1];
+    return markup?.match(/class="([^"]*)"/u)?.[1] ?? "";
   }
 
   it("paints resume primary for a host-paused node", () => {

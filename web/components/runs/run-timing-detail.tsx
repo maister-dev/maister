@@ -4,9 +4,10 @@ import type { ReactElement } from "react";
 import type { RunTiming } from "@/lib/runs/run-timing";
 
 import { InformationCircleIcon } from "@heroicons/react/24/outline";
-import { Button, Popover } from "@heroui/react";
+import { Popover } from "@heroui/react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { formatDurationMs } from "@/lib/format/duration";
 
 // ADR-208: Duration + Execution with an on-demand breakdown. A real button

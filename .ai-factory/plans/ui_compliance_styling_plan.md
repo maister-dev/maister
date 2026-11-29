@@ -476,7 +476,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
 
 ### Phase 4: Runs/Scratch, Knowledge/Brain/Librarian, Studio, Flows, Settings & Specialist Assignments
 
-- [ ] **Task 12 (`B9` / `UIB-17`): Migrate Run Detail (`/runs/[runId]`), Evidence Graph & Scratch (`#20–#22`)** (depends on 0c, 0d, 0e)
+- [x] **Task 12 (`B9` / `UIB-17`): Migrate Run Detail (`/runs/[runId]`), Evidence Graph & Scratch (`#20–#22`)** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B9 files to `MIGRATED_B_SCOPE_FILES`; create `web/components/board/__tests__/evidence-graph-modal.dom.test.ts` and `web/components/scratch/__tests__/scratch-launcher.dom.test.ts` verifying `EvidenceGraph` `ModalSurface` focus-inside-before-Escape restore and `ScratchLauncher` `SelectField` + attachment form submission.
     - **GREEN:**
@@ -494,6 +494,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 23 components above, tests & E2E specs above, `b-scope-compliance.test.ts`, 4 `docs/screens/runs/*.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `aria-live` SSE liveness and `role="alert"` recovery/interrupt errors.
   - **Verification:** `vitest` (`components/runs`, `components/scratch`, `components/board/__tests__/evidence-graph-modal.dom.test.ts`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{adr161-node-interrupt,adr160-rework-claim,child-run-peek,run-transcript-history,m12-evidence-graph,scratch-launch,scratch-composer,scratch-detail,flow-waits,gate-chat}.spec.ts`.
+  - **Evidence:** RED recorded the missing outcome guards, modal and Scratch selector regressions. All 341 focused Runs, Scratch, Brain and Librarian cases passed together, including preserved multipart file submission and exact resolve/signal outcomes. Scoped lint and TypeScript passed. All ten production Chromium spec groups passed across runs, including both languages of Peek, the interrupt, evidence-filter and payload flows, transcript restoration, waits, gate chat, and Scratch launch and composer.
 <!-- Commit checkpoint: PR #13 (B9 Runs & Scratch) -->
 
 - [ ] **Task 13 (`B10` / `UIB-18`): Migrate Knowledge (`#23–#32`), Project Brain, Company Grants & Librarian** (depends on 0c, 0d, 0e)

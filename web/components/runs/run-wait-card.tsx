@@ -9,6 +9,9 @@ import type {
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 
+import { TextField, TextareaField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { useWorkbenchStream } from "@/components/runs/run-workbench-stream-provider";
@@ -76,6 +79,7 @@ export function RunWaitCard({
   const [busy, setBusy] = useState(false);
   const [loadingDeliveries, setLoadingDeliveries] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [outcomeError, setOutcomeError] = useState(false);
   const [action, setAction] = useState<Action | "">("");
   const [cancelRequest, setCancelRequest] = useState<ActionRequest | null>(
     null,
@@ -142,6 +146,15 @@ export function RunWaitCard({
     const outcome = String(fields.get("outcome") ?? "");
     const detail: Record<string, unknown> = {};
 
+    if (
+      (currentAction === "resolve_now" || currentAction === "deliver_signal") &&
+      (outcome === "" || !options.includes(outcome))
+    ) {
+      setOutcomeError(true);
+
+      return;
+    }
+    setOutcomeError(false);
     if (currentAction === "resolve_now") detail.outcome = outcome;
     if (currentAction === "extend") {
       const deadline = Date.parse(String(fields.get("deadline")));
@@ -290,75 +303,104 @@ export function RunWaitCard({
         </ul>
       ) : null}
       {view?.nextCursor && (
-        <button
-          className="self-start rounded border border-line px-2 py-1"
+        <Button
+          className="self-start"
           disabled={loadingDeliveries}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => void loadDeliveries()}
         >
           {t("moreDeliveries")}
-        </button>
+        </Button>
       )}
       {view?.allowedActions.length ? (
         <form
           className="flex flex-col gap-2"
           onSubmit={(event) => void operate(event)}
         >
-          <label className="flex flex-col gap-1">
-            {t("action")}
-            <select
-              className="rounded border border-line bg-paper p-1"
-              disabled={busy}
-              value={currentAction}
-              onChange={(event) => setAction(event.target.value as Action | "")}
-            >
-              <option value="">{t("chooseAction")}</option>
-              {view.allowedActions.map((option) => (
-                <option key={option} value={option}>
-                  {t(`actions.${option}`)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectField
+            disabled={busy}
+            label={t("action")}
+            options={[
+              { value: "", label: t("chooseAction") },
+              ...view.allowedActions.map((option) => ({
+                value: String(option),
+                label: t(`actions.${option}`),
+              })),
+            ]}
+            size="sm"
+            value={currentAction}
+            onChange={(nextValue) => {
+              if (
+                nextValue === "" ||
+                view.allowedActions.some((option) => option === nextValue)
+              ) {
+                setOutcomeError(false);
+                setAction(nextValue as Action | "");
+              }
+            }}
+          />
           {(currentAction === "resolve_now" ||
             currentAction === "deliver_signal") && (
-            <label>
-              {t("chooseOutcome")}
-              <select required name="outcome">
-                {options.map((outcome) => (
-                  <option key={outcome}>{outcome}</option>
-                ))}
-              </select>
-            </label>
+            <SelectField
+              key={currentAction}
+              required
+              defaultValue={options[0] ?? ""}
+              disabled={busy}
+              errorMessage={outcomeError ? t("invalidOutcome") : undefined}
+              label={t("chooseOutcome")}
+              name="outcome"
+              options={options.map((outcome) => ({
+                value: outcome,
+                label: outcome,
+              }))}
+              onChange={() => setOutcomeError(false)}
+            />
           )}
           {currentAction === "extend" && (
-            <label>
-              {t("newDeadline")}{" "}
-              <input required name="deadline" type="datetime-local" />
-            </label>
+            <TextField
+              required
+              label={`${t("newDeadline")}${" "}`}
+              name="deadline"
+              size="sm"
+              type="datetime-local"
+            />
           )}
           {currentAction === "deliver_signal" && (
             <>
-              <label>
-                {t("headSha")} <input maxLength={64} name="headSha" />
-              </label>
-              <label>
-                {t("payload")} <textarea name="payload" rows={3} />
-              </label>
+              <TextField
+                label={t("headSha")}
+                maxLength={64}
+                name="headSha"
+                size="sm"
+              />
+              <TextareaField
+                label={t("payload")}
+                name="payload"
+                rows={3}
+                size="sm"
+              />
             </>
           )}
           {currentAction && (
             <>
-              <label>
-                {t("reason")} <input required maxLength={1024} name="reason" />
-              </label>
-              <button
-                className="self-start rounded border border-line px-2 py-1"
+              <TextField
+                required
+                label={t("reason")}
+                maxLength={1024}
+                name="reason"
+                size="sm"
+              />
+              <Button
+                className="self-start"
                 disabled={busy}
+                size="sm"
                 type="submit"
+                variant="secondary"
               >
                 {t("applyAction")}
-              </button>
+              </Button>
             </>
           )}
         </form>
@@ -375,22 +417,24 @@ export function RunWaitCard({
           onClose={() => setCancelRequest(null)}
         >
           <div className="flex justify-end gap-2">
-            <button
-              className="rounded border border-line px-3 py-2"
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setCancelRequest(null)}
             >
               {t("keepWaiting")}
-            </button>
-            <button
-              className="rounded border border-amber-line bg-amber-soft px-3 py-2 font-semibold text-amber"
+            </Button>
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => void sendAction(cancelRequest)}
             >
               {t("actions.cancel")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

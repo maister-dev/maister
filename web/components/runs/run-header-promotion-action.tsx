@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { resolveUiErrorMessageKey } from "@/lib/ui-error-message";
 import {
@@ -116,16 +117,17 @@ export function RunHeaderPromotionAction({
   }
 
   return (
-    <button
-      className="rounded-[6px] border border-line bg-paper px-2.5 py-1.5 font-mono text-[11px] font-semibold text-ink-2 hover:bg-ivory disabled:cursor-not-allowed disabled:opacity-60"
+    <Button
       data-testid="run-header-promote"
       disabled={busy}
+      size="sm"
       type="button"
+      variant="secondary"
       onClick={() => void promote()}
     >
       {operation.mode === "pull_request"
         ? t("inspectorActionPromotePullRequest")
         : labels.promote}
-    </button>
+    </Button>
   );
 }

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { expectSelectedOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 
 // FR-D (T5.2): the unified token-aware composer's interactive behaviour is
@@ -21,9 +22,7 @@ test("capability composer: typing / opens the suggestion popup and inserts a chi
 
   const form = page.locator("main");
 
-  await expect(form.getByLabel("Project")).toHaveValue(fx.projectId, {
-    timeout: 15_000,
-  });
+  await expectSelectedOption(form, "Project", fx.projectId);
   await catalogLoaded;
 
   const editor = page.getByTestId("capability-composer-input");

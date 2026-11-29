@@ -5,16 +5,14 @@ import type { KeyboardEvent, ReactElement } from "react";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
-import { Button } from "@heroui/react";
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
 
+import { Button } from "@/components/ui/button";
+import { TextareaField } from "@/components/ui/text-field";
 import { canReplayHitlAnswer } from "@/lib/hitl-response-contract";
 
 const shell =
   "rounded-lg border border-line-soft bg-[color-mix(in_oklab,var(--ivory)_35%,var(--paper))]";
-const inputBase =
-  "w-full rounded-lg border border-line bg-paper px-3.5 py-3 font-mono text-[13px] leading-[1.35] text-ink outline-none transition focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)] placeholder:text-mute";
 
 export interface ScratchPermissionPanelProps {
   pendingHitl: NonNullable<ScratchDetail["pendingHitl"]>;
@@ -123,7 +121,7 @@ export function ScratchPermissionPanel({
               className="mt-2 border-line bg-paper text-sm text-ink-2"
               size="sm"
               type="button"
-              variant="outline"
+              variant="secondary"
               onClick={onRefresh}
             >
               <ArrowPathIcon aria-hidden="true" className="size-4" />
@@ -133,7 +131,7 @@ export function ScratchPermissionPanel({
         ) : canAct && !retryBlocked ? (
           <Button
             ref={storedActionRef}
-            className="mt-2 border-amber bg-amber text-sm text-white"
+            className="mt-2 border-amber bg-amber text-sm text-on-amber"
             isDisabled={pending}
             size="sm"
             type="button"
@@ -164,15 +162,12 @@ export function ScratchPermissionPanel({
           {pendingHitl.options.map((option) => (
             <Button
               key={option.optionId}
-              className={clsx(
-                "rounded-lg border px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em]",
-                option.optionId.includes("deny")
-                  ? "border-line bg-paper text-mute hover:border-mute hover:text-ink-2"
-                  : "border-amber bg-amber text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-              )}
               isDisabled={pending || !canAct}
               size="sm"
               type="button"
+              variant={
+                option.optionId.includes("deny") ? "secondary" : "primary"
+              }
               onClick={() => onAnswer({ optionId: option.optionId })}
             >
               {option.label}
@@ -181,12 +176,12 @@ export function ScratchPermissionPanel({
         </div>
       ) : (
         <div className="flex flex-col gap-2">
-          <textarea
+          <TextareaField
             aria-label={t("permissionResponseAria")}
-            className={clsx(inputBase, "min-h-[120px]")}
             disabled={!canAct}
+            inputClassName="min-h-[120px]"
             value={hitlJson}
-            onChange={(event) => setHitlJson(event.target.value)}
+            onChange={setHitlJson}
             onKeyDown={handleJsonKeyDown}
           />
           {parseError ? (
@@ -195,10 +190,11 @@ export function ScratchPermissionPanel({
             </p>
           ) : null}
           <Button
-            className="w-max rounded-full bg-amber px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-amber-2 disabled:opacity-60"
+            className="w-max"
             isDisabled={pending || !canAct}
             size="sm"
             type="button"
+            variant="primary"
             onClick={submitJson}
           >
             {t("submit")}

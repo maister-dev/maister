@@ -9,6 +9,7 @@ import {
   CurrencyDollarIcon,
 } from "@heroicons/react/24/outline";
 
+import { Button } from "@/components/ui/button";
 import {
   PrStateChip,
   type PrState,
@@ -220,17 +221,18 @@ export function RunHeader({
               {labels.review}
             </Link>
           ) : null}
-          <button
+          <Button
             aria-expanded={inspectorOpen}
-            className="rounded-[6px] border border-line bg-paper px-2.5 py-1.5 font-mono text-[11px] font-semibold text-ink-2 hover:bg-ivory"
             data-testid="run-header-inspector-toggle"
             disabled={!!inspectorDisabledReason}
+            size="sm"
             title={inspectorDisabledReason}
             type="button"
+            variant="secondary"
             onClick={onToggleInspector}
           >
             {inspectorOpen ? labels.closeInspector : labels.openInspector}
-          </button>
+          </Button>
         </div>
       </div>
       <div className="min-w-0">

@@ -14,6 +14,9 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { useLibrarianHostComposer } from "@/components/librarian/librarian-provider";
 import {
@@ -230,9 +233,10 @@ export function ScratchComposer({
   const attachmentCluster = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       {attachmentsEnabled && canSend(status) ? (
-        <button
-          className="rounded-full border border-line bg-paper px-3 py-1.5 font-mono text-[11px] text-ink-2 hover:border-amber hover:text-amber"
+        <Button
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() =>
             setComposerAttachments((current) => [
               ...current,
@@ -241,7 +245,7 @@ export function ScratchComposer({
           }
         >
           + {t("attachment")}
-        </button>
+        </Button>
       ) : null}
       {agentBusy ? (
         <div
@@ -258,26 +262,28 @@ export function ScratchComposer({
     </div>
   );
   const sendButton = (
-    <button
-      className="rounded-full bg-amber px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-amber-2 disabled:cursor-not-allowed disabled:opacity-60"
+    <Button
       data-testid="scratch-composer-send"
       disabled={!canSubmitMessage || sendPending}
+      size="sm"
       type="submit"
+      variant="primary"
     >
       {sendPending
         ? t("sending")
         : canRecover(status, runStatus)
           ? t("recover")
           : t("send")}
-    </button>
+    </Button>
   );
   const stopButton = (
-    <button
-      className="inline-flex items-center gap-1.5 rounded-full border border-danger/40 bg-danger-soft px-4 py-2 text-[13px] font-semibold text-danger transition hover:bg-danger hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+    <Button
       data-testid="scratch-composer-stop"
       disabled={interrupting}
+      size="sm"
       title={t("interruptTitle")}
       type="button"
+      variant="danger-soft"
       onClick={() => void handleStop()}
     >
       <span
@@ -285,7 +291,7 @@ export function ScratchComposer({
         className="h-2.5 w-2.5 rounded-[2px] bg-current"
       />
       {interrupting ? t("interrupting") : t("interrupt")}
-    </button>
+    </Button>
   );
   // Busy: Send stays primary where the run accepts it, Stop beside it.
   const primaryButton = !showStop ? (
@@ -335,14 +341,16 @@ export function ScratchComposer({
       {quickReplies.length > 0 ? (
         <div className="mb-2 flex min-w-0 flex-wrap gap-1.5">
           {quickReplies.map((reply, index) => (
-            <button
+            <Button
               key={`${index}-${reply.value}`}
-              className="max-w-full truncate rounded-full border border-amber-line bg-amber-soft px-3 py-1 text-left font-mono text-[11px] text-ink transition hover:border-amber hover:bg-amber hover:text-white"
+              className="h-auto justify-start whitespace-normal text-left w-full"
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => applyQuickReply(reply.value)}
             >
               {reply.label}
-            </button>
+            </Button>
           ))}
         </div>
       ) : null}
@@ -368,51 +376,47 @@ export function ScratchComposer({
               key={`${attachment.kind}-${index}`}
               className="grid min-w-0 gap-2 md:grid-cols-[minmax(0,120px)_minmax(0,1fr)_minmax(0,1.5fr)_auto]"
             >
-              <select
+              <SelectField
                 aria-label={t("composerKindAria")}
-                className={inputBase}
+                options={[
+                  { value: "issue_url", label: t("attachmentKind.issue_url") },
+                  { value: "file_path", label: t("attachmentKind.file_path") },
+                  { value: "text_note", label: t("attachmentKind.text_note") },
+                ]}
+                size="sm"
                 value={attachment.kind}
-                onChange={(event) =>
+                onChange={(nextValue) =>
                   updateComposerAttachment(index, {
-                    kind: event.target.value as AttachmentKind,
+                    kind: nextValue as AttachmentKind,
                   })
                 }
-              >
-                <option value="issue_url">
-                  {t("attachmentKind.issue_url")}
-                </option>
-                <option value="file_path">
-                  {t("attachmentKind.file_path")}
-                </option>
-                <option value="text_note">
-                  {t("attachmentKind.text_note")}
-                </option>
-              </select>
-              <input
+              />
+              <TextField
                 aria-label={t("attachmentLabel")}
-                className={inputBase}
                 placeholder={t("attachmentLabel")}
+                size="sm"
                 value={attachment.label}
-                onChange={(event) =>
+                onChange={(nextValue) =>
                   updateComposerAttachment(index, {
-                    label: event.target.value,
+                    label: nextValue,
                   })
                 }
               />
-              <input
+              <TextField
                 aria-label={t("attachmentValue")}
-                className={inputBase}
                 placeholder={t("attachmentValue")}
+                size="sm"
                 value={attachment.value}
-                onChange={(event) =>
+                onChange={(nextValue) =>
                   updateComposerAttachment(index, {
-                    value: event.target.value,
+                    value: nextValue,
                   })
                 }
               />
-              <button
-                className="rounded-lg border border-line px-3 font-mono text-[11px] text-mute hover:border-amber hover:text-amber"
+              <Button
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() =>
                   setComposerAttachments((current) =>
                     current.filter((_, itemIndex) => itemIndex !== index),
@@ -420,7 +424,7 @@ export function ScratchComposer({
                 }
               >
                 {t("remove")}
-              </button>
+              </Button>
             </div>
           ))}
         </div>

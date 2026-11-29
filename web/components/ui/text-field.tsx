@@ -58,6 +58,8 @@ interface SharedFieldProps {
 }
 
 export interface TextFieldProps extends SharedFieldProps {
+  autoCapitalize?: InputHTMLAttributes<HTMLInputElement>["autoCapitalize"];
+  pattern?: InputHTMLAttributes<HTMLInputElement>["pattern"];
   type?:
     | "text"
     | "email"
@@ -84,6 +86,7 @@ export interface TextFieldProps extends SharedFieldProps {
 export function TextField({
   "aria-describedby": describedBy,
   "aria-label": ariaLabel,
+  autoCapitalize,
   autoComplete,
   autoFocus,
   className,
@@ -112,6 +115,7 @@ export function TextField({
   onChange,
   onFocus,
   onKeyDown,
+  pattern,
   placeholder,
   readOnly,
   required,
@@ -133,6 +137,7 @@ export function TextField({
     <Input
       ref={inputRef}
       aria-label={label ? undefined : ariaLabel}
+      autoCapitalize={autoCapitalize}
       autoComplete={autoComplete}
       className={
         hasAdornments
@@ -154,6 +159,7 @@ export function TextField({
       maxLength={maxLength}
       min={min}
       minLength={minLength}
+      pattern={pattern}
       placeholder={placeholder}
       spellCheck={spellCheck}
       step={step}

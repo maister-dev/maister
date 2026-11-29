@@ -7,6 +7,7 @@ import type { RunPublicResultLabels } from "@/components/runs/run-public-result-
 
 import { useTranslations } from "next-intl";
 
+import { SelectField } from "@/components/ui/select-field";
 import { Tabs } from "@/components/navigation/tabs";
 import { FlowNodeDetails } from "@/components/runs/flow-node-details";
 import {
@@ -71,21 +72,17 @@ export function RunPeekContent({
       : null;
   const nodePicker =
     content.kind === "flow" && content.compatible ? (
-      <label className="block text-sm">
-        {t("node")}
-        <select
-          aria-label={t("node")}
-          className="my-2 block w-full rounded border border-line bg-paper p-2"
-          value={content.selectedNodeId ?? ""}
-          onChange={(event) => peek.setNode(event.currentTarget.value)}
-        >
-          {content.nodes.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <SelectField
+        className="my-2"
+        label={t("node")}
+        options={content.nodes.map((item) => ({
+          value: item.id,
+          label: item.label,
+        }))}
+        size="sm"
+        value={content.selectedNodeId ?? ""}
+        onChange={peek.setNode}
+      />
     ) : null;
   const conversation = !snapshot.capabilities.canReadTranscript ? (
     <p role="status">{t("forbidden")}</p>

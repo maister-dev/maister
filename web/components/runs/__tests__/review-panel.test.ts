@@ -187,14 +187,11 @@ describe("ReviewPanel — base→run→target review surface (M18 T4.2)", () => 
     expect(html).toContain("deadbeefcafe0123");
   });
 
-  it("renders a promotion-mode selector offering all policy strategies", () => {
+  it("identifies the promotion strategy by label", () => {
     const html = render();
 
     expect(html).toContain("run.promotionMode");
     expect(html).toContain("run.promotionMerge");
-    expect(html).toContain('value="rebase_merge"');
-    expect(html).toContain('value="pull_request"');
-    expect(html).toContain('value="ai_rebase_merge"');
   });
 
   it("shows the drift warning + a 'Promote anyway' control in the drift state", () => {

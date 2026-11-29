@@ -4,6 +4,8 @@ import type { ReactElement } from "react";
 
 import { useEffect, useRef, useState } from "react";
 
+import { TextareaField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import {
   ScratchTranscript,
   type TranscriptLabels,
@@ -250,24 +252,27 @@ export function GateChatPanel(props: {
       ) : null}
       {props.canAct ? (
         <div className="flex gap-2">
-          <textarea
+          <TextareaField
             aria-label={props.labels.title}
-            className="min-h-[60px] flex-1 rounded-md border border-line bg-ivory p-2 font-mono text-[12px] text-ink"
-            data-testid="gate-chat-input"
+            className="min-w-0 flex-1"
             disabled={busy}
+            inputClassName="min-h-[60px]"
             placeholder={props.labels.placeholder}
+            testId="gate-chat-input"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={setDraft}
           />
-          <button
-            className="self-end rounded-md border border-ink bg-ink px-3 py-1.5 font-mono text-[11px] font-semibold text-paper disabled:opacity-50"
+          <Button
+            className="self-end"
             data-testid="gate-chat-send"
             disabled={busy || draft.trim() === ""}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => void send()}
           >
             {busy ? props.labels.sending : props.labels.send}
-          </button>
+          </Button>
         </div>
       ) : null}
       {error ? (

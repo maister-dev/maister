@@ -5,8 +5,6 @@
 // a CONFLICT too, but no merge conflict: the panel says what happened and links
 // the git panel's Update — never the "resolve manually: git merge" card.
 
-import type { ReactNode } from "react";
-
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,56 +20,6 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/runs/run-1",
 }));
 
-// jsdom has no layout: the design-system primitives render as plain elements,
-// the panel's own state and requests stay real.
-vi.mock("@heroui/react", async () => {
-  const React = await import("react");
-  const Pass = ({ children }: { children?: ReactNode }) => children;
-
-  return {
-    Button: ({
-      children,
-      isDisabled,
-      onClick,
-      className,
-      type,
-      ...rest
-    }: {
-      children?: ReactNode;
-      isDisabled?: boolean;
-      onClick?: () => void;
-      className?: string;
-      type?: "button";
-      "data-testid"?: string;
-    }) =>
-      React.createElement(
-        "button",
-        {
-          className,
-          "data-testid": rest["data-testid"],
-          disabled: isDisabled,
-          type,
-          onClick,
-        },
-        children,
-      ),
-    Input: (props: { "data-testid"?: string; value?: string }) =>
-      React.createElement("input", {
-        "data-testid": props["data-testid"],
-        readOnly: true,
-        type: "hidden",
-        value: props.value,
-      }),
-    Select: Object.assign(Pass, {
-      Trigger: Pass,
-      Value: () => null,
-      Indicator: () => null,
-      Popover: Pass,
-    }),
-    ListBox: Object.assign(Pass, { Item: Pass }),
-  };
-});
-
 vi.mock("@/components/workbench/diff-view", () => ({ DiffView: () => null }));
 
 import { ReviewPanel } from "@/components/runs/review-panel";
@@ -81,6 +29,23 @@ type ReviewPanelProps = Parameters<typeof ReviewPanel>[0];
 const UPDATE_HREF = "/runs/run-1?git=update";
 
 const roots: Root[] = [];
+
+it("offers every promotion policy in the portaled picker", async () => {
+  render("merge");
+  const trigger = document.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="listbox"]',
+  )!;
+
+  await act(async () => trigger.click());
+  const options = [...document.querySelectorAll('[role="option"]')];
+
+  expect(options.map((option) => option.getAttribute("data-key"))).toEqual([
+    "v:merge",
+    "v:rebase_merge",
+    "v:pull_request",
+    "v:ai_rebase_merge",
+  ]);
+});
 
 function render(
   promotionMode: ReviewPanelProps["promotionMode"],

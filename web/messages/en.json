@@ -129,6 +129,7 @@
     "resultData": "Result data",
     "action": "Wait action",
     "chooseAction": "Choose an action",
+    "invalidOutcome": "Select an available outcome.",
     "chooseOutcome": "Outcome",
     "newDeadline": "New deadline",
     "headSha": "Head SHA",

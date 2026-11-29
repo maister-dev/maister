@@ -3,7 +3,6 @@
 import type { ReactNode } from "react";
 import type { ResultStatus } from "@/lib/run-results/types";
 
-import { Button } from "@heroui/react";
 import {
   ChevronDoubleLeftIcon,
   ChevronLeftIcon,
@@ -12,6 +11,7 @@ import {
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import {
   RUN_STATUS_DOT_CLASS,
   runStatusTone,
@@ -49,9 +49,14 @@ export function RunChildPageList({
               ? "unavailable"
               : "error",
         )}{" "}
-        <button type="button" onClick={result.reload}>
+        <Button
+          size="sm"
+          type="button"
+          variant="secondary"
+          onClick={result.reload}
+        >
           {t("retry")}
-        </button>
+        </Button>
       </div>
     );
   const page = result.page;
@@ -63,8 +68,10 @@ export function RunChildPageList({
       {knownCount !== null && page.totalCount > knownCount ? (
         <p role="status">
           {t("newChildren")}{" "}
-          <button
+          <Button
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               setKnownCount(page.totalCount);
               setPrevious([]);
@@ -72,7 +79,7 @@ export function RunChildPageList({
             }}
           >
             {t("showNewChildren")}
-          </button>
+          </Button>
         </p>
       ) : null}
       <p className="text-xs text-mute">
@@ -140,7 +147,7 @@ export function RunChildPageList({
               isDisabled={cursor === null || result.loading}
               size="sm"
               type="button"
-              variant="tertiary"
+              variant="ghost"
               onClick={() => {
                 setPrevious([]);
                 setCursor(null);
@@ -156,7 +163,7 @@ export function RunChildPageList({
               isDisabled={previous.length === 0 || result.loading}
               size="sm"
               type="button"
-              variant="tertiary"
+              variant="ghost"
               onClick={() => {
                 const stack = [...previous];
 
@@ -174,7 +181,7 @@ export function RunChildPageList({
               isDisabled={!page.hasMore || result.loading}
               size="sm"
               type="button"
-              variant="tertiary"
+              variant="ghost"
               onClick={() => {
                 setPrevious((items) => [...items, cursor].slice(-32));
                 setCursor(page.nextCursor);

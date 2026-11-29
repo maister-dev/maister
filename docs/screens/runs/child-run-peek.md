@@ -3,6 +3,8 @@
 Route: `/runs/:main?peek=:selected&peekView=conversation|execution|result&peekNode=:node`.
 Source: `web/components/runs/run-peek-panel.tsx` (Implemented).
 
+Child Run actions use the same control styles in the split pane and the narrow-screen dialog.
+
 ## JTBD
 
 When a Run delegates work, inspect a descendant's execution and public result while keeping the main Run's view and draft.
