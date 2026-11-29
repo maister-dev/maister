@@ -6,17 +6,55 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const translators = new Map<string, (key: string) => string>();
+const router = { push: vi.fn(), refresh: vi.fn() };
+const launcherProps: Array<{
+  embedded?: boolean;
+  initialProjectId?: string | null;
+}> = [];
+
 vi.mock("next-intl", () => ({
-  useTranslations: (ns: string) => (key: string) => `${ns}.${key}`,
+  useTranslations: (ns: string) => {
+    let t = translators.get(ns);
+
+    if (!t) {
+      t = (key: string) => `${ns}.${key}`;
+      translators.set(ns, t);
+    }
+
+    return t;
+  },
 }));
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => router,
 }));
 
 vi.mock("@/components/scratch/scratch-launcher", () => ({
-  ScratchLauncher: () =>
-    createElement("div", { "data-testid": "stub-launcher" }, "Stub launcher"),
+  ScratchLauncher: (props: {
+    embedded?: boolean;
+    initialProjectId?: string | null;
+    onLaunched: (response: { runId: string; dialogUrl?: string }) => void;
+  }) => {
+    launcherProps.push({
+      embedded: props.embedded,
+      initialProjectId: props.initialProjectId,
+    });
+
+    return createElement(
+      "div",
+      { "data-testid": "stub-launcher" },
+      createElement(
+        "button",
+        {
+          "data-testid": "stub-launch",
+          type: "button",
+          onClick: () => props.onLaunched({ runId: "run-42" }),
+        },
+        "Launch",
+      ),
+    );
+  },
 }));
 
 import { ScratchLaunchPopover } from "@/components/chrome/scratch-launch-popover";
@@ -30,8 +68,23 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.innerHTML = "";
-  vi.restoreAllMocks();
+  document.body.style.overflow = "";
+  router.push.mockReset();
+  router.refresh.mockReset();
+  launcherProps.length = 0;
 });
+
+function hotkey(target: EventTarget = window): void {
+  act(() => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "k", metaKey: true }),
+    );
+  });
+}
+
+function dialogOpen(): boolean {
+  return document.querySelector('[role="dialog"]') !== null;
+}
 
 function mount(element: React.ReactElement): HTMLElement {
   const host = document.createElement("div");
@@ -100,6 +153,12 @@ describe("UIA-13 web/components/chrome/scratch-launch-popover.tsx", () => {
         "div",
         null,
         createElement("input", { "data-testid": "text-input", type: "text" }),
+        createElement("textarea", { "data-testid": "text-area" }),
+        createElement("div", {
+          contentEditable: true,
+          "data-testid": "rich",
+          suppressContentEditableWarning: true,
+        }),
         createElement(ScratchLaunchPopover, {
           label: "New scratch",
           title: "Launch scratch session",
@@ -108,36 +167,85 @@ describe("UIA-13 web/components/chrome/scratch-launch-popover.tsx", () => {
       ),
     );
 
-    const input = host.querySelector<HTMLInputElement>(
-      '[data-testid="text-input"]',
-    )!;
+    for (const id of ["text-input", "text-area", "rich"]) {
+      const field = host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
 
-    act(() => {
-      input.focus();
-      input.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          bubbles: true,
-          ctrlKey: true,
-          key: "k",
-        }),
-      );
-    });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+      // jsdom does not implement isContentEditable; mirror the browser.
+      if (id === "rich") {
+        Object.defineProperty(field, "isContentEditable", { value: true });
+      }
+      act(() => field.focus());
+      hotkey(field);
+      expect(dialogOpen(), id).toBe(false);
+    }
 
     const otherModal = document.createElement("div");
 
     otherModal.setAttribute("aria-modal", "true");
     document.body.append(otherModal);
+    hotkey();
+    expect(dialogOpen()).toBe(false);
+  });
 
-    act(() => {
-      window.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          bubbles: true,
-          key: "k",
-          metaKey: true,
+  it.each(["composer", "rail", "icon"] as const)(
+    "%s variant never binds the global hotkey (only the primary rail entry does)",
+    (variant) => {
+      mount(
+        createElement(ScratchLaunchPopover, {
+          label: "New scratch",
+          title: "Launch scratch session",
+          variant,
         }),
       );
+
+      hotkey();
+      expect(dialogOpen()).toBe(false);
+    },
+  );
+
+  it("disabled trigger neither opens on click nor on the hotkey", () => {
+    const host = mount(
+      createElement(ScratchLaunchPopover, {
+        disabled: true,
+        label: "New scratch",
+        title: "Launch scratch session",
+        variant: "primary",
+      }),
+    );
+    const trigger = host.querySelector<HTMLButtonElement>("button")!;
+
+    act(() => trigger.click());
+    hotkey();
+
+    expect(trigger.disabled).toBe(true);
+    expect(dialogOpen()).toBe(false);
+  });
+
+  it("a launch from the embedded launcher closes the dialog, navigates to the run and refreshes", () => {
+    const host = mount(
+      createElement(ScratchLaunchPopover, {
+        label: "New scratch",
+        projectId: "proj-1",
+        title: "Launch scratch session",
+        variant: "icon",
+      }),
+    );
+
+    act(() => host.querySelector<HTMLButtonElement>("button")!.click());
+    expect(launcherProps.at(-1)).toEqual({
+      embedded: true,
+      initialProjectId: "proj-1",
     });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="stub-launch"]')!
+        .click(),
+    );
+
+    expect(dialogOpen()).toBe(false);
+    expect(router.push).toHaveBeenCalledWith("/scratch-runs/run-42");
+    // The Desk/Rail must re-read server data to show the new workspace.
+    expect(router.refresh).toHaveBeenCalledTimes(1);
   });
 });

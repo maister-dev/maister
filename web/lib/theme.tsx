@@ -29,7 +29,7 @@ type ThemeWindow = Window &
   };
 
 export type ThemeProviderProps = {
-  children: ReactNode;
+  children?: ReactNode;
   initialTheme: Theme;
 };
 

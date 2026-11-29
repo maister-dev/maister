@@ -134,4 +134,75 @@ describe("UIA-04 web/components/ui/button.tsx", () => {
     expect(addButtonSrc).not.toMatch(/<button\b/u);
     expect(kvSrc).not.toMatch(/<button\b/u);
   });
+
+  it("type='submit' submits its enclosing form", () => {
+    const onSubmit = vi.fn((event: Event) => event.preventDefault());
+    const host = mount(
+      createElement(
+        "form",
+        { onSubmit },
+        createElement(Button, { type: "submit" }, "Save"),
+      ),
+    );
+
+    act(() => host.querySelector("button")!.click());
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("title is applied with the default render and composed into a custom render", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const host = mount(
+      createElement(
+        "div",
+        null,
+        createElement(Button, { title: "Plain tooltip" }, "Plain"),
+        createElement(
+          Button,
+          {
+            render: (props) =>
+              createElement("button", { ...props, "data-custom": "yes" }),
+            title: "Custom tooltip",
+          },
+          "Custom",
+        ),
+      ),
+    );
+    const [plain, custom] = [...host.querySelectorAll("button")];
+
+    expect(plain!.getAttribute("title")).toBe("Plain tooltip");
+    expect(custom!.getAttribute("data-custom")).toBe("yes");
+    expect(custom!.getAttribute("title")).toBe("Custom tooltip");
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("isDisabled blocks onClick like disabled", () => {
+    const onClick = vi.fn();
+    const host = mount(
+      createElement(Button, { isDisabled: true, onClick }, "No"),
+    );
+    const button = host.querySelector("button")!;
+
+    act(() => button.click());
+    expect(button.disabled).toBe(true);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("filled amber and danger variants use the contrast-safe on-* text tokens", () => {
+    // Plain white text fails WCAG in dark mode (1.66:1 on amber, 2.62:1 on danger).
+    const host = mount(
+      createElement(
+        "div",
+        null,
+        createElement(Button, { variant: "primary" }, "Go"),
+        createElement(Button, { variant: "danger" }, "Delete"),
+      ),
+    );
+    const [primary, danger] = [...host.querySelectorAll("button")].map((b) =>
+      b.className.split(" "),
+    );
+
+    expect(primary).toContain("text-on-amber");
+    expect(danger).toContain("text-on-danger");
+    expect([...primary!, ...danger!]).not.toContain("text-white");
+  });
 });

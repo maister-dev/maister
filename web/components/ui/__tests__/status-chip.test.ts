@@ -7,10 +7,6 @@ import { describe, expect, it } from "vitest";
 
 import { StatusChip, statusChipClass } from "@/components/ui/status-chip";
 
-const LIGHT_ONLY_RE =
-  /\b(?:bg|border|text)-(?:emerald|red|amber|blue|green)-[12]00\b/u;
-const HEX_RE = /#[0-9a-fA-F]{3,8}\b/u;
-
 describe("UIA-12 web/components/ui/status-chip.tsx", () => {
   it("stays RSC-safe and removes colliding export function Chip from hitl-panel.tsx", async () => {
     const webRoot = process.cwd();
@@ -23,34 +19,33 @@ describe("UIA-12 web/components/ui/status-chip.tsx", () => {
     expect(hitlSrc).not.toContain("export function Chip");
   });
 
-  it("renders all 6 tones using dark-mode-safe forest tokens and pill/tag shapes", () => {
-    const tones = [
-      "neutral",
-      "muted",
-      "good",
-      "attention",
-      "danger",
-      "info",
-    ] as const;
+  it("forwards shape, size and casing to the recipe (tone tokens are covered by primitives.test)", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        StatusChip,
+        { casing: "normal", shape: "tag", size: "md", tone: "attention" },
+        "Queued",
+      ),
+    );
+    const classes = /class="([^"]+)"/.exec(html)![1]!.split(" ");
 
-    for (const tone of tones) {
-      const pill = renderToStaticMarkup(
-        createElement(StatusChip, { shape: "pill", tone }, tone),
-      );
-      const tag = renderToStaticMarkup(
-        createElement(StatusChip, { shape: "tag", tone }, tone),
-      );
-
-      expect(pill).toContain("<span");
-      expect(pill).toContain("rounded-full");
-      expect(pill).not.toMatch(LIGHT_ONLY_RE);
-      expect(pill).not.toMatch(HEX_RE);
-
-      expect(tag).toContain("rounded-md");
-      expect(tag).not.toMatch(LIGHT_ONLY_RE);
-
-      expect(statusChipClass({ tone })).not.toMatch(LIGHT_ONLY_RE);
-    }
+    expect(html).toMatch(/^<span\b/u);
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        "rounded-md",
+        "text-[11px]",
+        "normal-case",
+        "text-attention",
+      ]),
+    );
+    expect(classes).not.toContain("uppercase");
+    expect(statusChipClass({ tone: "attention" })).toBe(
+      /class="([^"]+)"/.exec(
+        renderToStaticMarkup(
+          createElement(StatusChip, { tone: "attention" }, "x"),
+        ),
+      )![1],
+    );
   });
 
   it("renders Link when href is provided and forwards data-testid, title, and aria-*", () => {

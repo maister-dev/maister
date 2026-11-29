@@ -809,7 +809,7 @@ web/
 │   ├── navbar.tsx        # HeroUI Navbar wired to siteConfig.navItems
 │   ├── theme-switch.tsx  # local theme toggle
 │   ├── icons.tsx         # inline SVG icons (IconSvgProps type)
-│   ├── primitives.ts     # title()/subtitle() via tailwind-variants
+│   ├── ui/primitives.ts  # tailwind-variants recipes (button/field/chip/tabs/pageHeader/modal); see docs/screens/components.md
 │   └── counter.tsx       # HeroUI <Button> demo (delete when no longer used)
 ├── config/
 │   ├── site.ts           # navItems, navMenuItems, external links

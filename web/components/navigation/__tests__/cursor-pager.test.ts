@@ -79,4 +79,40 @@ describe("UIA-10 web/components/navigation/cursor-pager.tsx", () => {
     expect(html).toContain('type="button"');
     expect(html).not.toContain("<a ");
   });
+
+  it("disabled link mode renders inert controls instead of navigable links", () => {
+    const html = render({
+      disabled: true,
+      firstHref: "/runs",
+      labels: LABELS,
+      nextHref: "/runs?cursor=c2",
+    });
+
+    expect(html).not.toContain("<a ");
+    expect(html.split('aria-disabled="true"').length - 1).toBe(2);
+  });
+
+  it("pageExpired without a banner label still offers the First page recovery link", () => {
+    const html = render({
+      firstHref: "/runs",
+      labels: { ariaLabel: "Pagination", first: "First page" },
+      pageExpired: true,
+    });
+
+    expect(html).not.toContain('role="status"');
+    expect(html).toContain('href="/runs"');
+  });
+
+  it("panel surface matches NumberedPagination's footer chrome", () => {
+    const html = render({
+      labels: LABELS,
+      nextHref: "/runs?cursor=c2",
+      surface: "panel",
+    });
+    const navClasses = /<nav[^>]*class="([^"]+)"/.exec(html)![1]!.split(" ");
+
+    expect(navClasses).toEqual(
+      expect.arrayContaining(["border-t", "border-line", "px-5", "py-3"]),
+    );
+  });
 });

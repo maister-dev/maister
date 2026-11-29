@@ -45,10 +45,44 @@ describe("Tabs", () => {
     );
   });
 
-  it("renders an optional count badge", () => {
+  it("renders the count badge inside its own tab", () => {
     const html = render({ items: LINK_ITEMS, activeKey: "a" });
 
-    expect(html).toContain("3");
+    expect(html).toMatch(
+      /href="\/x\?tab=b"[^>]*>Beta<span[^>]*>3<\/span><\/a>/,
+    );
+  });
+
+  it("a consumer `hidden md:inline-flex` really hides the track below md (EDGE-NAV-02)", () => {
+    const html = render({
+      items: LINK_ITEMS,
+      activeKey: "a",
+      className: "hidden md:inline-flex",
+    });
+    const trackClasses =
+      /role="tablist"[^>]*class="([^"]+)"|class="([^"]+)"[^>]*role="tablist"/
+        .exec(html)!
+        .slice(1)
+        .find(Boolean)!
+        .split(" ");
+
+    // A bare `inline-flex` from the recipe would override `hidden` (same
+    // specificity, later in the stylesheet) and overflow the 390px header.
+    expect(trackClasses).toContain("hidden");
+    expect(trackClasses).toContain("md:inline-flex");
+    expect(trackClasses).not.toContain("inline-flex");
+  });
+
+  it("tone='sans' sets one font size, not two competing ones", () => {
+    const html = render({
+      items: [{ key: "a", label: "Alpha", href: "/a" }],
+      activeKey: "a",
+      tone: "sans",
+    });
+    const tabClasses = /<a[^>]*class="([^"]+)"/.exec(html)![1]!.split(" ");
+
+    expect(tabClasses).toContain("text-[12px]");
+    expect(tabClasses).not.toContain("text-[11px]");
   });
 
   it("renders button tabs when no href is provided", () => {

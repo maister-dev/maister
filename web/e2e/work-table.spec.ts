@@ -59,11 +59,16 @@ test("E2E-STG-09 admin reads rows from every visible project; a member only thei
   await expect(keyCell(memberPage, fx.betaKeyRef)).toHaveCount(0);
 
   // The project filter can only offer what the reader can already reach.
+  await work(memberPage)
+    .getByRole("button", { name: /Project/ })
+    .click();
   await expect(
-    work(memberPage).locator('select[name="project"] option', {
-      hasText: fx.betaName,
-    }),
+    memberPage.getByRole("option", { name: fx.alphaName, exact: true }),
+  ).toBeVisible();
+  await expect(
+    memberPage.getByRole("option", { name: fx.betaName, exact: true }),
   ).toHaveCount(0);
+  await memberPage.keyboard.press("Escape");
   await memberPage.context().close();
 });
 
@@ -82,8 +87,12 @@ test("filters and grouping round-trip through the URL", async ({ page }) => {
   const fx = loadFixtures().byKey.workTable;
 
   await page.goto("/work");
-  await work(page).locator('select[name="project"]').selectOption(fx.alphaSlug);
-  await work(page).locator('select[name="stage"]').selectOption("Ready");
+  await work(page)
+    .getByRole("button", { name: /Project/ })
+    .click();
+  await page.getByRole("option", { name: fx.alphaName, exact: true }).click();
+  await work(page).getByRole("button", { name: /Stage/ }).click();
+  await page.getByRole("option", { name: "Ready", exact: true }).click();
   await page.getByRole("button", { name: "Apply" }).click();
 
   await page.waitForURL(/\/work\?.*project=/);
@@ -100,7 +109,10 @@ test("filters and grouping round-trip through the URL", async ({ page }) => {
   await expect(work(page).locator('tbody[data-group="Executing"]')).toHaveCount(
     1,
   );
-  await expect(work(page).locator('select[name="group"]')).toHaveValue("stage");
+  await expect(work(page).locator('input[name="group"]')).toHaveValue("stage");
+  await expect(
+    work(page).getByRole("button", { name: /Group by/ }),
+  ).toContainText("Stage");
 });
 
 test("E2E-STG-09 an unreachable project filter is dropped, not refused", async ({

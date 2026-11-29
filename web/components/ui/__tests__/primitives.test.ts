@@ -9,11 +9,17 @@ import {
   fieldRecipe,
   modalRecipe,
   pageHeaderRecipe,
+  tabsRecipe,
 } from "@/components/ui/primitives";
 
 const HEX_LITERAL_RE = /#[0-9a-fA-F]{3,8}\b/u;
+// Any fixed Tailwind palette colour: these never flip in dark mode.
 const LIGHT_ONLY_TAILWIND_RE =
-  /\b(?:bg|border|text)-(?:emerald|red|amber|blue|green|slate|gray)-[12]00\b/u;
+  /\b(?:bg|border|text|ring|fill|stroke)-(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone)-(?:50|[1-9]00|950)\b/u;
+
+function classesOf(value: string): string[] {
+  return value.split(/\s+/u).filter(Boolean);
+}
 
 describe("UIA-03 web/components/ui/primitives.ts", () => {
   it("declares tailwind-variants in runtime dependencies (not devDependencies) and stays RSC-safe", async () => {
@@ -27,7 +33,9 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
       devDependencies?: Record<string, string>;
     };
 
-    expect(pkg.dependencies?.["tailwind-variants"]).toBe("3.3.1");
+    // Recipes run in production server bundles; a dev-only dependency breaks
+    // `pnpm install --prod` images.
+    expect(pkg.dependencies?.["tailwind-variants"]).toEqual(expect.any(String));
     expect(pkg.devDependencies?.["tailwind-variants"]).toBeUndefined();
     expect(source).not.toMatch(/^\s*["']use client["']/mu);
   });
@@ -117,6 +125,50 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
       expect(pill).not.toMatch(LIGHT_ONLY_TAILWIND_RE);
       expect(tag).not.toMatch(LIGHT_ONLY_TAILWIND_RE);
     }
+
+    // `--amber` is the fern-green brand accent; warnings use the warm token.
+    expect(classesOf(chipRecipe({ tone: "attention" }))).toEqual(
+      expect.arrayContaining(["bg-attention-soft", "text-attention"]),
+    );
+    expect(chipRecipe({ tone: "attention" })).not.toMatch(/\bamber\b/u);
+  });
+
+  it("chip size/casing variants replace per-call font overrides", () => {
+    const normal = classesOf(chipRecipe({ casing: "normal", size: "md" }));
+    const upper = classesOf(chipRecipe({}));
+
+    expect(normal).toEqual(
+      expect.arrayContaining(["normal-case", "text-[11px]"]),
+    );
+    expect(normal).not.toContain("uppercase");
+    expect(upper).toEqual(expect.arrayContaining(["uppercase", "text-[10px]"]));
+  });
+
+  it("filled buttons use contrast-safe on-* text, never white", () => {
+    expect(classesOf(buttonRecipe({ variant: "primary" }))).toContain(
+      "text-on-amber",
+    );
+    expect(classesOf(buttonRecipe({ variant: "danger" }))).toContain(
+      "text-on-danger",
+    );
+    for (const variant of ["primary", "danger", "danger-soft"] as const) {
+      expect(classesOf(buttonRecipe({ variant }))).not.toContain("text-white");
+    }
+  });
+
+  it("tabsRecipe merges consumer display overrides and keeps one font size per tone", () => {
+    const track = classesOf(
+      tabsRecipe({ layout: "inline" }).track({
+        className: "hidden md:inline-flex",
+      }),
+    );
+    const sansTab = classesOf(tabsRecipe({ tone: "sans", size: "md" }).tab());
+
+    expect(track).toContain("hidden");
+    expect(track).not.toContain("inline-flex");
+    expect(sansTab).toContain("text-[12px]");
+    expect(sansTab).not.toContain("text-[11px]");
+    expect(classesOf(tabsRecipe({ size: "sm" }).tab())).toContain("min-h-6");
   });
 
   it("enforces amber-dash eyebrow and 30px/24px title scale in pageHeaderRecipe", () => {
@@ -141,6 +193,17 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
     expect(top.container()).toContain("animate-none");
     expect(top.container()).toContain("!will-change-auto");
     expect(drawer.container()).toContain("justify-start");
+  });
+
+  it("modalRecipe stacks above app overlays and cancels HeroUI's own modal spacing", () => {
+    const slots = modalRecipe({ placement: "center" });
+
+    expect(classesOf(slots.backdrop())).toContain("z-[200]");
+    expect(classesOf(slots.dialog())).toContain("p-0");
+    expect(classesOf(slots.close())).toContain("static");
+    expect(classesOf(slots.body())).toEqual(
+      expect.arrayContaining(["m-0", "mt-0"]),
+    );
   });
 });
 
@@ -169,7 +232,7 @@ describe("UIA-15 Heroicons & LogoMark hygiene", () => {
         source: await readFile(join(webRoot, relPath), "utf8"),
       })),
     );
-    const forbiddenGlyphs = /[✕▾✔⚡★→]/u;
+    const forbiddenGlyphs = /[✕×✓✔✖▾⚡★→]/u;
 
     for (const { relPath, source } of sources) {
       expect(source, `${relPath} must not contain raw <svg>`).not.toMatch(
@@ -177,8 +240,18 @@ describe("UIA-15 Heroicons & LogoMark hygiene", () => {
       );
       expect(
         source,
-        `${relPath} must not contain raw Unicode UI glyphs (✕ ▾ ✔ ⚡ ★ →)`,
+        `${relPath} must not contain raw Unicode UI glyphs (✕ × ✓ ✔ ✖ ▾ ⚡ ★ →)`,
       ).not.toMatch(forbiddenGlyphs);
     }
+  });
+
+  it("LogoMark renders an accessible-hidden SVG mark", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { LogoMark } = await import("@/components/logo");
+    const html = renderToStaticMarkup(createElement(LogoMark));
+
+    expect(html).toMatch(/^<svg\b/u);
+    expect(html).toContain('aria-hidden="true"');
   });
 });

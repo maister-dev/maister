@@ -283,7 +283,10 @@ describe("UIA-05 web/components/ui/select-field.tsx", () => {
     const { host } = mount(
       createElement(SelectField, {
         label: "Project",
-        options: [...OPTIONS, { value: "gamma", label: "Gamma", disabled: true }],
+        options: [
+          ...OPTIONS,
+          { value: "gamma", label: "Gamma", disabled: true },
+        ],
         value: "",
         onChange,
       }),
