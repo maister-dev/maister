@@ -18,10 +18,11 @@ import { useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
-import { flowQuestionAgent } from "@/lib/hitl-response-contract";
-import { Chip, HitlPanel } from "@/components/inbox/hitl-panel";
-import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
+import { HitlPanel } from "@/components/inbox/hitl-panel";
+import { StatusChip } from "@/components/ui/status-chip";
 import { WorkStageChip } from "@/components/work/work-stage-chip";
+import { flowQuestionAgent } from "@/lib/hitl-response-contract";
+import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
 
 // A request whose run session carries no recorded adapter keeps its card and
 // renders a muted avatar (queries/runner-agent.ts).
@@ -157,17 +158,29 @@ export function HitlCard({
               promotedKind={null}
               stage="WaitingOnHuman"
             />
-            <Chip className="border-line bg-ivory text-ink-2">
+            <StatusChip
+              className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em] text-ink-2"
+              shape="tag"
+              tone="muted"
+            >
               {StageIcon ? <StageIcon className="h-3 w-3" /> : null}
               {item.stage.label}
-            </Chip>
-            <Chip className="border-line bg-paper text-ink-2">
+            </StatusChip>
+            <StatusChip
+              className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+              shape="tag"
+              tone="neutral"
+            >
               {item.branch}
-            </Chip>
+            </StatusChip>
             {isAgentQuestion ? (
-              <Chip className="border-amber-line bg-amber-soft text-amber">
+              <StatusChip
+                className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+                shape="tag"
+                tone="attention"
+              >
                 {flowQuestionAgent(item.schema) ?? t("agentQuestion")}
-              </Chip>
+              </StatusChip>
             ) : null}
             <span className="font-mono text-[10.5px] font-bold text-amber">
               {item.time}

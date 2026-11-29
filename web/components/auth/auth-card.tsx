@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { authenticate, register } from "@/app/(auth)/actions";
+import { Tabs } from "@/components/navigation/tabs";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 
 type Mode = "login" | "register";
@@ -52,14 +53,6 @@ const submitBtn = clsx(
   "shadow-[0_8px_24px_-8px_var(--amber),0_2px_6px_-2px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.15)_inset]",
   "hover:-translate-y-px hover:bg-amber-2 disabled:cursor-wait disabled:opacity-70",
 );
-
-const tabBtn = (active: boolean): string =>
-  clsx(
-    "flex-1 cursor-pointer rounded-full border-0 px-3.5 py-[9px] font-sans text-[13px] leading-none transition-all",
-    active
-      ? "bg-paper font-semibold text-ink shadow-[0_1px_0_rgba(0,0,0,0.04),0_2px_6px_-2px_rgba(0,0,0,0.08)]"
-      : "bg-transparent font-medium text-mute hover:text-ink",
-  );
 
 function EyeIcon({ open }: { open: boolean }): ReactElement {
   return (
@@ -190,29 +183,18 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
         {isLogin ? t("subLogin") : t("subRegister")}
       </p>
 
-      <div
-        className="mb-[22px] flex gap-1 rounded-full border border-line bg-ivory p-1"
-        role="tablist"
-      >
-        <button
-          aria-selected={isLogin}
-          className={tabBtn(isLogin)}
-          role="tab"
-          type="button"
-          onClick={() => setMode("login")}
-        >
-          {t("tabLogin")}
-        </button>
-        <button
-          aria-selected={!isLogin}
-          className={tabBtn(!isLogin)}
-          role="tab"
-          type="button"
-          onClick={() => setMode("register")}
-        >
-          {t("tabRegister")}
-        </button>
-      </div>
+      <Tabs
+        activeKey={mode}
+        className="mb-[22px]"
+        items={[
+          { key: "login", label: t("tabLogin") },
+          { key: "register", label: t("tabRegister") },
+        ]}
+        layout="fill"
+        mode="tabs"
+        tone="sans"
+        onSelect={(key) => setMode(key as Mode)}
+      />
 
       {isLogin ? (
         <form

@@ -266,7 +266,13 @@
     "deferred": "Planned for a later milestone",
     "viewAll": "view all",
     "openInbox": "Open inbox",
-    "history": "history"
+    "history": "history",
+    "clearFilters": "Clear filters",
+    "firstPage": "First page",
+    "previousPage": "Previous",
+    "nextPage": "Next",
+    "pageExpired": "This page link is no longer valid.",
+    "filtering": "Updating results…"
   },
   "errorBoundary": {
     "eyebrow": "Recovery",

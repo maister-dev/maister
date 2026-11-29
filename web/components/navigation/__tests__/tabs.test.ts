@@ -3,6 +3,9 @@
 // role/aria but no onClick — enough to pin the rendered contract for both the
 // URL-driven (href) and state-driven (onSelect) modes.
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -95,5 +98,88 @@ describe("Tabs", () => {
     });
 
     expect(html).toContain('data-testid="tab-icon"');
+  });
+
+  it("stays RSC-safe without 'use client'", async () => {
+    const src = await readFile(
+      join(process.cwd(), "components/navigation/tabs.tsx"),
+      "utf8",
+    );
+
+    expect(src).not.toMatch(/^\s*["']use client["']/mu);
+  });
+
+  it("supports mode='nav' with <nav>, aria-current='page', container testId, size='sm', and tone='sans'", () => {
+    const html = render({
+      activeKey: "projects",
+      ariaLabel: "Workspace",
+      items: [
+        {
+          href: "/",
+          key: "desk",
+          label: "Desk",
+          prefetch: false,
+          testId: "home-switch-desk",
+        },
+        {
+          href: "/projects",
+          key: "projects",
+          label: "Projects",
+          prefetch: false,
+          testId: "home-switch-projects",
+        },
+      ],
+      mode: "nav",
+      size: "sm",
+      testId: "home-switch",
+      tone: "sans",
+    });
+
+    expect(html).toContain("<nav");
+    expect(html).toContain('data-testid="home-switch"');
+    expect(html).not.toContain('role="tablist"');
+    expect(html).not.toContain('role="tab"');
+    expect(html.split('aria-current="page"').length - 1).toBe(1);
+    expect(html).toContain("font-sans");
+  });
+
+  it("supports mode='radio' with role='radiogroup', role='radio', and aria-checked", () => {
+    const html = render({
+      activeKey: "clone",
+      ariaLabel: "Project source",
+      items: [
+        { key: "clone", label: "Clone" },
+        { key: "existing", label: "Existing" },
+      ],
+      layout: "fill",
+      mode: "radio",
+      onSelect: () => {},
+      tone: "sans",
+    });
+
+    expect(html).toContain('role="radiogroup"');
+    expect(html.split('role="radio"').length - 1).toBe(2);
+    expect(html).toContain('aria-checked="true"');
+    expect(html).toContain('aria-checked="false"');
+    expect(html).not.toContain('role="tab"');
+  });
+
+  it("supports mode='group' with role='group' and aria-pressed", () => {
+    const html = render({
+      activeKey: "all",
+      ariaLabel: "Filter kind",
+      items: [
+        { key: "all", label: "All" },
+        { key: "agent", label: "Agent" },
+      ],
+      mode: "group",
+      onSelect: () => {},
+      size: "sm",
+    });
+
+    expect(html).toContain('role="group"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).not.toContain('role="tab"');
   });
 });

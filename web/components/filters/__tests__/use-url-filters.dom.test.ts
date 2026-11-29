@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+
+import type { Root } from "react-dom/client";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const replaceMock = vi.fn();
+let currentPathname = "/admin/users";
+let currentQuery = "";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => currentPathname,
+  useRouter: () => ({ replace: replaceMock }),
+  useSearchParams: () => new URLSearchParams(currentQuery),
+}));
+
+import { useUrlFilters } from "@/components/filters/use-url-filters";
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const DEFAULTS = {
+  q: "",
+  role: "all",
+  status: "all",
+};
+
+type Handle = ReturnType<typeof useUrlFilters<typeof DEFAULTS>>;
+
+const roots: Root[] = [];
+const captured: { current: Handle | null } = { current: null };
+
+function Harness({ preserveParams }: { preserveParams?: readonly string[] }) {
+  captured.current = useUrlFilters({
+    defaults: DEFAULTS,
+    preserveParams,
+  });
+
+  return null;
+}
+
+function mount(preserveParams?: readonly string[]): {
+  rerender: () => void;
+  unmount: () => void;
+} {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+
+  roots.push(root);
+  act(() => root.render(createElement(Harness, { preserveParams })));
+
+  return {
+    rerender: () =>
+      act(() => root.render(createElement(Harness, { preserveParams }))),
+    unmount: () => act(() => root.unmount()),
+  };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  replaceMock.mockReset();
+  currentPathname = "/admin/users";
+  currentQuery = "";
+  captured.current = null;
+});
+
+afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount());
+  document.body.innerHTML = "";
+  vi.useRealTimers();
+});
+
+describe("UIA-09 web/components/filters/use-url-filters.ts", () => {
+  it("commits discrete filter immediately with scroll:false, strips page/cursor, and preserves preserveParams", () => {
+    currentQuery = "tab=users&page=3&cursor=c1";
+    mount(["tab"]);
+
+    act(() => {
+      captured.current!.setFilter("role", "admin");
+    });
+
+    expect(replaceMock).toHaveBeenCalledTimes(1);
+    expect(replaceMock).toHaveBeenLastCalledWith(
+      "/admin/users?role=admin&tab=users",
+      { scroll: false },
+    );
+  });
+
+  it("composes same-tick two-commit edits atomically via pendingRef", () => {
+    mount();
+
+    act(() => {
+      captured.current!.setFilter("role", "admin");
+      captured.current!.setFilter("status", "active");
+    });
+
+    expect(replaceMock).toHaveBeenCalledTimes(2);
+    expect(replaceMock).toHaveBeenLastCalledWith(
+      "/admin/users?role=admin&status=active",
+      { scroll: false },
+    );
+  });
+
+  it("folds pending debounced text atomically into a mid-debounce discrete change and cancels the stale timer", () => {
+    mount();
+
+    act(() => {
+      captured.current!.setTextFilter("q", "alice");
+    });
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(captured.current!.values.q).toBe("alice");
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+      captured.current!.setFilter("role", "admin");
+    });
+
+    expect(replaceMock).toHaveBeenCalledTimes(1);
+    expect(replaceMock).toHaveBeenLastCalledWith(
+      "/admin/users?q=alice&role=admin",
+      { scroll: false },
+    );
+
+    // Advancing past original 300ms debounce must NOT trigger a second stale navigation
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(replaceMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("clearFilters cancels armed debounce timer, clears draft synchronously, and keeps preserveParams", () => {
+    currentQuery = "tab=users&role=admin&page=2";
+    mount(["tab"]);
+
+    act(() => {
+      captured.current!.setTextFilter("q", "draft");
+    });
+    expect(captured.current!.values.q).toBe("draft");
+
+    act(() => {
+      captured.current!.clearFilters();
+    });
+
+    expect(captured.current!.values).toEqual({
+      q: "",
+      role: "all",
+      status: "all",
+    });
+    expect(replaceMock).toHaveBeenCalledTimes(1);
+    expect(replaceMock).toHaveBeenLastCalledWith("/admin/users?tab=users", {
+      scroll: false,
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(replaceMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels pending debounce timer on unmount", () => {
+    const { unmount } = mount();
+
+    act(() => {
+      captured.current!.setTextFilter("q", "unmounted");
+    });
+    unmount();
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(replaceMock).not.toHaveBeenCalled();
+  });
+
+  it("reconciles back/forward URL round-trips (foo -> '' -> foo) cleanly", () => {
+    currentQuery = "q=foo";
+    const { rerender } = mount();
+
+    expect(captured.current!.values.q).toBe("foo");
+
+    currentQuery = "";
+    rerender();
+    expect(captured.current!.values.q).toBe("");
+    expect(captured.current!.hasActiveFilters).toBe(false);
+
+    currentQuery = "q=foo";
+    rerender();
+    expect(captured.current!.values.q).toBe("foo");
+    expect(captured.current!.hasActiveFilters).toBe(true);
+  });
+});

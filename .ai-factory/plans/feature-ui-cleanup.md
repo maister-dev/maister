@@ -439,7 +439,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
 
 ### Phase 3: Shared Filtering, Pagination, Navigation & Status Primitives (A6–A10)
 
-- [ ] **Task 8: Add shared `common` i18n keys and create `ClearFiltersButton` (A7)**
+- [x] **Task 8: Add shared `common` i18n keys and create `ClearFiltersButton` (A7)**
   - **Requirements:** `UIA-08`
   - **Depends on:** Task 4
   - **Files:** `web/messages/en.json`, `web/messages/ru.json`, `web/components/filters/clear-filters-button.tsx`, `web/components/filters/__tests__/clear-filters-button.dom.test.ts`, `web/components/board/evidence-graph.tsx`.
@@ -450,7 +450,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `clear-filters-button.dom.test.ts`, `i18n-parity.test.ts`, and `i18n-client-namespaces.test.ts` all green.
   - **Logging & Observability:** Zero `console.*`.
 
-- [ ] **Task 9: Extract pure `url-filter-state.ts`, create `useUrlFilters` hook and `FilterBar` component (A6)**
+- [x] **Task 9: Extract pure `url-filter-state.ts`, create `useUrlFilters` hook and `FilterBar` component (A6)**
   - **Requirements:** `UIA-09`
   - **Depends on:** Tasks 5, 6, 7, 8
   - **Files:** `web/components/filters/url-filter-state.ts`, `web/components/filters/__tests__/url-filter-state.test.ts`, `web/components/filters/use-url-filters.ts`, `web/components/filters/__tests__/use-url-filters.dom.test.ts`, `web/components/filters/filter-bar.tsx`, `web/components/filters/__tests__/filter-bar.dom.test.ts`.
@@ -462,7 +462,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** All 3 test suites green with fake timers (deterministic, zero wall-clock sleeps per patch `2026-11-28-12.07.md`).
   - **Logging & Observability:** Zero `console.*`; transition state announced accessibly via `aria-busy` + `role="status" aria-live="polite"`.
 
-- [ ] **Task 10: Create `CursorPager` and adopt in `specialist-assignments` prototype (A8)**
+- [x] **Task 10: Create `CursorPager` and adopt in `specialist-assignments` prototype (A8)**
   - **Requirements:** `UIA-10`
   - **Depends on:** Tasks 4, 8
   - **Files:** `web/components/navigation/cursor-pager.tsx`, `web/components/navigation/__tests__/cursor-pager.test.ts`, `web/app/(app)/specialist-assignments/page.tsx`.
@@ -473,7 +473,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `cursor-pager.test.ts` green; `specialist-assignments/page.tsx` renders identical navigation links and `pageExpired` status banner through `CursorPager`.
   - **Logging & Observability:** Zero `console.*`; expired cursor emits `<p role="status">`.
 
-- [ ] **Task 11: Extend `Tabs` with 4-mode ARIA adapters, migrate 6 hand-rolled segments, and fix `ProposalReviews` C5/stray-`?` bugs (A9)**
+- [x] **Task 11: Extend `Tabs` with 4-mode ARIA adapters, migrate 6 hand-rolled segments, and fix `ProposalReviews` C5/stray-`?` bugs (A9)**
   - **Requirements:** `UIA-11`
   - **Depends on:** Task 3
   - **Files:** `web/components/navigation/tabs.tsx`, `web/components/navigation/__tests__/tabs.test.ts`, `web/components/board/board-tools.tsx`, `web/components/automations/automations-panel.tsx`, `web/components/auth/auth-card.tsx`, `web/components/projects/new-project-form.tsx`, `web/components/inbox/proposal-reviews.tsx`, `web/components/inbox/__tests__/proposal-reviews.dom.test.ts`, `web/components/chrome/home-switch.tsx`.
@@ -490,7 +490,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
   - **Acceptance:** `tabs.test.ts`, `project-tabs.test.ts`, `new-project-form.test.ts`, `automations-panel.dom.test.ts`, and `proposal-reviews.dom.test.ts` all pass.
   - **Logging & Observability:** Zero `console.*`; active state always expressed both visually and semantically.
 
-- [ ] **Task 12: Create `StatusChip` and migrate local chip/badge duplicates (A10)**
+- [x] **Task 12: Create `StatusChip` and migrate local chip/badge duplicates (A10)**
   - **Requirements:** `UIA-12`
   - **Depends on:** Tasks 1, 3
   - **Files:** `web/components/ui/status-chip.tsx`, `web/components/ui/__tests__/status-chip.test.ts`, `web/components/inbox/hitl-panel.tsx`, `web/components/inbox/hitl-card.tsx`, `web/components/brain/project-brain-panel.tsx`, `web/components/runs/run-header.tsx`.

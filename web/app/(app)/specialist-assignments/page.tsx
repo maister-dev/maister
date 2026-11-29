@@ -1,11 +1,12 @@
 import type { ReactElement } from "react";
 import type { SpecialistAssignmentStatus } from "@/lib/specialist-assignments/types";
 
-import { ChevronRightIcon, FunnelIcon } from "@heroicons/react/24/outline";
+import { FunnelIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getFormatter, getTranslations } from "next-intl/server";
 
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SpecialistAssignmentForm } from "@/components/specialist-assignments/assignment-form";
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
 import { getProjectRole, requireActiveSession } from "@/lib/authz";
@@ -207,12 +208,15 @@ export default async function SpecialistAssignmentsPage({
         ) : null}
       </form>
       {page === null ? (
-        <p className="text-sm text-mute" role="status">
-          {t("pageExpired")}{" "}
-          <Link className="underline" href={filterHref()}>
-            {t("firstPage")}
-          </Link>
-        </p>
+        <CursorPager
+          pageExpired
+          firstHref={filterHref()}
+          labels={{
+            ariaLabel: t("pagination"),
+            first: t("firstPage"),
+            pageExpired: t("pageExpired"),
+          }}
+        />
       ) : page.items.length === 0 ? (
         <p className="rounded-xl border border-line bg-paper p-5 text-sm text-mute">
           {t(page.nextCursor ? "noVisibleOnPage" : "emptyAssignments")}
@@ -267,28 +271,16 @@ export default async function SpecialistAssignmentsPage({
           </table>
         </div>
       )}
-      {page && (query.cursor || page.nextCursor) ? (
-        <nav
-          aria-label={t("pagination")}
-          className="flex items-center justify-between text-sm"
-        >
-          {query.cursor ? (
-            <Link className="underline" href={filterHref()}>
-              {t("firstPage")}
-            </Link>
-          ) : (
-            <span />
-          )}
-          {page.nextCursor ? (
-            <Link
-              className="inline-flex items-center gap-1 underline"
-              href={filterHref(page.nextCursor)}
-            >
-              {t("nextPage")}
-              <ChevronRightIcon aria-hidden="true" className="size-4" />
-            </Link>
-          ) : null}
-        </nav>
+      {page ? (
+        <CursorPager
+          firstHref={query.cursor ? filterHref() : undefined}
+          labels={{
+            ariaLabel: t("pagination"),
+            first: t("firstPage"),
+            next: t("nextPage"),
+          }}
+          nextHref={page.nextCursor ? filterHref(page.nextCursor) : undefined}
+        />
       ) : null}
     </section>
   );

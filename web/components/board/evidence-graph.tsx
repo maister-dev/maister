@@ -18,9 +18,9 @@ import type {
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Background, Handle, Position, ReactFlow } from "@xyflow/react";
-import { XMarkIcon } from "@heroicons/react/24/outline";
-import { Button, Chip } from "@heroui/react";
+import { Chip } from "@heroui/react";
 
+import { ClearFiltersButton } from "@/components/filters/clear-filters-button";
 import { fieldRecipe } from "@/components/ui/primitives";
 import {
   artifactKindLabel,
@@ -345,18 +345,14 @@ export default function EvidenceGraph({
             {selectedItemLabel ? ` · ${selectedItemLabel}` : ""}
           </span>
         ) : null}
-        {hasFilters ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={() =>
-              setFilters({ node: "", kind: "", state: "", evidenceItem: "" })
-            }
-          >
-            <XMarkIcon aria-hidden="true" className="size-3" />
-            {labels.clearFilters}
-          </Button>
-        ) : null}
+        <ClearFiltersButton
+          active={hasFilters}
+          label={labels.clearFilters}
+          size="sm"
+          onClear={() =>
+            setFilters({ node: "", kind: "", state: "", evidenceItem: "" })
+          }
+        />
       </div>
 
       <div

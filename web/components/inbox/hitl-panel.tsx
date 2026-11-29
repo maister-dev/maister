@@ -32,8 +32,8 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { AssignmentActions } from "@/components/board/assignment-actions";
 import { RunHitlResponse } from "@/components/board/run-hitl-response";
 import { runReviewHref } from "@/lib/runs/run-query-state";
@@ -50,11 +50,11 @@ const GATE_TONE: Record<string, GateTone> = {
   overridden: "muted",
 };
 
-const GATE_TONE_CLASS: Record<GateTone, string> = {
-  ok: "border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent-2)_10%,var(--paper))] text-accent-2",
-  warn: "border-amber-line bg-amber-soft text-amber",
-  bad: "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_12%,var(--paper))] text-danger",
-  muted: "border-line bg-ivory text-mute",
+const GATE_CHIP_TONE: Record<GateTone, StatusChipTone> = {
+  ok: "info",
+  warn: "attention",
+  bad: "danger",
+  muted: "muted",
 };
 
 function GateIcon({ tone }: { tone: GateTone }): ReactElement {
@@ -68,25 +68,6 @@ function GateIcon({ tone }: { tone: GateTone }): ReactElement {
 }
 
 const MAX_GATE_CHIPS = 5;
-
-export function Chip({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}): ReactElement {
-  return (
-    <span
-      className={clsx(
-        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] tracking-[0.02em]",
-        className,
-      )}
-    >
-      {children}
-    </span>
-  );
-}
 
 export function staleCount(summary: Record<string, unknown> | null): number {
   if (summary === null) return 0;
@@ -355,22 +336,35 @@ function ExpandedContext({
               const tone = GATE_TONE[gate.status] ?? "muted";
 
               return (
-                <Chip key={gate.gateId} className={GATE_TONE_CLASS[tone]}>
+                <StatusChip
+                  key={gate.gateId}
+                  className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+                  shape="tag"
+                  tone={GATE_CHIP_TONE[tone]}
+                >
                   <GateIcon tone={tone} />
                   {gate.gateId}
-                </Chip>
+                </StatusChip>
               );
             })}
             {overflow > 0 ? (
-              <Chip className="border-line bg-ivory text-mute">
+              <StatusChip
+                className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+                shape="tag"
+                tone="muted"
+              >
                 {t("moreGates", { count: overflow })}
-              </Chip>
+              </StatusChip>
             ) : null}
             {stale > 0 ? (
-              <Chip className="border-line bg-ivory text-mute">
+              <StatusChip
+                className="px-1.5 py-0.5 text-[10.5px] normal-case tracking-[0.02em]"
+                shape="tag"
+                tone="muted"
+              >
                 <ExclamationTriangleIcon className="h-3 w-3" />
                 {t("staleEvidence", { count: stale })}
-              </Chip>
+              </StatusChip>
             ) : null}
           </div>
         </Section>

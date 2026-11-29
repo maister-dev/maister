@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
+import { Tabs } from "@/components/navigation/tabs";
 
 type AutomationType =
   | "one_time_task_launch"
@@ -306,29 +307,23 @@ export function AutomationsPanel(props: {
             {props.labels.title}
           </h2>
         </div>
-        <div
-          aria-label={props.labels.title}
-          className="mb-4 flex flex-wrap gap-2"
-          role="group"
-        >
-          {(
-            [
-              ["all", props.labels.all],
-              ["one_time_task_launch", props.labels.oneTime],
-              ["recurring_task_schedule", props.labels.recurring],
-              ["agent", props.labels.agent],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              aria-pressed={filter === value}
-              className="rounded border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase text-ink hover:border-amber aria-pressed:border-amber aria-pressed:text-amber"
-              type="button"
-              onClick={() => setFilter(value)}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="mb-4">
+          <Tabs
+            activeKey={filter}
+            ariaLabel={props.labels.title}
+            items={[
+              { key: "all", label: props.labels.all },
+              { key: "one_time_task_launch", label: props.labels.oneTime },
+              {
+                key: "recurring_task_schedule",
+                label: props.labels.recurring,
+              },
+              { key: "agent", label: props.labels.agent },
+            ]}
+            mode="group"
+            size="sm"
+            onSelect={(key) => setFilter(key as AutomationFilter)}
+          />
         </div>
         {error && !cancelling ? (
           <p

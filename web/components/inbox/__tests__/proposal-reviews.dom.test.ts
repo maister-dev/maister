@@ -491,3 +491,48 @@ it("replays the same batch after partial settlement removes a selected row and t
   );
   expect(refresh).toHaveBeenCalledOnce();
 });
+
+it("UIA-11 highlights active view/kind segments, shows Clear for kind-only filter (C5), and omits stray '?'", () => {
+  act(() => {
+    root.render(
+      createElement(ProposalReviews, {
+        page: { items: [first], nextCursor: null, total: 1 },
+        filters: { kind: "knowledge" },
+        workspace: false,
+      }),
+    );
+  });
+
+  const activeLinks = [
+    ...container.querySelectorAll<HTMLAnchorElement>('a[aria-current="page"]'),
+  ];
+
+  expect(activeLinks).toHaveLength(2);
+  for (const link of activeLinks) {
+    expect(link.className).toContain("bg-paper");
+  }
+
+  const clearLink = [
+    ...container.querySelectorAll<HTMLAnchorElement>("a"),
+  ].find((a) => a.textContent?.includes("clear"));
+
+  expect(clearLink).toBeDefined();
+  expect(clearLink!.getAttribute("href")).toBe("/inbox#knowledge-memory");
+
+  act(() => {
+    root.render(
+      createElement(ProposalReviews, {
+        page: { items: [first], nextCursor: null, total: 1 },
+        filters: { kind: "knowledge" },
+        workspace: true,
+      }),
+    );
+  });
+  const wsClear = [...container.querySelectorAll<HTMLAnchorElement>("a")].find(
+    (a) => a.textContent?.includes("clear"),
+  );
+
+  expect(wsClear!.getAttribute("href")).toBe(
+    "/knowledge/reviews#knowledge-memory",
+  );
+});
