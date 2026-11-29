@@ -12,8 +12,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 
-const button =
-  "inline-flex min-h-8 items-center rounded-lg border border-line bg-ivory px-3 text-xs font-semibold text-ink hover:border-mute disabled:opacity-50";
+import { Button } from "@/components/ui/button";
+import { buttonRecipe } from "@/components/ui/primitives";
 
 function causeKey(
   reason: string,
@@ -184,7 +184,7 @@ export function AgentIncidentCard({
         </div>
       </header>
       <Link
-        className={button}
+        className={buttonRecipe({ size: "sm" })}
         href={`/projects/${group.projectSlug}/agents/${encodeURIComponent(group.agentId)}`}
       >
         {t("history")}
@@ -197,13 +197,14 @@ export function AgentIncidentCard({
           {page && page.revision !== group.contentRevision ? (
             <p role="status">
               {t("contentChanged")}{" "}
-              <button
-                className={button}
+              <Button
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => setPage(null)}
               >
                 {t("refresh")}
-              </button>
+              </Button>
             </p>
           ) : null}
           {error ? (
@@ -236,7 +237,7 @@ export function AgentIncidentCard({
               <div className="flex flex-wrap gap-2">
                 {episode.representativeRunId ? (
                   <Link
-                    className={button}
+                    className={buttonRecipe({ size: "sm" })}
                     href={`/runs/${episode.representativeRunId}${causeKey(episode.reasonCode) === "continuation" ? "#operation-result" : ""}`}
                   >
                     {t("openDiagnosticRun")}
@@ -246,36 +247,39 @@ export function AgentIncidentCard({
                     {t("evidenceExpired")}
                   </span>
                 )}
-                <button
-                  className={button}
+                <Button
                   disabled={busy}
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => void acknowledge(episode)}
                 >
                   {t("ackCause")}
-                </button>
+                </Button>
               </div>
             </section>
           ))}
           {page ? (
-            <button
-              className={button}
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setPage(null)}
             >
               {t("firstPage")}
-            </button>
+            </Button>
           ) : null}
           {cursor ? (
-            <button
-              className={button}
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => void next()}
             >
               {t("nextCauses")}
-            </button>
+            </Button>
           ) : null}
         </div>
       </details>

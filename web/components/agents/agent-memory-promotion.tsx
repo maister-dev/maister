@@ -2,12 +2,15 @@
 
 import type { View } from "./agent-memory-requests";
 
-import { Button, Input } from "@heroui/react";
 import Link from "next/link";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { displayIssue, vaultRequest } from "./agent-memory-requests";
+
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
 
 export type MemoryPromotionTarget = Readonly<{
   kind: "brain" | "knowledge";
@@ -103,39 +106,33 @@ export function AgentMemoryPromotion({
         void submit();
       }}
     >
-      <label className="grid gap-1 text-sm">
-        {t("promotionTarget")}
-        <select
-          required
-          className="rounded border border-line bg-paper p-2"
-          disabled={busy}
-          value={selection}
-          onChange={(event) => {
-            setSelection(event.target.value);
-            setBody(undefined);
-          }}
-        >
-          <option value="">{t("choosePromotionTarget")}</option>
-          {targets.map((target, index) => (
-            <option key={`${target.kind}:${target.ownerId}`} value={index}>
-              {target.label} ·{" "}
-              {t(target.kind === "brain" ? "promoteBrain" : "promoteKnowledge")}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="grid gap-1 text-sm">
-        {t("promotionTitle")}
-        <Input
-          disabled={busy}
-          maxLength={256}
-          value={title}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            setBody(undefined);
-          }}
-        />
-      </label>
+      <SelectField
+        required
+        disabled={busy}
+        label={t("promotionTarget")}
+        options={[
+          { value: "", label: t("choosePromotionTarget") },
+          ...targets.map((target, index) => ({
+            value: String(index),
+            label: `${target.label} · ${t(target.kind === "brain" ? "promoteBrain" : "promoteKnowledge")}`,
+          })),
+        ]}
+        value={selection}
+        onChange={(value) => {
+          setSelection(value);
+          setBody(undefined);
+        }}
+      />
+      <TextField
+        disabled={busy}
+        label={t("promotionTitle")}
+        maxLength={256}
+        value={title}
+        onChange={(value) => {
+          setTitle(value);
+          setBody(undefined);
+        }}
+      />
       <p className="break-all font-mono text-xs">
         {note.path} · {note.revisionId} · {note.hash}
       </p>

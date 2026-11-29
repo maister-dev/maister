@@ -5,6 +5,7 @@ import type { ReactElement, ReactNode } from "react";
 import { createContext, useContext, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { AgentRetryBatchControl } from "@/components/agents/agent-retry-batch-control";
 
 type RetrySelection = {
@@ -50,17 +51,15 @@ export function AgentRetryHistorySelection({
             className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-ivory p-3"
             data-testid="agent-retry-history-toolbar"
           >
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                checked={allSelected}
-                disabled={runIds.length === 0}
-                type="checkbox"
-                onChange={() =>
-                  setSelected(allSelected ? new Set() : new Set(runIds))
-                }
-              />
+            <CheckboxField
+              disabled={runIds.length === 0}
+              isSelected={allSelected}
+              onChange={() =>
+                setSelected(allSelected ? new Set() : new Set(runIds))
+              }
+            >
               {t("selectFailedOnPage")}
-            </label>
+            </CheckboxField>
             <AgentRetryBatchControl
               agentId={agentId}
               runIds={[...selected].filter((id) => runIds.includes(id))}
@@ -86,10 +85,9 @@ export function AgentRetryHistoryCheckbox({
   if (!selection) return null;
 
   return (
-    <input
+    <CheckboxField
       aria-label={t("selectFailedRun", { runId: runId.slice(0, 8) })}
-      checked={selection.selected.has(runId)}
-      type="checkbox"
+      isSelected={selection.selected.has(runId)}
       onChange={() => selection.toggle(runId)}
     />
   );

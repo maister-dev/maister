@@ -3,11 +3,14 @@
 import type { AgentDefinitionView } from "@/lib/agents/activity-access";
 
 import { ExclamationCircleIcon } from "@heroicons/react/24/outline";
-import { Button, Checkbox, Label, TextArea, Tooltip } from "@heroui/react";
+import { Tooltip } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextareaField } from "@/components/ui/text-field";
 import { RawDiff } from "@/components/runs/raw-diff";
 import { useOptionalFeedback } from "@/components/feedback/feedback-provider";
 import { readApiErrorBody } from "@/lib/api-error";
@@ -143,15 +146,15 @@ export function ProjectAgentDefinitionEditor({
         <RawDiff diff={promptDiff(instance.packagePrompt, prompt)} />
       ) : null}
       {editing ? (
-        <TextArea
+        <TextareaField
           aria-label={t("instancePrompt")}
-          className="min-h-48 w-full rounded border border-line bg-paper p-3"
           disabled={saving}
+          inputClassName="min-h-48"
           maxLength={65536}
           value={draft}
-          onChange={(e) => {
+          onChange={(value) => {
             setRestore(false);
-            setDraft(e.target.value);
+            setDraft(value);
           }}
         />
       ) : (
@@ -175,7 +178,7 @@ export function ProjectAgentDefinitionEditor({
         <fieldset className="flex flex-wrap gap-3">
           <legend>{t("instanceMcps")}</legend>
           {refs.map((ref) => (
-            <Checkbox
+            <CheckboxField
               key={ref}
               isDisabled={!editing || saving}
               isSelected={additions.includes(ref)}
@@ -187,13 +190,8 @@ export function ProjectAgentDefinitionEditor({
                 )
               }
             >
-              <Checkbox.Content className="font-mono text-sm">
-                <Checkbox.Control>
-                  <Checkbox.Indicator />
-                </Checkbox.Control>
-                <Label>{ref}</Label>
-              </Checkbox.Content>
-            </Checkbox>
+              {ref}
+            </CheckboxField>
           ))}
         </fieldset>
       ) : null}

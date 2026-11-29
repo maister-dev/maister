@@ -14,14 +14,14 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import {
   retryRefusalKey,
   retryResponseErrorKey,
 } from "@/components/agents/retry-refusal";
-
-const button =
-  "inline-flex min-h-8 items-center rounded-lg border border-line bg-ivory px-3 text-xs font-semibold text-ink hover:border-mute disabled:opacity-50";
 
 export function AgentRetryBatchControl({
   slug,
@@ -377,12 +377,13 @@ export function AgentRetryBatchControl({
 
   return (
     <>
-      <button
-        className={button}
+      <Button
         disabled={
           !pendingRequest && runIds !== undefined && runIds.length === 0
         }
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => {
           setOpen(true);
           if (canReplacePreview && (!options || runnerId))
@@ -394,7 +395,7 @@ export function AgentRetryBatchControl({
           : runIds === undefined
             ? t("retryAllFailed")
             : t("retrySelected", { count: runIds.length })}
-      </button>
+      </Button>
       {open ? (
         <ConfirmDialog
           body={t(
@@ -434,13 +435,14 @@ export function AgentRetryBatchControl({
               </p>
             ) : null}
             {!options && !busy ? (
-              <button
-                className={button}
+              <Button
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => void loadPreview(windowCursor, windowStart)}
               >
                 {t("refresh")}
-              </button>
+              </Button>
             ) : null}
             {options ? (
               <>
@@ -464,20 +466,21 @@ export function AgentRetryBatchControl({
                     {t("qualificationOptIn")}
                   </p>
                 ) : null}
-                <label
-                  className="block font-semibold"
-                  htmlFor={`batch-runner-${agentId}`}
-                >
-                  {t("batchRunner")}
-                </label>
-                <select
-                  className="w-full rounded-lg border border-line bg-paper p-2"
+                <SelectField
                   disabled={busy || request !== null}
-                  id={`batch-runner-${agentId}`}
+                  label={t("batchRunner")}
+                  options={[
+                    { value: "", label: t("chooseRunner") },
+                    ...options.runners.map((item) => ({
+                      value: item.id,
+                      label: item.ready
+                        ? item.label
+                        : `${item.label} · ${t("runnerUnavailable")}`,
+                      disabled: !item.ready,
+                    })),
+                  ]}
                   value={runnerId}
-                  onChange={(event) => {
-                    const selected = event.target.value;
-
+                  onChange={(selected) => {
                     setRunnerId(selected);
                     if (
                       selected &&
@@ -485,19 +488,7 @@ export function AgentRetryBatchControl({
                     )
                       void refreshRunnerPreview(selected);
                   }}
-                >
-                  <option value="">{t("chooseRunner")}</option>
-                  {options.runners.map((item) => (
-                    <option
-                      key={item.id}
-                      disabled={!item.ready}
-                      value={item.id}
-                    >
-                      {item.label}
-                      {item.ready ? "" : ` · ${t("runnerUnavailable")}`}
-                    </option>
-                  ))}
-                </select>
+                />
                 <ul className="max-h-64 divide-y divide-line overflow-y-auto rounded-lg border border-line px-3">
                   {options.items.map((item) => {
                     const result = results?.find(
@@ -510,21 +501,20 @@ export function AgentRetryBatchControl({
                         className="space-y-1 py-3"
                         data-testid="agent-retry-batch-item"
                       >
-                        <label className="flex items-center gap-2">
-                          <input
+                        <div className="flex items-center gap-2">
+                          <CheckboxField
                             aria-label={t("selectFailedRun", {
                               runId: item.runId.slice(0, 8),
                             })}
-                            checked={
-                              item.options?.eligible === true &&
-                              selectedWork.has(item.runId)
-                            }
                             disabled={
                               busy ||
                               request !== null ||
                               !item.options?.eligible
                             }
-                            type="checkbox"
+                            isSelected={
+                              item.options?.eligible === true &&
+                              selectedWork.has(item.runId)
+                            }
                             onChange={() =>
                               setSelectedWork(
                                 (previous) =>
@@ -544,7 +534,7 @@ export function AgentRetryBatchControl({
                           >
                             {item.title}
                           </Link>
-                        </label>
+                        </div>
                         {item.options?.launchPreview &&
                         item.options.launchRequest ? (
                           <details>
@@ -627,57 +617,62 @@ export function AgentRetryBatchControl({
                 ) : null}
                 <div className="flex flex-wrap gap-2">
                   {windowCursor !== null && canReplacePreview ? (
-                    <button
-                      className={button}
+                    <Button
                       disabled={busy || !runnerId}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => void loadPreview(null, 0, runnerId)}
                     >
                       {t("latestFailedWork")}
-                    </button>
+                    </Button>
                   ) : null}
                   {!results || uncertain ? (
-                    <button
-                      className={button}
+                    <Button
                       disabled={
                         busy ||
                         !runnerId ||
                         (request === null &&
                           (eligible.length === 0 || !previewMatchesRunner))
                       }
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => void accept()}
                     >
                       {request
                         ? t("retrySameRequest")
                         : t("confirmBatchRetry", { count: eligible.length })}
-                    </button>
+                    </Button>
                   ) : null}
                   {results ? (
-                    <button
-                      className={button}
+                    <Button
                       disabled={busy}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => void refreshResults()}
                     >
                       {t("refresh")}
-                    </button>
+                    </Button>
                   ) : null}
                   {!request || previewRefused || (results && !uncertain) ? (
-                    <button
-                      className={button}
+                    <Button
                       disabled={busy || !runnerId}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={refreshCurrentPreview}
                     >
                       {t(results ? "prepareAnotherBatch" : "refresh")}
-                    </button>
+                    </Button>
                   ) : null}
                   {options.nextCursor && canReplacePreview ? (
-                    <button
-                      className={button}
+                    <Button
                       disabled={busy || !runnerId}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() =>
                         void loadPreview(
                           options.nextCursor,
@@ -687,17 +682,18 @@ export function AgentRetryBatchControl({
                       }
                     >
                       {t("nextFailedWindow")}
-                    </button>
+                    </Button>
                   ) : null}
                   {!request && options.hasMore && options.items.length < 100 ? (
-                    <button
-                      className={button}
+                    <Button
                       disabled={busy || !runnerId}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => void loadMore()}
                     >
                       {t("previewMoreFailed")}
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               </>

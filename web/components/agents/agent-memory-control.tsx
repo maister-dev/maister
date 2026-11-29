@@ -10,7 +10,6 @@ import type {
 } from "./agent-memory-requests";
 import type { MemoryPromotionTarget } from "./agent-memory-promotion";
 
-import { Button, Input, Modal } from "@heroui/react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useFormatter, useTranslations } from "next-intl";
@@ -30,6 +29,9 @@ import {
   VaultRequestError,
 } from "./agent-memory-requests";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+import { ModalSurface } from "@/components/ui/modal";
 import {
   markdownEditorLabels,
   TaskMarkdownEditor,
@@ -656,83 +658,71 @@ export function AgentMemoryControl({
         ) : null}
       </div>
       {draft ? (
-        <Modal
+        <ModalSurface
+          disableTransform
           isOpen
-          onOpenChange={(open) => {
-            if (!open && !busy) close();
-          }}
+          bodyClassName="space-y-3"
+          busy={busy}
+          closeLabel={t("cancel")}
+          footer={
+            <>
+              <Button disabled={busy} variant="secondary" onPress={close}>
+                {t("cancel")}
+              </Button>
+              <Button
+                disabled={busy}
+                variant="primary"
+                onPress={() => void save()}
+              >
+                {t("save")}
+              </Button>
+            </>
+          }
+          size="lg"
+          title={t(draft.action)}
+          onClose={close}
         >
-          <Modal.Backdrop
-            isDismissable={!busy}
-            isKeyboardDismissDisabled={busy}
-          >
-            <Modal.Container placement="center" scroll="inside">
-              <Modal.Dialog className="w-full max-w-xl rounded-xl border border-line bg-paper">
-                <Modal.Header>
-                  <Modal.Heading>{t(draft.action)}</Modal.Heading>
-                  <Modal.CloseTrigger
-                    aria-label={t("cancel")}
-                    isDisabled={busy}
-                  />
-                </Modal.Header>
-                <Modal.Body className="space-y-3">
-                  {draft.action === "create" || draft.action === "rename" ? (
-                    <label className="grid gap-1">
-                      <span>{t("path")}</span>
-                      <Input
-                        disabled={busy}
-                        value={draft.destination}
-                        onChange={(event) =>
-                          changeDraft("destination", event.target.value)
-                        }
-                      />
-                    </label>
-                  ) : null}
-                  {draft.action === "edit" || draft.action === "create" ? (
-                    <TaskMarkdownEditor
-                      autoFocusOnMount={draft.action === "edit"}
-                      disabled={busy}
-                      initialMode="source"
-                      labels={markdownEditorLabels(board, t("text"))}
-                      value={draft.text}
-                      onChange={(text) => changeDraft("text", text)}
-                    />
-                  ) : null}
-                  {draft.action === "clear" ||
-                  draft.action === "delete" ||
-                  draft.action === "revert" ? (
-                    <p>{t(`${draft.action}Confirm`)}</p>
-                  ) : null}
-                  {error ? (
-                    <div role="alert">
-                      {textFor(error)}
-                      {conflictHead ? (
-                        <pre className="overflow-auto whitespace-pre-wrap break-words">
-                          {conflictHead.content}
-                        </pre>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {conflictHead &&
-                  draft.selection.kind === "note" &&
-                  conflictHead.noteId === draft.selection.noteId ? (
-                    <Button variant="secondary" onPress={adoptConflictHead}>
-                      {t("useCurrent")}
-                    </Button>
-                  ) : null}
-                </Modal.Body>
-                <Modal.Footer>
-                  <Button isDisabled={busy} variant="secondary" onPress={close}>
-                    {t("cancel")}
-                  </Button>
-                  <Button isDisabled={busy} onPress={() => void save()}>
-                    {t("save")}
-                  </Button>
-                </Modal.Footer>
-              </Modal.Dialog>
-            </Modal.Container>
-          </Modal.Backdrop>
-        </Modal>
+          {draft.action === "create" || draft.action === "rename" ? (
+            <TextField
+              disabled={busy}
+              label={t("path")}
+              value={draft.destination}
+              onChange={(value) => changeDraft("destination", value)}
+            />
+          ) : null}
+          {draft.action === "edit" || draft.action === "create" ? (
+            <TaskMarkdownEditor
+              autoFocusOnMount={draft.action === "edit"}
+              disabled={busy}
+              initialMode="source"
+              labels={markdownEditorLabels(board, t("text"))}
+              value={draft.text}
+              onChange={(text) => changeDraft("text", text)}
+            />
+          ) : null}
+          {draft.action === "clear" ||
+          draft.action === "delete" ||
+          draft.action === "revert" ? (
+            <p>{t(`${draft.action}Confirm`)}</p>
+          ) : null}
+          {error ? (
+            <div role="alert">
+              {textFor(error)}
+              {conflictHead ? (
+                <pre className="overflow-auto whitespace-pre-wrap break-words">
+                  {conflictHead.content}
+                </pre>
+              ) : null}
+            </div>
+          ) : null}
+          {conflictHead &&
+          draft.selection.kind === "note" &&
+          conflictHead.noteId === draft.selection.noteId ? (
+            <Button variant="secondary" onPress={adoptConflictHead}>
+              {t("useCurrent")}
+            </Button>
+          ) : null}
+        </ModalSurface>
       ) : null}
     </section>
   );

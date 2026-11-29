@@ -11,6 +11,7 @@ import {
   type Response,
 } from "@playwright/test";
 
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
 import { readStubSessionRecords } from "./_seed/session-records";
 import { withE2EDb } from "./_seed/db";
@@ -512,12 +513,12 @@ test.describe("Agent execution visibility and retained history", () => {
       const dialog = page.getByTestId("agent-retry-dialog");
 
       await expect(dialog).toContainText("Before operational work (verified)");
-      await expect(
-        dialog.getByLabel("Runner for this attempt", { exact: true }),
-      ).toHaveValue(bad);
-      await dialog
-        .getByLabel("Runner for this attempt", { exact: true })
-        .selectOption(good);
+      const runner = dialog.getByRole("button", {
+        name: /Runner for this attempt/u,
+      });
+
+      await expectSelectedOption(dialog, runner, bad);
+      await chooseSelectOption(dialog, runner, { value: good });
       const accept = dialog.getByRole("button", {
         name: "Accept new attempt",
         exact: true,
@@ -536,9 +537,7 @@ test.describe("Agent execution visibility and retained history", () => {
         await dialog
           .getByRole("button", { name: "Refresh current data", exact: true })
           .click();
-        await expect(
-          dialog.getByLabel("Runner for this attempt", { exact: true }),
-        ).toHaveValue(good);
+        await expectSelectedOption(dialog, runner, good);
         accepted = await confirmRetry(accept, retryPath);
       }
       expect(accepted.status()).toBe(202);
@@ -626,18 +625,16 @@ test.describe("Agent execution visibility and retained history", () => {
       const settingsDialog = page.getByRole("dialog");
 
       await expect(settingsDialog).toBeVisible();
-      await settingsDialog
-        .getByLabel("Runner override", { exact: true })
-        .selectOption(good);
+      await chooseSelectOption(settingsDialog, /Runner override/u, {
+        value: good,
+      });
       await settingsDialog
         .getByRole("button", { name: "Save", exact: true })
         .click();
       const batch = page.getByTestId("agent-retry-batch-dialog");
 
       await expect(batch).toBeVisible();
-      await expect(
-        batch.getByLabel("Runner for this batch", { exact: true }),
-      ).toHaveValue(good);
+      await expectSelectedOption(batch, /Runner for this batch/u, good);
       await expect(batch.locator('input[type="checkbox"]:checked')).toHaveCount(
         2,
       );
@@ -802,8 +799,12 @@ test.describe("Agent execution visibility and retained history", () => {
     await expect(assessment.getByLabel(/Reason codes|commit SHA/i)).toHaveCount(
       0,
     );
-    await assessment.getByLabel(/^Assessment decision/).selectOption("ready");
-    await assessment.getByLabel(/^Task evidence/).selectOption(task.taskId);
+    await chooseSelectOption(assessment, /Assessment decision/u, {
+      value: "ready",
+    });
+    await chooseSelectOption(assessment, /Task evidence/u, {
+      value: task.taskId,
+    });
     await assessment
       .getByRole("button", { name: "Add task evidence", exact: true })
       .click();
@@ -830,9 +831,9 @@ test.describe("Agent execution visibility and retained history", () => {
         exact: true,
       });
 
-      await check
-        .getByLabel(/^Check result/)
-        .selectOption(dimension === "Bug evidence" ? "not_applicable" : "pass");
+      await chooseSelectOption(check, /Check result/u, {
+        value: dimension === "Bug evidence" ? "not_applicable" : "pass",
+      });
       await check
         .getByLabel("Rationale", { exact: true })
         .fill(
@@ -841,12 +842,12 @@ test.describe("Agent execution visibility and retained history", () => {
             : "Reviewed the precise request against README.md at the checked repository target.",
         );
       if (dimension !== "Bug evidence") {
-        await check
-          .getByRole("checkbox", { name: "README.md", exact: true })
-          .check();
-        await check
-          .getByRole("checkbox", { name: /Capture only current requests/ })
-          .check();
+        for (const name of ["README.md", /Capture only current requests/u]) {
+          const checkbox = check.getByRole("checkbox", { name, exact: true });
+
+          await checkbox.press("Space");
+          await expect(checkbox).toBeChecked();
+        }
       }
     }
     await assessment

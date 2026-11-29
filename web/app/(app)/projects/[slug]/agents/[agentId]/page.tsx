@@ -6,6 +6,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 
+import { PageHeader } from "@/components/ui/page-header";
+import { Tabs } from "@/components/navigation/tabs";
 import {
   resolveAgentActivityAccess,
   getAgentActivityDetail,
@@ -190,25 +192,21 @@ export default async function ProjectAgentPage({
       >
         {t("backToAgents")}
       </Link>
-      <header className="space-y-2">
-        <p className="font-mono text-xs uppercase tracking-widest text-accent-4">
-          {t("title")}
-        </p>
-        <h1 className="break-words text-2xl font-bold text-ink">
-          {detail.displayName}
-        </h1>
-        <p className="break-all font-mono text-xs text-mute">
-          {detail.agentId}
-        </p>
-        {detail.attachmentState !== "attached" ? (
-          <p
-            className="rounded-lg border border-line bg-ivory p-3 text-sm"
-            role="status"
-          >
-            {t("historicalOnly")}
-          </p>
-        ) : null}
-      </header>
+      <PageHeader
+        below={
+          detail.attachmentState !== "attached" ? (
+            <p
+              className="rounded-lg border border-line bg-ivory p-3 text-sm"
+              role="status"
+            >
+              {t("historicalOnly")}
+            </p>
+          ) : null
+        }
+        eyebrow={t("title")}
+        subtitle={<span className="break-all font-mono">{detail.agentId}</span>}
+        title={detail.displayName}
+      />
       <dl className="grid gap-3 rounded-xl border border-line bg-paper p-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <dt className="text-xs text-mute">{t("retainedRuns")}</dt>
@@ -279,21 +277,17 @@ export default async function ProjectAgentPage({
           </dd>
         </div>
       </dl>
-      <nav
-        aria-label={t("tabsLabel")}
-        className="flex gap-1 overflow-x-auto border-b border-line"
-      >
-        {tabs.map((tab) => (
-          <Link
-            key={tab}
-            aria-current={query.tab === tab ? "page" : undefined}
-            className={`shrink-0 border-b-2 px-3 py-3 text-sm font-semibold ${query.tab === tab ? "border-accent-4 text-ink" : "border-transparent text-mute hover:text-ink"}`}
-            href={`${base}?tab=${tab}`}
-          >
-            {t(tab)}
-          </Link>
-        ))}
-      </nav>
+      <Tabs
+        activeKey={query.tab}
+        ariaLabel={t("tabsLabel")}
+        className="max-w-full overflow-x-auto"
+        items={tabs.map((tab) => ({
+          key: tab,
+          label: t(tab),
+          href: `${base}?tab=${tab}`,
+        }))}
+        mode="nav"
+      />
       {evidence.unavailable ? <RunSourceUnavailable /> : null}
       {history ? (
         <AgentRunHistory

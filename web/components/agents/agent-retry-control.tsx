@@ -10,6 +10,9 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
+import { buttonRecipe } from "@/components/ui/primitives";
+import { SelectField } from "@/components/ui/select-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import {
   retryRefusalKey,
@@ -23,8 +26,6 @@ type AcceptedRequest = {
   strategy: AgentRetryOptions["strategy"];
   launchRequest?: TaskLaunchRequest;
 };
-const button =
-  "inline-flex min-h-8 items-center rounded-lg border border-line bg-ivory px-3 text-xs font-semibold text-ink hover:border-mute disabled:opacity-50";
 
 export function AgentRetryControl({ runId }: { runId: string }): ReactElement {
   const t = useTranslations("agentActivity");
@@ -220,16 +221,17 @@ export function AgentRetryControl({ runId }: { runId: string }): ReactElement {
 
   return (
     <>
-      <button
-        className={button}
+      <Button
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => {
           setOpen(true);
           if (!request || receipt || previewRefused) void load();
         }}
       >
         {t("retry")}
-      </button>
+      </Button>
       {open ? (
         <ConfirmDialog
           body={t("retryOneOff")}
@@ -274,39 +276,45 @@ export function AgentRetryControl({ runId }: { runId: string }): ReactElement {
                   <p>{t(`retryCleanup.${receipt.cleanup.state}`)}</p>
                 ) : null}
                 {receipt.cleanup?.state === "exhausted" ? (
-                  <button
-                    className={button}
+                  <Button
                     disabled={busy}
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => void retryCleanup()}
                   >
                     {t("retryCleanupAction")}
-                  </button>
+                  </Button>
                 ) : null}
                 {receipt.runId ? (
-                  <Link className={button} href={`/runs/${receipt.runId}`}>
+                  <Link
+                    className={buttonRecipe({ size: "sm" })}
+                    href={`/runs/${receipt.runId}`}
+                  >
                     {t("openSuccessor")}
                   </Link>
                 ) : null}
-                <button
-                  className={button}
+                <Button
                   disabled={busy}
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => void refreshReceipt()}
                 >
                   {t("refresh")}
-                </button>
+                </Button>
 
                 {receipt.intentState === "refused" &&
                 (!receipt.cleanup || receipt.cleanup.state === "released") ? (
-                  <button
-                    className={button}
+                  <Button
                     disabled={busy}
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => void load()}
                   >
                     {t("prepareAnotherAttempt")}
-                  </button>
+                  </Button>
                 ) : null}
               </>
             ) : options ? (
@@ -388,42 +396,34 @@ export function AgentRetryControl({ runId }: { runId: string }): ReactElement {
                   </p>
                 ) : null}
                 <>
-                  <label
-                    className="block font-semibold"
-                    htmlFor={`retry-runner-${runId}`}
-                  >
-                    {t("oneOffRunner")}
-                  </label>
-                  <select
-                    className="w-full rounded-lg border border-line bg-paper p-2"
+                  <SelectField
                     disabled={busy || request !== null}
-                    id={`retry-runner-${runId}`}
+                    label={t("oneOffRunner")}
+                    options={[
+                      { value: "", label: t("chooseRunner") },
+                      ...options.runners.map((item) => ({
+                        value: item.id,
+                        label: item.ready
+                          ? item.label
+                          : `${item.label} · ${t("runnerUnavailable")}`,
+                        disabled: !item.ready,
+                      })),
+                    ]}
                     value={runnerId}
-                    onChange={(event) => {
-                      setRunnerId(event.target.value);
-                      if (options.launchRequest) void load(event.target.value);
+                    onChange={(selected) => {
+                      setRunnerId(selected);
+                      if (options.launchRequest) void load(selected);
                     }}
-                  >
-                    <option value="">{t("chooseRunner")}</option>
-                    {options.runners.map((item) => (
-                      <option
-                        key={item.id}
-                        disabled={!item.ready}
-                        value={item.id}
-                      >
-                        {item.label}
-                        {item.ready ? "" : ` · ${t("runnerUnavailable")}`}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className={button}
+                  />
+                  <Button
                     disabled={
                       busy ||
                       !runnerId ||
                       (!options.eligible && request === null)
                     }
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => void accept()}
                   >
                     {request
@@ -431,18 +431,19 @@ export function AgentRetryControl({ runId }: { runId: string }): ReactElement {
                       : options.strategy === "fresh_qualification"
                         ? t("confirmQualification")
                         : t("confirmRetry")}
-                  </button>
+                  </Button>
                 </>
               </>
             ) : null}
             {!busy && !receipt && (!request || previewRefused) ? (
-              <button
-                className={button}
+              <Button
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => void load()}
               >
                 {t("refresh")}
-              </button>
+              </Button>
             ) : null}
           </div>
         </ConfirmDialog>

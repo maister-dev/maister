@@ -1,10 +1,13 @@
 "use client";
 
-import { Button, Input, Modal } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 
 import { vaultRequest } from "./agent-memory-requests";
+
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 
 export function AgentMemoryRedact({
   revisionId,
@@ -54,48 +57,33 @@ export function AgentMemoryRedact({
       >
         {t("redact")}
       </Button>
-      <Modal
+      <ModalSurface
+        busy={busy}
+        closeLabel={t("cancel")}
+        footer={
+          <Button
+            disabled={busy || !reason.trim()}
+            variant="danger"
+            onPress={() => void submit()}
+          >
+            {t("redact")}
+          </Button>
+        }
         isOpen={requestKey !== null}
-        onOpenChange={(open) => {
-          if (!open && !busy) setRequestKey(null);
-        }}
+        size="lg"
+        title={t("redact")}
+        onClose={() => setRequestKey(null)}
       >
-        <Modal.Backdrop isDismissable={!busy} isKeyboardDismissDisabled={busy}>
-          <Modal.Container placement="center">
-            <Modal.Dialog className="w-full max-w-xl rounded-xl border border-line bg-paper">
-              <Modal.Header>
-                <Modal.Heading>{t("redact")}</Modal.Heading>
-                <Modal.CloseTrigger
-                  aria-label={t("cancel")}
-                  isDisabled={busy}
-                />
-              </Modal.Header>
-              <Modal.Body>
-                <p>{t("redactConfirm")}</p>
-                <label className="grid gap-1">
-                  {t("redactReason")}
-                  <Input
-                    disabled={busy}
-                    maxLength={1024}
-                    value={reason}
-                    onChange={(event) => setReason(event.target.value)}
-                  />
-                </label>
-                {failed ? <p role="alert">{t("loadError")}</p> : null}
-              </Modal.Body>
-              <Modal.Footer>
-                <Button
-                  isDisabled={busy || !reason.trim()}
-                  variant="danger"
-                  onPress={() => void submit()}
-                >
-                  {t("redact")}
-                </Button>
-              </Modal.Footer>
-            </Modal.Dialog>
-          </Modal.Container>
-        </Modal.Backdrop>
-      </Modal>
+        <p>{t("redactConfirm")}</p>
+        <TextField
+          disabled={busy}
+          label={t("redactReason")}
+          maxLength={1024}
+          value={reason}
+          onChange={(value) => setReason(value)}
+        />
+        {failed ? <p role="alert">{t("loadError")}</p> : null}
+      </ModalSurface>
     </>
   );
 }

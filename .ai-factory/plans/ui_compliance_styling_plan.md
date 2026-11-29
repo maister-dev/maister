@@ -438,7 +438,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** RED captured the missing selection guard, modal transform and source drift. The focused tests passed after migration, including all 93 launch, task-editor and clarification interaction cases after focus repairs. Scoped ESLint, TypeScript and docs links passed. All six targeted production Chromium specs passed across reruns, including the 12 viewport/locale/theme cases, mentions, short-viewport editing, native agent scheduling, reviewed PR delivery, and RU hold/replace/cancel with focus restoration.
 <!-- Commit checkpoint: PR #10 (B6 Task Detail) -->
 
-- [ ] **Task 10 (`B7` / `UIB-15`): Migrate Project Agent Detail (`/projects/[slug]/agents/[agentId]`)** (depends on 0c, 0d, 0e)
+- [x] **Task 10 (`B7` / `UIB-15`): Migrate Project Agent Detail (`/projects/[slug]/agents/[agentId]`)** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B7 files to `MIGRATED_B_SCOPE_FILES`; create `web/components/agents/__tests__/{agent-retry-batch-control,agent-retry-history-selection}.dom.test.ts` testing batch checkbox select-all/row toggle, retry submission, and `ConfirmDialog` busy-lock.
     - **GREEN:**
@@ -451,6 +451,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 13 files above, tests & E2E spec above, `b-scope-compliance.test.ts`, `docs/screens/projects/project-agent-history.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `role="alert"` retry/assessment failure banners and non-bubbling `document` Escape behavior tested in `human-assessment-form.dom.test.ts`.
   - **Verification:** `vitest` (`components/agents`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/platform-agents-{activity,operational,quarantine,memory}.spec.ts`.
+  - **Evidence:** Source and page selection test recorded RED. All 48 agent and compliance cases passed, covering select-all, exact retry requests, busy Escape handling and retained assessment. Touched ESLint and TypeScript passed. All four targeted production Chromium specs passed across runs, including exact retry runner ID, optional assessment, the operational and quarantine actions, and the EN/RU Memory edit and revision restore.
 <!-- Commit checkpoint: PR #11 (B7 Project Agent Detail) -->
 
 - [x] **Task 11 (`B8` / `UIB-16`): Migrate Evaluations & Evaluation Settings (`#13–#16`, `/settings/evaluations`)** (depends on 0c, 0d, 0e)

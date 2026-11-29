@@ -8,6 +8,12 @@
 
 Find execution history or fix the specific blocker without confusing an agent infrastructure failure with the disposition of a request.
 
+
+Agent detail uses shared navigation tabs and history filter controls. The
+filters submit the current tab, status, trigger, and outcome as a GET request.
+The retry dialog keeps focus inside while a batch is submitting. The history
+selection controls preserve each selected failed run until the operator clears it.
+
 ## Roles & capabilities
 
 Project viewers see safe metadata/statuses. Members need `readRepoFiles` for prompt, memory and code-bearing evidence. `editTask` authorizes human assessment, `launchRun` authorizes a new eligible attempt, and `editSettings` changes future-run configuration. Routes recheck these grants; hiding a control is not authorization.
