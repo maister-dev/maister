@@ -15,12 +15,75 @@ import {
   spaceProposalRevisions,
   spaceProposals,
   spaceProjects,
+  spaceReviewBases,
   spaces,
 } from "@/lib/db/schema";
 import { requireProjectActionForUser } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
+import { readSpaceReviewBasis } from "./evidence";
 
 type SpaceAttentionItem = { id: string; title: string; href: string };
+
+export async function listSpacePendingDecisions(
+  db: SpaceDb,
+  viewer: Pick<SessionUser, "id" | "role">,
+  spaceId?: string,
+): Promise<SpaceAttentionItem[]> {
+  const [proposals, candidates] = await Promise.all([
+    listSpaceProposalDecisions(db, viewer, spaceId),
+    db
+      .select({
+        id: spaceInitiatives.id,
+        spaceId: spaceInitiatives.spaceId,
+        title: spaceInitiatives.title,
+      })
+      .from(spaceInitiatives)
+      .innerJoin(
+        spaceReviewBases,
+        and(
+          eq(spaceReviewBases.initiativeId, spaceInitiatives.id),
+          eq(
+            spaceReviewBases.agreementRevision,
+            spaceInitiatives.currentAgreementRevision,
+          ),
+          eq(
+            spaceReviewBases.reviewGeneration,
+            spaceInitiatives.currentReviewGeneration,
+          ),
+          eq(spaceReviewBases.status, "open"),
+        ),
+      )
+      .where(
+        and(
+          eq(spaceInitiatives.ownerUserId, viewer.id),
+          spaceId ? eq(spaceInitiatives.spaceId, spaceId) : undefined,
+        ),
+      )
+      .orderBy(desc(spaceInitiatives.updatedAt))
+      .limit(50),
+  ]);
+  const reviews: SpaceAttentionItem[] = [];
+  for (const candidate of candidates) {
+    try {
+      const basis = await readSpaceReviewBasis(
+        db,
+        viewer,
+        candidate.spaceId,
+        candidate.id,
+      );
+      if (basis?.eligibleToDecide)
+        reviews.push({
+          id: basis.reviewBasisId,
+          title: candidate.title,
+          href: `/product/spaces/${candidate.spaceId}/initiatives/${candidate.id}#initiative-review`,
+        });
+    } catch (error) {
+      if (!(isMaisterError(error) && error.code === "PRECONDITION"))
+        throw error;
+    }
+  }
+  return [...reviews, ...proposals];
+}
 
 export async function listSpaceProposalDecisions(
   db: SpaceDb,

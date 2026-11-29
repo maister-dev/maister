@@ -3,7 +3,7 @@ import type { SpaceOverviewGroupBy } from "@/lib/spaces/types";
 
 import { getTranslations } from "next-intl/server";
 import { SpaceAttentionList } from "@/components/spaces/space-attention-list";
-import { listSpaceProposalDecisions } from "@/lib/spaces/attention";
+import { listSpacePendingDecisions } from "@/lib/spaces/attention";
 import { notFound } from "next/navigation";
 
 import { SpaceOverview } from "@/components/spaces/space-overview";
@@ -80,7 +80,7 @@ export default async function ProductSpacePage({
   ]);
 
   const t = await getTranslations("spaces");
-  const decisions = await listSpaceProposalDecisions(db, user, spaceId);
+  const decisions = await listSpacePendingDecisions(db, user, spaceId);
 
   return (
     <>

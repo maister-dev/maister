@@ -1,7 +1,7 @@
 import "server-only";
 
 import { listSpaceInitiatives } from "./initiatives";
-import { listSpaceProposalDecisions } from "./attention";
+import { listSpacePendingDecisions } from "./attention";
 
 import type { SessionUser } from "@/lib/authz";
 import type { SpaceDb } from "./access";
@@ -175,7 +175,7 @@ export async function getSpaceOverview(
     spaceId: space.id,
     groupBy,
     scopeGeneration: space.scopeGeneration,
-    pendingDecisionCount: (await listSpaceProposalDecisions(db, actor, spaceId))
+    pendingDecisionCount: (await listSpacePendingDecisions(db, actor, spaceId))
       .length,
     initiatives:
       groupBy === "initiative"

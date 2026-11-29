@@ -15729,3 +15729,136 @@ export const spaceInitiativeTasks = pgTable(
     ),
   }),
 );
+
+export const spaceReviewBases = pgTable(
+  "space_review_bases",
+  {
+    id: text("id").primaryKey(),
+    initiativeId: text("initiative_id").notNull(),
+    agreementRevision: integer("agreement_revision").notNull(),
+    reviewGeneration: integer("review_generation").notNull(),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    releaseSetId: text("release_set_id"),
+    releaseSetDigest: text("release_set_digest"),
+    status: text("status", { enum: ["open", "accepted", "returned", "stale"] })
+      .notNull()
+      .default("open"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    generationUq: unique("space_review_bases_generation_uq").on(
+      t.initiativeId,
+      t.agreementRevision,
+      t.reviewGeneration,
+    ),
+    agreementFk: foreignKey({
+      name: "space_review_bases_agreement_fk",
+      columns: [t.initiativeId, t.agreementRevision],
+      foreignColumns: [
+        spaceAgreementRevisions.initiativeId,
+        spaceAgreementRevisions.agreementRevision,
+      ],
+    }).onDelete("cascade"),
+    shape: check(
+      "space_review_bases_shape_check",
+      sql`${t.reviewGeneration} >= 1 AND ${t.status} IN ('open','accepted','returned','stale') AND ${t.coverageKind} IN ('deliverable_only','release_coupled') AND ((${t.releaseSetId} IS NULL AND ${t.releaseSetDigest} IS NULL) OR (${t.coverageKind} = 'release_coupled' AND ${t.releaseSetId} IS NOT NULL AND ${t.releaseSetDigest} ~ '^[a-f0-9]{64}$'))`,
+    ),
+  }),
+);
+
+export const spaceCriterionEvidence = pgTable(
+  "space_criterion_evidence",
+  {
+    id: text("id").primaryKey(),
+    reviewBasisId: text("review_basis_id")
+      .notNull()
+      .references(() => spaceReviewBases.id, { onDelete: "cascade" }),
+    criterionId: text("criterion_id").notNull(),
+    evidenceKind: text("evidence_kind", {
+      enum: [
+        "artifact_revision",
+        "run_result",
+        "report_sample",
+        "release_observation",
+      ],
+    }).notNull(),
+    producerProjectId: text("producer_project_id").references(
+      () => projects.id,
+      { onDelete: "set null" },
+    ),
+    sourceId: text("source_id").notNull(),
+    sourceRevision: text("source_revision"),
+    contentDigest: text("content_digest").notNull(),
+    restrictionMeta: jsonb("restriction_meta")
+      .$type<{ runId?: string }>()
+      .notNull()
+      .default({}),
+    validity: text("validity", {
+      enum: ["valid", "stale", "revoked", "unavailable"],
+    })
+      .notNull()
+      .default("valid"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pinUq: unique("space_criterion_evidence_pin_uq").on(
+      t.reviewBasisId,
+      t.criterionId,
+      t.sourceId,
+    ),
+    shape: check(
+      "space_criterion_evidence_shape_check",
+      sql`length(${t.criterionId}) BETWEEN 1 AND 64 AND length(${t.sourceId}) BETWEEN 1 AND 256 AND ${t.contentDigest} ~ '^[a-f0-9]{64}$' AND ${t.evidenceKind} IN ('artifact_revision','run_result','report_sample','release_observation') AND ${t.validity} IN ('valid','stale','revoked','unavailable')`,
+    ),
+  }),
+);
+
+export const spaceReviewDecisions = pgTable(
+  "space_review_decisions",
+  {
+    id: text("id").primaryKey(),
+    reviewBasisId: text("review_basis_id")
+      .notNull()
+      .references(() => spaceReviewBases.id, { onDelete: "cascade" }),
+    initiativeId: text("initiative_id")
+      .notNull()
+      .references(() => spaceInitiatives.id, { onDelete: "cascade" }),
+    decision: text("decision", { enum: ["accept", "return"] }).notNull(),
+    reviewerUserId: text("reviewer_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    comment: text("comment"),
+    affectedIds: jsonb("affected_ids_json")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    discussionMessageId: text("discussion_message_id").references(
+      () => spaceDiscussionMessages.id,
+      { onDelete: "set null" },
+    ),
+    requestDigest: text("request_digest").notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    basisUq: unique("space_review_decisions_basis_uq").on(t.reviewBasisId),
+    initiativeIdx: index("space_review_decisions_initiative_idx").on(
+      t.initiativeId,
+      t.decidedAt.desc(),
+    ),
+    shape: check(
+      "space_review_decisions_shape_check",
+      sql`(${t.decision} = 'accept' OR (${t.decision} = 'return' AND ${t.comment} IS NOT NULL AND length(trim(${t.comment})) > 0)) AND (${t.comment} IS NULL OR length(${t.comment}) <= 4000) AND ${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+  }),
+);

@@ -79,6 +79,12 @@ sequenceDiagram
     API-->>PO: 201 / 200 replay SpaceProposalConfirmReceipt
 ```
 
+### Deliverable review
+
+The initiative review section lists the exact criteria agreed in the originating discussion. A contributor can pin a native Product artifact revision produced by a mapped task or attached to that task through Product task materials. Evidence lookup checks the run's current source restrictions, artifact availability and frozen digest. Product opens the pinned revision through its existing shared result screen and retrieves the isolated payload on demand.
+
+A decision requires the initiative's named reviewer, a current open generation, complete readable evidence, and completed mapped work in active participating projects. Return publishes the comment into the originating discussion under the reviewed sources' restrictions. The next generation retains proof for unaffected criteria when the reviewer names specific criteria. A returned criterion needs a sample produced after the return. Accepted and returned decisions retain the evidence they judged under the same current read guards. Release-coupled review remains held until verified installation is integrated.
+
 ## Authority, lock order, and refusal contract
 
 - **Space vs. Project vs. Global authority:** Any active global `member` (or `admin`) can create a Space and becomes its initial `owner`; global `viewer` is refused (`403 UNAUTHORIZED`). Space roles (`owner | contributor | reader`) and native Project roles (`viewer | member | admin | owner`) are strictly orthogonal: neither grants the other, and global `admin` does NOT implicitly gain Space membership or content access.

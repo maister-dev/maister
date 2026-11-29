@@ -33,6 +33,7 @@ import {
   spaceProposalRevisions,
   spaceProposals,
   spaceProjects,
+  spaceReviewBases,
   taskRelations,
   tasks,
 } from "@/lib/db/schema";
@@ -440,6 +441,19 @@ async function materialize(
         originMessageId: revision.sourceMessageId,
       });
     } else {
+      await tx
+        .update(spaceReviewBases)
+        .set({ status: "stale", updatedAt: new Date() })
+        .where(
+          and(
+            eq(spaceReviewBases.initiativeId, initiativeId),
+            eq(
+              spaceReviewBases.agreementRevision,
+              previous.currentAgreementRevision,
+            ),
+            eq(spaceReviewBases.status, "open"),
+          ),
+        );
       await tx
         .update(spaceInitiatives)
         .set({

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
@@ -70,6 +70,7 @@ export async function readPinnedProductArtifact(
         eq(productArtifactRevisions.runId, runId),
         eq(productArtifactRevisions.id, revisionId),
         isNotNull(productArtifactRevisions.artifactId),
+        isNull(productArtifactRevisions.abandonedAt),
       ),
     )
     .limit(1);

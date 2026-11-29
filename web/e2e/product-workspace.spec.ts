@@ -947,16 +947,17 @@ test("SPC-I18N-01 renders Space routes cleanly in RU/EN, light/dark themes, and 
   expect(missingHits).toEqual([]);
 });
 
-test("SPC-08 confirms a pinned Space draft and navigates to the linked project task @product-browser", async ({
-  page,
-}) => {
-  const { projAlpha } = loadFixtures().byKey.spaces;
+async function seedSpaceDraft(
+  projectId: string,
+  title: string,
+  criterion: string,
+  taskTitle: string,
+) {
   const { adminEmail } = loadFixtures();
   const spaceId = randomUUID();
   const discussionId = randomUUID();
   const proposalId = randomUUID();
   const messageId = randomUUID();
-  const title = "Make package compatibility visible";
   await withE2EDb(async (pool) => {
     const {
       rows: [actor],
@@ -974,7 +975,7 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
     );
     await pool.query(
       "INSERT INTO space_projects (id, space_id, project_id, added_in_generation) VALUES ($1, $2, $3, 1)",
-      [randomUUID(), spaceId, projAlpha.id],
+      [randomUUID(), spaceId, projectId],
     );
     await pool.query(
       "INSERT INTO space_discussions (id, scope_kind, space_id, title, created_by_user_id) VALUES ($1, 'space', $2, $3, $4)",
@@ -982,7 +983,7 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
     );
     await pool.query(
       "INSERT INTO space_discussion_messages (id, discussion_id, seq, role, author_user_id, scope_generation, context_epoch, body) VALUES ($1, $2, 1, 'user', $3, 1, 1, $4)",
-      [messageId, discussionId, actor.id, "Show atlas 4.2 before launching"],
+      [messageId, discussionId, actor.id, criterion],
     );
     await pool.query(
       "INSERT INTO space_proposals (id, space_id, discussion_id, coverage_kind, proposed_owner_user_id) VALUES ($1, $2, $3, 'deliverable_only', $4)",
@@ -997,20 +998,34 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
         proposalId,
         messageId,
         title,
-        "Explain the version requirement",
-        JSON.stringify([{ criterionId: "version", summary: "Show atlas 4.2" }]),
+        criterion,
+        JSON.stringify([{ criterionId: "outcome", summary: criterion }]),
         JSON.stringify([
           {
             itemId: "preview",
-            projectId: projAlpha.id,
-            title: "Explain atlas requirement",
-            summary: "Show atlas 4.2 before launching",
+            projectId,
+            title: taskTitle,
+            summary: criterion,
           },
         ]),
         "a".repeat(64),
       ],
     );
   });
+  return { spaceId, discussionId, messageId };
+}
+
+test("SPC-08 confirms a pinned Space draft and navigates to the linked project task @product-browser", async ({
+  page,
+}) => {
+  const { projAlpha } = loadFixtures().byKey.spaces;
+  const title = "Make package compatibility visible";
+  const { discussionId, messageId } = await seedSpaceDraft(
+    projAlpha.id,
+    title,
+    "Show atlas 4.2",
+    "Explain atlas requirement",
+  );
   await page.goto(`/product/discussions/${discussionId}`);
   await expect(
     page
@@ -1029,4 +1044,89 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
   await page.getByRole("link", { name: new RegExp(title) }).click();
   await page.getByRole("link", { name: "Original conversation" }).click();
   await expect(page).toHaveURL(new RegExp(`anchor=${messageId}`));
+});
+
+test("SPC-REVIEW accepts an independent export sample and reloads the receipt in a second context @product-browser", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const { projectId, runId } = loadFixtures().byKey.board;
+  if (!runId) throw new Error("The board fixture needs a native run");
+  const title = "Export wording";
+  const { spaceId, discussionId } = await seedSpaceDraft(
+    projectId,
+    title,
+    "Names the exported format",
+    "Clarify the export button",
+  );
+  await page.goto(`/product/discussions/${discussionId}`);
+  await page.getByRole("button", { name: "Confirm and create tasks" }).click();
+  await expect(
+    page.getByRole("heading", { name: title, level: 1 }),
+  ).toBeVisible();
+  const artifactId = randomUUID();
+  const digest = "a".repeat(64);
+  const previewText = "Export CSV";
+  await withE2EDb(async (pool) => {
+    const {
+      rows: [item],
+    } = await pool.query<{ task_id: string }>(
+      "SELECT map.task_id FROM space_initiative_tasks map INNER JOIN space_initiatives i ON i.id = map.initiative_id WHERE i.space_id=$1",
+      [spaceId],
+    );
+    await pool.query("UPDATE tasks SET status='Done' WHERE id=$1", [
+      item.task_id,
+    ]);
+    await pool.query(
+      "INSERT INTO artifact_instances(id,run_id,kind,producer,locator) VALUES ($1,$2,'preview','human',$3)",
+      [
+        artifactId,
+        runId,
+        JSON.stringify({ kind: "inline", text: previewText }),
+      ],
+    );
+    await pool.query(
+      `INSERT INTO product_artifact_revisions(id,run_id,result_id,revision,intent_key,request_digest,content_digest,assignment_id,assignment_epoch,turn_id,title,object_id,artifact_id)
+       VALUES ($1,$2,$1,1,$1,$3,$3,'export-proof',1,'review-witness','Export CSV',$4,$1)`,
+      [artifactId, runId, digest, randomUUID()],
+    );
+    await pool.query(
+      "INSERT INTO product_task_materials(id,task_id,run_id,revision_id,kind,fingerprint) VALUES ($1,$2,$3,$1,'artifact',$4)",
+      [artifactId, item.task_id, runId, digest],
+    );
+  });
+  await page.reload();
+  await page.getByText("Attach evidence", { exact: true }).click();
+  await page.getByLabel("Artifact revision").selectOption(artifactId);
+  await page.getByRole("button", { name: "Attach evidence" }).click();
+  const initiativeUrl = page.url();
+  await expect(
+    page.getByRole("link", { name: "View exact sample" }),
+  ).toHaveAttribute("href", `/product/shared/${runId}?artifact=${artifactId}`);
+  await page.getByRole("link", { name: "View exact sample" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Shared conversation" }),
+  ).toBeVisible();
+  await page.goto(initiativeUrl);
+  await page.getByRole("button", { name: "Accept outcome" }).click();
+  await expect(
+    page.getByText("Outcome accepted", { exact: true }),
+  ).toBeVisible();
+  const second = await browser.newContext({
+    baseURL,
+    storageState: await page.context().storageState(),
+  });
+  try {
+    const reader = await second.newPage();
+    await reader.goto(initiativeUrl);
+    await expect(
+      reader.getByText("Outcome accepted", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      reader.getByRole("button", { name: "Accept outcome" }),
+    ).toHaveCount(0);
+  } finally {
+    await second.close();
+  }
 });

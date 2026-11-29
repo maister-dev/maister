@@ -4,7 +4,7 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 
 import { SpaceAttentionList } from "@/components/spaces/space-attention-list";
-import { listSpaceProposalDecisions } from "@/lib/spaces/attention";
+import { listSpacePendingDecisions } from "@/lib/spaces/attention";
 import { DecisionSections } from "@/components/inbox/decision-sections";
 import { HitlInboxList } from "@/components/inbox/hitl-inbox-list";
 import { ProposalReviews } from "@/components/inbox/proposal-reviews";
@@ -67,7 +67,7 @@ export default async function InboxPage({
       getUnreadInboxCount(user.id, user.role),
       getDecisionsQueue(user.id, user.role),
       listProposalReviews(getDb(), user.id, { ...reviewFilters, limit }),
-      listSpaceProposalDecisions(getDb(), user),
+      listSpacePendingDecisions(getDb(), user),
     ]);
   const decisions = queue.count;
   // ATN-01: the HITL cards come from the queue the count is the length of, not

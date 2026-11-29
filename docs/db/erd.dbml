@@ -4095,6 +4095,25 @@ table space_agreement_revisions {
   }
 }
 
+table space_criterion_evidence {
+  id text [pk, not null]
+  review_basis_id text [not null]
+  criterion_id text [not null]
+  evidence_kind text [not null]
+  producer_project_id text
+  source_id text [not null]
+  source_revision text
+  content_digest text [not null]
+  restriction_meta jsonb [not null, default: `{}`]
+  validity text [not null, default: 'valid']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (review_basis_id, criterion_id, source_id) [name: 'space_criterion_evidence_pin_uq', unique]
+
+  }
+}
+
 table space_discussion_bind_previews {
   id text [pk, not null]
   discussion_id text [not null]
@@ -4465,6 +4484,44 @@ table space_references {
   indexes {
     (space_id, created_at) [name: 'space_references_space_idx']
 
+
+  }
+}
+
+table space_review_bases {
+  id text [pk, not null]
+  initiative_id text [not null]
+  agreement_revision integer [not null]
+  review_generation integer [not null]
+  coverage_kind text [not null]
+  release_set_id text
+  release_set_digest text
+  status text [not null, default: 'open']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (initiative_id, agreement_revision, review_generation) [name: 'space_review_bases_generation_uq', unique]
+
+
+  }
+}
+
+table space_review_decisions {
+  id text [pk, not null]
+  review_basis_id text [not null]
+  initiative_id text [not null]
+  decision text [not null]
+  reviewer_user_id text [not null]
+  comment text
+  affected_ids_json jsonb [not null, default: `[]`]
+  discussion_message_id text
+  request_digest text [not null]
+  decided_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    review_basis_id [name: 'space_review_decisions_basis_uq', unique]
+    (initiative_id, decided_at) [name: 'space_review_decisions_initiative_idx']
 
   }
 }
@@ -6802,6 +6859,10 @@ ref space_agreement_revisions_confirmed_by_user_id_users_id_fk: space_agreement_
 
 ref space_agreement_proposal_revision_fk: space_agreement_revisions.(proposal_id, proposal_revision) > space_proposal_revisions.(proposal_id, revision) [delete: no action, update: no action]
 
+ref space_criterion_evidence_review_basis_id_space_review_bases_id_fk: space_criterion_evidence.review_basis_id > space_review_bases.id [delete: cascade, update: no action]
+
+ref space_criterion_evidence_producer_project_id_projects_id_fk: space_criterion_evidence.producer_project_id > projects.id [delete: set null, update: no action]
+
 ref space_discussion_bind_previews_discussion_id_space_discussions_id_fk: space_discussion_bind_previews.discussion_id > space_discussions.id [delete: cascade, update: no action]
 
 ref space_discussion_bind_previews_actor_user_id_users_id_fk: space_discussion_bind_previews.actor_user_id > users.id [delete: cascade, update: no action]
@@ -6907,6 +6968,16 @@ ref space_references_space_id_spaces_id_fk: space_references.space_id > spaces.i
 ref space_references_project_id_projects_id_fk: space_references.project_id > projects.id [delete: set null, update: no action]
 
 ref space_references_added_by_user_id_users_id_fk: space_references.added_by_user_id > users.id [delete: set null, update: no action]
+
+ref space_review_bases_agreement_fk: space_review_bases.(initiative_id, agreement_revision) > space_agreement_revisions.(initiative_id, agreement_revision) [delete: cascade, update: no action]
+
+ref space_review_decisions_review_basis_id_space_review_bases_id_fk: space_review_decisions.review_basis_id > space_review_bases.id [delete: cascade, update: no action]
+
+ref space_review_decisions_initiative_id_space_initiatives_id_fk: space_review_decisions.initiative_id > space_initiatives.id [delete: cascade, update: no action]
+
+ref space_review_decisions_reviewer_user_id_users_id_fk: space_review_decisions.reviewer_user_id > users.id [delete: restrict, update: no action]
+
+ref space_review_decisions_discussion_message_id_space_discussion_messages_id_fk: space_review_decisions.discussion_message_id > space_discussion_messages.id [delete: set null, update: no action]
 
 ref spaces_retired_by_user_id_users_id_fk: spaces.retired_by_user_id > users.id [delete: set null, update: no action]
 

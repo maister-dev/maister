@@ -4,9 +4,11 @@ import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { SpaceReview } from "@/components/spaces/space-review";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { getSpaceReviewInputs } from "@/lib/spaces/evidence";
 import { readSpaceInitiative } from "@/lib/spaces/initiatives";
 
 export default async function InitiativePage({
@@ -17,13 +19,20 @@ export default async function InitiativePage({
   const viewer = await requireActiveSession();
   const { spaceId, initiativeId } = await params;
   const t = await getTranslations("spaces");
+  const db = getDb();
   let detail: Awaited<ReturnType<typeof readSpaceInitiative>>;
   try {
-    detail = await readSpaceInitiative(getDb(), viewer, spaceId, initiativeId);
+    detail = await readSpaceInitiative(db, viewer, spaceId, initiativeId);
   } catch (error) {
     if (isMaisterError(error) && error.code === "PRECONDITION") notFound();
     throw error;
   }
+  const reviewInputs = await getSpaceReviewInputs(
+    db,
+    viewer,
+    spaceId,
+    initiativeId,
+  );
   return (
     <main className="mx-auto grid max-w-5xl gap-6 px-4 py-6 sm:px-8">
       <nav className="flex flex-wrap gap-3 text-sm text-amber">
@@ -72,6 +81,14 @@ export default async function InitiativePage({
           ))}
         </ul>
       </section>
+      <SpaceReview
+        agreementRevision={detail.initiative.currentAgreementRevision}
+        basis={detail.reviewBasis}
+        initiativeId={initiativeId}
+        inputs={reviewInputs}
+        reviewGeneration={detail.initiative.currentReviewGeneration}
+        spaceId={spaceId}
+      />
     </main>
   );
 }

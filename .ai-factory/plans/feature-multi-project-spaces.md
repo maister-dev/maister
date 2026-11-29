@@ -157,6 +157,8 @@ Paths beginning with `web/lib/spaces/`, `web/components/spaces/` and `web/e2e/sp
 
 - Phase 3 began at `1a00622f1`. The PostgreSQL witness failed before `0422` because the six initiative relations were absent. The same focused integration suite passed after the migration and refactor (2 tests). It verifies exact draft revision and stale correction, three native tasks, two prerequisite edges, one receipt under concurrent confirmation, key reuse refusal, and rollback of a cyclic amendment. `validate:docs:all` passed on the regenerated 264-table ERD. Full regression, source isolation/recovery edge cases and browser receipts remain required before closing this phase.
 
+- Phase 4 began at `628b563fa`. The PostgreSQL migration witness failed before `0423` on the missing one-decision-per-basis constraint. The focused two-case PostgreSQL integration run passed with the migration applied. It verifies incomplete work, a discussion-linked return, same-decision replay after a lost response, rejection of the old sample during rework, an exact historical pin after replacement, and one acceptance under concurrent requests. Browser review and full regression receipts remain required.
+
 ## Commit Plan
 
 | Checkpoint | Proposed commit |

@@ -12,6 +12,7 @@ import {
   spaceNotFound,
 } from "./access";
 import { decodeSpaceCursor, encodeSpaceCursor } from "./http";
+import { readSpaceReviewBasis } from "./evidence";
 import { canReadProposalRevision } from "./proposals";
 
 import {
@@ -312,7 +313,7 @@ export async function readSpaceInitiative(
     tasks: contributions,
     releaseSetId: null,
     releaseSummary: null,
-    reviewBasis: null,
+    reviewBasis: await readSpaceReviewBasis(db, viewer, spaceId, initiativeId),
   };
 }
 

@@ -27312,7 +27312,7 @@ paths:
     get:
       tags: [spaces]
       operationId: getSpaceInitiativeReviewBasis
-      summary: (Designed — ADR-230) Read frozen criterion evidence and review eligibility
+      summary: Read frozen criterion evidence and review eligibility
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -27328,11 +27328,57 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/SpaceNotFound" }
 
+  /api/spaces/{spaceId}/initiatives/{initiativeId}/evidence:
+    post:
+      tags: [spaces]
+      operationId: attachSpaceInitiativeCriterionEvidence
+      summary: Attach an exact authorized Product artifact revision to criteria
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceInitiativeId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedAgreementRevision, expectedReviewGeneration, criterionIds, artifactRevisionId]
+              properties:
+                expectedAgreementRevision: { type: integer, minimum: 1 }
+                expectedReviewGeneration: { type: integer, minimum: 1 }
+                criterionIds:
+                  type: array
+                  uniqueItems: true
+                  minItems: 1
+                  maxItems: 32
+                  items: { type: string, minLength: 1, maxLength: 64 }
+                artifactRevisionId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Current review basis with the selected immutable evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reviewBasisId]
+                properties:
+                  reviewBasisId: { type: string, format: uuid }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422":
+          description: Invalid criterion evidence request
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceErrorBody" } } }
+
   /api/spaces/{spaceId}/initiatives/{initiativeId}/review-decisions:
     post:
       tags: [spaces]
       operationId: decideSpaceInitiativeReview
-      summary: (Designed — ADR-230) Accept or return an eligible review basis under current reviewer authority
+      summary: Accept or return an eligible review basis under current reviewer authority
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -51502,6 +51548,7 @@ components:
         sourceRevision: { type: string, nullable: true, maxLength: 128 }
         contentDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
         validity: { type: string, enum: [valid, stale, revoked, unavailable] }
+        previewHref: { type: string, nullable: true, maxLength: 512 }
     SpacePriorReviewDecisionSummary:
       type: object
       additionalProperties: false

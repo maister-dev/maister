@@ -8544,6 +8544,24 @@
     "groupByInitiative": "By initiative",
     "groupByProject": "By project",
     "initiativesEmptyPhase1": "No confirmed initiatives yet. Switch to By project to inspect active work across enrolled repositories.",
+    "review": {
+      "title": "Outcome review",
+      "sample": "View exact sample",
+      "recorded": "Evidence recorded",
+      "waiting": "Waiting for evidence",
+      "attach": "Attach evidence",
+      "criterion": "Criterion",
+      "revision": "Artifact revision",
+      "explainReturn": "What needs to change?",
+      "affected": "Criteria to revisit (optional)",
+      "return": "Return for changes",
+      "cancel": "Cancel",
+      "accept": "Accept outcome",
+      "decision": {
+        "accept": "Outcome accepted",
+        "return": "Returned for changes"
+      }
+    },
     "proposal": {
       "changes": {
         "addedItems": "Added work",
