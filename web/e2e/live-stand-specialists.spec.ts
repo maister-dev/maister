@@ -19,6 +19,7 @@ import {
   signalInvocationProcess,
 } from "../test-support/process-invocation";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { loadNativeCompanyBrainFixtures } from "./_seed/native-company-brain-fixtures";
 import { singleValue, withE2EDb } from "./_seed/db";
 import { prepareKnowledgeReview } from "./_seed/knowledge-review";
@@ -875,14 +876,12 @@ test("QL-CBX-04 pinned GLM-5.3 specialists diagnose, restart and verify one disp
     await page
       .getByText("New assignment", { exact: true })
       .click({ timeout: 15_000 });
-    await page
-      .getByLabel("Responsible specialist")
-      .selectOption(coordinator.bindingId, { timeout: 15_000 });
-    await page
-      .getByLabel("Target component")
-      .selectOption(`${stand.id}/${configuredComponent.id}`, {
-        timeout: 15_000,
-      });
+    await chooseSelectOption(page, /Responsible specialist$/u, {
+      value: coordinator.bindingId,
+    });
+    await chooseSelectOption(page, /Target component$/u, {
+      value: `${stand.id}/${configuredComponent.id}`,
+    });
     await page.getByLabel("Objective", { exact: true }).fill(objective);
     await page
       .getByLabel("Expected outcome", { exact: true })
@@ -1766,12 +1765,12 @@ test("QL-CBX-04 pinned GLM-5.3 specialists diagnose, restart and verify one disp
     }),
   });
 
-  await recurring
-    .getByLabel("Responsible specialist")
-    .selectOption(inspector.bindingId);
-  await recurring
-    .getByLabel("Target component")
-    .selectOption(`${stand.id}/${configuredComponent.id}`);
+  await chooseSelectOption(recurring, /Responsible specialist$/u, {
+    value: inspector.bindingId,
+  });
+  await chooseSelectOption(recurring, /Target component$/u, {
+    value: `${stand.id}/${configuredComponent.id}`,
+  });
   await recurring.getByLabel("Cron expression").fill("0 0 1 1 *");
   await recurring.getByLabel("Time zone").fill("UTC");
   await recurring

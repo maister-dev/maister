@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 
 test.use({ actionTimeout: 15000 });
@@ -97,15 +98,30 @@ test("AV-06 administers installation reach and restores access to retained Memor
     has: page.getByRole("heading", { name: "Edit installation binding" }),
   });
 
-  await form.getByRole("checkbox", { name: "Installation reach" }).uncheck();
+  const installationReach = form.getByRole("checkbox", {
+    name: "Installation reach",
+  });
+
+  await installationReach.press("Space");
+  await expect(installationReach).not.toBeChecked();
   await form.getByRole("button", { name: "Save reviewed binding" }).click();
   await expect(form.getByRole("status")).toHaveText("Reviewed binding saved.");
   await page.goto(configuration);
   await expect(page.getByRole("link", { name: "Memory vault" })).toHaveCount(0);
-  await page.getByRole("link", { name: "Edit installation binding" }).click();
-  await form.getByRole("checkbox", { name: "Installation reach" }).check();
-  await form.getByRole("checkbox", { name: "Memory vault" }).check();
-  await form.getByRole("checkbox", { name: "agent_memory:read" }).check();
+  await expect(
+    page.getByRole("link", { name: "Edit installation binding" }),
+  ).toBeVisible();
+  await page.goto(edit);
+  await form.getByText("Installation reach", { exact: true }).click();
+  await expect(installationReach).toBeChecked();
+  await form.getByText("Memory vault", { exact: true }).click();
+  await expect(
+    form.getByRole("checkbox", { name: "Memory vault" }),
+  ).toBeChecked();
+  await form.getByText("agent_memory:read", { exact: true }).click();
+  await expect(
+    form.getByRole("checkbox", { name: "agent_memory:read" }),
+  ).toBeChecked();
   await form.getByRole("button", { name: "Save reviewed binding" }).click();
   await expect(form.getByRole("status")).toHaveText("Reviewed binding saved.");
   await page.getByRole("link", { name: "Memory vault" }).click();
@@ -157,9 +173,21 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
   const table = page.getByTestId("specialist-assignments-table");
 
   await expect(table.getByRole("link", { name: objective })).toBeVisible();
-  await page.locator('select[name="status"]').selectOption("cancelled");
+  await chooseSelectOption(page, /Status$/u, { value: "cancelled" });
+  const filters = page.locator('form[action="/specialist-assignments"]');
+
+  await chooseSelectOption(filters, /Owner$/u, { value: "company" });
+  const mine = filters.getByRole("checkbox", { name: "Requested by me" });
+
+  await mine.press("Space");
+  await expect(mine).toBeChecked();
   await page.getByRole("button", { name: "Apply" }).click();
-  await expect(page).toHaveURL(/status=cancelled/);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("status") === "cancelled" &&
+      url.searchParams.get("owner") === "company" &&
+      url.searchParams.get("mine") === "1",
+  );
   await expect(page.getByRole("link", { name: objective })).toHaveCount(0);
   await page.getByRole("link", { name: "Clear filters" }).click();
   await page.getByRole("link", { name: objective }).click();

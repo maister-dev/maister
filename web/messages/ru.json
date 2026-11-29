@@ -7815,6 +7815,7 @@
     "emptyAssignments": "Здесь пока нет ваших поручений.",
     "specialist": "Ответственный специалист",
     "selectSpecialist": "Выберите специалиста",
+    "selectInspectionComponent": "Выберите компонент стенда.",
     "target": "Целевой компонент",
     "noTarget": "Без компонента стенда",
     "objective": "Цель",

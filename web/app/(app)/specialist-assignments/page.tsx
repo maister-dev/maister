@@ -7,6 +7,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getFormatter, getTranslations } from "next-intl/server";
 
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SpecialistAssignmentForm } from "@/components/specialist-assignments/assignment-form";
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
@@ -162,46 +165,39 @@ export default async function SpecialistAssignmentsPage({
         method="get"
       >
         {slug ? <input name="project" type="hidden" value={slug} /> : null}
-        <label className="text-sm">
-          <span className="block text-mute">{t("filterStatus")}</span>
-          <select
-            className="mt-1 rounded-lg border border-line bg-paper px-3 py-2"
-            defaultValue={status ?? ""}
-            name="status"
-          >
-            <option value="">{t("filterAny")}</option>
-            {SPECIALIST_ASSIGNMENT_STATUSES.map((value) => (
-              <option key={value} value={value}>
-                {t(`status.${value}`)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          defaultValue={status ?? ""}
+          label={t("filterStatus")}
+          name="status"
+          options={[
+            { value: "", label: t("filterAny") },
+            ...SPECIALIST_ASSIGNMENT_STATUSES.map((value) => ({
+              value: String(value),
+              label: t(`status.${value}`),
+            })),
+          ]}
+          size="sm"
+        />
         {slug ? null : (
-          <label className="text-sm">
-            <span className="block text-mute">{t("owner")}</span>
-            <select
-              className="mt-1 rounded-lg border border-line bg-paper px-3 py-2"
-              defaultValue={owner ?? ""}
-              name="owner"
-            >
-              <option value="">{t("filterAny")}</option>
-              <option value="company">{t("company")}</option>
-              <option value="project">{t("project")}</option>
-            </select>
-          </label>
+          <SelectField
+            defaultValue={owner ?? ""}
+            label={t("owner")}
+            name="owner"
+            options={[
+              { value: "", label: t("filterAny") },
+              { value: "company", label: t("company") },
+              { value: "project", label: t("project") },
+            ]}
+            size="sm"
+          />
         )}
-        <label className="flex items-center gap-2 pb-2 text-sm">
-          <input defaultChecked={mine} name="mine" type="checkbox" value="1" />
+        <CheckboxField defaultSelected={mine} name="mine" value="1">
           {t("filterMine")}
-        </label>
-        <button
-          className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm"
-          type="submit"
-        >
+        </CheckboxField>
+        <Button size="md" type="submit" variant="secondary">
           <FunnelIcon aria-hidden="true" className="size-4" />
           {t("applyFilters")}
-        </button>
+        </Button>
         {status || owner || mine ? (
           <Link
             className="pb-2 text-sm underline"

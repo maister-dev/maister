@@ -57,3 +57,5 @@ owned by [specialist runtime](../system-analytics/specialist-runtime.md) and
 
 [#adr-203](../decisions.md#adr-203-durable-specialist-assignments-and-company-coordinator-flows),
 [specialist runtime](../system-analytics/specialist-runtime.md).
+
+Revision inspection and recurring schedules use shared controls. The first available inspector and component are preselected. Submission checks both against current choices and describes a missing choice at its field.

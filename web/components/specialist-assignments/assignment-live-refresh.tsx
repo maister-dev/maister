@@ -3,10 +3,10 @@
 import type { ReactElement } from "react";
 
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
 import { useCoalescedRefresh } from "@/lib/runs/use-coalesced-refresh";
 import { useRunStream } from "@/lib/use-run-stream";

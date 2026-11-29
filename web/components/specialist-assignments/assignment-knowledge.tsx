@@ -3,10 +3,10 @@
 import type { ReactElement } from "react";
 
 import { useState } from "react";
-import { Button } from "@heroui/react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { proposeAssignmentKnowledge } from "@/app/(app)/specialist-assignments/actions";
 import { knowledgeClientErrorKey } from "@/components/brain/knowledge-client";
 import { MaisterError } from "@/lib/errors-core";

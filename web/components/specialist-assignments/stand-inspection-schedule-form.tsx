@@ -5,9 +5,11 @@ import type { KnowledgeDelivery } from "@/components/brain/knowledge-client";
 import type { StandInspectionSelector } from "@/lib/stand-operations/scheduled-inspection-types";
 
 import { useRef, useState } from "react";
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField, TextareaField } from "@/components/ui/text-field";
 import {
   createStandInspectionSchedule,
   disableStandInspectionSchedule,
@@ -17,8 +19,6 @@ import {
   knowledgeDeliveryKey,
 } from "@/components/brain/knowledge-client";
 import { MaisterError } from "@/lib/errors-core";
-
-const field = "mt-1 block w-full rounded border border-line bg-paper px-3 py-2";
 
 export function StandInspectionScheduleForm({
   companyId,
@@ -31,6 +31,10 @@ export function StandInspectionScheduleForm({
 }): ReactElement {
   const t = useTranslations("specialistAssignments");
   const knowledge = useTranslations("knowledge");
+  const [selectionErrors, setSelectionErrors] = useState({
+    inspector: false,
+    component: false,
+  });
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const delivery = useRef<KnowledgeDelivery | null>(null);
   const [state, setState] = useState<"idle" | "pending" | "saved" | "refused">(
@@ -41,19 +45,22 @@ export function StandInspectionScheduleForm({
     event.preventDefault();
     if (state === "pending") return;
     const form = new FormData(event.currentTarget);
+    const inspector = inspectors.find(({ id }) => id === form.get("inspector"));
     const appointment = components.find(
       ({ targetId, componentId }) =>
         form.get("component") === `${targetId}/${componentId}`,
     );
 
-    if (!appointment) {
-      setState("refused");
+    setSelectionErrors({ inspector: !inspector, component: !appointment });
+    if (!inspector || !appointment) {
+      setErrorCode(null);
+      setState("idle");
 
       return;
     }
     const body = {
       owner: { kind: "company" as const, companyId },
-      specialistBindingId: String(form.get("inspector") ?? ""),
+      specialistBindingId: inspector.id,
       cronExpr: String(form.get("cron") ?? ""),
       timezone: String(form.get("timezone") ?? ""),
       requestAtLaunch: String(form.get("request") ?? ""),
@@ -82,55 +89,68 @@ export function StandInspectionScheduleForm({
       onSubmit={submit}
     >
       <h2 className="font-semibold">{t("scheduleInspection")}</h2>
-      <label className="block text-sm">
-        {t("specialist")}
-        <select required className={field} name="inspector">
-          {inspectors.map(({ id, name }) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block text-sm">
-        {t("target")}
-        <select required className={field} name="component">
-          {components.map(({ targetId, componentId }) => (
-            <option
-              key={`${targetId}/${componentId}`}
-              value={`${targetId}/${componentId}`}
-            >
-              {componentId} · {targetId}
-            </option>
-          ))}
-        </select>
-      </label>
+      <SelectField
+        required
+        defaultValue={inspectors[0]?.id ?? ""}
+        disabled={state === "pending"}
+        errorMessage={
+          selectionErrors.inspector ? t("selectSpecialist") : undefined
+        }
+        label={t("specialist")}
+        name="inspector"
+        options={inspectors.map(({ id, name }) => ({ value: id, label: name }))}
+        size="sm"
+        onChange={() =>
+          setSelectionErrors((current) => ({ ...current, inspector: false }))
+        }
+      />
+      <SelectField
+        required
+        defaultValue={
+          components[0]
+            ? `${components[0].targetId}/${components[0].componentId}`
+            : ""
+        }
+        disabled={state === "pending"}
+        errorMessage={
+          selectionErrors.component ? t("selectInspectionComponent") : undefined
+        }
+        label={t("target")}
+        name="component"
+        options={components.map(({ targetId, componentId }) => ({
+          value: `${targetId}/${componentId}`,
+          label: `${componentId} · ${targetId}`,
+        }))}
+        size="sm"
+        onChange={() =>
+          setSelectionErrors((current) => ({ ...current, component: false }))
+        }
+      />
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block text-sm">
-          {t("inspectionCron")}
-          <input required className={field} maxLength={128} name="cron" />
-        </label>
-        <label className="block text-sm">
-          {t("inspectionTimezone")}
-          <input
-            required
-            className={field}
-            defaultValue="UTC"
-            maxLength={64}
-            name="timezone"
-          />
-        </label>
-      </div>
-      <label className="block text-sm">
-        {t("inspectionRequest")}
-        <textarea
+        <TextField
           required
-          className={field}
-          maxLength={8000}
-          name="request"
-          rows={3}
+          label={t("inspectionCron")}
+          maxLength={128}
+          name="cron"
+          size="sm"
         />
-      </label>
+        <TextField
+          required
+          defaultValue="UTC"
+          label={t("inspectionTimezone")}
+          maxLength={64}
+          name="timezone"
+          size="sm"
+        />
+      </div>
+      <TextareaField
+        required
+        label={t("inspectionRequest")}
+        maxLength={8000}
+        name="request"
+        rows={3}
+        size="sm"
+      />
       <Button isPending={state === "pending"} type="submit" variant="primary">
         {t("enableInspection")}
       </Button>

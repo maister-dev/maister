@@ -5,10 +5,11 @@ import type { KnowledgeDelivery } from "@/components/brain/knowledge-client";
 
 import { StopCircleIcon } from "@heroicons/react/24/outline";
 import { useRef, useState } from "react";
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
+import { Button } from "@/components/ui/button";
+import { TextareaField } from "@/components/ui/text-field";
 import {
   knowledgeClientErrorKey,
   knowledgeDeliveryKey,
@@ -117,18 +118,16 @@ export function AssignmentLifecycle({
           titleId={`assignment-cancel-title-${assignmentId}`}
           onClose={() => setOpen(false)}
         >
-          <label className="block text-sm">
-            {t("reason")}
-            <textarea
-              required
-              className="mt-1 block w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm"
-              disabled={busy}
-              maxLength={2000}
-              rows={3}
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-            />
-          </label>
+          <TextareaField
+            required
+            disabled={busy}
+            label={t("reason")}
+            maxLength={2000}
+            rows={3}
+            size="sm"
+            value={reason}
+            onChange={(nextValue) => setReason(nextValue)}
+          />
           {error ? (
             <p className="text-sm text-danger" role="alert">
               {error}

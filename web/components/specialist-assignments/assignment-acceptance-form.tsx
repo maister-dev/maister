@@ -4,12 +4,13 @@ import type { FormEvent, ReactElement } from "react";
 import type { AssignmentReview } from "@/lib/specialist-assignments/workspace-view";
 
 import { useRef, useState } from "react";
-import { Button } from "@heroui/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import {
   knowledgeClientErrorKey,
   knowledgeDeliveryKey,
@@ -81,15 +82,13 @@ export function AssignmentAcceptanceForm({
           {t("verificationReceipts")} {review.verificationIds.join(", ")}
         </p>
       ) : null}
-      <label className="block text-sm">
-        {t("reason")}
-        <input
-          required
-          className="mt-1 block w-full rounded-lg border border-line bg-paper px-3 py-2"
-          maxLength={2000}
-          name="reason"
-        />
-      </label>
+      <TextField
+        required
+        label={t("reason")}
+        maxLength={2000}
+        name="reason"
+        size="sm"
+      />
       <Button isPending={pending} type="submit" variant="primary">
         {t("accept")}
       </Button>

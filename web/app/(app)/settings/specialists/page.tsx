@@ -5,6 +5,9 @@ import { sql } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { AgentMemoryControl } from "@/components/agents/agent-memory-control";
 import { BindingReviewForm } from "@/components/specialist-assignments/binding-review-form";
 import {
@@ -80,7 +83,7 @@ export default async function SpecialistsSettings({
 
   return (
     <section className="mx-auto w-full max-w-4xl space-y-5">
-      <h1 className="text-2xl font-semibold">{t("settingsTitle")}</h1>
+      <PageHeader title={t("settingsTitle")} />
       <div className="grid gap-3 rounded-xl border border-line bg-paper p-5 text-sm sm:grid-cols-2">
         <ul className="space-y-2">
           {page.items.map((item) => (
@@ -196,24 +199,19 @@ export default async function SpecialistsSettings({
           <form className="flex flex-wrap items-end gap-2">
             <input name="binding" type="hidden" value={snapshot.bindingId} />
             <input name="kind" type="hidden" value={kind ?? "specialist"} />
-            <label className="text-sm">
-              {t("revision")}
-              <input
-                required
-                className="ml-2 w-24 rounded border border-line px-2 py-1"
-                defaultValue={snapshot.revision}
-                max={2147483647}
-                min={1}
-                name="revision"
-                type="number"
-              />
-            </label>
-            <button
-              className="rounded border border-line px-3 py-1 text-sm"
-              type="submit"
-            >
+            <TextField
+              required
+              defaultValue={String(snapshot.revision)}
+              label={t("revision")}
+              max={2147483647}
+              min={1}
+              name="revision"
+              size="sm"
+              type="number"
+            />
+            <Button size="sm" type="submit" variant="secondary">
               {t("inspectRevision")}
-            </button>
+            </Button>
           </form>
           <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all text-xs">
             {JSON.stringify(snapshot, null, 2)}

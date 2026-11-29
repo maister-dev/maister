@@ -5,10 +5,12 @@ import type { FormEvent, ReactElement } from "react";
 import type { KnowledgeDelivery } from "@/components/brain/knowledge-client";
 
 import { useRef, useState } from "react";
-import { Button } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextField, TextareaField } from "@/components/ui/text-field";
 import {
   createCoordinatorBinding,
   createSpecialistBinding,
@@ -139,77 +141,65 @@ export function BindingReviewForm({
         )}
       </h2>
       {bindingKind === "specialist" ? (
-        <label className="block text-sm">
-          {t("qualifiedAgent")}
-          <input
-            required
-            className="mt-1 block w-full rounded border border-line px-3 py-2"
-            defaultValue={editing?.agentId}
-            maxLength={128}
-            name="agentId"
-            readOnly={Boolean(editing)}
-          />
-        </label>
+        <TextField
+          required
+          defaultValue={editing?.agentId}
+          label={t("qualifiedAgent")}
+          maxLength={128}
+          name="agentId"
+          readOnly={Boolean(editing)}
+          size="sm"
+        />
       ) : null}
       {canGrantInstallation && bindingKind === "specialist" ? (
         <fieldset className="space-y-3">
-          <label className="flex items-center gap-2">
-            <input
-              checked={installation}
-              type="checkbox"
-              onChange={(event) => setInstallation(event.target.checked)}
-            />
+          <CheckboxField
+            isSelected={installation}
+            onChange={(nextValue) => setInstallation(nextValue)}
+          >
             {t("installationGrant")}
-          </label>
+          </CheckboxField>
           {installation ? (
             <>
               <p className="text-sm text-mute">
                 {t("installationGrantDescription")}
               </p>
-              <label className="flex items-center gap-2">
-                <input
-                  checked={vault}
-                  type="checkbox"
-                  onChange={(event) => setVault(event.target.checked)}
-                />
+              <CheckboxField
+                isSelected={vault}
+                onChange={(nextValue) => setVault(nextValue)}
+              >
                 {t("installationMemory")}
-              </label>
+              </CheckboxField>
               <div className="grid gap-2 sm:grid-cols-2">
                 {INSTALLATION_AGENT_SCOPES.map((scope) => (
-                  <label
+                  <CheckboxField
                     key={scope}
-                    className="flex items-center gap-2 text-sm"
+                    defaultSelected={
+                      editing?.grant?.scopes.includes(scope) ??
+                      scope === "projects:read"
+                    }
+                    disabled={!vault && scope.startsWith("agent_memory:")}
+                    name="installationScope"
+                    value={scope}
                   >
-                    <input
-                      defaultChecked={
-                        editing?.grant?.scopes.includes(scope) ??
-                        scope === "projects:read"
-                      }
-                      disabled={!vault && scope.startsWith("agent_memory:")}
-                      name="installationScope"
-                      type="checkbox"
-                      value={scope}
-                    />
                     <code>{scope}</code>
-                  </label>
+                  </CheckboxField>
                 ))}
               </div>
             </>
           ) : null}
         </fieldset>
       ) : null}
-      <label className="block text-sm">
-        {t("reviewedConfiguration")}
-        <textarea
-          required
-          className="mt-1 block w-full rounded border border-line px-3 py-2 font-mono"
-          defaultValue={JSON.stringify(example, null, 2)}
-          maxLength={32768}
-          name="configuration"
-          rows={12}
-          spellCheck={false}
-        />
-      </label>
+      <TextareaField
+        required
+        defaultValue={JSON.stringify(example, null, 2)}
+        label={t("reviewedConfiguration")}
+        maxLength={32768}
+        name="configuration"
+        rows={12}
+        size="sm"
+        spellCheck={false}
+      />
       <Button isPending={pending} type="submit" variant="primary">
         {t("saveBinding")}
       </Button>

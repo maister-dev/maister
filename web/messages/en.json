@@ -7815,6 +7815,7 @@
     "emptyAssignments": "You have no assignments here yet.",
     "specialist": "Responsible specialist",
     "selectSpecialist": "Select a specialist",
+    "selectInspectionComponent": "Select a target component.",
     "target": "Target component",
     "noTarget": "No stand component",
     "objective": "Objective",

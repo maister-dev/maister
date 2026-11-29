@@ -583,7 +583,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** The source guard and ACP, MCP, and webhook modal focus cases failed before migration. All 257 focused cases passed, including scrollable modal bodies, Escape focus restoration, exact configuration fields, and unavailable default-runner handling. Touched ESLint and TypeScript passed. All seven planned production Chromium specs passed, covering role-based access, runner/MCP management, model suggestions, signed webhook delivery and replay, and auto-promotion.
 <!-- Commit checkpoint: PR #18 (B13 Agents, MCPs, Settings & Webhooks) -->
 
-- [ ] **Task 17 (`B15` / `UIB-21`): Migrate Specialist Assignments & Specialist Settings (`#56–#57`)** (depends on 0c, 0d, 0e)
+- [x] **Task 17 (`B15` / `UIB-21`): Migrate Specialist Assignments & Specialist Settings (`#56–#57`)** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B15 files to `MIGRATED_B_SCOPE_FILES`; create `web/components/specialist-assignments/__tests__/{assignment-form,binding-review-form}.dom.test.ts` verifying `SelectField` + `CheckboxField` submission payloads and GET-form `SelectField`/`CheckboxField` serialization.
     - **GREEN:**
@@ -596,6 +596,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 13 files above, tests & E2E specs above, `b-scope-compliance.test.ts`, 2 `docs/screens/*.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `ConfirmDialog` busy-lock and accessible `role="alert"` / `role="status"` feedback.
   - **Verification:** `vitest` (`components/specialist-assignments`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/specialist-assignments.spec.ts`.
+  - **Evidence:** The pre-migration source guard and assignment/schedule interaction checks failed as expected. All 34 focused cases passed, including exact assignment and installation-scope payloads, default and non-default inspector/component choices, missing-choice feedback without an action, and exact recovery revisions. TypeScript and touched ESLint passed. All five Specialist Chromium cases passed with native GET serialization of status, owner, and mine, and localized access, cancellation and retained Memory.
 <!-- Commit checkpoint: PR #19 (B15 Specialist Assignments) -->
 
 ---
