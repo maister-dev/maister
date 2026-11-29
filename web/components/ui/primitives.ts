@@ -161,8 +161,8 @@ export const tabsRecipe = tv({
         tab: "min-h-6 px-2.5 py-1 text-[11px]",
       },
       md: {
-        track: "p-[3px]",
-        tab: "min-h-7 px-3.5 py-[7px] text-[11px]",
+        track: "h-9 p-[3px]",
+        tab: "h-7 px-3.5 text-[11px]",
       },
     },
     tone: {

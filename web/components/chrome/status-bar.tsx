@@ -1,7 +1,10 @@
 import type { PlatformStatus } from "@/types/platform-status";
 import type { ReactElement, ReactNode } from "react";
 
-import { BookOpenIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowTopRightOnSquareIcon,
+  BookOpenIcon,
+} from "@heroicons/react/24/outline";
 import { headers } from "next/headers";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -75,7 +78,11 @@ export async function StatusBar({
           target="_blank"
         >
           <BookOpenIcon aria-hidden="true" className="h-3 w-3 md:hidden" />
-          <span className="sr-only md:not-sr-only">{t("docs")} ↗</span>
+          <span className="sr-only md:not-sr-only">{t("docs")}</span>
+          <ArrowTopRightOnSquareIcon
+            aria-hidden
+            className="hidden h-3 w-3 md:inline"
+          />
         </Link>
         <span className="text-line">·</span>
         <a

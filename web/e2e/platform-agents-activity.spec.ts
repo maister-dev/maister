@@ -199,11 +199,19 @@ test.describe("Agent execution visibility and retained history", () => {
       for (const id of failedIds)
         await expect(rail.locator(`a[href="/runs/${id}"]`)).toHaveCount(0);
       await page.getByTestId("rail-collapse-toggle").click();
-      await rail
-        .locator("summary")
-        .filter({ has: page.getByTestId("rail-flyout-icon-agents") })
-        .click();
-      await expect(rail.locator(ownedActiveRows)).toHaveCount(6);
+      const collapsedTrigger = rail
+        .getByRole("button")
+        .filter({ has: page.getByTestId("rail-flyout-icon-agents") });
+
+      await collapsedTrigger.click();
+      const collapsedFlyout = page.getByRole("dialog").filter({
+        has: page.locator(ownedActiveRows).first(),
+      });
+
+      await expect(collapsedFlyout.locator(ownedActiveRows)).toHaveCount(6);
+      await page.keyboard.press("Escape");
+      await expect(collapsedFlyout).toBeHidden();
+      await expect(collapsedTrigger).toBeFocused();
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByTestId("mobile-rail-toggle").click();
       const drawer = page.getByTestId("mobile-rail-drawer");

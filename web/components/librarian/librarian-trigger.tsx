@@ -7,12 +7,7 @@ import clsx from "clsx";
 import { useTranslations } from "next-intl";
 
 import { useLibrarian } from "@/components/librarian/librarian-provider";
-
-const navTool = clsx(
-  "relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line",
-  "px-2.5 py-[7px] font-mono text-[11px] leading-none tracking-[0.04em]",
-  "text-mute transition-colors hover:border-mute hover:text-ink",
-);
+import { Button } from "@/components/ui/button";
 
 // ADR-191 D1/D2: the entry names the indicator STATE in its accessible name
 // and shows it as a dot — never a number. Only `action_required` wears the
@@ -30,17 +25,23 @@ export function LibrarianTrigger(): ReactElement | null {
       : `${t("entryLabel")} — ${t(`indicator_${indicator}`)}`;
 
   return (
-    <button
+    <Button
       aria-controls="librarian-panel"
       aria-expanded={open}
       aria-label={label}
-      className={clsx(navTool, open && "border-mute text-ink")}
+      className={clsx(
+        "relative shrink-0 px-2.5 font-mono text-[11px] text-mute",
+        open && "border-mute text-ink",
+      )}
       data-indicator={indicator}
       data-testid="librarian-trigger"
+      size="md"
       title={label}
       type="button"
       onClick={(event) =>
-        open ? librarian.closePanel() : librarian.openPanel(event.currentTarget)
+        open
+          ? librarian.closePanel()
+          : librarian.openPanel(event.currentTarget as HTMLButtonElement)
       }
     >
       <BookOpenIcon aria-hidden className="h-4 w-4" />
@@ -55,6 +56,6 @@ export function LibrarianTrigger(): ReactElement | null {
           data-testid="librarian-indicator-dot"
         />
       )}
-    </button>
+    </Button>
   );
 }

@@ -67,6 +67,10 @@ controls (runner / mode / priority / icon buttons) read as subtly raised
 (`border-line` + `bg-ivory` + a top inset highlight + a hover step). Tokens are
 theme-aware, so the treatment holds in light and dark.
 
+The scratch launcher uses the shared Button for its standalone, rail, and
+compact triggers. Its modal keeps the keyboard shortcut and focus restoration
+across trigger presentations.
+
 The task-scoped run launch popover is portal-rendered above the board and left
 rail. It preloads launch options from the selected task and shows:
 

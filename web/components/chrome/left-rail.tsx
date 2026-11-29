@@ -14,6 +14,7 @@ import type { PlatformStatus } from "@/types/platform-status";
 import type { ComponentType, ReactElement, ReactNode, SVGProps } from "react";
 
 import {
+  ArrowRightIcon,
   CpuChipIcon,
   WindowIcon,
   UserGroupIcon,
@@ -23,7 +24,7 @@ import Link from "next/link";
 import clsx from "clsx";
 
 import { ActiveWorkspaceRow } from "@/components/chrome/active-workspace-row";
-import { AutoCloseDetails } from "@/components/chrome/auto-close-details";
+import { CollapsedRailFlyout } from "@/components/chrome/collapsed-rail-flyout";
 import { LaunchHotkeyHint } from "@/components/chrome/launch-hotkey-hint";
 import { LeftRailNav } from "@/components/chrome/left-rail-nav";
 import {
@@ -103,48 +104,9 @@ const flyoutIcons: Record<"runners" | "workspaces", FlyoutIcon> = {
 
 function CollapsedRailBadge({ value }: { value: number }): ReactElement {
   return (
-    <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-amber px-1 py-px text-center font-mono text-[9px] font-bold leading-none text-white">
+    <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-amber px-1 py-px text-center font-mono text-[9px] font-bold leading-none text-on-amber">
       {value}
     </span>
-  );
-}
-
-function CollapsedRailFlyout({
-  badge,
-  children,
-  icon,
-  iconTestId,
-  label,
-}: {
-  badge?: number;
-  children: ReactNode;
-  icon: FlyoutIcon;
-  iconTestId: string;
-  label: string;
-}): ReactElement {
-  const Icon = icon;
-
-  return (
-    <AutoCloseDetails className="group relative">
-      <summary
-        aria-label={label}
-        className="relative flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-[10px] border border-line bg-paper text-mute transition-colors hover:border-mute hover:bg-ivory hover:text-ink group-open:border-amber-line group-open:bg-amber-soft group-open:text-amber [&::-webkit-details-marker]:hidden"
-        title={label}
-      >
-        <Icon
-          aria-hidden="true"
-          className="h-3.5 w-3.5"
-          data-testid={iconTestId}
-        />
-        {badge && badge > 0 ? <CollapsedRailBadge value={badge} /> : null}
-      </summary>
-      <div className="absolute left-[calc(100%+8px)] top-0 z-[130] max-h-[min(520px,calc(100vh-96px))] w-[340px] overflow-y-auto rounded-[14px] border border-line bg-paper p-3 shadow-[var(--shadow-lg)]">
-        <div className="mb-2 border-b border-line pb-2 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-          {label}
-        </div>
-        {children}
-      </div>
-    </AutoCloseDetails>
   );
 }
 
@@ -265,6 +227,8 @@ export async function LeftRail({
   const sections =
     providedSections ?? buildLeftRailSections((key) => tNav(key), userRole);
 
+  const WorkspacesIcon = flyoutIcons.workspaces;
+  const RunnersIcon = flyoutIcons.runners;
   const collapsedContent = (
     <>
       <LeftRailNav
@@ -278,17 +242,35 @@ export async function LeftRail({
 
       <div className="flex shrink-0 flex-col items-center gap-1 border-b border-line pb-2">
         <CollapsedRailFlyout
-          badge={agentExecutionCount}
-          icon={UserGroupIcon}
-          iconTestId="rail-flyout-icon-agents"
+          icon={
+            <>
+              <UserGroupIcon
+                aria-hidden
+                className="h-3.5 w-3.5"
+                data-testid="rail-flyout-icon-agents"
+              />
+              {agentExecutionCount > 0 ? (
+                <CollapsedRailBadge value={agentExecutionCount} />
+              ) : null}
+            </>
+          }
           label={tAgent("activeTitle")}
         >
           {agentExecutions}
         </CollapsedRailFlyout>
         <CollapsedRailFlyout
-          badge={activeCount}
-          icon={flyoutIcons.workspaces}
-          iconTestId="rail-flyout-icon-workspaces"
+          icon={
+            <>
+              <WorkspacesIcon
+                aria-hidden
+                className="h-3.5 w-3.5"
+                data-testid="rail-flyout-icon-workspaces"
+              />
+              {activeCount > 0 ? (
+                <CollapsedRailBadge value={activeCount} />
+              ) : null}
+            </>
+          }
           label={tPortfolio("activeWorkspaces")}
         >
           <div className="flex flex-col gap-2">
@@ -392,9 +374,18 @@ export async function LeftRail({
         </CollapsedRailFlyout>
 
         <CollapsedRailFlyout
-          badge={visibleAdapters.length}
-          icon={flyoutIcons.runners}
-          iconTestId="rail-flyout-icon-runners"
+          icon={
+            <>
+              <RunnersIcon
+                aria-hidden
+                className="h-3.5 w-3.5"
+                data-testid="rail-flyout-icon-runners"
+              />
+              {visibleAdapters.length > 0 ? (
+                <CollapsedRailBadge value={visibleAdapters.length} />
+              ) : null}
+            </>
+          }
           label={tPortfolio("runnersReadiness")}
         >
           <div className="flex flex-col gap-1 font-mono text-[10.5px] tracking-[0.02em]">
@@ -495,7 +486,7 @@ export async function LeftRail({
             <span className="rounded-full bg-ivory px-1.5 py-px text-[9.5px] tracking-normal text-ink-2">
               {activeCount}
             </span>{" "}
-            →
+            <ArrowRightIcon aria-hidden className="h-3 w-3" />
           </Link>
         </div>
         {workspaceGroups.length > 0 ? (

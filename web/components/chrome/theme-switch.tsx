@@ -7,13 +7,8 @@ import clsx from "clsx";
 
 import { useIsClient } from "@/lib/use-is-client";
 import { useTheme } from "@/lib/theme";
-
-const navTool = clsx(
-  "inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line",
-  "px-2.5 py-[7px] font-mono text-[11px] leading-none tracking-[0.04em]",
-  "text-mute transition-colors cursor-pointer",
-  "hover:border-mute hover:text-ink",
-);
+import { Button } from "@/components/ui/button";
+import { buttonRecipe } from "@/components/ui/primitives";
 
 export interface ThemeSwitchProps {
   className?: string;
@@ -37,6 +32,7 @@ export function ThemeSwitch({ className }: ThemeSwitchProps): ReactElement {
   const isMounted = useIsClient();
   const { resolvedTheme, setTheme } = useTheme();
 
+  const controlClass = "shrink-0 px-2.5 font-mono text-[11px] text-mute";
   const isLight = resolvedTheme === "light";
 
   if (!isMounted) {
@@ -46,7 +42,13 @@ export function ThemeSwitch({ className }: ThemeSwitchProps): ReactElement {
     // push it past the viewport: a fixed 68px was Dark's width, and Light grew
     // the header 8px at mount.
     return (
-      <div aria-hidden className={clsx(navTool, "invisible")}>
+      <div
+        aria-hidden
+        className={buttonRecipe({
+          className: clsx(controlClass, "invisible", className),
+          size: "md",
+        })}
+      >
         <span className="h-[13px] w-[13px] shrink-0" />
         <span className="hidden lg:inline">Light</span>
       </div>
@@ -58,11 +60,11 @@ export function ThemeSwitch({ className }: ThemeSwitchProps): ReactElement {
   };
 
   return (
-    <button
+    <Button
       aria-label={`Switch to ${isLight ? "dark" : "light"} mode`}
       aria-pressed={!isLight}
       className={clsx(
-        navTool,
+        controlClass,
         "aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-paper",
         className,
       )}
@@ -73,6 +75,6 @@ export function ThemeSwitch({ className }: ThemeSwitchProps): ReactElement {
       {/* The icon already says which mode is on, and `aria-label` says what the
           button does — so the word is the part narrow viewports can spare. */}
       <span className="hidden lg:inline">{isLight ? "Light" : "Dark"}</span>
-    </button>
+    </Button>
   );
 }

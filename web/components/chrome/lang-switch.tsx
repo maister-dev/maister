@@ -8,13 +8,7 @@ import { useLocale } from "next-intl";
 import clsx from "clsx";
 
 import { setLocale } from "@/app/actions/locale";
-
-const navTool = clsx(
-  "inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line",
-  "px-2.5 py-[7px] font-mono text-[11px] leading-none tracking-[0.04em]",
-  "text-mute transition-colors cursor-pointer",
-  "hover:border-mute hover:text-ink disabled:cursor-wait disabled:opacity-70",
-);
+import { Button } from "@/components/ui/button";
 
 export interface LangSwitchProps {
   className?: string;
@@ -34,10 +28,14 @@ export function LangSwitch({ className }: LangSwitchProps): ReactElement {
   };
 
   return (
-    <button
+    <Button
       aria-label={`Switch language to ${other.toUpperCase()}`}
-      className={clsx(navTool, className)}
+      className={clsx(
+        "shrink-0 px-2.5 font-mono text-[11px] text-mute",
+        className,
+      )}
       disabled={isPending}
+      size="md"
       type="button"
       onClick={handleToggle}
     >
@@ -47,6 +45,6 @@ export function LangSwitch({ className }: LangSwitchProps): ReactElement {
       <span className="hidden text-mute lg:inline">
         · {other.toUpperCase()}
       </span>
-    </button>
+    </Button>
   );
 }

@@ -290,7 +290,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** The RED guard flagged 65 violations, and two new account tests reproduced the missing select triggers. The focused run passed 64 tests in 14 files. Web typecheck, touched-file lint and screen docs validation passed. All eight Playwright cases passed against a production build after matching the select triggers by their accessible label suffix. The fixture sweep reported zero leaks.
 <!-- Commit checkpoint: PR #1 (B14 Admin reference) -->
 
-- [ ] **Task 2 (`B1` / `UIB-06`): Unify Global Shell / Chrome (`TopNav` 36px alignment, `PopoverSurface` overlays, `Tabs`)** (depends on 0d)
+- [x] **Task 2 (`B1` / `UIB-06`): Unify Global Shell / Chrome (`TopNav` 36px alignment, `PopoverSurface` overlays, `Tabs`)** (depends on 0d)
   - **RED → GREEN:**
     - **RED:** Add B1 files to `MIGRATED_B_SCOPE_FILES` in `b-scope-compliance.test.ts`; write failing jsdom tests `web/components/chrome/__tests__/{user-menu-popover,collapsed-rail-flyout,runners-readiness-rail}.dom.test.ts` (carrying over all 9 behavioral invariants from SSR `runners-readiness-rail.test.ts:78-247` — runner rows, `firstReason`, steering glyph, empty state, admin-only `/settings` link, non-secret check, disabled indicator, deterministic trigger `aria-label`, Escape close + focus restore from inner element).
     - **GREEN:**
@@ -302,6 +302,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** `web/components/chrome/{lang-switch,theme-switch,user-menu,rail-collapse,left-rail,runners-readiness-rail,scratch-launch-popover,status-bar,home-switch}.tsx`, create `web/components/chrome/{user-menu-popover,collapsed-rail-flyout,runner-readiness-popover}.tsx`, delete `web/components/chrome/auto-close-details.tsx`, modify `web/components/librarian/librarian-trigger.tsx`, `web/components/product-workspace/workspace-switch.tsx`, tests & `docs/screens/chrome/*`, `b-scope-compliance.test.ts`.
   - **Logging & Diagnostics:** Zero `console.*`; verify `i18n-client-namespaces.test.ts` stays exact; zero React hydration or overlay warnings in jsdom and live Chrome.
   - **Verification:** `vitest` (`components/chrome`, `components/librarian/__tests__/panel.dom.test.ts`, `lib/__tests__/i18n-client-namespaces.test.ts`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{i18n-theme,active-workspaces,scratch-launch,librarian-panel,product-workspace}.spec.ts`.
+  - **Evidence:** The RED guard found 12 shell violations and the overlay DOM cases reproduced the missing behavior. The final focused run passed 218 tests in 32 files, including the client namespace inventory. Web typecheck, touched-file lint, screen links and Mermaid validation passed. All 36 shell Playwright cases passed against the seeded production fixture, with zero leaked processes. Chromium measured 36px controls at 1440×900 and 390×844 and verified account and rail focus restoration. The Product board case retains its exact single request and server read assertions after the fixture carries the current attention counters through reconnect.
 <!-- Commit checkpoint: PR #2 (B1 Global Shell / Chrome) -->
 
 ---

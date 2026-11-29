@@ -10,8 +10,9 @@ import {
   CheckCircleIcon,
   NoSymbolIcon,
 } from "@heroicons/react/24/outline";
-import Link from "next/link";
 import clsx from "clsx";
+
+import { RunnerReadinessPopover } from "@/components/chrome/runner-readiness-popover";
 
 // Resolved (already-translated) strings the async LeftRail passes down so this
 // view stays a pure, sync, renderToStaticMarkup-testable Server Component.
@@ -100,33 +101,17 @@ function RunnerRow({
   );
 }
 
-// Hover/focus popover listing the adapter's configured runners. Positioned
-// against the (relative) chips container — NOT the chip — so it anchors to the
-// rail's left edge and never clips against the expanded rail's overflow-x-hidden,
-// regardless of which wrapped chip is hovered.
-function RunnerPopover({
+function RunnerPopoverContent({
   adapter,
   causeLabel,
-  id,
-  isAdmin,
   labels,
 }: {
   adapter: AdapterReadinessSummary;
   causeLabel: string;
-  id: string;
-  isAdmin: boolean;
   labels: RunnersReadinessLabels;
 }): ReactElement {
   return (
-    // `invisible` (not just `opacity-0`) keeps the hidden popover OUT of the
-    // accessibility tree, so the trigger's accessible name is not polluted by
-    // the runner rows while the tooltip is closed; it is referenced via
-    // `aria-describedby={id}` on the chip.
-    <div
-      className="pointer-events-none invisible absolute bottom-full left-0 z-[140] mb-1.5 w-[220px] rounded-[12px] border border-line bg-paper p-2.5 opacity-0 shadow-[var(--shadow-lg)] transition-opacity duration-100 group-hover/runner:visible group-hover/runner:pointer-events-auto group-hover/runner:opacity-100 group-focus-within/runner:visible group-focus-within/runner:pointer-events-auto group-focus-within/runner:opacity-100"
-      id={id}
-      role="tooltip"
-    >
+    <>
       <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-line pb-1.5">
         <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-ink-2">
           {adapter.adapter}
@@ -159,12 +144,7 @@ function RunnerPopover({
           {labels.noneConfigured}
         </p>
       )}
-      {isAdmin ? (
-        <div className="mt-1.5 border-t border-line pt-1.5 font-mono text-[9.5px] font-semibold tracking-[0.02em] text-accent-4">
-          {labels.configureCta} →
-        </div>
-      ) : null}
-    </div>
+    </>
   );
 }
 
@@ -182,62 +162,22 @@ function RunnerChip({
   const title = adapter.detail
     ? `${causeLabel}: ${adapter.detail}`
     : causeLabel;
-  // Deterministic accessible name + tooltip wiring. The explicit `aria-label`
-  // fixes the trigger's name (adapter + status) instead of letting it derive
-  // from the popover subtree; `aria-describedby` points at the popover tooltip.
-  const tooltipId = `runners-readiness-tip-${adapter.adapter}`;
   const accessibleName = `${adapter.adapter}: ${title}`;
-  const pill = (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-ivory py-[3px] pl-[7px] pr-2 font-mono text-[10.5px] tracking-[0.02em] text-mute">
-      <span
-        className={clsx(
-          "h-[5px] w-[5px] rounded-full",
-          adapter.state === "green" ? "bg-good" : "bg-attention",
-        )}
-      />
-      {adapter.adapter}
-    </span>
-  );
-  const popover = (
-    <RunnerPopover
-      adapter={adapter}
-      causeLabel={causeLabel}
-      id={tooltipId}
-      isAdmin={isAdmin}
-      labels={labels}
-    />
-  );
-
-  // Admin chips navigate to the runner catalog; the Link is also focusable, so
-  // keyboard focus reveals the popover via group-focus-within. Non-admin chips
-  // are not links (and intentionally not focusable) — the `title` is the
-  // always-available fallback.
-  if (isAdmin) {
-    return (
-      <Link
-        aria-describedby={tooltipId}
-        aria-label={accessibleName}
-        className="group/runner inline-flex cursor-pointer"
-        href="/settings"
-        prefetch={false}
-        title={title}
-      >
-        {pill}
-        {popover}
-      </Link>
-    );
-  }
 
   return (
-    <span
-      aria-describedby={tooltipId}
-      aria-label={accessibleName}
-      className="group/runner inline-flex"
+    <RunnerReadinessPopover
+      adapter={adapter.adapter}
+      ariaLabel={accessibleName}
+      configureLabel={isAdmin ? labels.configureCta : undefined}
+      isReady={adapter.state === "green"}
       title={title}
     >
-      {pill}
-      {popover}
-    </span>
+      <RunnerPopoverContent
+        adapter={adapter}
+        causeLabel={causeLabel}
+        labels={labels}
+      />
+    </RunnerReadinessPopover>
   );
 }
 

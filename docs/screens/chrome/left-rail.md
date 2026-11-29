@@ -41,8 +41,9 @@ The rail is the primary navigation spine. Entry points / exits:
   `/scratch-runs/*` stay under Projects.
 - **Active workspaces** → each row links to its run/workbench (`/runs/[id]`).
 - **Launch** → opens the [launch dialog](launch-dialog.md).
-- **Collapsed rail** → section icons keep direct navigation; active workspaces
-  and runners readiness open right-side flyouts from their rail icons.
+- **Collapsed rail** — section icons link directly. Agent executions, active
+  workspaces, and runner readiness open right-side popovers from their buttons.
+  Escape restores focus to the opening button.
 
 See [`../README.md`](../README.md) for the global IA map.
 
@@ -87,15 +88,12 @@ Expanded mode, top to bottom:
    TTL/archived badges) is documented in
    [`active-workspaces.md`](active-workspaces.md).
 3. **Runners readiness** (WI-3) — one chip per available adapter (hidden /
-   binary-unavailable adapters are omitted by design). Hovering or focusing a
-   chip opens a popover listing that adapter's configured platform runners —
-   identity (`model` / provider kind) as text, `enabled` + `readiness` as
-   `aria-label`led icon/colour indicators, plus the first blocking reason for a
-   not-ready runner, or a "no runners configured" empty state. Secret provider
-   refs (`env:NAME`) are never projected to the client. For **admins** the chip
-   links to `/settings` (the platform runner catalog) and the popover shows a
-   "Configure in Settings" cue; for non-admins it is information-only (the
-   `title` is the keyboard/SR fallback — non-admin chips are not focusable).
+   binary-unavailable adapters are omitted). Click, Enter, or Space opens the
+   adapter's readiness popover. It shows model and provider kind, labeled enabled
+   and readiness indicators, the first blocking reason, or an empty state.
+   The projection excludes secret provider references. Admins can follow
+   "Configure in Settings" inside the popover, and every viewer can use Escape
+   to return focus to the readiness button.
    Readiness renders from the supervisor's diagnostics snapshot, so a host
    change can take up to the snapshot TTL to appear (Implemented — see
    [host diagnostics](../../system-analytics/host-diagnostics.md)).
@@ -164,7 +162,7 @@ stateDiagram-v2
     Amber --> Green: a runner becomes Ready
     Green --> Amber: runners removed or NotReady
     note right of Amber
-      tooltip cause — no runner configured, all disabled,
+      popover reason — no runner configured, all disabled,
       not ready (first reason), or diagnostics unavailable
     end note
 ```

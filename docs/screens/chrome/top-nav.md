@@ -21,7 +21,8 @@ account actions (change password, sign out); admin destinations live in the
 
 - **Logo** → `/` (the Desk — "home"; ADR-172 D3).
 - **Breadcrumb** → `~/projects` plus the per-screen crumb.
-- **User menu** → change password, sign out.
+- **User menu** opens a labeled account popover with settings, password, and
+  sign-out actions. Escape closes it and restores focus to the trigger.
 - **Locale / theme** toggles act in place (cookie / class), no navigation.
 - **Mobile rail trigger (Implemented):** below `md`, an icon button opens the
   one on-demand mobile left-rail drawer; it has an accessible name and receives
@@ -32,6 +33,10 @@ account actions (change password, sign out); admin destinations live in the
   Cmd/Ctrl+K stays the scratch launcher.
 
 ## Layout & regions
+
+The visible desktop and mobile header controls share a 36px height. The
+workspace switch uses shared Tabs and disables selection while saving the
+preference. The account popover is portaled below modal dialogs.
 
 Left: logo, **Engineering | Product** switch (falling back to `web/components/chrome/home-switch.tsx`, rendered via shared `Tabs mode="nav"` when no workspace mode is passed), and the active breadcrumb.
 The logo links to `/`. The switch saves the account preference and opens the

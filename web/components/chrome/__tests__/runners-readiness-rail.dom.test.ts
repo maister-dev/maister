@@ -1,12 +1,15 @@
+// @vitest-environment jsdom
+
+import type { Root } from "react-dom/client";
 import type {
   AdapterReadinessCause,
   AdapterReadinessSummary,
   RailRunnerDTO,
 } from "@/lib/acp-runners/readiness-summary";
 
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   RunnersReadinessRailView,
@@ -61,23 +64,57 @@ function summary(
   };
 }
 
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+
+afterEach(() => {
+  if (root) act(() => root?.unmount());
+  root = undefined;
+  document.body.replaceChildren();
+});
+
 function render(props: {
   adapters: AdapterReadinessSummary[];
   isAdmin: boolean;
-}): string {
-  return renderToStaticMarkup(
-    createElement(RunnersReadinessRailView, {
-      adapters: props.adapters,
-      causeLabels,
-      isAdmin: props.isAdmin,
-      labels,
-    }),
+}): void {
+  if (root) act(() => root?.unmount());
+
+  const host = document.createElement("div");
+
+  document.body.replaceChildren(host);
+  root = createRoot(host);
+  act(() =>
+    root?.render(
+      createElement(RunnersReadinessRailView, {
+        ...props,
+        causeLabels,
+        labels,
+      }),
+    ),
   );
 }
 
+async function show(adapter: string): Promise<HTMLElement> {
+  const trigger = [
+    ...document.querySelectorAll<HTMLButtonElement>("button"),
+  ].find((node) => node.getAttribute("aria-label")?.startsWith(adapter + ":"));
+
+  expect(trigger, adapter + " readiness trigger").toBeDefined();
+  await act(async () => trigger!.click());
+
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+
+  expect(dialog).not.toBeNull();
+
+  return dialog!;
+}
+
 describe("RunnersReadinessRailView", () => {
-  it("renders a row per configured runner with aria-labelled enabled + readiness indicators", () => {
-    const html = render({
+  it("renders a row per configured runner with aria-labelled enabled + readiness indicators", async () => {
+    render({
       isAdmin: false,
       adapters: [
         summary({
@@ -97,6 +134,8 @@ describe("RunnersReadinessRailView", () => {
       ],
     });
 
+    const html = (await show("claude")).innerHTML;
+
     expect(html).toContain("claude-sonnet-4-6");
     expect(html).toContain("glm-5.1");
     expect(html).toContain("anthropic_compatible");
@@ -104,8 +143,8 @@ describe("RunnersReadinessRailView", () => {
     expect(html).toContain('aria-label="Enabled"');
   });
 
-  it("shows the firstReason text for a not-ready runner", () => {
-    const html = render({
+  it("shows the firstReason text for a not-ready runner", async () => {
+    render({
       isAdmin: false,
       adapters: [
         summary({
@@ -127,13 +166,15 @@ describe("RunnersReadinessRailView", () => {
       ],
     });
 
+    const html = (await show("gemini")).innerHTML;
+
     expect(html).toContain("GEMINI_API_KEY is missing");
     expect(html).toContain('aria-label="Not ready"');
   });
 
   // ADR-182: an icon + label, shown only for an advertised family.
-  it("shows the Steering glyph only when the family advertises steering", () => {
-    const html = render({
+  it("shows the Steering glyph only when the family advertises steering", async () => {
+    render({
       isAdmin: false,
       adapters: [
         summary({ adapter: "claude", steering: true }),
@@ -142,29 +183,48 @@ describe("RunnersReadinessRailView", () => {
       ],
     });
 
+    const html = (await show("claude")).innerHTML;
+
     expect(html).toContain('data-testid="runner-steering-claude"');
     expect(html).toContain('title="Adapter advertises steering"');
     expect(html).toContain(">Steering<");
-    expect(html).not.toContain("runner-steering-codex");
-    expect(html).not.toContain("runner-steering-gemini");
+    render({
+      adapters: [summary({ adapter: "codex", steering: false })],
+      isAdmin: false,
+    });
+    expect((await show("codex")).innerHTML).not.toContain(
+      "runner-steering-codex",
+    );
+    render({
+      adapters: [summary({ adapter: "gemini", steering: null })],
+      isAdmin: false,
+    });
+    expect((await show("gemini")).innerHTML).not.toContain(
+      "runner-steering-gemini",
+    );
   });
 
-  it("renders the empty state for an adapter with no runners", () => {
-    const html = render({
+  it("renders the empty state for an adapter with no runners", async () => {
+    render({
       isAdmin: false,
       adapters: [
         summary({ adapter: "opencode", state: "amber", cause: "no_runner" }),
       ],
     });
 
+    const html = (await show("opencode")).innerHTML;
+
     expect(html).toContain("No runners configured");
   });
 
-  it("links admin chips to /settings; non-admin chips are not links", () => {
+  it("only offers the settings link inside the admin popover", async () => {
     const adapters = [summary({ runners: [dto()] })];
 
-    const adminHtml = render({ adapters, isAdmin: true });
-    const memberHtml = render({ adapters, isAdmin: false });
+    render({ adapters, isAdmin: true });
+    const adminHtml = (await show("claude")).innerHTML;
+
+    render({ adapters, isAdmin: false });
+    const memberHtml = (await show("claude")).innerHTML;
 
     expect(adminHtml).toContain('href="/settings"');
     expect(adminHtml).toContain("Configure in Settings");
@@ -172,8 +232,8 @@ describe("RunnersReadinessRailView", () => {
     expect(memberHtml).not.toContain("Configure in Settings");
   });
 
-  it("never renders provider secret references", () => {
-    const html = render({
+  it("never renders provider secret references", async () => {
+    render({
       isAdmin: true,
       adapters: [
         summary({
@@ -183,14 +243,16 @@ describe("RunnersReadinessRailView", () => {
       ],
     });
 
+    const html = (await show("codex")).innerHTML;
+
     expect(html).toContain("openai_compatible");
     expect(html).not.toContain("env:");
     expect(html).not.toContain("authToken");
     expect(html).not.toContain("apiKey");
   });
 
-  it("shows disabled runners with the disabled indicator, not the empty state", () => {
-    const html = render({
+  it("shows disabled runners with the disabled indicator, not the empty state", async () => {
+    render({
       isAdmin: false,
       adapters: [
         summary({
@@ -202,46 +264,63 @@ describe("RunnersReadinessRailView", () => {
       ],
     });
 
+    const html = (await show("gemini")).innerHTML;
+
     expect(html).toContain('aria-label="Disabled"');
     expect(html).not.toContain("No runners configured");
   });
 
-  it("gives the chip a deterministic accessible name and wires aria-describedby to the popover tooltip", () => {
-    const adapters = [
-      summary({
-        adapter: "gemini",
-        state: "amber",
-        cause: "not_ready",
-        detail: "needs key",
-        runners: [dto({ id: "g", capabilityAgent: "gemini" })],
-      }),
-    ];
-
-    for (const isAdmin of [true, false]) {
-      const html = render({ adapters, isAdmin });
-
-      // Explicit accessible name (adapter + cause), so it is NOT derived from
-      // the popover subtree (Codex a11y finding).
-      expect(html).toContain(
-        'aria-label="gemini: Runner not ready: needs key"',
-      );
-      // Trigger references the popover, and the popover carries the matching id.
-      expect(html).toContain('aria-describedby="runners-readiness-tip-gemini"');
-      expect(html).toContain('id="runners-readiness-tip-gemini"');
-      expect(html).toContain('role="tooltip"');
-    }
-  });
-
-  it("keeps the popover out of the a11y tree when closed (invisible, not just opacity-0)", () => {
-    const html = render({
-      isAdmin: true,
-      adapters: [summary({ runners: [dto()] })],
+  it("keeps a deterministic accessible trigger name and associates the opened dialog", async () => {
+    render({
+      adapters: [
+        summary({
+          adapter: "gemini",
+          state: "amber",
+          cause: "not_ready",
+          detail: "needs key",
+          runners: [dto({ id: "g", capabilityAgent: "gemini" })],
+        }),
+      ],
+      isAdmin: false,
     });
 
-    // `invisible` removes the hidden tooltip from the accessibility tree;
-    // `group-hover`/`group-focus-within` flip it back to `visible`.
-    expect(html).toContain("invisible");
-    expect(html).toContain("group-hover/runner:visible");
-    expect(html).toContain("group-focus-within/runner:visible");
+    const trigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="gemini: Runner not ready: needs key"]',
+    );
+
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    const dialog = await show("gemini");
+
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger?.getAttribute("aria-controls")).toBe(dialog.id);
+  });
+
+  it("exposes no closed content and restores focus from the settings link on Escape", async () => {
+    render({ adapters: [summary({ runners: [dto()] })], isAdmin: true });
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const trigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="claude: Ready"]',
+    )!;
+
+    act(() => trigger?.focus());
+    const dialog = await show("claude");
+    const link = dialog.querySelector<HTMLAnchorElement>(
+      'a[href="/settings"]',
+    )!;
+
+    act(() => link.focus());
+    expect(document.activeElement).toBe(link);
+    expect(document.activeElement).not.toBe(trigger);
+    await act(async () =>
+      link.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
+      ),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => {
+      await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    });
   });
 });

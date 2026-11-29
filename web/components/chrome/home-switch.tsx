@@ -55,7 +55,7 @@ export function HomeSwitch({
         },
       ]}
       mode="nav"
-      size="sm"
+      size="md"
       testId="home-switch"
       tone="sans"
     />
