@@ -117,6 +117,8 @@ takes no filter arguments at all. A filter is a view over the one comparable
 list, which is also what keeps its statement count flat under every combination
 of them (`STG-08`).
 
+Saved views use a shared name field and labeled save and remove buttons. Applying the filters submits the existing GET form. The specialist assignments link appears with the header actions.
+
 ## States
 
 ```mermaid

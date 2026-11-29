@@ -6,6 +6,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 
 import { PageHeader } from "@/components/ui/page-header";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { WorkTable } from "@/components/work/work-table";
 import { buildWorkRowsLabels } from "@/lib/work/work-row-labels";
 import { requireActiveSession } from "@/lib/authz";
@@ -82,9 +83,9 @@ export default async function WorkPage({
   return (
     <div className="flex w-full flex-col gap-6">
       <PageHeader
-        below={
+        actions={
           <Link
-            className="inline-block text-sm underline"
+            className={buttonRecipe({ size: "md", variant: "secondary" })}
             href="/specialist-assignments"
           >
             {tAssignments("title")}

@@ -365,7 +365,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** The RED guard found 24 Account violations and four DOM cases reproduced missing alerts or dialog semantics. The 357-test Phase 2 run passed, including preserved profile and password payloads, ISO expiry serialization, initial focus and both token modal Escape paths. Touched-file lint and Web typecheck passed. All six notification and token dialog cases and four auth lifecycle cases passed in Chromium.
 <!-- Commit checkpoint: PR #6 (B16 Account) -->
 
-- [ ] **Task 7 (`B17` / `UIB-11`): Migrate Work & Activity non-filter controls (`/work`, `/activity`)** (depends on 0c, 0d)
+- [x] **Task 7 (`B17` / `UIB-11`): Migrate Work & Activity non-filter controls (`/work`, `/activity`)** (depends on 0c, 0d)
   - **RED → GREEN:**
     - **RED:** Add B17 files to `MIGRATED_B_SCOPE_FILES`; create `web/components/work/__tests__/work-table.dom.test.ts` and `web/components/activity/__tests__/activity-feed.dom.test.ts` testing saved-view create/delete, GET-form `mine=1` `CheckboxField` serialization + `defaultSelected` prop change, and `markRead` action + `role="alert"` on failure.
     - **GREEN:**
@@ -376,6 +376,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** `web/components/work/work-table.tsx`, `web/components/activity/activity-feed.tsx`, `web/app/(app)/work/page.tsx`, tests & `docs/screens/{work,activity}.md`, `b-scope-compliance.test.ts`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `role="alert"` on `markReadFailed`.
   - **Verification:** `vitest` (`components/work`, `components/activity`, `app/(app)/work`, `app/(app)/activity`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/work-table.spec.ts e2e/activity-feed.spec.ts`.
+  - **Evidence:** The RED guard found six Work and Activity violations, and the DOM tests reproduced Mine selection drift and the legacy saved-view action. The 357-test Phase 2 run passed, including browser data storage, the GET form value and the failure alert. Touched-file lint and Web typecheck passed. All five Work and two Activity Chromium cases passed.
 <!-- Commit checkpoint: PR #7 (B17 Work & Activity styling) -->
 
 ---

@@ -88,6 +88,8 @@ The rail's Activity badge shows `updates` in a **neutral** tone: it says
 "N things happened you have not seen", never "N things need you". Only the Inbox
 badge wears the attention tone.
 
+The Mine checkbox submits `mine=1` when selected and follows the filters in the URL when the page renders again. Mark all as read updates the existing cursor. A failed update appears in an alert.
+
 ## States
 
 ```mermaid

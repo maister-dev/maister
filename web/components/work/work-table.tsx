@@ -11,7 +11,9 @@ import { BookmarkIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
 import { WorkRowsTable } from "@/components/work/work-rows-table";
 import { useIsClient } from "@/lib/use-is-client";
 import { WORK_STAGES } from "@/lib/work/stage";
@@ -168,12 +170,9 @@ export function WorkTable({
           }))}
         />
         <div className="flex items-end">
-          <button
-            className="h-9 rounded-[10px] border border-line bg-ivory px-4 text-[12.5px] font-semibold text-ink"
-            type="submit"
-          >
+          <Button size="md" type="submit" variant="secondary">
             {labels.filters.apply}
-          </button>
+          </Button>
         </div>
       </form>
 
@@ -201,37 +200,43 @@ export function WorkTable({
                 >
                   {view.label}
                 </Link>
-                <button
+                <Button
+                  isIconOnly
                   aria-label={labels.savedViews.remove}
-                  className="text-mute"
+                  size="sm"
                   title={labels.savedViews.remove}
                   type="button"
+                  variant="ghost"
                   onClick={() =>
                     persist(savedViews.filter((v) => v.label !== view.label))
                   }
                 >
                   <TrashIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
+                </Button>
               </span>
             ))
           )}
-          <input
+          <TextField
             aria-label={labels.savedViews.namePlaceholder}
-            className="h-8 w-[160px] rounded-[10px] border border-line bg-paper px-2 text-[12.5px] text-ink"
+            className="w-40"
+            font="sans"
             placeholder={labels.savedViews.namePlaceholder}
+            size="sm"
             value={draftName}
-            onChange={(event) => setDraftName(event.target.value)}
+            onChange={setDraftName}
           />
-          <button
+          <Button
+            isIconOnly
             aria-label={labels.savedViews.save}
-            className="inline-flex h-8 items-center gap-1 rounded-[10px] border border-line bg-ivory px-2 text-[12.5px] text-ink disabled:opacity-50"
             disabled={draftName.trim() === ""}
+            size="sm"
             title={labels.savedViews.save}
             type="button"
+            variant="secondary"
             onClick={saveCurrentView}
           >
             <BookmarkIcon aria-hidden="true" className="h-4 w-4" />
-          </button>
+          </Button>
         </span>
       </div>
 
