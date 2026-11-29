@@ -598,7 +598,10 @@ test("local editor reference pickers save runner, agent, free-text agent, and sc
     page.getByTestId("node-consensus-participant-source-0"),
   ).toBeVisible();
 
-  await page.getByTestId("node-consensus-participant-source-0").fill("codex");
+  await page
+    .getByTestId("node-consensus-participant-source-0")
+    .locator("input")
+    .fill("codex");
   await page.getByTestId("node-consensus-participant-source-1").click();
   await page
     .getByTestId("node-consensus-participant-source-1-option")
@@ -607,6 +610,7 @@ test("local editor reference pickers save runner, agent, free-text agent, and sc
     .click();
   await page
     .getByTestId("node-consensus-synthesizer-source")
+    .locator("input")
     .fill("external-agent");
   await page
     .getByTestId("node-consensus-synthesizer-source-unknown")
@@ -615,9 +619,13 @@ test("local editor reference pickers save runner, agent, free-text agent, and sc
 
   await selectGraphNode(page, "intake");
   await expect(page.getByTestId("node-form-schema")).toBeVisible();
-  await page.getByTestId("node-form-schema-title").fill("Review intake");
+  await page
+    .getByTestId("node-form-schema-title")
+    .locator("input")
+    .fill("Review intake");
   await page
     .getByTestId("node-form-schema-json")
+    .locator("textarea")
     .fill('{"schemaVersion":1,"fields":[{"name":"decision","type":"string"}]}');
   await page.getByTestId("node-form-schema-create").click();
 
@@ -777,9 +785,11 @@ test("local editor structured controls: /-autosuggest prompt, roles string-list,
   // --- human node: roles StringListField add/remove a row ---
   await selectGraphNode(page, "review");
   await expect(page.getByTestId("node-roles")).toBeVisible();
-  await expect(page.getByTestId("node-roles-0")).toHaveValue("maintainer");
+  await expect(page.getByTestId("node-roles-0").locator("input")).toHaveValue(
+    "maintainer",
+  );
   await page.getByTestId("node-roles-add").click();
-  await page.getByTestId("node-roles-1").fill("reviewer");
+  await page.getByTestId("node-roles-1").locator("input").fill("reviewer");
   await expect(flowYamlInput).toHaveValue(/reviewer/);
   await page.getByTestId("node-roles-remove-1").click();
   await expect(flowYamlInput).not.toHaveValue(/reviewer/);

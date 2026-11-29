@@ -3,7 +3,10 @@
 import type { GateKind } from "@/lib/flows/editor/editor-state";
 import type { ReactElement } from "react";
 
-import { fieldRecipe } from "@/components/ui/primitives";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { gateVisual } from "@/lib/flows/node-visuals";
 
 export type GateDraft = {
@@ -30,10 +33,6 @@ export type GateFormLabels = {
   remove: string;
   kind: Record<GateKind, string>;
 };
-
-const FIELD_CLS = fieldRecipe({ size: "sm" });
-const LABEL_CLS =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 
 function showsCalibration(kind: GateKind): boolean {
   return kind === "ai_judgment" || kind === "skill_check";
@@ -76,128 +75,118 @@ export function GateForm({
           </span>
         </span>
         {readOnly ? null : (
-          <button
-            className="rounded-md border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:bg-paper"
+          <Button
             data-testid="gate-remove"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={onRemove}
           >
             {labels.remove}
-          </button>
+          </Button>
         )}
       </div>
 
-      <label className="grid gap-1">
-        <span className={LABEL_CLS}>{labels.mode}</span>
-        <select
-          className={FIELD_CLS}
-          data-testid="gate-mode"
-          disabled={readOnly}
-          value={gate.mode ?? "blocking"}
-          onChange={(e) => patch({ mode: e.target.value as GateDraft["mode"] })}
-        >
-          <option value="blocking">{labels.modeBlocking}</option>
-          <option value="advisory">{labels.modeAdvisory}</option>
-        </select>
-      </label>
+      <SelectField
+        disabled={readOnly}
+        label={labels.mode}
+        options={[
+          { value: "blocking", label: labels.modeBlocking },
+          { value: "advisory", label: labels.modeAdvisory },
+        ]}
+        size="sm"
+        testId="gate-mode"
+        value={gate.mode ?? "blocking"}
+        onChange={(nextValue) =>
+          patch({ mode: nextValue as GateDraft["mode"] })
+        }
+      />
 
       {gate.kind === "command_check" || gate.kind === "external_check" ? (
-        <label className="grid gap-1">
-          <span className={LABEL_CLS}>{labels.command}</span>
-          <input
-            className={FIELD_CLS}
-            data-testid="gate-command"
-            readOnly={readOnly}
-            value={gate.command ?? ""}
-            onChange={(e) => patch({ command: e.target.value })}
-          />
-        </label>
+        <TextField
+          label={labels.command}
+          readOnly={readOnly}
+          size="sm"
+          testId="gate-command"
+          value={gate.command ?? ""}
+          onChange={(nextValue) => patch({ command: nextValue })}
+        />
       ) : null}
 
       {gate.kind === "skill_check" ? (
-        <label className="grid gap-1">
-          <span className={LABEL_CLS}>{labels.skill}</span>
-          <input
-            className={FIELD_CLS}
-            data-testid="gate-skill"
-            readOnly={readOnly}
-            value={gate.skill ?? ""}
-            onChange={(e) => patch({ skill: e.target.value })}
-          />
-        </label>
+        <TextField
+          label={labels.skill}
+          readOnly={readOnly}
+          size="sm"
+          testId="gate-skill"
+          value={gate.skill ?? ""}
+          onChange={(nextValue) => patch({ skill: nextValue })}
+        />
       ) : null}
 
       {gate.kind === "ai_judgment" ? (
-        <label className="grid gap-1">
-          <span className={LABEL_CLS}>{labels.prompt}</span>
-          <input
-            className={FIELD_CLS}
-            data-testid="gate-prompt"
-            readOnly={readOnly}
-            value={gate.prompt ?? ""}
-            onChange={(e) => patch({ prompt: e.target.value })}
-          />
-        </label>
+        <TextField
+          label={labels.prompt}
+          readOnly={readOnly}
+          size="sm"
+          testId="gate-prompt"
+          value={gate.prompt ?? ""}
+          onChange={(nextValue) => patch({ prompt: nextValue })}
+        />
       ) : null}
 
       {showsCalibration(gate.kind) ? (
-        <label className="grid gap-1">
-          <span className={LABEL_CLS}>{labels.confidenceMin}</span>
-          <input
-            className={FIELD_CLS}
-            data-testid="gate-confidence-min"
-            max={1}
-            min={0}
-            readOnly={readOnly}
-            step={0.05}
-            type="number"
-            value={gate.calibration?.confidence_min ?? ""}
-            onChange={(e) =>
-              patch({
-                calibration: {
-                  ...gate.calibration,
-                  confidence_min:
-                    e.target.value === "" ? undefined : Number(e.target.value),
-                },
-              })
-            }
-          />
-        </label>
+        <TextField
+          label={labels.confidenceMin}
+          max={1}
+          min={0}
+          readOnly={readOnly}
+          size="sm"
+          step={0.05}
+          testId="gate-confidence-min"
+          type="number"
+          value={String(gate.calibration?.confidence_min ?? "")}
+          onChange={(nextValue) =>
+            patch({
+              calibration: {
+                ...gate.calibration,
+                confidence_min:
+                  nextValue === "" ? undefined : Number(nextValue),
+              },
+            })
+          }
+        />
       ) : null}
 
       {gate.kind === "external_check" ? (
         <div className="grid gap-2">
-          <label className="flex items-center gap-2">
-            <input
-              checked={gate.external?.staleOnNewCommit ?? true}
-              data-testid="gate-stale-on-new-commit"
-              disabled={readOnly}
-              type="checkbox"
-              onChange={(e) =>
-                patch({
-                  external: {
-                    ...gate.external,
-                    staleOnNewCommit: e.target.checked,
-                  },
-                })
-              }
-            />
-            <span className={LABEL_CLS}>{labels.staleOnNewCommit}</span>
-          </label>
-          <label className="grid gap-1">
-            <span className={LABEL_CLS}>{labels.externalDescription}</span>
-            <input
-              className={FIELD_CLS}
-              data-testid="gate-external-description"
-              readOnly={readOnly}
-              value={gate.external?.description ?? ""}
-              onChange={(e) =>
-                patch({
-                  external: { ...gate.external, description: e.target.value },
-                })
-              }
-            />
-          </label>
+          <CheckboxField
+            disabled={readOnly}
+            isSelected={gate.external?.staleOnNewCommit ?? true}
+            testId="gate-stale-on-new-commit"
+            onChange={(nextValue) =>
+              patch({
+                external: {
+                  ...gate.external,
+                  staleOnNewCommit: nextValue,
+                },
+              })
+            }
+          >
+            {labels.staleOnNewCommit}
+          </CheckboxField>
+          <TextField
+            label={labels.externalDescription}
+            readOnly={readOnly}
+            size="sm"
+            testId="gate-external-description"
+            value={gate.external?.description ?? ""}
+            onChange={(nextValue) =>
+              patch({
+                external: { ...gate.external, description: nextValue },
+              })
+            }
+          />
         </div>
       ) : null}
     </div>

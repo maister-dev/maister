@@ -790,7 +790,7 @@ describe("NodeSideForm — decide routing (M38)", () => {
     expect(html).toContain('data-testid="node-decide-case-0"');
     expect(html).toContain('data-testid="node-decide-default"');
     // the verdict source is selected
-    expect(html).toContain('value="verdict"');
+    expect(html).toContain(">Verdict<");
     // it is NOT an output-path field
     expect(html).not.toContain('data-testid="node-decide-path"');
   });

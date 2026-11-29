@@ -5,9 +5,10 @@ import type { ReactElement } from "react";
 
 import { useMemo, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { TextField, TextareaField } from "@/components/ui/text-field";
 import { FormSchemaBuilder } from "@/components/flows/artifact-editors/form-schema-builder";
 import { ReferenceCombobox } from "@/components/flows/node-form/reference-combobox";
-import { fieldRecipe } from "@/components/ui/primitives";
 import {
   buildSchemaWriteFromRef,
   buildSchemaWriteFromTitle,
@@ -44,17 +45,6 @@ export type SchemaRefFieldProps = {
   onChange: (value: string) => void;
   onWriteSchemaFile?: (path: string, content: string) => void;
 };
-
-const LABEL_CLS =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
-const BTN_CLS =
-  "rounded-md border border-line px-2 py-1 font-mono text-[11px] text-mute hover:bg-ivory hover:text-ink";
-const INPUT_CLS = fieldRecipe({ size: "sm" });
-const TEXTAREA_CLS = fieldRecipe({
-  className: "min-h-[80px] resize-y",
-  multiline: true,
-  size: "sm",
-});
 
 export function SchemaRefField({
   value,
@@ -139,50 +129,49 @@ export function SchemaRefField({
 
       {writable ? (
         <div className="grid gap-2">
-          <label className="grid gap-1">
-            <span className={LABEL_CLS}>{labels.title}</span>
-            <input
-              className={INPUT_CLS}
-              data-testid={`${testid}-title`}
-              type="text"
-              value={titleDraft}
-              onChange={(event) => setTitleDraft(event.target.value)}
-            />
-          </label>
-          <label className="grid gap-1">
-            <span className={LABEL_CLS}>{labels.json}</span>
-            <textarea
-              className={TEXTAREA_CLS}
-              data-testid={`${testid}-json`}
-              value={jsonDraft}
-              onChange={(event) => setJsonDraft(event.target.value)}
-            />
-          </label>
+          <TextField
+            label={labels.title}
+            size="sm"
+            testId={`${testid}-title`}
+            type="text"
+            value={titleDraft}
+            onChange={(nextValue) => setTitleDraft(nextValue)}
+          />
+          <TextareaField
+            label={labels.json}
+            size="sm"
+            testId={`${testid}-json`}
+            value={jsonDraft}
+            onChange={(nextValue) => setJsonDraft(nextValue)}
+          />
           <div className="flex flex-wrap gap-1">
-            <button
-              className={BTN_CLS}
+            <Button
               data-testid={`${testid}-create`}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={writeCreate}
             >
               {labels.create}
-            </button>
-            <button
-              className={BTN_CLS}
+            </Button>
+            <Button
               data-testid={`${testid}-edit`}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={writeEdit}
             >
               {labels.edit}
-            </button>
-            <button
-              className={BTN_CLS}
+            </Button>
+            <Button
               data-testid={`${testid}-paste`}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={writeCreate}
             >
               {labels.paste}
-            </button>
+            </Button>
           </div>
           {labels.formSchema ? (
             <FormSchemaBuilder

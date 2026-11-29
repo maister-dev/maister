@@ -114,7 +114,9 @@ describe("FlowEditorToolbar — selection gating", () => {
     const html = render("plan");
 
     expect(html).toContain('data-testid="remove-node"');
-    expect(html).toContain('data-disabled="false"');
+    expect(html).toMatch(
+      /data-testid="remove-node"(?![^>]* aria-disabled="true")(?=[^>]*>)/u,
+    );
     expect(html).not.toContain("Select a node to add a gate");
   });
 });

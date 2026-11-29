@@ -100,7 +100,23 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/evaluations/standardization-panel.tsx",
   "components/evaluations/study-lab.tsx",
   "components/evaluations/study-list.tsx",
+  "components/flows/artifact-editors/form-schema-builder.tsx",
+  "components/flows/artifact-editors/frontmatter-artifact-editor.tsx",
+  "components/flows/artifact-editors/mcp-template-editor.tsx",
+  "components/flows/authored-cap-lock-shell.tsx",
+  "components/flows/edge-connect-modal.tsx",
+  "components/flows/editor-validation-summary.tsx",
+  "components/flows/flow-editor-tabs.tsx",
+  "components/flows/flow-graph-editor.tsx",
+  "components/flows/node-form/flow-metadata-form.tsx",
+  "components/flows/node-form/gate-form.tsx",
+  "components/flows/node-form/node-side-form.tsx",
+  "components/flows/node-form/reference-combobox.tsx",
+  "components/flows/node-form/schema-ref-field.tsx",
+  "components/flows/node-form/string-list-field.tsx",
+  "components/flows/node-form/wait-fields.tsx",
   "components/flows/package-files-editor.tsx",
+  "components/flows/package-fork-button.tsx",
   "components/inbox/decision-card.tsx",
   "components/inbox/hitl-card.tsx",
   "components/inbox/hitl-panel.tsx",
@@ -204,12 +220,13 @@ const NATIVE_CHOICE_TYPES: ReadonlySet<string> = new Set(["checkbox", "radio"]);
 const NATIVE_CONTROLS = new Set(["button", "select", "textarea"]);
 const LEGACY_OVERLAYS = new Set(["useModalFocusTrap", "AutoCloseDetails"]);
 const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
-  "components/flows/package-files-editor.tsx:306:native-control:<button",
-  "components/studio/package-file-navigator.tsx:668:native-control:<button",
-  "components/studio/package-file-navigator.tsx:647:native-control:<button",
-  "components/studio/package-file-navigator.tsx:527:native-control:<button",
-  "components/studio/package-file-navigator.tsx:481:native-control:<button",
+  // Preserve Studio tree and breadcrumb interactions, including drag/drop.
   "components/studio/package-file-navigator.tsx:455:native-control:<button",
+  "components/studio/package-file-navigator.tsx:481:native-control:<button",
+  "components/studio/package-file-navigator.tsx:527:native-control:<button",
+  "components/studio/package-file-navigator.tsx:647:native-control:<button",
+  "components/studio/package-file-navigator.tsx:668:native-control:<button",
+  "components/flows/package-files-editor.tsx:306:native-control:<button",
   // Native radio choices keep browser keyboard behavior in the MCP match list.
   "components/board/panels/mcp-bind-dialogs.tsx:177:native-control:<input",
   // Librarian keeps the native draft caret and keyboard handling.

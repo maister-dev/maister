@@ -6,6 +6,8 @@ import type { ReactElement } from "react";
 import { useMemo, useState } from "react";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { CodeEditor } from "@/components/flows/code-editor";
 import { isEnvRef } from "@/lib/mcp/value-grammar";
 
@@ -173,34 +175,31 @@ export function McpTemplateEditor({
           <p className="m-0 text-[12px] text-mute">{labels.catalogEmpty}</p>
         ) : (
           <div className="flex flex-wrap items-end gap-2">
-            <label className="flex flex-1 flex-col gap-1.5">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-                {labels.catalogLabel}
-              </span>
-              <select
-                className="min-h-[36px] rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber disabled:opacity-60"
-                data-testid="mcp-template-catalog"
-                disabled={readOnly}
-                value={selected}
-                onChange={(event) => setSelected(event.target.value)}
-              >
-                <option value="">{labels.catalogPlaceholder}</option>
-                {catalog.map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {row.id} · {row.transport}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              className="h-[36px] rounded-md border border-amber-line bg-amber-soft px-3 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-amber hover:bg-paper disabled:opacity-50"
+            <SelectField
+              disabled={readOnly}
+              label={labels.catalogLabel}
+              options={[
+                { value: "", label: labels.catalogPlaceholder },
+                ...catalog.map((row) => ({
+                  value: String(row.id),
+                  label: `${row.id} · ${row.transport}`,
+                })),
+              ]}
+              size="sm"
+              testId="mcp-template-catalog"
+              value={selected}
+              onChange={(nextValue) => setSelected(nextValue)}
+            />
+            <Button
               data-testid="mcp-template-apply"
               disabled={readOnly || selected === ""}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={applyTemplate}
             >
               {labels.apply}
-            </button>
+            </Button>
           </div>
         )}
 

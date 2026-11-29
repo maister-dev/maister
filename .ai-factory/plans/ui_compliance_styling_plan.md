@@ -546,7 +546,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** The source guard failed before migration. All 113 focused cases passed, including Escape and opener focus, inline rename auto-selection, path validation, and Studio assistant runner selection. Touched ESLint and TypeScript passed. Production Chromium passed Studio Diff and all Studio Local Edit cases, including editor creation, reference and schema editing, keyboard controls, and the Catalog stale-reply and two-project delivery rerun.
 <!-- Commit checkpoint: PR #16 (B11b Studio Editor & Authoring Dialogs) -->
 
-- [ ] **Task 15 (`B12` / `UIB-20`): Migrate Flow Graph Editor, Node Forms & Artifact Editors (`#43–#44`)** (depends on 0c, 0d, 0e)
+- [x] **Task 15 (`B12` / `UIB-20`): Migrate Flow Graph Editor, Node Forms & Artifact Editors (`#43–#44`)** (depends on 0c, 0d, 0e)
   - **RED → GREEN:**
     - **RED:** Add B12 files to `MIGRATED_B_SCOPE_FILES`; extend `edge-connect-modal.test.ts` (or `edge-connect-modal.dom.test.ts`) for `ModalSurface` Escape/focus-restore and `gate-form`/`wait-fields` tests for `SelectField` transitions.
     - **GREEN:**
@@ -561,6 +561,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 16 components above, tests & E2E spec above, `b-scope-compliance.test.ts`, `docs/screens/studio/editor.md`.
   - **Logging & Diagnostics:** Zero `console.*`; flow validation issues surface through `editor-validation-summary` and `FieldError`.
   - **Verification:** `vitest` (`components/flows`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{flow-editor,m27-flow-editor,flows-authoring,flow-studio-artifacts,flow-waits}.spec.ts`.
+  - **Evidence:** The source guard, edge-modal focus, and gate mode selection cases failed before migration. All 195 focused cases passed, covering typed-edge Escape and focus restoration, gate mode and artifact payloads, aligned field errors, and preserved structured editing. TypeScript and touched ESLint passed. All five planned production Chromium specs passed across runs, including wait transition serialization, typed-edge placement, and YAML re-seeding. The Studio reference-picker regression also passed.
 <!-- Commit checkpoint: PR #17 (B12 Flows) -->
 
 - [ ] **Task 16 (`B13` / `UIB-21`): Migrate Platform Agents, MCPs, Settings, Project Settings Controls & Webhooks (`#46–#47, #51–#55`)** (depends on 0c, 0d, 0e)

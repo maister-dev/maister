@@ -102,19 +102,25 @@ describe("FrontmatterArtifactEditor capability profile", () => {
       });
     }
     act(() => root.render(createElement(Host)));
-    const field = [...node.querySelectorAll("label")]
-      .find(
-        (label) =>
-          label.querySelector("span")?.textContent === labels.agentKind,
-      )
-      ?.querySelector("select");
+    const field = [
+      ...node.querySelectorAll<HTMLButtonElement>(
+        'button[aria-haspopup="listbox"]',
+      ),
+    ].find((button) =>
+      (button.getAttribute("aria-labelledby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent)
+        .includes(labels.agentKind),
+    );
 
     expect(field).toBeTruthy();
     for (const kind of ["operational", "code_delivery"]) {
-      act(() => {
-        field!.value = kind;
-        field!.dispatchEvent(new Event("change", { bubbles: true }));
-      });
+      act(() => field!.click());
+      const option = document.querySelector<HTMLElement>(
+        `[role="option"][data-key="v:${kind}"]`,
+      );
+
+      act(() => option!.click());
       const parsed = parseAgentDefinition("test:reviewer", drafts.at(-1)!);
 
       expect(parsed.prompt).toBe(
@@ -155,7 +161,7 @@ describe("FrontmatterArtifactEditor capability profile", () => {
 
     act(() => root.render(createElement(Host)));
     const textarea = node.querySelector<HTMLTextAreaElement>(
-      '[data-testid="agent-capability-profile"]',
+      '[data-testid="agent-capability-profile"] textarea',
     );
 
     expect(textarea).not.toBeNull();
@@ -176,9 +182,13 @@ describe("FrontmatterArtifactEditor capability profile", () => {
       change("{broken");
     });
 
+    const describedBy = (textarea.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/u)
+      .map((id) => document.getElementById(id)?.textContent);
+
     expect(
-      [...node.querySelectorAll('[role="alert"]')].some((alert) =>
-        alert.textContent?.includes("Invalid capability profile"),
+      describedBy.some((message) =>
+        message?.includes("Invalid capability profile"),
       ),
     ).toBe(true);
     expect(
@@ -279,7 +289,7 @@ describe("FrontmatterArtifactEditor recommended.mention round-trip", () => {
 
     expect(profile).toEqual({ skills: ["design"], mcps: ["github", "figma"] });
     const raw = node.querySelector<HTMLTextAreaElement>(
-      '[data-testid="agent-capability-profile"]',
+      '[data-testid="agent-capability-profile"] textarea',
     )!;
 
     expect(raw.value).toContain("design");
@@ -291,7 +301,7 @@ describe("FrontmatterArtifactEditor recommended.mention round-trip", () => {
 
   function mentionCheckbox(node: HTMLElement): HTMLInputElement {
     const box = node.querySelector<HTMLInputElement>(
-      '[data-testid="agent-recommended-mention"]',
+      '[data-testid="agent-recommended-mention"] input',
     );
 
     if (!box) throw new Error("recommended.mention checkbox missing");
@@ -326,10 +336,10 @@ describe("FrontmatterArtifactEditor recommended.mention round-trip", () => {
     const { node, read } = mountAgentEditor(withMention);
     const runnerField = [
       ...node.querySelectorAll<HTMLInputElement>("input[type=text]"),
-    ].find(
-      (input) =>
-        input.closest("label")?.textContent?.includes("Recommended runner") ??
-        false,
+    ].find((input) =>
+      Array.from(input.labels ?? []).some((label) =>
+        label.textContent?.includes("Recommended runner"),
+      ),
     );
 
     if (!runnerField) throw new Error("recommended runner field missing");

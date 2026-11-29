@@ -7,6 +7,9 @@ import type { WaitCondition } from "@/lib/waits/manifest";
 import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField, TextareaField } from "@/components/ui/text-field";
 import {
   waitConditionSchema,
   waitOutcomes,
@@ -108,31 +111,27 @@ export function WaitFields({
 
   return (
     <div className="flex flex-col gap-3" data-testid="wait-condition-editor">
-      <label className="flex flex-col gap-1">
-        <span>{t("conditionJson")}</span>
-        <textarea
-          aria-describedby={error === "invalidCondition" ? labelId : undefined}
-          aria-invalid={error === "invalidCondition"}
-          className="rounded border border-line bg-paper p-2 font-mono text-sm"
-          readOnly={readOnly}
-          rows={8}
-          spellCheck={false}
-          value={source}
-          onChange={(event) => setSource(event.target.value)}
-        />
-      </label>
-      <label className="flex flex-col gap-1">
-        <span>{t("timeoutSeconds")}</span>
-        <input
-          className="rounded border border-line bg-paper p-2"
-          min="1"
-          readOnly={readOnly}
-          step="1"
-          type="number"
-          value={timeout}
-          onChange={(event) => setTimeout(event.target.value)}
-        />
-      </label>
+      <TextareaField
+        aria-describedby={error === "invalidCondition" ? labelId : undefined}
+        invalid={error === "invalidCondition"}
+        label={t("conditionJson")}
+        readOnly={readOnly}
+        rows={8}
+        size="sm"
+        spellCheck={false}
+        value={source}
+        onChange={(nextValue) => setSource(nextValue)}
+      />
+      <TextField
+        label={t("timeoutSeconds")}
+        min="1"
+        readOnly={readOnly}
+        size="sm"
+        step={1}
+        type="number"
+        value={timeout}
+        onChange={(nextValue) => setTimeout(nextValue)}
+      />
       {condition && (
         <fieldset
           aria-describedby={error === "missingTargets" ? labelId : undefined}
@@ -143,39 +142,51 @@ export function WaitFields({
             const existing = node.transitions[outcome];
 
             return (
-              <label key={outcome} className="grid gap-1 text-sm">
-                <span>{t("targetFor", { outcome })}</span>
+              <div key={outcome} className="grid gap-1 text-sm">
                 {readOnly ? (
-                  <span>
-                    {typeof existing === "object"
-                      ? t(`failure.${existing.reason}`)
-                      : (existing ?? "—")}
-                  </span>
+                  <>
+                    <span>{t("targetFor", { outcome })}</span>
+                    <span>
+                      {typeof existing === "object"
+                        ? t(`failure.${existing.reason}`)
+                        : (existing ?? "—")}
+                    </span>
+                  </>
                 ) : (
-                  <select
-                    className="rounded border border-line bg-paper p-1"
+                  <SelectField
+                    aria-describedby={
+                      error === "missingTargets" ? labelId : undefined
+                    }
+                    invalid={
+                      error === "missingTargets" && !selectedTarget(outcome)
+                    }
+                    label={t("targetFor", { outcome })}
+                    options={[
+                      { value: "", label: t("chooseTarget") },
+                      ...Array.from(graphTargets, (target) => ({
+                        value: target,
+                        label: target === "done" ? t("completeGraph") : target,
+                      })),
+                      ...(typeof existing === "object"
+                        ? [
+                            {
+                              value: RETAIN_FAILURE,
+                              label: t(`failure.${existing.reason}`),
+                            },
+                          ]
+                        : []),
+                    ]}
+                    size="sm"
                     value={selectedTarget(outcome)}
-                    onChange={(event) =>
+                    onChange={(value) =>
                       setOverrides((current) => ({
                         ...current,
-                        [outcome]: event.target.value,
+                        [outcome]: value,
                       }))
                     }
-                  >
-                    <option value="">{t("chooseTarget")}</option>
-                    {[...graphTargets].map((target) => (
-                      <option key={target} value={target}>
-                        {target === "done" ? t("completeGraph") : target}
-                      </option>
-                    ))}
-                    {typeof existing === "object" && (
-                      <option value={RETAIN_FAILURE}>
-                        {t(`failure.${existing.reason}`)}
-                      </option>
-                    )}
-                  </select>
+                  />
                 )}
-              </label>
+              </div>
             );
           })}
         </fieldset>
@@ -186,13 +197,15 @@ export function WaitFields({
         </p>
       )}
       {!readOnly && (
-        <button
-          className="self-start rounded border border-line px-2 py-1"
+        <Button
+          className="self-start"
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={apply}
         >
           {t("applyCondition")}
-        </button>
+        </Button>
       )}
     </div>
   );

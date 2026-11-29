@@ -104,7 +104,7 @@ describe("FlowMetadataForm", () => {
 
     expect(
       container.querySelector<HTMLTextAreaElement>(
-        '[data-testid="flow-meta-summary"]',
+        '[data-testid="flow-meta-summary"] textarea',
       )!.value,
     ).toBe("A flow");
     expect(
@@ -112,7 +112,7 @@ describe("FlowMetadataForm", () => {
     ).not.toBeNull();
     expect(
       container.querySelector<HTMLInputElement>(
-        '[data-testid="flow-meta-link-0-url"]',
+        '[data-testid="flow-meta-link-0-url"] input',
       )!.value,
     ).toBe("https://x.dev");
   });
@@ -123,7 +123,7 @@ describe("FlowMetadataForm", () => {
 
     typeInto(
       container.querySelector<HTMLTextAreaElement>(
-        '[data-testid="flow-meta-summary"]',
+        '[data-testid="flow-meta-summary"] textarea',
       )!,
       "new summary",
     );

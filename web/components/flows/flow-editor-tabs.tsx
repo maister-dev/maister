@@ -28,6 +28,7 @@ import {
 import dynamic from "next/dynamic";
 import { stringify as stringifyYaml } from "yaml";
 
+import { Button } from "@/components/ui/button";
 import { CodeEditor } from "@/components/flows/code-editor";
 import { EditorTopBar } from "@/components/flows/editor/editor-top-bar";
 import { FlowDraftDiffText } from "@/components/flows/flow-draft-diff";
@@ -458,15 +459,16 @@ function DrawerHeader({
       <span className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-mute">
         {title}
       </span>
-      <button
+      <Button
         aria-label="close"
-        className="rounded-md border border-line px-2 py-1 font-mono text-[10px] text-ink-2 hover:bg-ivory"
         data-testid="drawer-close"
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={onClose}
       >
         ✕
-      </button>
+      </Button>
     </div>
   );
 }

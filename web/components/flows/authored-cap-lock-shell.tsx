@@ -2,6 +2,7 @@
 
 import type { ComponentProps, ReactElement } from "react";
 
+import { Button } from "@/components/ui/button";
 import { FlowEditorTabs } from "@/components/flows/flow-editor-tabs";
 import {
   formatHolderLabel,
@@ -66,13 +67,15 @@ export function AuthoredCapLockShell({
               ? formatHolderLabel(lockLabels.readOnlyHeld, holderLabel)
               : lockLabels.readOnlyUnknownHolder}
           </span>
-          <button
-            className="shrink-0 rounded-md border border-line px-2 py-1 text-xs font-medium text-ink hover:bg-surface"
+          <Button
+            className="shrink-0"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={retry}
           >
             {lockLabels.retry}
-          </button>
+          </Button>
         </div>
       ) : null}
 

@@ -6,7 +6,8 @@ import type {
 } from "@/lib/flows/editor/reference-sources";
 import type { ReactElement } from "react";
 
-import { fieldRecipe } from "@/components/ui/primitives";
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 
 type UnknownSourceKind = Exclude<ReferenceSourceKind, "schema">;
 
@@ -26,15 +27,8 @@ export type ReferenceComboboxProps = {
   onUnknownKindChange: (kind: UnknownSourceKind) => void;
 };
 
-const FIELD_CLS = fieldRecipe({ size: "sm" });
-const LABEL_CLS =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 const GROUP_CLS =
   "font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-mute";
-const OPTION_CLS =
-  "rounded-md border border-line bg-muted/30 px-2 py-1 text-left font-mono text-[12px] text-ink hover:border-amber";
-const TOGGLE_CLS =
-  "rounded-md border border-line px-2 py-1 font-mono text-[11px] text-mute data-[active=true]:border-amber data-[active=true]:text-ink";
 
 export function ReferenceCombobox({
   value,
@@ -64,17 +58,15 @@ export function ReferenceCombobox({
 
   return (
     <div className="grid gap-2" data-testid={`${testid}-combobox`}>
-      <label className="grid gap-1">
-        <span className={LABEL_CLS}>{label}</span>
-        <input
-          className={FIELD_CLS}
-          data-testid={testid}
-          disabled={readOnly}
-          placeholder={placeholder}
-          value={value}
-          onChange={(event) => onInputValue(event.target.value)}
-        />
-      </label>
+      <TextField
+        disabled={readOnly}
+        label={label}
+        placeholder={placeholder}
+        size="sm"
+        testId={testid}
+        value={value}
+        onChange={(nextValue) => onInputValue(nextValue)}
+      />
 
       {!readOnly ? (
         <div className="grid gap-2" data-testid={`${testid}-options`}>
@@ -86,13 +78,14 @@ export function ReferenceCombobox({
                 <div className={GROUP_CLS}>{group.label}</div>
                 <div className="grid gap-1">
                   {group.options.map((option) => (
-                    <button
+                    <Button
                       key={`${option.kind}:${option.value}`}
-                      className={OPTION_CLS}
                       data-kind={option.kind}
                       data-testid={`${testid}-option`}
                       data-value={option.value}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => onSelect(option.value, option.kind)}
                     >
                       <span>{option.label}</span>
@@ -101,7 +94,7 @@ export function ReferenceCombobox({
                           {option.hint}
                         </span>
                       ) : null}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </div>
@@ -112,22 +105,24 @@ export function ReferenceCombobox({
 
       {showUnknownToggle ? (
         <div className="flex flex-wrap gap-1" data-testid={`${testid}-unknown`}>
-          <button
-            className={TOGGLE_CLS}
+          <Button
             data-active={unknownKind === "runner"}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => onUnknownKindChange("runner")}
           >
             {asRunnerLabel}
-          </button>
-          <button
-            className={TOGGLE_CLS}
+          </Button>
+          <Button
             data-active={unknownKind === "agent"}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => onUnknownKindChange("agent")}
           >
             {asAgentLabel}
-          </button>
+          </Button>
         </div>
       ) : null}
     </div>

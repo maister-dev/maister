@@ -4,17 +4,15 @@ import type { ReactElement } from "react";
 
 import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 
-import { fieldRecipe } from "@/components/ui/primitives";
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 
 export type StringListFieldLabels = {
   add: string;
   remove: string;
   placeholder: string;
 };
-
-const LABEL_CLS =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
-const FIELD_CLS = fieldRecipe({ className: "min-w-0 flex-1", size: "sm" });
 
 // One text input per item with a per-row danger trash button; an add-button
 // appends an empty row (the add-first affordance when the list is empty). Writes
@@ -46,44 +44,47 @@ export function StringListField({
 
   return (
     <label className="grid gap-1">
-      <span className={LABEL_CLS}>{label}</span>
+      <span className={FIELD_LABEL_CLASS}>{label}</span>
       <div className="grid gap-1.5" data-testid={testid}>
         {values.map((value, index) => (
           <div key={index} className="flex items-center gap-1.5">
-            <input
+            <TextField
               aria-label={`${label} ${index + 1}`}
-              className={FIELD_CLS}
-              data-testid={`${testid}-${index}`}
               placeholder={labels.placeholder}
               readOnly={readOnly}
+              size="sm"
               spellCheck={false}
+              testId={`${testid}-${index}`}
               type="text"
               value={value}
-              onChange={(event) => setAt(index, event.target.value)}
+              onChange={(nextValue) => setAt(index, nextValue)}
             />
             {readOnly ? null : (
-              <button
+              <Button
                 aria-label={labels.remove}
-                className="shrink-0 rounded-md border border-line px-1.5 py-1 text-mute hover:border-danger hover:text-danger"
+                className="shrink-0"
                 data-testid={`${testid}-remove-${index}`}
+                size="sm"
                 type="button"
+                variant="danger-soft"
                 onClick={() => removeAt(index)}
               >
                 <TrashIcon className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             )}
           </div>
         ))}
         {readOnly ? null : (
-          <button
-            className="inline-flex w-fit items-center gap-1 rounded-md border border-line bg-paper px-2 py-1 font-mono text-[10.5px] text-ink-2 hover:border-amber hover:text-ink"
+          <Button
             data-testid={`${testid}-add`}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={add}
           >
             <PlusIcon className="h-3.5 w-3.5" />
             {labels.add}
-          </button>
+          </Button>
         )}
       </div>
     </label>

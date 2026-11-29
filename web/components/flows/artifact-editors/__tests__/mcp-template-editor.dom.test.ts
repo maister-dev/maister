@@ -105,6 +105,19 @@ function Host(): ReturnType<typeof McpTemplateEditor> {
   });
 }
 
+function chooseCatalogEntry(node: HTMLElement, id: string): void {
+  const field = node.querySelector<HTMLButtonElement>(
+    '[data-testid="mcp-template-catalog"] [aria-haspopup="listbox"]',
+  )!;
+
+  act(() => field.click());
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key="v:${id}"]`,
+  )!;
+
+  act(() => option.click());
+}
+
 // Mount, select a catalog entry, Apply, and return the raw editor's text.
 function applyCatalogEntry(id: string): string {
   const node = document.createElement("div");
@@ -115,18 +128,7 @@ function applyCatalogEntry(id: string): string {
   roots.push(root);
   act(() => root.render(createElement(Host)));
 
-  const select = node.querySelector<HTMLSelectElement>(
-    '[data-testid="mcp-template-catalog"]',
-  );
-  const valueSetter = Object.getOwnPropertyDescriptor(
-    HTMLSelectElement.prototype,
-    "value",
-  )!.set!;
-
-  act(() => {
-    valueSetter.call(select, id);
-    select!.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  chooseCatalogEntry(node, id);
   act(() => {
     node
       .querySelector<HTMLButtonElement>('[data-testid="mcp-template-apply"]')!
@@ -147,23 +149,12 @@ describe("McpTemplateEditor apply", () => {
     roots.push(root);
     act(() => root.render(createElement(Host)));
 
-    const select = node.querySelector<HTMLSelectElement>(
-      '[data-testid="mcp-template-catalog"]',
-    );
     const raw = (): HTMLTextAreaElement =>
       node.querySelector<HTMLTextAreaElement>('[data-testid="raw-editor"]')!;
 
     expect(raw().value).toBe("1");
 
-    const valueSetter = Object.getOwnPropertyDescriptor(
-      HTMLSelectElement.prototype,
-      "value",
-    )!.set!;
-
-    act(() => {
-      valueSetter.call(select, "context7");
-      select!.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    chooseCatalogEntry(node, "context7");
 
     const apply = node.querySelector<HTMLButtonElement>(
       '[data-testid="mcp-template-apply"]',

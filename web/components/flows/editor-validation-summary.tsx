@@ -2,6 +2,8 @@ import type { EditorValidationResult } from "@/lib/flows/editor/validation";
 import type { ArtifactContentIssue } from "@/lib/flows/artifact-validate";
 import type { ReactElement } from "react";
 
+import { Button } from "@/components/ui/button";
+
 export type EditorValidationSummaryLabels = {
   valid: string;
   title: string;
@@ -44,14 +46,16 @@ export function EditorValidationSummary({
             key={`${issue.nodeId}:${issue.gateId ?? ""}:${issue.path}`}
             data-testid={`editor-issue-${issue.nodeId}${issue.gateId ? `:${issue.gateId}` : ""}`}
           >
-            <button
-              className="text-left font-mono text-[10.5px] leading-[1.4] text-danger hover:underline"
+            <Button
+              className="h-auto justify-start whitespace-normal text-left"
+              size="sm"
               type="button"
+              variant="danger-soft"
               onClick={() => onSelectNode(issue.nodeId)}
             >
               {issue.nodeId}
               {issue.gateId ? ` · ${issue.gateId}` : ""}: {issue.message}
-            </button>
+            </Button>
           </li>
         ))}
       </ul>

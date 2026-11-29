@@ -5,6 +5,8 @@ import type { ReactElement } from "react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+
 export interface ForkButtonLabels {
   fork: string;
   pending: string;
@@ -38,9 +40,6 @@ export function forkErrorMessage(
       return labels.errorGeneric;
   }
 }
-
-const BTN_PRIMARY =
-  "w-full rounded-lg border border-amber bg-amber px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-50";
 
 export function PackageForkButton({
   projectSlug,
@@ -87,15 +86,16 @@ export function PackageForkButton({
 
   return (
     <div className="flex flex-col gap-2">
-      <button
-        className={BTN_PRIMARY}
+      <Button
         data-testid="package-fork-button"
         disabled={busy}
+        size="sm"
         type="button"
+        variant="primary"
         onClick={() => void fork()}
       >
         {busy ? labels.pending : labels.fork}
-      </button>
+      </Button>
       {error ? (
         <p
           aria-live="assertive"

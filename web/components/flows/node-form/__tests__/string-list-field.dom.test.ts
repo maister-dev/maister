@@ -82,7 +82,9 @@ describe("StringListField", () => {
     const container = render({ values: ["a", "b"], onChange });
 
     typeInto(
-      container.querySelector<HTMLInputElement>('[data-testid="list-1"]')!,
+      container.querySelector<HTMLInputElement>(
+        '[data-testid="list-1"] input',
+      )!,
       "bee",
     );
 
@@ -105,7 +107,7 @@ describe("StringListField", () => {
     expect(container.querySelector('[data-testid="list-add"]')).toBeNull();
     expect(container.querySelector('[data-testid="list-remove-0"]')).toBeNull();
     expect(
-      container.querySelector<HTMLInputElement>('[data-testid="list-0"]')
+      container.querySelector<HTMLInputElement>('[data-testid="list-0"] input')
         ?.readOnly,
     ).toBe(true);
   });

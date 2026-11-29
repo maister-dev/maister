@@ -28,6 +28,8 @@ import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
+
 type FlowStudioArtifactsFixture = {
   projectSlug: string;
   capId: string;
@@ -67,20 +69,20 @@ test("W10 edits a bounded condition on a new wait node", async ({ page }) => {
   await expect(fields.getByRole("alert")).toHaveText(
     "Choose a target for every outcome.",
   );
-  await expect(fields.getByLabel("Target for passed")).toHaveValue("");
-  await fields.getByLabel("Target for passed").selectOption(fixture.reviewNode);
-  await fields.getByLabel("Target for timeout").selectOption("done");
-  await fields.getByLabel("Target for cancelled").selectOption("done");
+  await expectSelectedOption(fields, /Target for passed$/u, "");
+  await chooseSelectOption(fields, /Target for passed$/u, {
+    value: fixture.reviewNode,
+  });
+  await chooseSelectOption(fields, /Target for timeout$/u, { value: "done" });
+  await chooseSelectOption(fields, /Target for cancelled$/u, { value: "done" });
   await fields.getByRole("button", { name: "Apply condition" }).click();
   await expect(fields.getByRole("alert")).toHaveCount(0);
   await saveDraft(page, editorUrl);
   await page.goto(editorUrl);
   await main.getByTestId("flow-tab-graph").click();
   await main.locator('.react-flow__node[data-id="wait_1"]').click();
-  await expect(fields.getByLabel("Target for passed")).toHaveValue(
-    fixture.reviewNode,
-  );
-  await expect(fields.getByLabel("Target for timeout")).toHaveValue("done");
+  await expectSelectedOption(fields, /Target for passed$/u, fixture.reviewNode);
+  await expectSelectedOption(fields, /Target for timeout$/u, "done");
 });
 
 // Open the dedicated authored draft's editor directly (no fork). Returns the
@@ -306,22 +308,14 @@ test("flow studio: artifact form + save gate, form-schema preview, typed edge, l
 
   await connectNodes(page, fx.implementNode, fx.reviewNode);
 
-  const edgeModal = page
-    .getByRole("main")
-    .locator('[data-testid="edge-connect-modal"]');
+  const edgeModal = page.getByTestId("edge-connect-modal");
 
   await expect(edgeModal).toBeVisible();
 
   // `failure` is not yet an outcome on `implement` → no retarget warning; pick it
   // and confirm. The new edge id is `${source}:${outcome}` (upsertEdge).
-  await page
-    .getByRole("main")
-    .locator('[data-testid="edge-connect-suggestion-failure"]')
-    .click();
-  await page
-    .getByRole("main")
-    .locator('[data-testid="edge-connect-confirm"]')
-    .click();
+  await edgeModal.getByTestId("edge-connect-suggestion-failure").click();
+  await edgeModal.getByTestId("edge-connect-confirm").click();
 
   await expect(edgeModal).toHaveCount(0);
   await expect(
