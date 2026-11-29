@@ -4,10 +4,12 @@ import type {
   PackageManifestFormLabels,
   PackageManifestModel,
 } from "@/lib/local-packages/manifest";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 
 import { useState } from "react";
 
+import { TextareaField, TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import { CodeEditor } from "@/components/flows/code-editor";
 import {
   applyManifestScalars,
@@ -134,51 +136,48 @@ function ManifestFields({
 
   return (
     <div className="grid gap-3">
-      <Field label={labels.name}>
-        <input
-          className="rounded-md border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink outline-none focus:border-amber disabled:opacity-60"
-          data-testid="manifest-field-name"
-          disabled={readOnly}
-          value={model.name}
-          onChange={(event) =>
-            emit({
-              name: event.target.value,
-              title: model.title,
-              summary: model.summary,
-            })
-          }
-        />
-      </Field>
-      <Field label={labels.displayTitle}>
-        <input
-          className="rounded-md border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink outline-none focus:border-amber disabled:opacity-60"
-          data-testid="manifest-field-title"
-          disabled={readOnly}
-          value={model.title}
-          onChange={(event) =>
-            emit({
-              name: model.name,
-              title: event.target.value,
-              summary: model.summary,
-            })
-          }
-        />
-      </Field>
-      <Field label={labels.summary}>
-        <textarea
-          className="min-h-[64px] rounded-md border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink outline-none focus:border-amber disabled:opacity-60"
-          data-testid="manifest-field-summary"
-          disabled={readOnly}
-          value={model.summary}
-          onChange={(event) =>
-            emit({
-              name: model.name,
-              title: model.title,
-              summary: event.target.value,
-            })
-          }
-        />
-      </Field>
+      <TextField
+        disabled={readOnly}
+        label={labels.name}
+        size="sm"
+        testId="manifest-field-name"
+        value={model.name}
+        onChange={(value) =>
+          emit({
+            name: value,
+            title: model.title,
+            summary: model.summary,
+          })
+        }
+      />
+      <TextField
+        disabled={readOnly}
+        label={labels.displayTitle}
+        size="sm"
+        testId="manifest-field-title"
+        value={model.title}
+        onChange={(value) =>
+          emit({
+            name: model.name,
+            title: value,
+            summary: model.summary,
+          })
+        }
+      />
+      <TextareaField
+        disabled={readOnly}
+        label={labels.summary}
+        size="sm"
+        testId="manifest-field-summary"
+        value={model.summary}
+        onChange={(value) =>
+          emit({
+            name: model.name,
+            title: model.title,
+            summary: value,
+          })
+        }
+      />
 
       <EntryList
         empty={labels.empty}
@@ -193,23 +192,6 @@ function ManifestFields({
       <CountRow count={model.mcpCount} label={labels.mcps} />
       <CountRow count={model.restrictionCount} label={labels.restrictions} />
     </div>
-  );
-}
-
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode;
-}): ReactElement {
-  return (
-    <label className="grid gap-1.5">
-      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-        {label}
-      </span>
-      {children}
-    </label>
   );
 }
 
@@ -275,16 +257,15 @@ function ModeButton({
   onClick: () => void;
 }): ReactElement {
   return (
-    <button
+    <Button
       aria-pressed={active}
-      className={`rounded-[6px] px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] transition-colors ${
-        active ? "bg-ivory text-ink" : "text-mute hover:text-ink"
-      }`}
       data-testid={testid}
+      size="sm"
       type="button"
+      variant="secondary"
       onClick={onClick}
     >
       {label}
-    </button>
+    </Button>
   );
 }

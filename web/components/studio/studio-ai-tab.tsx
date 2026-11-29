@@ -9,6 +9,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TrashIcon } from "@heroicons/react/24/outline";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import {
   ScratchConversation,
@@ -384,17 +386,18 @@ export function StudioAiTab({
     return (
       <div className="flex h-full min-h-0 flex-col" data-testid="studio-ai-tab">
         <div className="flex items-center justify-end border-b border-line px-2 py-1">
-          <button
+          <Button
             aria-label={labels.drop}
-            className="rounded-md p-1.5 text-mute transition hover:bg-danger-soft hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
             data-testid="studio-ai-drop"
             disabled={dropping}
+            size="sm"
             title={labels.drop}
             type="button"
+            variant="danger-soft"
             onClick={() => void dropRun()}
           >
             <TrashIcon className="size-4" />
-          </button>
+          </Button>
         </div>
         <div className="min-h-0 flex-1">
           <RunStreamValueProvider runId={runId} stream={stream}>
@@ -443,26 +446,22 @@ export function StudioAiTab({
           {labels.lockRequired}
         </p>
       ) : null}
-      <label className="flex items-center gap-2">
-        <span className="shrink-0 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-mute">
-          {labels.runner}
-        </span>
-        <select
-          className="min-h-9 min-w-0 flex-1 rounded-lg border border-line bg-paper px-3 font-mono text-[12px] text-ink outline-none focus:border-amber disabled:opacity-50"
-          data-testid="studio-ai-runner"
-          disabled={
-            !canManage || launching || loadingRunners || runners.length === 0
-          }
-          value={selectedRunnerId}
-          onChange={(event) => setSelectedRunnerId(event.target.value)}
-        >
-          {runners.map((runner) => (
-            <option key={runner.id} value={runner.id}>
-              {runner.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <SelectField
+        disabled={
+          !canManage || launching || loadingRunners || runners.length === 0
+        }
+        label={labels.runner}
+        options={[
+          ...runners.map((runner) => ({
+            value: String(runner.id),
+            label: runner.label,
+          })),
+        ]}
+        size="sm"
+        testId="studio-ai-runner"
+        value={selectedRunnerId}
+        onChange={(nextValue) => setSelectedRunnerId(nextValue)}
+      />
       {loadingRunners || runners.length === 0 ? (
         <p
           className="font-mono text-[11px] text-mute"
@@ -489,11 +488,12 @@ export function StudioAiTab({
             if (!launchDisabled) void launch();
           }}
         />
-        <button
-          className="absolute bottom-2.5 right-2.5 rounded-full bg-amber px-4 py-2 text-[13px] font-semibold text-white shadow-[var(--shadow-lg)] transition hover:bg-amber-2 disabled:cursor-not-allowed disabled:opacity-60"
+        <Button
           data-testid="studio-ai-launch"
           disabled={launchDisabled}
+          size="sm"
           type="button"
+          variant="primary"
           onClick={() => void launch()}
         >
           {launching
@@ -501,7 +501,7 @@ export function StudioAiTab({
               ? tScratch(`launchStage.${launchStage}`)
               : labels.launching
             : labels.launch}
-        </button>
+        </Button>
       </div>
       {error ? (
         <p

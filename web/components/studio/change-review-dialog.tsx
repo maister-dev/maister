@@ -10,9 +10,11 @@ import type { ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { ModalSurface } from "@/components/ui/modal";
 import { DiffView } from "@/components/workbench/diff-view";
 import { readApiError } from "@/lib/api-error";
-import { useLatestRef } from "@/lib/use-latest-ref";
 
 export type ChangeReviewDialogLabels = {
   title: string;
@@ -74,23 +76,12 @@ export function ChangeReviewDialog({
   onCommitted?: () => void;
 }): ReactElement {
   const tApiErrors = useTranslations("apiErrors");
-  const onCloseRef = useLatestRef(onClose);
 
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [message, setMessage] = useState("");
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invalid, setInvalid] = useState<InvalidArtifact[]>([]);
-
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") onCloseRef.current();
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   const load = useCallback(
     (): Promise<void> =>
@@ -170,120 +161,119 @@ export function ChangeReviewDialog({
   const changedCount = state.kind === "ready" ? state.diff.changedCount : 0;
 
   return (
-    <div
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      data-testid="change-review-dialog"
-      role="dialog"
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-3"
+      busy={committing}
+      closeLabel={labels.cancel}
+      size="lg"
+      testId="change-review-dialog"
+      title={labels.title}
+      titleId="change-review-title"
+      onClose={onClose}
     >
-      <div className="flex max-h-[85vh] w-full max-w-[1024px] flex-col gap-3 rounded-[16px] border border-line bg-paper p-6 shadow-xl">
-        <div className="flex items-center justify-between gap-2">
-          <h3
-            className="m-0 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-mute"
-            id="change-review-title"
-          >
-            {labels.title}
-          </h3>
-          <span
-            className="font-mono text-[11px] font-semibold text-ink"
-            data-testid="change-review-changed"
-          >
-            <span aria-hidden>⎇</span>{" "}
-            {labels.changed.replace("$count", String(changedCount))}
-          </span>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-auto rounded-[10px] border border-line">
-          {state.kind === "loading" ? (
-            <p className="p-4 text-center font-mono text-[11px] text-mute">…</p>
-          ) : state.kind === "error" ? (
-            <p
-              className="m-3 rounded-md border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger"
-              role="alert"
-            >
-              {labels.loadError} — {state.message}
-            </p>
-          ) : changedCount === 0 ? (
-            <p
-              className="m-3 rounded-md border border-line bg-paper p-4 font-mono text-[11px] text-mute"
-              data-testid="change-review-clean"
-            >
-              {labels.clean}
-            </p>
-          ) : (
-            <DiffView
-              files={state.diff.files}
-              labels={diffViewLabels}
-              perFile={state.diff.perFile}
-              truncated={state.diff.truncated}
-              onRefresh={() => void load()}
-            />
-          )}
-        </div>
-
-        {invalid.length > 0 ? (
-          <div
-            className="rounded-[10px] border border-danger-line bg-danger-soft p-3"
-            data-testid="change-review-invalid"
-            role="alert"
-          >
-            <p className="m-0 mb-1.5 font-mono text-[11px] font-semibold text-danger">
-              {labels.invalidTitle}
-            </p>
-            <ul className="m-0 flex list-none flex-col gap-1 p-0">
-              {invalid.map((artifact) => (
-                <li
-                  key={artifact.path}
-                  className="font-mono text-[11px] text-danger"
-                >
-                  <span className="font-semibold">{artifact.path}</span> —{" "}
-                  {artifact.message}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-
-        {error ? (
-          <p
-            className="rounded-md border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger"
-            data-testid="change-review-error"
-            role="alert"
-          >
-            {error}
-          </p>
-        ) : null}
-
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            aria-label={labels.messageLabel}
-            className="h-9 min-w-[200px] flex-1 rounded-[10px] border border-line bg-ivory px-3 font-mono text-[12px] text-ink outline-none placeholder:text-mute focus:border-ink disabled:opacity-50"
-            data-testid="change-review-message"
-            disabled={committing}
-            placeholder={labels.messagePlaceholder}
-            type="text"
-            value={message}
-            onChange={(event) => setMessage(event.target.value)}
-          />
-          <button
-            className="rounded-[10px] border border-line bg-paper px-3 py-2 text-[12px] text-mute hover:text-ink-2"
-            data-testid="change-review-cancel"
-            type="button"
-            onClick={onClose}
-          >
-            {labels.cancel}
-          </button>
-          <button
-            className="rounded-[10px] bg-ink px-4 py-2 text-[12px] font-bold uppercase tracking-[0.06em] text-paper hover:bg-ink-2 disabled:opacity-50"
-            data-testid="change-review-commit"
-            disabled={committing || changedCount === 0}
-            type="button"
-            onClick={() => void commit()}
-          >
-            {committing ? labels.committing : labels.commit}
-          </button>
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className="font-mono text-[11px] font-semibold text-ink"
+          data-testid="change-review-changed"
+        >
+          <span aria-hidden>⎇</span>{" "}
+          {labels.changed.replace("$count", String(changedCount))}
+        </span>
       </div>
-    </div>
+
+      <div className="min-h-0 flex-1 overflow-auto rounded-[10px] border border-line">
+        {state.kind === "loading" ? (
+          <p className="p-4 text-center font-mono text-[11px] text-mute">…</p>
+        ) : state.kind === "error" ? (
+          <p
+            className="m-3 rounded-md border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger"
+            role="alert"
+          >
+            {labels.loadError} — {state.message}
+          </p>
+        ) : changedCount === 0 ? (
+          <p
+            className="m-3 rounded-md border border-line bg-paper p-4 font-mono text-[11px] text-mute"
+            data-testid="change-review-clean"
+          >
+            {labels.clean}
+          </p>
+        ) : (
+          <DiffView
+            files={state.diff.files}
+            labels={diffViewLabels}
+            perFile={state.diff.perFile}
+            truncated={state.diff.truncated}
+            onRefresh={() => void load()}
+          />
+        )}
+      </div>
+
+      {invalid.length > 0 ? (
+        <div
+          className="rounded-[10px] border border-danger-line bg-danger-soft p-3"
+          data-testid="change-review-invalid"
+          role="alert"
+        >
+          <p className="m-0 mb-1.5 font-mono text-[11px] font-semibold text-danger">
+            {labels.invalidTitle}
+          </p>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {invalid.map((artifact) => (
+              <li
+                key={artifact.path}
+                className="font-mono text-[11px] text-danger"
+              >
+                <span className="font-semibold">{artifact.path}</span> —{" "}
+                {artifact.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {error ? (
+        <p
+          className="rounded-md border border-danger-line bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger"
+          data-testid="change-review-error"
+          role="alert"
+        >
+          {error}
+        </p>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <TextField
+          aria-label={labels.messageLabel}
+          disabled={committing}
+          placeholder={labels.messagePlaceholder}
+          size="sm"
+          testId="change-review-message"
+          type="text"
+          value={message}
+          onChange={(nextValue) => setMessage(nextValue)}
+        />
+        <Button
+          data-testid="change-review-cancel"
+          size="sm"
+          type="button"
+          variant="secondary"
+          onClick={onClose}
+        >
+          {labels.cancel}
+        </Button>
+        <Button
+          data-testid="change-review-commit"
+          disabled={committing || changedCount === 0}
+          size="sm"
+          type="button"
+          variant="primary"
+          onClick={() => void commit()}
+        >
+          {committing ? labels.committing : labels.commit}
+        </Button>
+      </div>
+    </ModalSurface>
   );
 }

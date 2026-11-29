@@ -532,7 +532,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Evidence:** The source guard and sync focus case failed before migration. All 104 focused cases passed, covering portal focus and Escape, source kinds and enabled state, and unchanged cut and sync payloads. TypeScript and touched lint passed. All five targeted production Chromium specs passed across the initial run and the forked loop rerun, including real Git discovery, repair, fork, evaluation pins, install-and-sync, conflict resolution, and publish.
 <!-- Commit checkpoint: PR #15 (B11a Studio Packages & Sources) -->
 
-- [ ] **Task 14b (`B11b` / `UIB-19`): Migrate Studio Editor, File Navigator & Authoring Dialogs** (depends on 0c, 0d)
+- [x] **Task 14b (`B11b` / `UIB-19`): Migrate Studio Editor, File Navigator & Authoring Dialogs** (depends on 0c, 0d)
   - **RED → GREEN:**
     - **RED:** Add B11b files to `MIGRATED_B_SCOPE_FILES`; extend `package-file-navigator.dom.test.ts`, `create-flow-dialog.test.ts`, and `change-review-dialog.test.ts` for `ModalSurface` focus-restore and `TextField` `inputRef` auto-select in `FocusInput`.
     - **GREEN:**
@@ -543,6 +543,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** 8 components above, tests (`studio/__tests__/*`, `flows/__tests__/package-files-editor.test.ts`), `b-scope-compliance.test.ts`, `docs/screens/studio/editor.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve local-editor blocking-error alerts and dirty-state warnings.
   - **Verification:** `vitest` (`components/studio`, `components/flows/__tests__/package-files-editor.test.ts`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/{studio-local-edit,studio-diff}.spec.ts`.
+  - **Evidence:** The source guard failed before migration. All 113 focused cases passed, including Escape and opener focus, inline rename auto-selection, path validation, and Studio assistant runner selection. Touched ESLint and TypeScript passed. Production Chromium passed Studio Diff and all Studio Local Edit cases, including editor creation, reference and schema editing, keyboard controls, and the Catalog stale-reply and two-project delivery rerun.
 <!-- Commit checkpoint: PR #16 (B11b Studio Editor & Authoring Dialogs) -->
 
 - [ ] **Task 15 (`B12` / `UIB-20`): Migrate Flow Graph Editor, Node Forms & Artifact Editors (`#43–#44`)** (depends on 0c, 0d, 0e)

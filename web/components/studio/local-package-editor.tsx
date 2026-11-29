@@ -28,6 +28,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { ContextUsageMeter } from "@/components/runs/context-usage-meter";
 import { FlowEditorTabs } from "@/components/flows/flow-editor-tabs";
 import { PackageFilesEditor } from "@/components/flows/package-files-editor";
@@ -777,8 +778,7 @@ export function LocalPackageEditor({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {canManage ? (
-            <button
-              className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-ivory px-3 py-1.5 font-mono text-[11px] font-semibold text-ink transition-colors hover:border-amber disabled:opacity-50"
+            <Button
               data-testid="local-editor-commit-state"
               disabled={
                 readOnly ||
@@ -786,53 +786,57 @@ export function LocalPackageEditor({
                 hasBlockingArtifactIssues ||
                 (changedCount ?? 0) === 0
               }
+              size="sm"
               title={
                 hasBlockingArtifactIssues
                   ? labels.changeReview.invalidTitle
                   : labels.commitState
               }
               type="button"
+              variant="secondary"
               onClick={() => setReviewOpen(true)}
             >
               <span aria-hidden>⎇</span>
               <span>{labels.commitState}</span>
               {changedCount && changedCount > 0 ? (
                 <span
-                  className="rounded-full bg-amber px-1.5 text-[10px] font-bold text-white"
+                  className="rounded-full bg-amber px-1.5 text-[10px] font-bold text-on-amber"
                   data-testid="local-editor-dirty"
                 >
                   {changedCount}
                 </span>
               ) : null}
-            </button>
+            </Button>
           ) : null}
           {canManage ? (
-            <button
-              className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-ivory px-3 py-1.5 font-mono text-[11px] font-semibold text-ink transition-colors hover:border-amber disabled:opacity-50"
+            <Button
               data-testid="local-editor-publish"
               disabled={
                 readOnly ||
                 blockingValidationMessage !== null ||
                 hasBlockingArtifactIssues
               }
+              size="sm"
               title={
                 hasBlockingArtifactIssues
                   ? labels.changeReview.invalidTitle
                   : tPublish("openButton")
               }
               type="button"
+              variant="secondary"
               onClick={() => setPublishOpen(true)}
             >
               <span aria-hidden>↥</span>
               <span>{tPublish("openButton")}</span>
-            </button>
+            </Button>
           ) : null}
           {divergence ? (
-            <button
-              className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-ivory px-3 py-1.5 font-mono text-[11px] font-semibold text-ink transition-colors hover:border-amber"
+            <Button
               data-testid="local-editor-divergence"
+              size="sm"
               title={tStudio("divergence.compareButton")}
               type="button"
+              variant="secondary"
               onClick={() => {
                 setDivergenceElement(null);
                 setDivergenceOpen(true);
@@ -840,7 +844,7 @@ export function LocalPackageEditor({
             >
               <span aria-hidden>⇄</span>
               <span>{tStudio("divergence.compareButton")}</span>
-            </button>
+            </Button>
           ) : null}
           {sync && canManage ? (
             <UpstreamSyncButton
@@ -851,16 +855,13 @@ export function LocalPackageEditor({
             />
           ) : null}
           {flowPath !== null ? (
-            <button
+            <Button
               aria-pressed={aiOpen}
-              className={`inline-flex items-center gap-1.5 rounded-[10px] border px-3 py-1.5 font-mono text-[11px] font-semibold transition-colors ${
-                aiOpen
-                  ? "border-amber bg-amber-soft text-amber"
-                  : "border-line bg-ivory text-ink hover:border-amber"
-              }`}
               data-testid="local-editor-ai-toggle"
+              size="sm"
               title={labels.tabAi}
               type="button"
+              variant="secondary"
               onClick={() => setAiOpen((open) => !open)}
             >
               <SparklesIcon aria-hidden className="h-3.5 w-3.5" />
@@ -871,16 +872,17 @@ export function LocalPackageEditor({
                   data-testid="local-editor-ai-toggle-busy"
                 />
               ) : null}
-            </button>
+            </Button>
           ) : null}
-          <button
-            className="rounded-[10px] border border-line bg-ivory px-3 py-1.5 font-mono text-[11px] font-semibold text-ink transition-colors hover:border-amber"
+          <Button
             data-testid="local-editor-end-edit"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={endEdit}
           >
             {labels.endEdit}
-          </button>
+          </Button>
         </div>
       </nav>
 
@@ -909,16 +911,17 @@ export function LocalPackageEditor({
         >
           <span>{tStudio("local.createFlow.recoveryRequired")}</span>
           {canManage && lockHeldByMe ? (
-            <button
-              className="rounded-md border border-danger-line bg-paper px-2 py-1 font-mono text-[10px] font-semibold text-danger disabled:opacity-60"
+            <Button
               disabled={recoveringCreation}
+              size="sm"
               type="button"
+              variant="danger-soft"
               onClick={() => void recoverCreation()}
             >
               {recoveringCreation
                 ? tStudio("local.createFlow.recovering")
                 : tStudio("local.createFlow.recover")}
-            </button>
+            </Button>
           ) : null}
           {recoveryError ? <span>{recoveryError}</span> : null}
         </div>
@@ -942,15 +945,17 @@ export function LocalPackageEditor({
             {labels.aiWorking}
           </span>
         ) : null}
-        <button
-          className="shrink-0 rounded-[10px] border border-line bg-ivory px-3 py-2 text-[12.5px] font-semibold text-ink transition-colors hover:border-amber disabled:opacity-50"
+        <Button
+          className="shrink-0"
           data-testid="local-editor-import"
           disabled={readOnly}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => setImporting(true)}
         >
           ⤓ {tStudio("import.action")}
-        </button>
+        </Button>
       </div>
 
       {importing ? (
@@ -1217,16 +1222,17 @@ export function LocalPackageEditor({
                       {labels.aiWorking}
                     </span>
                   ) : null}
-                  <button
+                  <Button
                     aria-label={labels.aiCollapse}
-                    className="rounded-md border border-line px-2 py-1 font-mono text-[11px] text-mute hover:bg-ivory hover:text-ink"
                     data-testid="local-editor-ai-close"
+                    size="sm"
                     title={labels.aiCollapse}
                     type="button"
+                    variant="secondary"
                     onClick={() => setAiOpen(false)}
                   >
                     ✕
-                  </button>
+                  </Button>
                 </div>
               </div>
               <div className="min-h-0 flex-1">
@@ -1273,14 +1279,15 @@ function LockBanner({
     return (
       <Banner testid="local-editor-conflict" tone="danger">
         <span>{labels.lockLost}</span>
-        <button
-          className="rounded-md border border-danger-line bg-paper px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-danger hover:bg-danger-soft"
+        <Button
           data-testid="local-editor-reload"
+          size="sm"
           type="button"
+          variant="danger-soft"
           onClick={onReload}
         >
           {labels.reload}
-        </button>
+        </Button>
       </Banner>
     );
   }

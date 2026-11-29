@@ -332,14 +332,22 @@ test("canonical Studio wizard creates a package Flow and adds another Flow in th
   const create = page.getByTestId("create-flow-dialog");
 
   await expect(create).toBeVisible();
-  await create.getByTestId("create-flow-package-name").fill(packageName);
-  await create.getByTestId("create-flow-id").fill(firstFlowId);
-  await create.getByTestId("create-flow-title").fill("First canonical Flow");
+  await create
+    .getByTestId("create-flow-package-name")
+    .locator("input")
+    .fill(packageName);
+  await create.getByTestId("create-flow-id").locator("input").fill(firstFlowId);
+  await create
+    .getByTestId("create-flow-title")
+    .locator("input")
+    .fill("First canonical Flow");
   await create
     .getByTestId("create-flow-summary")
+    .locator("textarea")
     .fill("Creates a usable Flow package.");
   await create
     .getByTestId("create-flow-route-when")
+    .locator("textarea")
     .fill("Use when creating a package.");
   await create.getByTestId("create-flow-submit").click();
 
@@ -358,11 +366,18 @@ test("canonical Studio wizard creates a package Flow and adds another Flow in th
 
   const add = page.getByTestId("create-flow-dialog");
 
-  await add.getByTestId("create-flow-id").fill(secondFlowId);
-  await add.getByTestId("create-flow-title").fill("Second canonical Flow");
-  await add.getByTestId("create-flow-summary").fill("A second usable Flow.");
+  await add.getByTestId("create-flow-id").locator("input").fill(secondFlowId);
+  await add
+    .getByTestId("create-flow-title")
+    .locator("input")
+    .fill("Second canonical Flow");
+  await add
+    .getByTestId("create-flow-summary")
+    .locator("textarea")
+    .fill("A second usable Flow.");
   await add
     .getByTestId("create-flow-route-when")
+    .locator("textarea")
     .fill("Use when another Flow is required.");
   await add.getByTestId("create-flow-submit").click();
 
@@ -1133,9 +1148,12 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
       kind === "skills" ? /\/skills\/design$/ : /tab=mcps&sel=design$/,
     );
   }
-  await page
-    .getByRole("checkbox", { name: "Share this MCP across project sessions" })
-    .check();
+  const shareAcrossProject = page.getByRole("checkbox", {
+    name: "Share this MCP across project sessions",
+  });
+
+  await shareAcrossProject.press("Space");
+  await expect(shareAcrossProject).toBeChecked();
   const saveMcp = page.getByTestId("composition-inline-save-top");
 
   await saveMcp.click();

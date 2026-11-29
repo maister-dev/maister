@@ -11,10 +11,13 @@ import type {
 import type { PlatformMcpCatalogEntry } from "@/lib/queries/platform-mcp-catalog";
 import type { ReactElement, ReactNode } from "react";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { CodeEditor } from "./code-editor";
 
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import {
   packageProfileChoices,
   type AgentPackageChoices,
@@ -56,7 +59,6 @@ import {
   replacePackageFileContent,
   upsertPackageFile,
 } from "@/lib/flows/editor/package-files-draft";
-import { useLatestRef } from "@/lib/use-latest-ref";
 
 type PathErrorCode = "unsafe_path" | "duplicate_path" | "path_conflict";
 
@@ -250,13 +252,9 @@ export function PackageFilesEditor({
       )}
 
       {disabled ? null : (
-        <button
-          className="justify-self-start rounded-md border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-amber hover:bg-paper"
-          type="button"
-          onClick={addFile}
-        >
+        <Button size="sm" type="button" variant="secondary" onClick={addFile}>
           {labels.addFile}
-        </button>
+        </Button>
       )}
 
       {editPath !== null ? (
@@ -364,20 +362,22 @@ function SelectedFileEditor({
 
         {disabled ? null : (
           <div className="flex shrink-0 items-center gap-2">
-            <button
-              className="h-[30px] rounded-md border border-line px-3 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-ink-2 hover:bg-paper"
+            <Button
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={onRename}
             >
               {labels.renamePath}
-            </button>
-            <button
-              className="h-[30px] rounded-md border border-line px-3 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-ink-2 hover:bg-paper"
+            </Button>
+            <Button
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={onRemove}
             >
               {labels.removeFile}
-            </button>
+            </Button>
           </div>
         )}
       </div>
@@ -521,51 +521,37 @@ function PathEditDialog({
       cancel={labels.cancel}
       footer={
         <>
-          <button
-            className="rounded-md border border-line bg-paper px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2"
-            type="button"
-            onClick={onClose}
-          >
+          <Button size="sm" type="button" variant="secondary" onClick={onClose}>
             {labels.cancel}
-          </button>
-          <button
-            className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-60"
+          </Button>
+          <Button
             disabled={!validation.ok}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={submit}
           >
             {labels.save}
-          </button>
+          </Button>
         </>
       }
       title={labels.editPathTitle}
       onClose={onClose}
     >
-      <label className="grid gap-1.5">
-        <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-          {labels.path}
-        </span>
-        <input
-          className="rounded-md border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink outline-none focus:border-amber"
-          value={pathDraft}
-          onChange={(event) => setPathDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
-        {validation.ok ? null : (
-          <span
-            aria-live="assertive"
-            className="font-mono text-[10px] font-semibold text-amber"
-            role="alert"
-          >
-            {labels.pathError[validation.code]}
-          </span>
-        )}
-      </label>
+      <TextField
+        errorMessage={
+          validation.ok ? undefined : labels.pathError[validation.code]
+        }
+        label={labels.path}
+        value={pathDraft}
+        onChange={setPathDraft}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            submit();
+          }
+        }}
+      />
     </DialogShell>
   );
 }
@@ -583,93 +569,17 @@ function DialogShell({
   footer: ReactNode;
   onClose: () => void;
 }): ReactElement {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useLatestRef(onClose);
-
-  useEffect(() => {
-    restoreFocusRef.current = document.activeElement as HTMLElement | null;
-
-    const focusable = (): HTMLElement[] =>
-      dialogRef.current
-        ? Array.from(
-            dialogRef.current.querySelectorAll<HTMLElement>(
-              'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
-            ),
-          )
-        : [];
-
-    focusable()[0]?.focus();
-
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCloseRef.current();
-
-        return;
-      }
-
-      if (event.key !== "Tab") return;
-
-      const items = focusable();
-
-      if (items.length === 0) return;
-
-      const first = items[0];
-      const last = items[items.length - 1];
-
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      restoreFocusRef.current?.focus();
-    };
-  }, []);
-
   return (
-    <div className="fixed inset-0 z-[220] flex items-center justify-center p-4">
-      <button
-        aria-label={cancel}
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.48)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby="package-file-path-dialog-title"
-        aria-modal="true"
-        className="relative z-10 flex max-h-[86vh] w-full max-w-[520px] flex-col overflow-hidden rounded-lg border border-line bg-paper shadow-2xl"
-        role="dialog"
-      >
-        <div className="border-b border-line px-4 py-3">
-          <h2
-            className="font-mono text-[13px] font-bold uppercase tracking-[0.08em] text-ink"
-            id="package-file-path-dialog-title"
-          >
-            {title}
-          </h2>
-        </div>
-        <div className="flex-1 overflow-auto px-4 py-4">{children}</div>
-        <div className="flex flex-wrap justify-end gap-2 border-t border-line px-4 py-3">
-          {footer}
-        </div>
-      </div>
-    </div>
+    <ModalSurface
+      isOpen
+      closeLabel={cancel}
+      footer={footer}
+      size="lg"
+      title={title}
+      onClose={onClose}
+    >
+      {children}
+    </ModalSurface>
   );
 }
 

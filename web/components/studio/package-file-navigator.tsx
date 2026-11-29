@@ -4,11 +4,14 @@ import type { AuthoredFlowPackageFile } from "@/lib/catalog/authored-types";
 import type { PackageFilesEditorLabels } from "@/components/flows/package-files-editor";
 import type { ImportDialogLabels } from "@/components/studio/import-dialog";
 import type { PlatformMcpCatalogEntry } from "@/lib/queries/platform-mcp-catalog";
-import type { ComponentPropsWithoutRef, ReactElement } from "react";
+import type { ReactElement } from "react";
+import type { TextFieldProps } from "@/components/ui/text-field";
 
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import { isMcpDescriptorPath } from "@/lib/local-packages/composition";
 import {
   rewriteMcpIdentity,
@@ -68,7 +71,7 @@ function basename(path: string): string {
 function FocusInput({
   selectOnMount,
   ...props
-}: ComponentPropsWithoutRef<"input"> & {
+}: Omit<TextFieldProps, "inputRef"> & {
   selectOnMount?: boolean;
 }): ReactElement {
   const ref = useRef<HTMLInputElement>(null);
@@ -78,7 +81,7 @@ function FocusInput({
     if (selectOnMount) ref.current?.select();
   }, [selectOnMount]);
 
-  return <input ref={ref} {...props} />;
+  return <TextField {...props} inputRef={ref} size="sm" />;
 }
 
 // The unified file navigator for the local-package Files tab (ADR-116 follow-up).
@@ -334,12 +337,14 @@ export function PackageFileNavigator({
         <span className="font-mono text-[10px] text-danger">
           {labels.confirmDelete}
         </span>
-        <button
+        <Button
+          isIconOnly
           aria-label={labels.remove}
-          className="rounded border border-danger px-1.5 py-0.5 font-mono text-[10px] font-bold text-danger hover:bg-danger hover:text-white"
           data-testid="file-nav-remove-confirm"
+          size="sm"
           title={labels.remove}
           type="button"
+          variant="danger-soft"
           onClick={(event) => {
             event.stopPropagation();
             deleteEntry(path, isFolder);
@@ -347,29 +352,33 @@ export function PackageFileNavigator({
           }}
         >
           ✓
-        </button>
-        <button
+        </Button>
+        <Button
+          isIconOnly
           aria-label={labels.cancel}
-          className="rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-mute hover:border-ink hover:text-ink"
           data-testid="file-nav-remove-cancel"
+          size="sm"
           title={labels.cancel}
           type="button"
+          variant="secondary"
           onClick={(event) => {
             event.stopPropagation();
             setConfirmDelete(null);
           }}
         >
           ✗
-        </button>
+        </Button>
       </span>
     ) : (
       <span className="ml-auto flex shrink-0 items-center gap-1">
-        <button
+        <Button
+          isIconOnly
           aria-label={labels.rename}
-          className="rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-mute hover:border-amber hover:text-ink"
           data-testid="file-nav-rename"
+          size="sm"
           title={labels.rename}
           type="button"
+          variant="secondary"
           onClick={(event) => {
             event.stopPropagation();
             setConfirmDelete(null);
@@ -377,20 +386,22 @@ export function PackageFileNavigator({
           }}
         >
           ✎
-        </button>
-        <button
+        </Button>
+        <Button
+          isIconOnly
           aria-label={labels.remove}
-          className="rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-mute hover:border-danger hover:text-danger"
           data-testid="file-nav-remove"
+          size="sm"
           title={labels.remove}
           type="button"
+          variant="danger-soft"
           onClick={(event) => {
             event.stopPropagation();
             setConfirmDelete({ path, isFolder });
           }}
         >
           ✕
-        </button>
+        </Button>
       </span>
     );
 
@@ -398,15 +409,12 @@ export function PackageFileNavigator({
     <FocusInput
       selectOnMount
       aria-label={path}
-      className="min-w-0 flex-1 rounded border border-amber bg-paper px-1.5 py-0.5 font-mono text-[12px] text-ink"
-      data-testid="file-nav-rename-input"
+      className="min-w-0 flex-1"
+      testId="file-nav-rename-input"
       value={rename?.value ?? ""}
-      onChange={(event) =>
-        setRename((prev) =>
-          prev ? { ...prev, value: event.target.value } : prev,
-        )
+      onChange={(value) =>
+        setRename((prev) => (prev ? { ...prev, value } : prev))
       }
-      onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
@@ -551,15 +559,17 @@ export function PackageFileNavigator({
   // last-saved state. Rendered at both the top and bottom of the editor pane so a
   // long file does not force a scroll to reach it.
   const saveButton = (testid: string): ReactElement => (
-    <button
-      className="shrink-0 justify-self-start rounded-md border border-amber bg-amber px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-white hover:bg-amber-2 disabled:cursor-not-allowed disabled:border-line disabled:bg-ivory disabled:text-mute"
+    <Button
+      className="shrink-0"
       data-testid={testid}
       disabled={!dirty}
+      size="sm"
       type="button"
+      variant="primary"
       onClick={onSaveDraft}
     >
       {labels.save}
-    </button>
+    </Button>
   );
 
   const crumbs = cwd ? cwd.split("/") : [];
@@ -573,60 +583,57 @@ export function PackageFileNavigator({
         <div className="flex min-h-0 flex-col gap-2 rounded-[12px] border border-line bg-ivory p-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="flex overflow-hidden rounded-md border border-line">
-              <button
+              <Button
                 aria-pressed={viewMode === "tree"}
-                className={`px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] ${
-                  viewMode === "tree"
-                    ? "bg-amber text-white"
-                    : "bg-paper text-mute hover:text-ink"
-                }`}
                 data-testid="file-nav-view-tree"
+                size="sm"
                 type="button"
+                variant={viewMode === "tree" ? "primary" : "secondary"}
                 onClick={() => setViewMode("tree")}
               >
                 {labels.viewTree}
-              </button>
-              <button
+              </Button>
+              <Button
                 aria-pressed={viewMode === "finder"}
-                className={`px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] ${
-                  viewMode === "finder"
-                    ? "bg-amber text-white"
-                    : "bg-paper text-mute hover:text-ink"
-                }`}
                 data-testid="file-nav-view-finder"
+                size="sm"
                 type="button"
+                variant={viewMode === "finder" ? "primary" : "secondary"}
                 onClick={() => setViewMode("finder")}
               >
                 {labels.viewFinder}
-              </button>
+              </Button>
             </div>
             {readOnly ? null : (
               <>
-                <button
-                  className="rounded-md border border-line px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:border-amber"
+                <Button
                   data-testid="file-nav-new-file"
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={createFile}
                 >
                   + {labels.newFile}
-                </button>
-                <button
-                  className="rounded-md border border-line px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:border-amber"
+                </Button>
+                <Button
                   data-testid="file-nav-new-folder"
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => setNewFolderName("")}
                 >
                   + {labels.newFolder}
-                </button>
-                <button
-                  className="rounded-md border border-line px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:border-amber"
+                </Button>
+                <Button
                   data-testid="file-nav-upload"
+                  size="sm"
                   title={cwd ? `${labels.upload}: ${cwd}` : labels.upload}
                   type="button"
+                  variant="secondary"
                   onClick={() => setImportOpen(true)}
                 >
                   ⤓ {labels.upload}
-                </button>
+                </Button>
               </>
             )}
           </div>
@@ -677,10 +684,10 @@ export function PackageFileNavigator({
             <div className="flex items-center gap-1.5">
               <FocusInput
                 className="min-w-0 flex-1 rounded border border-amber bg-paper px-1.5 py-0.5 font-mono text-[11px] text-ink"
-                data-testid="file-nav-new-folder-input"
                 placeholder={labels.newFolderName}
+                testId="file-nav-new-folder-input"
                 value={newFolderName}
-                onChange={(event) => setNewFolderName(event.target.value)}
+                onChange={setNewFolderName}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();
@@ -690,14 +697,15 @@ export function PackageFileNavigator({
                   }
                 }}
               />
-              <button
-                className="rounded border border-amber bg-amber px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-white"
+              <Button
                 data-testid="file-nav-new-folder-confirm"
+                size="sm"
                 type="button"
+                variant="primary"
                 onClick={submitNewFolder}
               >
                 {labels.confirm}
-              </button>
+              </Button>
             </div>
           ) : null}
 
