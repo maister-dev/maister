@@ -33,7 +33,7 @@ account actions (change password, sign out); admin destinations live in the
 
 ## Layout & regions
 
-Left: logo, **Engineering | Product** switch (falling back to `web/components/chrome/home-switch.tsx`, `Designed` migration onto shared `Tabs mode="nav"` when no workspace mode is passed), and the active breadcrumb.
+Left: logo, **Engineering | Product** switch (falling back to `web/components/chrome/home-switch.tsx`, rendered via shared `Tabs mode="nav"` when no workspace mode is passed), and the active breadcrumb.
 The logo links to `/`. The switch saves the account preference and opens the
 corresponding home or presentation of the same project. Native Run and shared
 surfaces keep their URL. An explicit project route controls the selected view
@@ -42,7 +42,7 @@ Only an explicit switch action changes the saved preference. If the save is
 refused, the current location and view stay visible with a retry message.
 
 On desktop the switch is in the header. Below `md` the same switch is in
-the mobile rail drawer (`Designed` migration onto shared HeroUI `ModalSurface`). The crumb stays hidden below `lg`.
+the mobile rail drawer (backed by shared HeroUI `ModalSurface`). The crumb stays hidden below `lg`.
 [Product workspace](../../system-analytics/product-workspace.md) defines the
 route and authority rules.
 Below `md`, the logo group also contains the mobile rail trigger. Right: language

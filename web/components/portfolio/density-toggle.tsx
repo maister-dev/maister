@@ -20,9 +20,9 @@ export interface DensityToggleProps {
 }
 
 const ICONS: Record<Density, ReactElement> = {
-  comfy: <Squares2X2Icon aria-hidden="true" className="h-3.5 w-3.5" />,
-  compact: <TableCellsIcon aria-hidden="true" className="h-3.5 w-3.5" />,
-  list: <Bars3Icon aria-hidden="true" className="h-3.5 w-3.5" />,
+  comfy: <Squares2X2Icon aria-hidden="true" className="h-3 w-3" />,
+  compact: <TableCellsIcon aria-hidden="true" className="h-3 w-3" />,
+  list: <Bars3Icon aria-hidden="true" className="h-3 w-3" />,
 };
 
 function setDensity(density: Density): void {

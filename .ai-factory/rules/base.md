@@ -98,7 +98,7 @@
   (no shadcn/ui, no MUI, no Chakra).
 - Styling: Tailwind 4 utility classes. For variant-based class composition
   use `tailwind-variants` (`tv(...)`), mirroring
-  `components/primitives.ts`. Use `clsx` for ad-hoc combos.
+  `components/ui/primitives.ts`. Use `clsx` for ad-hoc combos.
 
 ## Linting (auto-enforced by `pnpm lint`)
 

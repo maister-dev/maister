@@ -127,14 +127,14 @@ export type ChipRecipeProps = VariantProps<typeof chipRecipe>;
 
 export const pageHeaderRecipe = tv({
   slots: {
-    root: "flex flex-col gap-3",
-    row: "flex flex-wrap items-end justify-between gap-4",
+    root: "flex min-w-0 flex-col gap-3",
+    row: "flex min-w-0 flex-wrap items-end justify-between gap-4",
     headingGroup: "flex min-w-0 flex-col gap-1.5",
     eyebrow:
       "inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute before:h-px before:w-[18px] before:shrink-0 before:bg-amber before:content-['']",
-    title: "m-0 font-sans font-semibold text-ink",
+    title: "m-0 break-words font-sans font-semibold text-ink",
     subtitle: "m-0 max-w-[68ch] text-[13.5px] leading-[1.5] text-mute",
-    actions: "flex shrink-0 flex-wrap items-center gap-2",
+    actions: "flex min-w-0 max-w-full flex-wrap items-center gap-2",
     below: "min-w-0",
   },
   variants: {

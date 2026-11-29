@@ -51,10 +51,10 @@ flowchart TD
 
 ## Layout & regions
 
-**List.** Full-width page (`Designed`: header uses shared `PageHeader` with route `generateMetadata`). A collapsed **New assignment** section holds the
+**List.** Full-width page (header uses shared `PageHeader` with route `generateMetadata`). A collapsed **New assignment** section holds the
 narrow submission form. A GET filter form (status, owner, requested by me) keeps
 every filter in the URL. A view-only table shows objective, coloured status,
-owner and last update. **Next page** carries an opaque cursor (`Designed`: rendered via shared `CursorPager`); a cursor from other
+owner and last update. **Next page** carries an opaque cursor (rendered via shared `CursorPager`); a cursor from other
 filters or older authority shows **First page** instead of an error.
 
 **Detail.** Header with objective, coloured status pill and live refresh;

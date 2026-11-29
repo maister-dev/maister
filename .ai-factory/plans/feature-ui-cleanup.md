@@ -558,7 +558,7 @@ Every behavioral task (**Tasks 1–15**) MUST execute in strict **RED → GREEN 
 
 ### Phase 5: Docs Flip, Source Sentinels & Full CI-Parity Verification
 
-- [ ] **Task 16: Flip SDD spec & screen docs to `Implemented`, run source sentinels, and execute all final verification gates**
+- [x] **Task 16: Flip SDD spec & screen docs to `Implemented`, run source sentinels, and execute all final verification gates**
   - **Requirements:** `UIA-16`
   - **Depends on:** Tasks `0a`–`15` (all prior tasks)
   - **Files:** `.ai-factory/specs/feature-ui-cleanup.md`, `docs/screens/components.md`, `docs/screens/README.md`, `docs/screens/chrome/launch-dialog.md`, `docs/screens/chrome/top-nav.md`, `docs/screens/inbox.md`, `docs/screens/company-brain.md`, `docs/screens/specialist-assignments.md`, `web/CLAUDE.md`, `.ai-factory/rules/frontend.md`, `.ai-factory/rules/base.md`, `.ai-factory/DESCRIPTION.md`.

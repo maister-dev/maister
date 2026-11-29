@@ -3,9 +3,9 @@
 - **Kind:** primitive (reusable building blocks shared across screens, blocks
   and chrome — not a route).
 - **Status:** Implemented.
-- **Source:** `web/components/ui/primitives.ts` (`Designed`), `web/components/ui/*` (`Designed`), `web/components/filters/*` (`Designed`), `web/components/navigation/{tabs,numbered-pagination,cursor-pager}.tsx` (`cursor-pager`: `Designed`), and the token conventions documented below.
+- **Source:** `web/components/ui/primitives.ts`, `web/components/ui/*`, `web/components/filters/*`, `web/components/navigation/{tabs,numbered-pagination,cursor-pager}.tsx`, and the token conventions documented below.
 
-## Primitives layer and form wrappers (`Designed` — UI cleanup A-scope)
+## Primitives layer and form wrappers (Implemented — UI cleanup A-scope)
 
 `web/components/ui/primitives.ts` (RSC-safe, `tailwind-variants`) is the single source of variant geometry and forest tokens across HeroUI v3 wrappers so `@heroui/styles`'s default `rounded-3xl` (`18px`) and blue `--accent` never drift across screens.
 
@@ -109,7 +109,7 @@ interface TabsProps {
   equal columns (the run-inspector sidebar). Everything else uses `inline`.
 - **Counts** render through the shared chip (amber-tinted when active, neutral
   otherwise) — do not add a second count visual.
-- **Active state & ARIA modes (`Designed` extension):** default `mode="tabs"` preserves `role="tablist"`/`role="tab"`/`aria-selected`; optional closed modes support `mode="nav"` (`<nav>` + `aria-current="page"` + `prefetch`), `mode="radio"` (`role="radiogroup"`/`role="radio"`/`aria-checked`), and `mode="group"` (`role="group"`/`aria-pressed`), plus `size?: "sm" | "md"`, `tone?: "default" | "sans"`, and `testId`. Tests pin the mode-specific ARIA contract and `href`.
+- **Active state & ARIA modes (Implemented):** default `mode="tabs"` preserves `role="tablist"`/`role="tab"`/`aria-selected`; optional closed modes support `mode="nav"` (`<nav>` + `aria-current="page"` + `prefetch`), `mode="radio"` (`role="radiogroup"`/`role="radio"`/`aria-checked`), and `mode="group"` (`role="group"`/`aria-pressed`), plus `size?: "sm" | "md"`, `tone?: "default" | "sans"`, and `testId`. Tests pin the mode-specific ARIA contract and `href`.
 
 ### Choosing the mode
 

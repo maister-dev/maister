@@ -127,6 +127,8 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
     expect(md.eyebrow()).toContain("before:bg-amber");
     expect(md.title()).toContain("text-[30px]");
     expect(compact.title()).toContain("text-[24px]");
+    expect(md.actions()).not.toContain("shrink-0");
+    expect(md.actions()).toContain("min-w-0");
   });
 
   it("enforces placement slots and disableTransform in modalRecipe", () => {
