@@ -116,6 +116,7 @@ export interface TokenLabels {
   scopeTargetsLogs: string;
   scopeTargetsRestart: string;
   scopeTargetsRecover: string;
+  scopeSpacesReleaseObserve: string;
   scopeAssignmentsCancel: string;
   scopeSpecialistsRead: string;
   scopeMemoryRead: string;
@@ -241,6 +242,8 @@ function scopeLabel(labels: TokenLabels, scope: string): string {
       return labels.scopeTargetsRestart;
     case "targets:recover":
       return labels.scopeTargetsRecover;
+    case "spaces:release:observe":
+      return labels.scopeSpacesReleaseObserve;
     case "knowledge:read":
       return labels.scopeKnowledgeRead;
     case "knowledge:propose":
@@ -516,6 +519,7 @@ export async function IntegrationsPanel({
     scopeTargetsLogs: t("scopeTargetsLogs"),
     scopeTargetsRestart: t("scopeTargetsRestart"),
     scopeTargetsRecover: t("scopeTargetsRecover"),
+    scopeSpacesReleaseObserve: t("scopeSpacesReleaseObserve"),
     scopeAssignmentsCancel: t("scopeAssignmentsCancel"),
     scopeSpecialistsRead: t("scopeSpecialistsRead"),
     scopeMemoryRead: t("scopeMemoryRead"),

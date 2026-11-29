@@ -18,9 +18,11 @@ export async function GET(
   try {
     const viewer = await requireActiveSession();
     const { spaceId } = await params;
+
     validateResourceIds(spaceId);
     const limit = req.nextUrl.searchParams.get("limit");
     const cursor = req.nextUrl.searchParams.get("cursor") ?? undefined;
+
     return spaceJson(
       await listSpaceInitiatives(getDb(), viewer, spaceId, {
         limit: limit === null ? undefined : parsePositiveRevision(limit),

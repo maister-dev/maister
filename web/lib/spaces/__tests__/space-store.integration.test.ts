@@ -999,26 +999,29 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
         [multiSpaces.map((s) => s.id)],
       );
 
-      const state = await getSpace(database.db, lowOwner, targetSpace.id);
+      // Either removal can win the previous trial. Restore from the surviving owner.
+      const { rows: currentOwners } = await database.pool.query<{ id: string }>(
+        "SELECT user_id AS id FROM space_members WHERE space_id=$1 AND role='owner'",
+        [targetSpace.id],
+      );
+      const [survivor, other] = currentOwners.some(
+        ({ id }) => id === lowOwner.id,
+      )
+        ? [lowOwner, highOwner]
+        : [highOwner, lowOwner];
+      const state = await getSpace(database.db, survivor, targetSpace.id);
 
-      if (!state.members.some((m) => m.userId === highOwner.id)) {
+      if (
+        !state.members.some(
+          (member) => member.userId === other.id && member.role === "owner",
+        )
+      ) {
         await setSpaceMember(
           database.db,
-          lowOwner,
+          survivor,
           targetSpace.id,
-          highOwner.id,
+          other.id,
           state.revision,
-          { role: "owner" },
-        );
-      } else if (!state.members.some((m) => m.userId === lowOwner.id)) {
-        const s2 = await getSpace(database.db, highOwner, targetSpace.id);
-
-        await setSpaceMember(
-          database.db,
-          highOwner,
-          targetSpace.id,
-          lowOwner.id,
-          s2.revision,
           { role: "owner" },
         );
       }

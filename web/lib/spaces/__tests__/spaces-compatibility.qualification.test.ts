@@ -30,6 +30,7 @@ const receiptSchema = z.object({
   nativeInstallId: z.string().nullable(),
 });
 const minimalEnv = {
+  NODE_ENV: "test" as const,
   PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
   GIT_TERMINAL_PROMPT: "0",
   GIT_CONFIG_NOSYSTEM: "1",
@@ -47,6 +48,7 @@ async function git(repo: string, ...args: string[]): Promise<string> {
       timeout: 90_000,
     },
   );
+
   return stdout.trim();
 }
 
@@ -80,6 +82,7 @@ it("executes four native probes using the exact platform revisions and peeled pa
     MAISTER_SPACE_PACKAGE_BASELINE: oldTag,
     MAISTER_SPACE_PACKAGE_CANDIDATE: newTag,
   } = process.env;
+
   if (
     !baseline ||
     !candidate ||
@@ -110,8 +113,10 @@ it("executes four native probes using the exact platform revisions and peeled pa
     packagePeeledSha: string;
     executedAt: string;
   })[] = [];
+
   try {
     const packages = new Map<string, { checkout: string; peeled: string }>();
+
     for (const [index, tag] of [oldTag, newTag].entries()) {
       expect(await git(packageRepo, "cat-file", "-t", `refs/tags/${tag}`)).toBe(
         "tag",
@@ -122,8 +127,10 @@ it("executes four native probes using the exact platform revisions and peeled pa
         "--verify",
         `refs/tags/${tag}^{commit}`,
       );
+
       expect(peeled).toMatch(sha);
       const checkout = join(root, `package-${index}`);
+
       await checkedOut(packageRepo, peeled, checkout);
       packages.set(tag, { checkout, peeled });
     }
@@ -136,10 +143,12 @@ it("executes four native probes using the exact platform revisions and peeled pa
       const installedLock = (
         await readFile(join(dependencyRoot, "pnpm-lock.yaml"), "utf8")
       ).trim();
+
       expect(
         await git(platformRepo, "show", `${platformSha}:pnpm-lock.yaml`),
       ).toBe(installedLock);
       const platform = join(root, `platform-${index}`);
+
       await checkedOut(platformRepo, platformSha, platform);
       await symlink(
         join(dependencyRoot, "node_modules"),
@@ -153,6 +162,7 @@ it("executes four native probes using the exact platform revisions and peeled pa
       );
       const probe =
         "lib/spaces/__tests__/source-bound-candidate.qualification.test.ts";
+
       await mkdir(dirname(join(platform, "web", probe)), { recursive: true });
       await copyFile(probeFilename, join(platform, "web", probe));
 
@@ -161,6 +171,7 @@ it("executes four native probes using the exact platform revisions and peeled pa
         const database = await startMainPostgresTestDb({
           databaseName: "space_native_compatibility",
         });
+
         try {
           await exec(
             process.execPath,
@@ -191,6 +202,7 @@ it("executes four native probes using the exact platform revisions and peeled pa
           const report = receiptSchema.parse(
             JSON.parse(await readFile(join(pairRoot, "witness.json"), "utf8")),
           );
+
           if (report.outcome === "passed")
             expect(report.nativeInstallId).toBeTruthy();
           reportRows.push({

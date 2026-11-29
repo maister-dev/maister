@@ -17,6 +17,7 @@ export async function GET(
     const viewer = await requireActiveSession();
     const { spaceId, initiativeId } = await params;
     const basisId = req.nextUrl.searchParams.get("reviewBasisId");
+
     validateResourceIds(
       spaceId,
       initiativeId,
@@ -29,7 +30,9 @@ export async function GET(
       initiativeId,
       basisId ?? undefined,
     );
+
     if (!basis) throw spaceNotFound();
+
     return spaceJson(basis);
   } catch (error) {
     return spaceErrorResponse(

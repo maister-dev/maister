@@ -64,7 +64,7 @@ const requestedStep = z
       "rollback",
     ]),
     expectedRef: nonempty(256),
-    expectedDigest: digest.nullish(),
+    expectedDigest: digest,
   })
   .strict();
 

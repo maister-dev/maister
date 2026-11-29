@@ -2,6 +2,8 @@ import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
 import { createHash, randomUUID } from "node:crypto";
 import {
+  appendFile,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -12,11 +14,13 @@ import {
 import os from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { drizzle } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { type SessionUser } from "@/lib/authz";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { attachAgent } from "@/lib/agents/project-links";
+import * as schemaModule from "@/lib/db/schema";
 import { loadFlowManifest, readAndValidateFormSchemaDoc } from "@/lib/config";
 import { projectFlowSymlinkPath, systemCachePath } from "@/lib/flow-paths";
 import { assertNodeLaunchable } from "@/lib/flows/enforcement";
@@ -25,11 +29,15 @@ import { enableRevision } from "@/lib/flows/lifecycle";
 import { renderStrict } from "@/lib/flows/templating";
 import {
   attachPackage,
+  captureLaunchPackageFence,
+  changeLaunchPackage,
   detachPackage,
   installPackageRevision,
   trustPackageRevision,
+  type PackageInstallManifest,
 } from "@/lib/packages/attach";
 import { evidenceFindingsV1Schema } from "@/lib/run-results/findings-types";
+import { readNativeReleaseState } from "@/lib/spaces/release-adapters/native-package";
 import { initRepo } from "@/test-support/git-fixture";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 
@@ -107,6 +115,7 @@ it("IT-CBE-04 installs exact native RAH contracts without combining install, tru
     "foreign-cache",
     basename(systemCachePath("rah-root-d1", installed.resolvedRevision)),
   );
+
   await mkdir(dirname(memberLink), { recursive: true });
   await symlink(foreignTarget, memberLink);
   await expect(
@@ -361,13 +370,14 @@ it("IT-CBE-04 installs exact native RAH contracts without combining install, tru
     attachmentId: attached!.attachmentId,
     db: database.db,
   });
-  await attachPackage({
+  const reattached = await attachPackage({
     projectId,
     projectSlug: slug,
     packageInstallId: installed.id,
     workspaceRoot: root,
     db: database.db,
   });
+
   // A trusted cache and previous explicit enablement cannot authorize a new attachment.
   expect(
     (
@@ -378,4 +388,91 @@ it("IT-CBE-04 installs exact native RAH contracts without combining install, tru
     ).rows,
   ).toEqual([{ enablement_state: "Installed", trust_status: "trusted" }]);
   expect((await database.pool.query("SELECT id FROM runs")).rows).toEqual([]);
+  // Losing the response cannot authorize another write against the old attachment generation.
+  const newerSource = join(root, "second-reviewed-package");
+
+  await cp(source, newerSource, { recursive: true });
+  await appendFile(
+    join(newerSource, "maister-package.yaml"),
+    "\n# Exact two-version adoption fixture\n",
+  );
+  const newer = await installPackageRevision({
+    source: newerSource,
+    version: "rah/reviewed-next",
+    db: database.db,
+  });
+
+  expect(newer.resolvedRevision).not.toBe(installed.resolvedRevision);
+  await trustPackageRevision({ packageInstallId: newer.id, db: database.db });
+  const attachmentId = reattached!.attachmentId;
+  const nativeDb = drizzle(database.pool, { schema: schemaModule });
+  const target = { id: randomUUID(), projectId, packageName: "rah" };
+  const previousFence = await captureLaunchPackageFence(
+    nativeDb,
+    projectId,
+    attachmentId,
+    installed.id,
+  );
+
+  expect(await readNativeReleaseState(nativeDb, target)).toMatchObject({
+    sourceKind: "native_package_attachment",
+    state: {
+      attachmentId,
+      installId: installed.id,
+      digest: (installed.manifest as PackageInstallManifest).contentWitness,
+      effectiveGeneration: previousFence.declaration.generation,
+    },
+  });
+  const adoption = {
+    projectId,
+    projectSlug: slug,
+    attachmentId,
+    packageInstallId: newer.id,
+    workspaceRoot: root,
+    db: database.db,
+  };
+
+  await changeLaunchPackage(adoption, previousFence);
+  await expect(
+    changeLaunchPackage(adoption, previousFence),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const live = await captureLaunchPackageFence(
+    nativeDb,
+    projectId,
+    attachmentId,
+    newer.id,
+  );
+
+  expect(live).toMatchObject({
+    declaration: {
+      id: previousFence.declaration.id,
+      generation: previousFence.declaration.generation + 1,
+    },
+  });
+  expect(await readNativeReleaseState(nativeDb, target)).toMatchObject({
+    sourceKind: "native_package_attachment",
+    state: {
+      attachmentId,
+      installId: newer.id,
+      ref: newer.resolvedRevision,
+      digest: (newer.manifest as PackageInstallManifest).contentWitness,
+      effectiveGeneration: live.declaration.generation,
+    },
+  });
+  expect(
+    (
+      await database.pool.query(
+        `SELECT head.effective_generation, head.effective_revision, inst.trust_status
+      FROM project_dependency_declarations head JOIN project_package_attachments a ON a.id=head.effective_attachment_id
+      JOIN package_installs inst ON inst.id=a.package_install_id WHERE head.project_id=$1`,
+        [projectId],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      effective_generation: live.declaration.generation,
+      effective_revision: newer.resolvedRevision,
+      trust_status: "trusted",
+    },
+  ]);
 });

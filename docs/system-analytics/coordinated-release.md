@@ -1,6 +1,6 @@
 # Coordinated release
 
-**Status:** Designed ([ADR-230](../decisions/adr-230.md)). Traceable requirements and test ownership live in the [Multi-project Spaces traceability matrix](multi-project-spaces-traceability.md).
+**Status:** Pinned matrix evaluation, scoped claims, and installed-result review are implemented and exercised with local qualification. External deployment uses a separately enrolled target and independent readback. [ADR-230](../decisions/adr-230.md) and the [Multi-project Spaces traceability matrix](multi-project-spaces-traceability.md) record the contract and verified evidence.
 
 ## Purpose
 
@@ -41,6 +41,7 @@ stateDiagram-v2
     Dispatched --> Failed: effect rejected or mismatch observed
     Unknown --> Verified: readback reconciles new state
     Unknown --> Ready: readback proves unchanged prior state (retryable)
+    Unknown --> Skipped: requested restore independently verifies prior installation
     Unknown --> Held: target unobservable or mixed indeterminate state
     Claimed --> Held: unsupported external target (missing_target_observer)
 ```
@@ -86,6 +87,12 @@ The Engineering Space opens an initiative-specific matrix. The output identifies
 Release steps use an exclusive installation-scope claim with a lease epoch. The claim transaction commits the observed prior state and operation identity before dispatch. Native adoption rechecks that lease inside the package mutation transaction and independently verifies cached material and the effective dependency generation afterward. The native adapter requires an already reviewed and trusted install. It keeps package trust and flow enablement with the existing native controls.
 
 External delivery uses a deployment-operator-owned registration keyed by the normalized deployment scope. `MAISTER_SPACE_RELEASE_OBSERVERS` maps scope keys to an independently operated HTTPS readback endpoint, enrolled principal ID, and optional read-only bearer credential. Loopback HTTP is allowed for a disposable `dev` target. The endpoint identifies the same scope, installed ref, digest and observation time. Session and bearer notification routes require that enrolled principal and compare against a fresh readback. Observation rows are append-only. The system sweep reconciles expired claims under the original operator's current grant and never repeats an external effect based only on elapsed time.
+
+An authorized restore records `restore_pending` on the claimed step before contacting the target. The step remains `unknown` while readback shows candidate or indeterminate state. Forward adoption is fenced and the system sweep uses the same restore intent. Fresh readback of the captured prior ref, digest, and native installation identity records the restore, marks the step `skipped`, and holds the release. External operators restore the deployment through their own controls.
+
+### Review of the installed result
+
+When the final step verifies, its immutable readbacks and exact qualified order are sealed into a new review generation. The current reviewer must still have access to the agreed scope and the exact product samples. On decision, the application re-reads each native or external target and compares the current ref, material digest, effective generation and observer identity with the sealed receipt. Any mismatch holds review. An earlier accepted or returned decision retains its original references and is subject to current read authority. A return requires fresh proof for the affected outcome and invalidates the previous installed review generation.
 
 ## Delivery policy and coupled vs. uncoupled examples
 

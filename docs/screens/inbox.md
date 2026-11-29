@@ -363,6 +363,10 @@ consensus, budget, and non-review human HITL keep the current inline response.
 The CTA has EN/RU parity and a visible unavailable message when the run cannot
 open a review workspace. The Inbox never presents a second approve/rework form.
 
+## Space decisions
+
+Space-owned decisions appear in their own section. A confirmation requires the current proposal owner or Space owner and the required project grants. Review appears for the named reviewer once the current evidence basis is actionable. Both rows return to the exact discussion or review.
+
 ## Linked artifacts
 
 - Behavior: [`../system-analytics/hitl.md`](../system-analytics/hitl.md)

@@ -27,7 +27,6 @@ import {
   spaceProposalRevisions,
   spaceProposals,
 } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
 
 const log = pino({
   name: "spaces.proposals",
@@ -55,6 +54,7 @@ export async function canReadProposalRevision(
   for (const ref of revision.visibilityRefs) {
     if (!(await evaluateVisibilityRefForViewer(tx, viewer, ref))) return false;
   }
+
   return true;
 }
 
@@ -71,6 +71,7 @@ function diffProposal(
       before.map((item) => [key(item), contentDigest(item)]),
     );
     const next = new Set(after.map(key));
+
     return [
       after.map(key).filter((id) => !existing.has(id)),
       before.map(key).filter((id) => !next.has(id)),
@@ -99,6 +100,7 @@ function diffProposal(
     proposalEdgeKey,
   );
   const summary = [];
+
   if (previous.title !== current.title) summary.push("title");
   if (previous.outcomeSummary !== current.outcomeSummary)
     summary.push("outcome");
@@ -109,6 +111,7 @@ function diffProposal(
     summary.push("tasks");
   if (addedEdges.length || removedEdges.length || changedEdges.length)
     summary.push("dependencies");
+
   return {
     previousRevision: previous.revision,
     addedCriteria,
@@ -135,6 +138,7 @@ async function readHeadRevision(
         eq(spaceProposalRevisions.revision, head.currentRevision),
       ),
     );
+
   return revision;
 }
 
@@ -160,11 +164,14 @@ export async function findVisibleProposalHead(
       desc(spaceProposals.updatedAt),
     )
     .limit(2);
+
   for (const head of candidates) {
     const revision = await readHeadRevision(tx, head);
+
     if (revision && (await canReadProposalRevision(tx, viewer, revision)))
       return { head, revision };
   }
+
   return null;
 }
 
@@ -190,6 +197,7 @@ export async function getSpaceProposal(
           eq(spaceProposals.discussionId, discussionId),
         ),
       );
+
     if (!head) throw spaceNotFound();
 
     const revisionNumber = requestedRevision ?? head.currentRevision;
@@ -208,6 +216,7 @@ export async function getSpaceProposal(
     const revision = revisions.find(
       (entry) => entry.revision === revisionNumber,
     );
+
     if (!revision || !(await canReadProposalRevision(tx, viewer, revision)))
       throw spaceNotFound();
     const visibleRevisionIds = new Set<number>();
@@ -218,6 +227,7 @@ export async function getSpaceProposal(
       .orderBy(desc(spaceProposalRevisions.revision))
       .limit(51);
     const changeLog = [];
+
     for (const row of history.reverse()) {
       if (
         row.revision > revisionNumber ||
@@ -251,6 +261,7 @@ export async function getSpaceProposal(
             ),
           )
       : [];
+
     return {
       canConfirm:
         access.canSend &&
@@ -296,6 +307,7 @@ export async function storeSpaceProposalInTx(
 ): Promise<string | null> {
   if (discussion.scopeKind !== "space" || !discussion.spaceId) return null;
   const { proposal, expectedRevision, amendsInitiativeId } = input.envelope;
+
   if (Buffer.byteLength(JSON.stringify(proposal)) > 32768) return null;
   if (proposal.items.some((item) => !input.projectIds.includes(item.projectId)))
     return null;
@@ -309,6 +321,7 @@ export async function storeSpaceProposalInTx(
         eq(spaceDiscussionMessages.id, input.sourceMessageId),
       ),
     );
+
   if (!source || source.restrictedOnBind) return null;
 
   const [head] = await tx
@@ -321,24 +334,29 @@ export async function storeSpaceProposalInTx(
       ),
     )
     .for("update");
+
   if ((head?.currentRevision ?? null) !== expectedRevision) {
     log.warn(
       { discussionId: discussion.id, turnId: input.turnId, expectedRevision },
       "proposal_revision_stale",
     );
+
     return null;
   }
 
   const previous = head ? await readHeadRevision(tx, head) : undefined;
+
   if (
     head &&
     (!previous || !(await canReadProposalRevision(tx, input.actor, previous)))
   )
     return null;
   const payloadDigest = contentDigest(proposal);
+
   if (previous?.payloadDigest === payloadDigest) return null;
 
   const refs = new Map<string, SpaceDiscussionVisibilityRef>();
+
   for (const ref of [
     ...(previous?.visibilityRefs ?? []),
     ...source.visibilityRefs,
@@ -351,6 +369,7 @@ export async function storeSpaceProposalInTx(
   if (refs.size > 250) return null;
   const id = head?.id ?? randomUUID();
   const revision = (previous?.revision ?? 0) + 1;
+
   if (!head) {
     if (amendsInitiativeId) {
       const confirmed = await findVisibleProposalHead(
@@ -358,6 +377,7 @@ export async function storeSpaceProposalInTx(
         discussion.id,
         input.actor,
       );
+
       if (
         confirmed?.head.status !== "confirmed" ||
         confirmed.head.linkedInitiativeId !== amendsInitiativeId
@@ -408,6 +428,7 @@ export async function storeSpaceProposalInTx(
     },
     "space proposal revised",
   );
+
   return id;
 }
 
@@ -417,6 +438,7 @@ export async function readableProposalIds(
   ids: string[],
 ): Promise<Set<string>> {
   const available = new Set<string>();
+
   if (ids.length === 0) return available;
   const rows = await tx
     .select({ revision: spaceProposalRevisions, head: spaceProposals })
@@ -429,9 +451,11 @@ export async function readableProposalIds(
       ),
     )
     .where(inArray(spaceProposals.id, ids));
+
   for (const row of rows) {
     if (await canReadProposalRevision(tx, actor, row.revision))
       available.add(row.head.id);
   }
+
   return available;
 }

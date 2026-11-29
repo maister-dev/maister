@@ -9,6 +9,7 @@ import type {
 import type { SpaceDiscussionVisibilityRef } from "./types";
 
 import { randomUUID } from "node:crypto";
+
 import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
@@ -23,6 +24,10 @@ import {
   readReviewWork,
   reviewBasisConflict,
 } from "./evidence";
+import {
+  readConfirmedReleasePin,
+  verifyCurrentReleaseReadback,
+} from "./release-review-proof";
 
 import {
   spaceCriterionEvidence,
@@ -30,6 +35,7 @@ import {
   spaceIdempotencyRecords,
   spaceInitiativeTasks,
   spaceInitiatives,
+  spaceReleaseSets,
   spaceReviewBases,
   spaceReviewDecisions,
   tasks,
@@ -51,10 +57,44 @@ export async function decideSpaceReview(
   body: ReviewDecisionInput,
   key: string,
 ): Promise<ReviewDecisionReceipt> {
+  const [requested] = await db
+    .select()
+    .from(spaceReviewBases)
+    .where(
+      and(
+        eq(spaceReviewBases.id, body.reviewBasisId),
+        eq(spaceReviewBases.initiativeId, initiativeId),
+      ),
+    );
+  let readback: Awaited<ReturnType<typeof verifyCurrentReleaseReadback>> = null;
+
+  if (requested?.releaseSetId && requested.status === "open") {
+    const { initiative } = await readAuthorizedInitiativeAgreement(
+      db,
+      viewer,
+      spaceId,
+      initiativeId,
+    );
+
+    if (
+      initiative.ownerUserId === viewer.id &&
+      initiative.currentAgreementRevision === requested.agreementRevision &&
+      initiative.currentReviewGeneration === requested.reviewGeneration
+    ) {
+      readback = await verifyCurrentReleaseReadback(db, {
+        releaseId: requested.releaseSetId,
+        spaceId,
+        initiativeId,
+        agreementRevision: requested.agreementRevision,
+      });
+    }
+  }
+
   return db.transaction(async (tx) => {
     const { space } = await requireSpaceRole(tx, spaceId, viewer.id, "reader", {
       forUpdate: true,
     });
+
     assertSpaceWritable(space);
     const [origin] = await tx
       .select({ id: spaceInitiatives.originDiscussionId })
@@ -65,6 +105,7 @@ export async function decideSpaceReview(
           eq(spaceInitiatives.spaceId, spaceId),
         ),
       );
+
     if (!origin?.id) throw spaceNotFound();
     const { discussion } = await authorizeDiscussionAccessInTx(
       tx,
@@ -81,6 +122,7 @@ export async function decideSpaceReview(
           eq(spaceReviewBases.initiativeId, initiativeId),
         ),
       );
+
     if (!basis) throw spaceNotFound();
     const { initiative, agreement, proposal } =
       await readAuthorizedInitiativeAgreement(
@@ -90,12 +132,14 @@ export async function decideSpaceReview(
         initiativeId,
         { forUpdate: true, agreementRevision: basis.agreementRevision },
       );
+
     if (initiative.ownerUserId !== viewer.id)
       throw new MaisterError(
         "UNAUTHORIZED",
         "The initiative reviewer must decide",
       );
     let evidence = await readBasisEvidence(tx, viewer, basis);
+
     if (
       !evidence.complete ||
       !agreement.criteria.every((criterion) =>
@@ -118,12 +162,14 @@ export async function decideSpaceReview(
           eq(spaceIdempotencyRecords.idempotencyKey, key),
         ),
       );
+
     if (memo && memo.requestDigest !== digest)
       reviewBasisConflict("idempotency_payload_mismatch");
     const [existing] = await tx
       .select()
       .from(spaceReviewDecisions)
       .where(eq(spaceReviewDecisions.reviewBasisId, basis.id));
+
     if (
       existing &&
       (existing.requestDigest !== digest ||
@@ -144,6 +190,7 @@ export async function decideSpaceReview(
         expiresAt: new Date(Date.now() + 90 * 86400_000),
       });
     };
+
     if (existing) {
       const receipt = {
         decisionId: existing.id,
@@ -153,18 +200,20 @@ export async function decideSpaceReview(
         decidedAt: existing.decidedAt.toISOString(),
         replayed: true,
       };
+
       await remember(receipt);
+
       return receipt;
     }
     if (
       basis.status !== "open" ||
       basis.agreementRevision !== initiative.currentAgreementRevision ||
-      basis.reviewGeneration !== initiative.currentReviewGeneration ||
-      basis.coverageKind !== "deliverable_only"
+      basis.reviewGeneration !== initiative.currentReviewGeneration
     )
       reviewBasisConflict();
 
     const { mappings, ready } = await readReviewWork(tx, agreement, spaceId);
+
     if (!ready || mappings.length !== proposal.items.length)
       reviewBasisConflict("evidence_missing_or_stale");
     for (const projectId of [...agreement.participatingProjectIds].sort()) {
@@ -190,11 +239,41 @@ export async function decideSpaceReview(
       )
       .orderBy(asc(tasks.id))
       .for("share", { of: tasks });
+
     if (
       lockedWork.length !== proposal.items.length ||
       lockedWork.some((item) => item.status !== "Done")
     )
       reviewBasisConflict("evidence_missing_or_stale");
+    if (basis.coverageKind === "release_coupled") {
+      const pin =
+        basis.releaseSetId &&
+        (await readConfirmedReleasePin(tx, {
+          releaseId: basis.releaseSetId,
+          spaceId,
+          initiativeId,
+          agreementRevision: basis.agreementRevision,
+        }));
+
+      if (
+        !pin ||
+        !readback ||
+        readback.pinDigest !== pin.pinDigest ||
+        basis.releaseSetDigest !== pin.pinDigest ||
+        Date.now() - readback.verifiedAt.getTime() > 120_000
+      ) {
+        log.warn(
+          {
+            initiativeId,
+            reviewBasisId: basis.id,
+            releaseSetId: basis.releaseSetId,
+            reason: "release_ref_mismatch",
+          },
+          "release-coupled review held",
+        );
+        reviewBasisConflict("evidence_missing_or_stale");
+      }
+    }
     evidence = await readBasisEvidence(tx, viewer, basis);
     if (
       !evidence.complete ||
@@ -223,6 +302,7 @@ export async function decideSpaceReview(
     const decisionId = randomUUID();
     let discussionMessageId: string | null = null;
     const returning = body.decision === "return";
+
     if (returning) {
       if (!body.comment)
         throw new MaisterError(
@@ -235,6 +315,7 @@ export async function decideSpaceReview(
         })
         .from(spaceDiscussionMessages)
         .where(eq(spaceDiscussionMessages.discussionId, discussion.id));
+
       discussionMessageId = randomUUID();
       const refs: SpaceDiscussionVisibilityRef[] = [
         ...proposal.visibilityRefs,
@@ -251,6 +332,7 @@ export async function decideSpaceReview(
             : [],
         ),
       ];
+
       await tx.insert(spaceDiscussionMessages).values({
         id: discussionMessageId,
         discussionId: discussion.id,
@@ -269,6 +351,7 @@ export async function decideSpaceReview(
       });
       const carry = evidence.readable.filter(
         ({ row }) =>
+          row.evidenceKind === "artifact_revision" &&
           body.affectedIds?.length &&
           body.affectedIds.every((item) =>
             agreement.criteria.some(
@@ -277,7 +360,15 @@ export async function decideSpaceReview(
           ) &&
           !body.affectedIds.includes(row.criterionId),
       );
+
+      if (basis.releaseSetId) {
+        await tx
+          .update(spaceReleaseSets)
+          .set({ status: "stale", updatedAt: now })
+          .where(eq(spaceReleaseSets.id, basis.releaseSetId));
+      }
       const nextId = randomUUID();
+
       await tx.insert(spaceReviewBases).values({
         id: nextId,
         initiativeId,
@@ -323,6 +414,7 @@ export async function decideSpaceReview(
       decidedAt: now.toISOString(),
       replayed: false,
     };
+
     await remember(receipt);
     log.info(
       {
@@ -333,6 +425,7 @@ export async function decideSpaceReview(
       },
       "space review decision committed",
     );
+
     return receipt;
   });
 }

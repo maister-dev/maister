@@ -23,6 +23,7 @@ export async function POST(
   try {
     const viewer = await requireActiveSession();
     const { spaceId, initiativeId } = await params;
+
     validateResourceIds(spaceId, initiativeId);
     const input = parseProposalRouteBody(
       criterionEvidenceSchema,
@@ -35,6 +36,7 @@ export async function POST(
       initiativeId,
       input,
     );
+
     return spaceJson({ reviewBasisId });
   } catch (error) {
     return spaceErrorResponse(

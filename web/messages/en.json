@@ -5154,6 +5154,7 @@
     "scopeTargetsLogs": "Read sanitized stand logs",
     "scopeTargetsRestart": "Request an approved stand restart",
     "scopeTargetsRecover": "Recover stand operations",
+    "scopeSpacesReleaseObserve": "Report verified Space release observations",
     "scopeAssignmentsCancel": "Cancel specialist assignments",
     "scopeSpecialistsRead": "Read company specialists",
     "scopeMemoryRead": "Read project memory",
@@ -8546,12 +8547,33 @@
     "groupByProject": "By project",
     "initiativesEmptyPhase1": "No confirmed initiatives yet. Switch to By project to inspect active work across enrolled repositories.",
     "release": {
+      "setup": {
+        "register": "Register a delivery target",
+        "project": "Project",
+        "environment": "Environment",
+        "targetKind": "Target kind",
+        "targetName": "Target name",
+        "targetKey": "Target key",
+        "externalRef": "Canonical deployment identity",
+        "packageName": "Package name",
+        "pin": "Pin a release candidate",
+        "replace": "Replace the pinned candidate",
+        "contract": "Qualification contract version",
+        "packageSource": "Package repository",
+        "chooseProject": "Select a repository",
+        "baseline": "Current version",
+        "candidate": "Candidate version",
+        "tag": "Annotated package tag",
+        "digest": "SHA-256 material digest",
+        "targets": "Delivery targets"
+      },
       "steps": "Delivery steps",
       "action": {
         "hold": "Hold release",
         "recheck": "Prepare another check",
         "apply_next": "Apply next step",
-        "reconcile": "Check installed state"
+        "reconcile": "Check installed state",
+        "restore": "Confirm recovery"
       },
       "stepKind": {
         "native_package_adopt": "Adopt package",
@@ -8573,6 +8595,7 @@
       "reason": {
         "missing_target_observer": "No verified observer is enrolled",
         "effect_outcome_unknown": "Current installation could not be confirmed",
+        "restore_pending": "Waiting for confirmation of the previous installation",
         "release_ref_mismatch": "Installation differs from the pinned release"
       },
       "matrix": "Compatibility by installed version",
@@ -8581,9 +8604,23 @@
       "targetPassed": "The final combination passed qualification.",
       "targetUnverified": "The final combination has not passed qualification.",
       "exactEvidence": "Combination fingerprint",
+      "lastObservation": "Latest installation readback",
+      "observedRef": "Observed revision",
+      "observedAt": "Observed at",
+      "observationResult": "Readback result",
+      "observationVerdict": {
+        "verified": "Installation matches",
+        "mismatch": "Installation differs",
+        "failed": "Readback failed"
+      },
+      "effectiveGeneration": "Effective generation {generation}",
+      "restoreOptions": "Restore the previous installation",
+      "restoreExternal": "Restore this revision in your deployment system. MAIster will wait for the observer to confirm the restoration.",
+      "restoreNative": "Confirm to restore the package installation recorded before this step.",
       "transition": "Declared transition",
       "productInitiative": "Open Product initiative",
       "installationNeeded": "Acceptance requires a verified installation.",
+      "installationVerified": "The installation is verified.",
       "engineeringDetails": "Engineering details",
       "status": {
         "pending": "Awaiting qualification",
@@ -8645,6 +8682,7 @@
       "openInitiative": "Open initiative"
     },
     "initiative": {
+      "sectionTitle": "Initiative",
       "decisions": "Space decisions",
       "activity": "Initiative activity",
       "backToSpace": "Back to space",

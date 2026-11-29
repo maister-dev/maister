@@ -64,6 +64,7 @@ export const spaceProposalPayloadSchema = z
     );
     const items = new Set(value.items.map((item) => item.itemId));
     const edges = new Set(value.edges.map(proposalEdgeKey));
+
     if (
       criteria.size !== value.criteria.length ||
       items.size !== value.items.length ||
@@ -143,16 +144,19 @@ export function parseSpaceProposalReply(reply: string): {
     ? `\n${reply}`
     : reply;
   const marker = normalized.indexOf(spaceProposalOpening);
+
   if (marker === -1) return { text: reply, envelope: null };
   const text = normalized.slice(0, marker).trim();
   const block = normalized.slice(marker + spaceProposalOpening.length);
   const closing = block.lastIndexOf("\n```");
+
   if (closing < 0 || block.slice(closing + 4).trim())
     return { text, envelope: null };
   try {
     const parsed = spaceProposalEnvelopeSchema.safeParse(
       JSON.parse(block.slice(0, closing)),
     );
+
     return { text, envelope: parsed.success ? parsed.data : null };
   } catch (error) {
     if (error instanceof SyntaxError) return { text, envelope: null };

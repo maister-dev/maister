@@ -38,7 +38,7 @@ import { isApplicationStopping } from "@/lib/server-lifecycle";
 // the health surface free of this file's domain graph.
 
 /**
- * The six production owner registries, one per `PromptOwnerSchema` kind.
+ * The production owner registries, one per `PromptOwnerSchema` kind.
  *
  * `agent_turn` is served by `createConsensusDraftPromptOwners`, NOT by
  * `agentPromptOwners`: the draft registry routes a `consensus_draft` variant to

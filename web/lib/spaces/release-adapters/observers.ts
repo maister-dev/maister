@@ -35,6 +35,7 @@ const installedStateSchema = z
 function readRegistration(target: Target) {
   if (!process.env.MAISTER_SPACE_RELEASE_OBSERVERS) return null;
   let decoded: unknown;
+
   try {
     decoded = JSON.parse(process.env.MAISTER_SPACE_RELEASE_OBSERVERS);
   } catch (error) {
@@ -42,9 +43,11 @@ function readRegistration(target: Target) {
     throw new MaisterError("CONFIG", "Invalid release observer registry");
   }
   const parsed = registrationSchema.safeParse(decoded);
+
   if (!parsed.success)
     throw new MaisterError("CONFIG", "Invalid release observer registry");
   const registration = parsed.data[target.deploymentScopeKey];
+
   if (
     !registration ||
     (target.observerPrincipalId &&
@@ -55,6 +58,7 @@ function readRegistration(target: Target) {
   const loopback =
     ["127.0.0.1", "[::1]"].includes(endpoint.hostname) &&
     target.environmentTier === "dev";
+
   if (
     endpoint.protocol !== "https:" &&
     (endpoint.protocol !== "http:" || !loopback)
@@ -65,6 +69,7 @@ function readRegistration(target: Target) {
     );
   if (endpoint.username || endpoint.password || endpoint.hash)
     throw new MaisterError("CONFIG", "Invalid configured release observer URL");
+
   return { ...registration, endpoint };
 }
 
@@ -76,6 +81,7 @@ export async function readExternalReleaseState(
   target: Target,
 ): Promise<Observation | null> {
   const registration = readRegistration(target);
+
   if (!registration) return null;
   try {
     const response = await fetch(registration.endpoint, {
@@ -87,11 +93,13 @@ export async function readExternalReleaseState(
         ? { Authorization: `Bearer ${registration.bearer}` }
         : {},
     });
+
     if (!response.ok) {
       log.warn(
         { targetId: target.id, status: response.status },
         "release observer readback refused",
       );
+
       return null;
     }
     const payload = await response.text();
@@ -99,6 +107,7 @@ export async function readExternalReleaseState(
       payload.length <= 16_384
         ? installedStateSchema.safeParse(JSON.parse(payload))
         : null;
+
     if (
       !value?.success ||
       value.data.deploymentScopeKey !== target.deploymentScopeKey
@@ -106,7 +115,9 @@ export async function readExternalReleaseState(
       return null;
     const observedAt = new Date(value.data.observedAt);
     const age = Date.now() - observedAt.getTime();
+
     if (age < -10_000 || age > 120_000) return null;
+
     return {
       sourceKind: "external_observer",
       observedAt,
@@ -127,6 +138,7 @@ export async function readExternalReleaseState(
       },
       "release observer unavailable",
     );
+
     return null;
   }
 }

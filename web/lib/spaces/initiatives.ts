@@ -82,6 +82,7 @@ async function readAgreement(db: SpaceDb, viewer: Viewer, row: InitiativeRow) {
         ),
       ),
     );
+
   if (!witness || !(await canReadProposalRevision(db, viewer, witness.draft)))
     return null;
 
@@ -93,6 +94,7 @@ async function readAgreement(db: SpaceDb, viewer: Viewer, row: InitiativeRow) {
     )
       return null;
   }
+
   return witness.agreement;
 }
 
@@ -114,6 +116,7 @@ async function projectsAreHeld(
         inArray(spaceProjects.projectId, projectIds),
       ),
     );
+
   return enrolled.length !== projectIds.length;
 }
 
@@ -125,6 +128,7 @@ export async function listSpaceInitiatives(
 ): Promise<{ items: SpaceInitiativeSummary[]; nextCursor: string | null }> {
   const { space } = await requireSpaceRole(db, spaceId, viewer.id, "reader");
   const limit = options.limit ?? 50;
+
   if (!Number.isInteger(limit) || limit < 1 || limit > 100)
     throw new MaisterError("CONFIG", "Invalid initiative limit");
   const scope = `initiatives:${spaceId}`;
@@ -133,6 +137,7 @@ export async function listSpaceInitiatives(
     : null;
   let after = cursor ? Number(cursor.at) : 0;
   const items: SpaceInitiativeSummary[] = [];
+
   while (items.length <= limit) {
     const batch = await db
       .select()
@@ -145,12 +150,15 @@ export async function listSpaceInitiatives(
       )
       .orderBy(asc(spaceInitiatives.keySeq))
       .limit(limit + 1);
+
     for (const row of batch) {
       const agreement = await readAgreement(db, viewer, row);
+
       if (!agreement) continue;
       const held =
         space.status === "retired" ||
         (await projectsAreHeld(db, spaceId, agreement.participatingProjectIds));
+
       items.push(summary(row, held));
       if (items.length > limit) break;
     }
@@ -158,6 +166,7 @@ export async function listSpaceInitiatives(
     after = batch.at(-1)!.keySeq;
   }
   const last = items[limit - 1];
+
   return {
     items: items.slice(0, limit),
     nextCursor:
@@ -188,8 +197,10 @@ export async function readSpaceInitiative(
         eq(spaceInitiatives.spaceId, spaceId),
       ),
     );
+
   if (!row) throw spaceNotFound();
   const agreement = await readAgreement(db, viewer, row);
+
   if (!agreement) throw spaceNotFound();
   const held =
     space.status === "retired" ||
@@ -291,6 +302,7 @@ export async function readSpaceInitiative(
       openBlockingClarificationCount: 0,
       progress: null,
     });
+
     return {
       itemId: item.proposalItemId,
       taskId: task.id,
@@ -311,6 +323,7 @@ export async function readSpaceInitiative(
           await listSpaceReleaseSets(db, viewer, spaceId, initiativeId)
         ).items.find((entry) => entry.status !== "stale")
       : undefined;
+
   return {
     initiative: summary(row, held),
     outcomeSummary: row.outcomeSummary,
@@ -343,6 +356,7 @@ export async function getSpaceInitiative(
   initiativeId: string,
 ) {
   const detail = await readSpaceInitiative(db, viewer, spaceId, initiativeId);
+
   return {
     ...detail,
     tasks: detail.tasks.map(({ number: _number, ...entry }) => entry),
@@ -370,6 +384,7 @@ export async function listTaskSpaceInitiatives(
     .where(eq(spaceInitiativeTasks.taskId, taskId))
     .limit(50);
   const visible: SpaceInitiativeSummary[] = [];
+
   for (const { initiative } of rows) {
     try {
       const { space } = await requireSpaceRole(
@@ -379,6 +394,7 @@ export async function listTaskSpaceInitiatives(
         "reader",
       );
       const agreement = await readAgreement(db, viewer, initiative);
+
       if (!agreement) continue;
       visible.push(
         summary(
@@ -396,5 +412,6 @@ export async function listTaskSpaceInitiatives(
         throw error;
     }
   }
+
   return visible;
 }

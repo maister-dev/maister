@@ -5,9 +5,12 @@ import type { SpaceDb } from "./access";
 
 import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 
+import { hasProjectActionInTx } from "./access";
 import { canReadProposalRevision } from "./proposals";
+import { readSpaceReviewBasis } from "./evidence";
 
 import {
+  projects,
   spaceInitiativeConfirmations,
   spaceDiscussions,
   spaceInitiatives,
@@ -18,9 +21,7 @@ import {
   spaceReviewBases,
   spaces,
 } from "@/lib/db/schema";
-import { requireProjectActionForUser } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
-import { readSpaceReviewBasis } from "./evidence";
 
 type SpaceAttentionItem = { id: string; title: string; href: string };
 
@@ -63,6 +64,7 @@ export async function listSpacePendingDecisions(
       .limit(50),
   ]);
   const reviews: SpaceAttentionItem[] = [];
+
   for (const candidate of candidates) {
     try {
       const basis = await readSpaceReviewBasis(
@@ -71,6 +73,7 @@ export async function listSpacePendingDecisions(
         candidate.spaceId,
         candidate.id,
       );
+
       if (basis?.eligibleToDecide)
         reviews.push({
           id: basis.reviewBasisId,
@@ -82,6 +85,7 @@ export async function listSpacePendingDecisions(
         throw error;
     }
   }
+
   return [...reviews, ...proposals];
 }
 
@@ -136,53 +140,54 @@ export async function listSpaceProposalDecisions(
     .limit(50);
 
   const items: SpaceAttentionItem[] = [];
+
   for (const { head, revision } of rows) {
     if (!(await canReadProposalRevision(db, viewer, revision))) continue;
-    try {
-      const projectByItem = new Map(
-        revision.items.map((item) => [item.itemId, item.projectId]),
+    const projectByItem = new Map(
+      revision.items.map((item) => [item.itemId, item.projectId]),
+    );
+    const projectIds = [...new Set(projectByItem.values())];
+    const enrolled = await db
+      .select({ id: spaceProjects.projectId })
+      .from(spaceProjects)
+      .innerJoin(projects, eq(projects.id, spaceProjects.projectId))
+      .where(
+        and(
+          eq(spaceProjects.spaceId, head.spaceId),
+          eq(spaceProjects.status, "active"),
+          inArray(spaceProjects.projectId, projectIds),
+          isNull(projects.archivedAt),
+        ),
       );
-      const projectIds = new Set(projectByItem.values());
-      const enrolled = await db
-        .select({ id: spaceProjects.projectId })
-        .from(spaceProjects)
-        .where(
-          and(
-            eq(spaceProjects.spaceId, head.spaceId),
-            eq(spaceProjects.status, "active"),
-            inArray(spaceProjects.projectId, [...projectIds]),
-          ),
-        );
-      if (enrolled.length !== projectIds.size) continue;
-      const edgeProjects = new Set(
-        revision.edges.flatMap((edge) => [
-          projectByItem.get(edge.fromItemId),
-          projectByItem.get(edge.toItemId),
-        ]),
-      );
-      for (const projectId of projectIds) {
-        await requireProjectActionForUser(viewer.id, projectId, "createTask");
-        if (edgeProjects.has(projectId))
-          await requireProjectActionForUser(
-            viewer.id,
-            projectId,
-            "manageTaskRelations",
-          );
-      }
-    } catch (error) {
-      if (
-        isMaisterError(error) &&
-        ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)
-      )
-        continue;
-      throw error;
-    }
+    if (enrolled.length !== projectIds.length) continue;
+
+    const edgeProjects = new Set(
+      revision.edges.flatMap((edge) => [
+        projectByItem.get(edge.fromItemId),
+        projectByItem.get(edge.toItemId),
+      ]),
+    );
+    const grants = await Promise.all(
+      projectIds.map((projectId) =>
+        hasProjectActionInTx(
+          db,
+          projectId,
+          viewer,
+          edgeProjects.has(projectId)
+            ? ["createTask", "manageTaskRelations"]
+            : ["createTask"],
+        ),
+      ),
+    );
+    if (grants.some((allowed) => !allowed)) continue;
+
     items.push({
       id: head.id,
       title: revision.title,
       href: `/product/discussions/${head.discussionId}?anchor=${revision.sourceMessageId}`,
     });
   }
+
   return items;
 }
 
@@ -224,6 +229,7 @@ export async function listSpaceConfirmationActivity(
     .orderBy(desc(spaceInitiativeConfirmations.createdAt))
     .limit(40);
   const items: SpaceAttentionItem[] = [];
+
   for (const { receipt, revision, spaceId } of rows) {
     if (!(await canReadProposalRevision(db, viewer, revision))) continue;
     items.push({
@@ -232,5 +238,6 @@ export async function listSpaceConfirmationActivity(
       href: `/product/spaces/${spaceId}/initiatives/${receipt.initiativeId}`,
     });
   }
+
   return items;
 }

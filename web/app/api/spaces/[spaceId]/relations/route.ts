@@ -24,11 +24,13 @@ export async function POST(
   try {
     const viewer = await requireActiveSession();
     const { spaceId } = await params;
+
     validateResourceIds(spaceId);
     const body = parseProposalRouteBody(
       spaceNativeRelationSchema,
       await parseSpaceJson(req),
     );
+
     return spaceJson(
       await createSpaceRelation(
         getDb(),

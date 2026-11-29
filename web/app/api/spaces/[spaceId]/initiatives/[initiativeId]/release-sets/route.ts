@@ -27,7 +27,9 @@ export async function GET(
   try {
     const viewer = await requireActiveSession();
     const { spaceId, initiativeId } = await params;
+
     validateResourceIds(spaceId, initiativeId);
+
     return spaceJson(
       await listSpaceReleaseSets(getDb(), viewer, spaceId, initiativeId),
     );
@@ -46,6 +48,7 @@ export async function POST(
   try {
     const viewer = await requireActiveSession();
     const { spaceId, initiativeId } = await params;
+
     validateResourceIds(spaceId, initiativeId);
     const body = parseProposalRouteBody(
       releaseSetSchema,
@@ -59,6 +62,7 @@ export async function POST(
       body,
       requireSpaceIdempotencyKey(req),
     );
+
     return spaceJson(receipt.result, receipt.replayed ? 200 : 201);
   } catch (error) {
     return spaceErrorResponse(

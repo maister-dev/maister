@@ -15,8 +15,10 @@ export async function DELETE(
   try {
     const viewer = await requireActiveSession();
     const { spaceId, relationId } = await params;
+
     validateResourceIds(spaceId, relationId);
     await deleteSpaceRelation(getDb(), viewer, spaceId, relationId);
+
     return spaceJson({ ok: true });
   } catch (error) {
     return spaceErrorResponse(

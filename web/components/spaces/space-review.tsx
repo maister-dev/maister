@@ -10,7 +10,7 @@ import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 
@@ -38,6 +38,11 @@ export function SpaceReview({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const returnButton = useRef<HTMLButtonElement>(null);
+  const returnComment = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (returning) returnComment.current?.focus();
+  }, [returning]);
   const key = useRef<{ payload: string; value: string } | null>(null);
   const endpoint = `/api/spaces/${spaceId}/initiatives/${initiativeId}`;
 
@@ -47,6 +52,7 @@ export function SpaceReview({
   ): Promise<void> {
     if (busy) return;
     const payload = JSON.stringify(fields);
+
     if (key.current?.payload !== payload)
       key.current = { payload, value: crypto.randomUUID() };
     setBusy(true);
@@ -60,8 +66,10 @@ export function SpaceReview({
         },
         body: payload,
       });
+
       if (!result.ok) {
         setError((await readSpaceApiErrorKey(result)).key);
+
         return;
       }
       setReturning(false);
@@ -76,6 +84,7 @@ export function SpaceReview({
   function bindEvidence(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+
     void submit("evidence", {
       expectedAgreementRevision: agreementRevision,
       expectedReviewGeneration: reviewGeneration,
@@ -88,6 +97,7 @@ export function SpaceReview({
     event.preventDefault();
     if (!basis) return;
     const form = new FormData(event.currentTarget);
+
     void submit("review-decisions", {
       reviewBasisId: basis.reviewBasisId,
       decision: "return",
@@ -110,6 +120,7 @@ export function SpaceReview({
             basis?.evidence.filter(
               (row) => row.criterionId === criterion.criterionId,
             ) ?? [];
+
           return (
             <li
               key={criterion.criterionId}
@@ -145,9 +156,9 @@ export function SpaceReview({
             <label className="grid gap-1">
               {t("review.criterion")}
               <select
+                required
                 className="rounded-md border border-line bg-paper p-2"
                 name="criterion"
-                required
               >
                 {inputs.criteria.map((item) => (
                   <option key={item.criterionId} value={item.criterionId}>
@@ -159,9 +170,9 @@ export function SpaceReview({
             <label className="grid gap-1">
               {t("review.revision")}
               <select
+                required
                 className="rounded-md border border-line bg-paper p-2"
                 name="artifact"
-                required
               >
                 {inputs.candidates.map((item) => (
                   <option key={item.id} value={item.id}>
@@ -190,11 +201,11 @@ export function SpaceReview({
             <label className="grid gap-1">
               {t("review.explainReturn")}
               <textarea
-                autoFocus
+                ref={returnComment}
+                required
                 className="rounded-md border border-line bg-paper p-2"
                 maxLength={4000}
                 name="comment"
-                required
                 rows={3}
               />
             </label>
@@ -202,8 +213,8 @@ export function SpaceReview({
               <legend>{t("review.affected")}</legend>
               {inputs.criteria.map((item) => (
                 <label
-                  className="flex items-baseline gap-2"
                   key={item.criterionId}
+                  className="flex items-baseline gap-2"
                 >
                   <input
                     name="affected"
@@ -235,22 +246,22 @@ export function SpaceReview({
           <div className="flex flex-wrap gap-2">
             <Button
               isDisabled={busy}
+              type="button"
               onPress={() =>
                 void submit("review-decisions", {
                   reviewBasisId: basis.reviewBasisId,
                   decision: "accept",
                 })
               }
-              type="button"
             >
               {t("review.accept")}
             </Button>
             <Button
-              isDisabled={busy}
-              onPress={() => setReturning(true)}
               ref={returnButton}
+              isDisabled={busy}
               type="button"
               variant="ghost"
+              onPress={() => setReturning(true)}
             >
               {t("review.return")}
             </Button>

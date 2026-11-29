@@ -5,6 +5,7 @@ import type { SpaceDb } from "./access";
 import type { CriterionEvidenceInput } from "./review-contract";
 
 import { randomUUID } from "node:crypto";
+
 import {
   and,
   desc,
@@ -20,10 +21,12 @@ import pino from "pino";
 import {
   assertSpaceWritable,
   evaluateSpaceReferenceAccess,
+  hasProjectActionInTx,
   requireSpaceRole,
   spaceNotFound,
 } from "./access";
 import { canReadProposalRevision } from "./proposals";
+import { readConfirmedReleasePin } from "./release-review-proof";
 
 import {
   artifactInstances,
@@ -37,6 +40,7 @@ import {
   spaceInitiatives,
   spaceInitiativeTasks,
   spaceProposalRevisions,
+  spaceReleaseObservations,
   spaceReviewBases,
   spaceReviewDecisions,
   tasks,
@@ -85,6 +89,7 @@ export async function readReviewWork(
         ),
       ),
   ]);
+
   return {
     mappings,
     ready:
@@ -128,6 +133,7 @@ export async function readAuthorizedInitiativeAgreement(
   const [initiative] = options.forUpdate
     ? await lookup.for("update")
     : await lookup;
+
   if (!initiative) throw spaceNotFound();
   const [entry] = await db
     .select({
@@ -157,8 +163,10 @@ export async function readAuthorizedInitiativeAgreement(
         ),
       ),
     );
+
   if (!entry || !(await canReadProposalRevision(db, viewer, entry.proposal)))
     throw spaceNotFound();
+
   return { space, memberRole, initiative, ...entry };
 }
 
@@ -177,6 +185,13 @@ export async function readArtifactEvidence(
       taskId: runs.taskId,
       capturedAt: productArtifactRevisions.createdAt,
       title: productArtifactRevisions.title,
+      current: sql<boolean>`${artifactInstances.validity} = 'current' AND NOT EXISTS (
+        SELECT 1 FROM product_artifact_revisions AS later
+         WHERE later.run_id = ${productArtifactRevisions.runId}
+           AND later.result_id = ${productArtifactRevisions.resultId}
+           AND later.revision > ${productArtifactRevisions.revision}
+           AND later.artifact_id IS NOT NULL AND later.abandoned_at IS NULL
+      )`,
     })
     .from(productArtifactRevisions)
     .innerJoin(runs, eq(runs.id, productArtifactRevisions.runId))
@@ -194,6 +209,7 @@ export async function readArtifactEvidence(
         isNull(productArtifactRevisions.abandonedAt),
       ),
     );
+
   if (!source?.projectId) return null;
   const readable = await evaluateSpaceReferenceAccess(db, viewer, {
     refKind: "artifact",
@@ -201,6 +217,7 @@ export async function readArtifactEvidence(
     targetRevision: source.revision,
     projectId: source.projectId,
   });
+
   return readable ? { ...source, projectId: source.projectId } : null;
 }
 
@@ -215,16 +232,45 @@ export async function readBasisEvidence(
     .where(eq(spaceCriterionEvidence.reviewBasisId, basis.id))
     .limit(101);
   const readable: { row: Evidence; previewHref: string | null }[] = [];
+
   for (const row of rows) {
+    if (row.validity !== "valid") continue;
+    if (
+      row.evidenceKind === "release_observation" &&
+      row.producerProjectId &&
+      basis.releaseSetId
+    ) {
+      if (
+        !(await hasProjectActionInTx(db, row.producerProjectId, viewer, [
+          "readRepoFiles",
+        ]))
+      )
+        continue;
+      const [observation] = await db
+        .select({ id: spaceReleaseObservations.id })
+        .from(spaceReleaseObservations)
+        .where(
+          and(
+            eq(spaceReleaseObservations.id, row.sourceId),
+            eq(spaceReleaseObservations.releaseSetId, basis.releaseSetId),
+            eq(spaceReleaseObservations.evidenceDigest, row.contentDigest),
+            eq(spaceReleaseObservations.verdict, "verified"),
+          ),
+        );
+
+      if (observation) readable.push({ row, previewHref: null });
+      continue;
+    }
     const source =
       row.evidenceKind === "artifact_revision"
         ? await readArtifactEvidence(db, viewer, row.sourceId)
         : null;
+
     if (
       !source ||
+      (basis.status === "open" && !source.current) ||
       source.digest !== row.contentDigest ||
-      String(source.revision) !== row.sourceRevision ||
-      row.validity !== "valid"
+      String(source.revision) !== row.sourceRevision
     )
       continue;
     readable.push({
@@ -232,6 +278,7 @@ export async function readBasisEvidence(
       previewHref: `/product/shared/${source.runId}?artifact=${source.id}`,
     });
   }
+
   return {
     complete: rows.length === readable.length && rows.length <= 100,
     readable,
@@ -258,6 +305,7 @@ export async function readCurrentReviewBasis(
         ),
       ),
     );
+
   return basis;
 }
 
@@ -279,12 +327,14 @@ export async function readSpaceReviewBasis(
           ),
         )
     : [];
+
   if (basisId && !requested) throw spaceNotFound();
   const { space, initiative, agreement } =
     await readAuthorizedInitiativeAgreement(db, viewer, spaceId, initiativeId, {
       agreementRevision: requested?.agreementRevision,
     });
   const basis = requested ?? (await readCurrentReviewBasis(db, initiative));
+
   if (!basis) return null;
   const { complete, readable } = await readBasisEvidence(db, viewer, basis);
   const missing = agreement.criteria.filter(
@@ -302,6 +352,7 @@ export async function readSpaceReviewBasis(
     .orderBy(desc(spaceReviewDecisions.decidedAt))
     .limit(100);
   const priorDecisions = [];
+
   for (const item of priorRows) {
     try {
       await readAuthorizedInitiativeAgreement(
@@ -316,8 +367,10 @@ export async function readSpaceReviewBasis(
       throw error;
     }
     const evidence = await readBasisEvidence(db, viewer, item.basis);
+
     if (!evidence.complete) continue;
     const { decision } = item;
+
     priorDecisions.push({
       decisionId: decision.id,
       reviewBasisId: item.basis.id,
@@ -329,7 +382,17 @@ export async function readSpaceReviewBasis(
       decidedAt: decision.decidedAt.toISOString(),
     });
   }
+  const installed =
+    basis.status === "open" && basis.releaseSetId
+      ? await readConfirmedReleasePin(db, {
+          releaseId: basis.releaseSetId,
+          spaceId,
+          initiativeId,
+          agreementRevision: basis.agreementRevision,
+        })
+      : null;
   const work = await readReviewWork(db, agreement, spaceId);
+
   log.debug(
     {
       initiativeId,
@@ -340,6 +403,7 @@ export async function readSpaceReviewBasis(
     },
     "initiative review evidence evaluated",
   );
+
   return {
     reviewBasisId: basis.id,
     initiativeId: initiative.id,
@@ -356,7 +420,8 @@ export async function readSpaceReviewBasis(
       initiative.ownerUserId === viewer.id &&
       basis.agreementRevision === initiative.currentAgreementRevision &&
       basis.reviewGeneration === initiative.currentReviewGeneration &&
-      basis.coverageKind === "deliverable_only" &&
+      (basis.coverageKind === "deliverable_only" ||
+        Boolean(installed && installed.pinDigest === basis.releaseSetDigest)) &&
       complete &&
       missing.length === 0,
     evidence: readable.map(({ row, previewHref }) => ({
@@ -390,6 +455,7 @@ export async function bindArtifactCriterionEvidence(
         initiativeId,
         { forUpdate: true },
       );
+
     assertSpaceWritable(space);
     if (memberRole === "reader")
       throw new MaisterError(
@@ -414,7 +480,9 @@ export async function bindArtifactCriterionEvidence(
       viewer,
       input.artifactRevisionId,
     );
+
     if (!source) throw spaceNotFound();
+    if (!source.current) reviewBasisConflict("evidence_missing_or_stale");
     const [mapping] = await tx
       .select({ id: spaceInitiativeTasks.id })
       .from(spaceInitiativeTasks)
@@ -439,6 +507,7 @@ export async function bindArtifactCriterionEvidence(
           eq(tasks.projectId, source.projectId),
         ),
       );
+
     if (!mapping) throw spaceNotFound();
     if (
       !(await lockProjectWriteGrant(tx, source.projectId, viewer.id, [
@@ -485,6 +554,7 @@ export async function bindArtifactCriterionEvidence(
             !agreement.criteria.some(({ criterionId }) => criterionId === item),
         ) ||
         input.criterionIds.some((id) => returned.affected.includes(id)));
+
     if (requiredFresh && source.capturedAt <= returned.at)
       reviewBasisConflict("evidence_missing_or_stale");
     if (
@@ -501,16 +571,20 @@ export async function bindArtifactCriterionEvidence(
       ? initiative.currentReviewGeneration + 1
       : initiative.currentReviewGeneration;
     const id = randomUUID();
+
     await tx.insert(spaceReviewBases).values({
       id,
       initiativeId,
       agreementRevision: initiative.currentAgreementRevision,
       reviewGeneration: nextGeneration,
       coverageKind: agreement.coverageKind,
+      releaseSetId: basis?.releaseSetId,
+      releaseSetDigest: basis?.releaseSetDigest,
     });
     const rows = (existingEvidence?.readable ?? []).filter(
       ({ row }) => !input.criterionIds.includes(row.criterionId),
     );
+
     for (const { row } of rows) {
       await tx
         .insert(spaceCriterionEvidence)
@@ -540,7 +614,8 @@ export async function bindArtifactCriterionEvidence(
       .set({
         currentReviewGeneration: nextGeneration,
         status:
-          agreement.coverageKind === "deliverable_only" &&
+          (agreement.coverageKind === "deliverable_only" ||
+            Boolean(basis?.releaseSetId)) &&
           agreement.criteria.every(
             (criterion) =>
               input.criterionIds.includes(criterion.criterionId) ||
@@ -561,6 +636,7 @@ export async function bindArtifactCriterionEvidence(
       },
       "criterion evidence revision pinned",
     );
+
     return id;
   });
 }
@@ -574,6 +650,7 @@ export async function getSpaceReviewInputs(
   const { space, initiative, agreement, memberRole } =
     await readAuthorizedInitiativeAgreement(db, viewer, spaceId, initiativeId);
   const criteria = agreement.criteria;
+
   if (
     memberRole === "reader" ||
     space.status !== "active" ||
@@ -612,9 +689,13 @@ export async function getSpaceReviewInputs(
     .orderBy(desc(productArtifactRevisions.createdAt))
     .limit(50);
   const candidates: { id: string; title: string }[] = [];
+
   for (const { id } of rows) {
     const source = await readArtifactEvidence(db, viewer, id);
-    if (source) candidates.push({ id: source.id, title: source.title });
+
+    if (source?.current)
+      candidates.push({ id: source.id, title: source.title });
   }
+
   return { criteria, candidates };
 }

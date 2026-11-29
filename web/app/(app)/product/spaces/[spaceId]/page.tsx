@@ -1,11 +1,12 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { SpaceOverviewGroupBy } from "@/lib/spaces/types";
 
 import { getTranslations } from "next-intl/server";
-import { SpaceAttentionList } from "@/components/spaces/space-attention-list";
-import { listSpacePendingDecisions } from "@/lib/spaces/attention";
 import { notFound } from "next/navigation";
 
+import { SpaceAttentionList } from "@/components/spaces/space-attention-list";
+import { listSpacePendingDecisions } from "@/lib/spaces/attention";
 import { SpaceOverview } from "@/components/spaces/space-overview";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
@@ -19,6 +20,12 @@ import { listSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { listSpaceDiscussions } from "@/lib/spaces/conversations";
 import { spaceUuidSchema } from "@/lib/spaces/schemas";
 import { getSpace } from "@/lib/spaces/store";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("spaces");
+
+  return { title: t("productSpace") };
+}
 
 function parseGroupBy(
   raw: string | string[] | undefined,

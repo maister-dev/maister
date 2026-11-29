@@ -3301,6 +3301,24 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       },
     ),
     ...classified(
+      "lib/spaces/release-adapters/native-package.ts",
+      "repository-worktree",
+      "The fenced release step uses native package attachment against the enrolled repository project",
+      [
+        [
+          "adoptNativeRelease",
+          "lib/packages/attach.ts#changeLaunchPackage",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "scripts/record-space-qualification.ts",
+      "build-tooling",
+      "The trusted qualification CLI reads its explicit report input outside the Web process",
+      [["main", "node:fs/promises.readFile", "read"]],
+    ),
+    ...classified(
       "scripts/smoke-production-image.ts",
       "build-tooling",
       "build/CI tooling over the checkout (.next artifacts, generated docs, image smoke); never runs inside the web process",

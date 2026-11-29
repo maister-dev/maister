@@ -25,6 +25,7 @@ describe("release continuity", () => {
           ? ("guarded_refusal" as const)
           : ("passed" as const),
     }));
+
     expect(deriveReleaseQualification(matrix, allowTargetOnly)).toMatchObject({
       status: "no_safe_order",
       targetPassed: true,
@@ -35,6 +36,7 @@ describe("release continuity", () => {
       ...entry,
       outcome: "passed" as const,
     }));
+
     expect(deriveReleaseQualification(matrix, allowBothOrders)).toMatchObject({
       status: "qualified",
       targetPassed: true,
@@ -48,6 +50,7 @@ describe("release continuity", () => {
           ? ("failed" as const)
           : entry.outcome,
     }));
+
     expect(deriveReleaseQualification(matrix, rejectTarget)).toMatchObject({
       status: "target_failed",
       targetPassed: false,
@@ -62,6 +65,7 @@ describe("release continuity", () => {
       combinationDigest: cell.combinationDigest,
       outcome: "passed" as const,
     }));
+
     expect(
       deriveReleaseQualification(matrix, observations.slice(1)),
     ).toMatchObject({ status: "held", selectedOrder: null });
@@ -77,11 +81,53 @@ describe("release continuity", () => {
         { projectId: "third", commitSha: value.repeat(40) },
       ],
     });
+
     expect(
       deriveReleaseQualification(
         planReleaseMatrix(add(baseline, "a"), add(candidate, "b")),
         [],
       ),
     ).toMatchObject({ status: "held", selectedOrder: null });
+  });
+
+  it("qualifies a declared three-project order only when every transition on it passes", () => {
+    const third = "worker";
+    const addWorker = (tuple: typeof baseline, revision: string) => ({
+      pins: [
+        ...tuple.pins,
+        { projectId: third, commitSha: revision.repeat(40) },
+      ],
+    });
+    const skipped = ["plugins", "maister", third];
+    const allowed = ["maister", "plugins", third];
+    const matrix = planReleaseMatrix(
+      addWorker(baseline, "a"),
+      addWorker(candidate, "b"),
+      [skipped, allowed],
+    );
+    const firstUnsafeTransition = matrix.paths[0]?.intermediateCells[0];
+    const sharedTransition = matrix.paths[1]?.intermediateCells[1];
+    const observations = matrix.cells.map(({ cellKey, combinationDigest }) => ({
+      cellKey,
+      combinationDigest,
+      outcome:
+        cellKey === firstUnsafeTransition
+          ? ("failed" as const)
+          : ("passed" as const),
+    }));
+
+    expect(deriveReleaseQualification(matrix, observations)).toMatchObject({
+      status: "qualified",
+      selectedOrder: allowed,
+    });
+    expect(
+      deriveReleaseQualification(
+        matrix,
+        observations.filter(({ cellKey }) => cellKey !== sharedTransition),
+      ),
+    ).toMatchObject({
+      status: "held",
+      selectedOrder: null,
+    });
   });
 });

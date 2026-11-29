@@ -3,6 +3,7 @@ import type { getSpaceReleaseSet } from "@/lib/spaces/release-set";
 
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
+
 import { EngineeringReleaseActions } from "./engineering-release-actions";
 
 type Release = Awaited<ReturnType<typeof getSpaceReleaseSet>>;
@@ -11,10 +12,12 @@ export async function EngineeringReleaseMatrix({
   release,
   canOperate,
   canManage,
+  restoreTargets,
 }: {
   release: Release;
   canOperate: boolean;
   canManage: boolean;
+  restoreTargets: ReadonlyMap<string, string>;
 }): Promise<ReactElement> {
   const t = await getTranslations("spaces.release");
   const active = release.steps.some((step) =>
@@ -24,6 +27,7 @@ export async function EngineeringReleaseMatrix({
     ["ready", "held"].includes(step.status),
   );
   const actions: ("hold" | "recheck" | "apply_next" | "reconcile")[] = [];
+
   if (canOperate && release.status === "qualified") {
     if (active) actions.push("reconcile");
     else if (ready) actions.push("apply_next");
@@ -32,8 +36,9 @@ export async function EngineeringReleaseMatrix({
     if (release.status !== "held") actions.push("hold");
     actions.push("recheck");
   }
+
   return (
-    <section className="grid gap-4" aria-labelledby="release-matrix">
+    <section aria-labelledby="release-matrix" className="grid gap-4">
       <header className="flex flex-wrap items-baseline justify-between gap-3">
         <h2 className="m-0 text-xl font-semibold" id="release-matrix">
           {t("matrix")}
@@ -81,6 +86,11 @@ export async function EngineeringReleaseMatrix({
                       <code className="break-all">
                         {check.platformSha} · {check.packagePeeledSha}
                       </code>
+                      {check.materialDigest ? (
+                        <code className="break-all">
+                          {check.materialDigest}
+                        </code>
+                      ) : null}
                       <time dateTime={check.executedAt}>
                         {check.executedAt}
                       </time>
@@ -98,29 +108,96 @@ export async function EngineeringReleaseMatrix({
             {t("steps")}
           </h3>
           <ol className="divide-y divide-line">
-            {release.steps.map((step) => (
-              <li
-                key={step.stepId}
-                className="flex flex-wrap items-start justify-between gap-2 py-3 text-sm"
-              >
-                <span className="grid gap-1">
-                  <strong>{t(`stepKind.${step.stepKind}`)}</strong>
-                  <code className="break-all text-xs text-mute">
-                    {step.expectedRef}
-                  </code>
-                </span>
-                <span className="grid gap-1 text-xs text-mute">
-                  <span>{t(`stepStatus.${step.status}`)}</span>
-                  {step.failureReason ? (
-                    <span>
-                      {t.has(`reason.${step.failureReason}`)
-                        ? t(`reason.${step.failureReason}`)
-                        : step.failureReason}
-                    </span>
+            {release.steps.map((step) => {
+              const restoreRef = restoreTargets.get(step.stepId);
+              const readback = step.latestReadback;
+
+              return (
+                <li
+                  key={step.stepId}
+                  className="flex flex-wrap items-start justify-between gap-2 py-3 text-sm"
+                >
+                  <span className="grid gap-1">
+                    <strong>{t(`stepKind.${step.stepKind}`)}</strong>
+                    <code className="break-all text-xs text-mute">
+                      {step.expectedRef}
+                    </code>
+                  </span>
+                  <span className="grid gap-1 text-xs text-mute">
+                    <span>{t(`stepStatus.${step.status}`)}</span>
+                    {step.failureReason ? (
+                      <span>
+                        {t.has(`reason.${step.failureReason}`)
+                          ? t(`reason.${step.failureReason}`)
+                          : step.failureReason}
+                      </span>
+                    ) : null}
+                  </span>
+                  {readback ? (
+                    <details className="basis-full text-xs text-mute">
+                      <summary className="cursor-pointer">
+                        {t("lastObservation")}
+                      </summary>
+                      <dl className="grid gap-1 pt-1">
+                        <dt>{t("observedRef")}</dt>
+                        <dd>
+                          <code className="break-all">{readback.ref}</code>
+                        </dd>
+                        {readback.digest ? (
+                          <>
+                            <dt>{t("setup.digest")}</dt>
+                            <dd>
+                              <code className="break-all">
+                                {readback.digest}
+                              </code>
+                            </dd>
+                          </>
+                        ) : null}
+                        <dt>{t("observationResult")}</dt>
+                        <dd>{t(`observationVerdict.${readback.verdict}`)}</dd>
+                        {readback.effectiveGeneration !== null ? (
+                          <dd>
+                            {t("effectiveGeneration", {
+                              generation: readback.effectiveGeneration,
+                            })}
+                          </dd>
+                        ) : null}
+                        <dt>{t("observedAt")}</dt>
+                        <dd>
+                          <time dateTime={readback.observedAt}>
+                            {readback.observedAt}
+                          </time>
+                        </dd>
+                      </dl>
+                    </details>
                   ) : null}
-                </span>
-              </li>
-            ))}
+                  {restoreRef ? (
+                    <details className="basis-full text-xs text-mute">
+                      <summary className="cursor-pointer">
+                        {t("restoreOptions")}
+                      </summary>
+                      <p className="my-2">
+                        {t(
+                          step.stepKind === "external_deploy"
+                            ? "restoreExternal"
+                            : "restoreNative",
+                        )}
+                      </p>
+                      <code className="break-all">{restoreRef}</code>
+                      <EngineeringReleaseActions
+                        actions={["restore"]}
+                        releaseId={release.releaseSetId}
+                        restore={{
+                          stepId: step.stepId,
+                          revision: step.revision,
+                          targetRef: restoreRef,
+                        }}
+                      />
+                    </details>
+                  ) : null}
+                </li>
+              );
+            })}
           </ol>
         </section>
       ) : null}

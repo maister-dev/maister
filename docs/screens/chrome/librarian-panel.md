@@ -224,6 +224,10 @@ and RU copy — the entry label (**Librarian / Библиотекарь**), the 
 names, every disabled reason, and the reset / clear-history confirmations.
 Work-stage chips reuse `workStage`.
 
+## Shared Space discussions
+
+In a Space discussion the Librarian responds using the selected repositories and current source grants. Continue the same conversation to clarify a draft or explicitly request an amendment to an agreed initiative. The proposal card holds the confirmation action. The Librarian can propose native tasks and their prerequisites through that card.
+
 ## Linked artifacts
 
 - ADRs: [ADR-191](../../decisions.md#adr-191-librarian-surface-top-navigation-entry-and-right-side-panel)

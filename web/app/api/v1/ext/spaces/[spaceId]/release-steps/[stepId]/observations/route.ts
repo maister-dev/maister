@@ -40,6 +40,7 @@ export function POST(
           "Observer credentials must have an active human principal",
         );
       const { spaceId, stepId } = await params;
+
       validateResourceIds(spaceId, stepId);
       const db = getDb();
       const [step] = await db
@@ -54,6 +55,7 @@ export function POST(
             eq(spaceReleaseSteps.id, stepId),
           ),
         );
+
       if (!step || (actor.projectId && actor.projectId !== step.projectId))
         throw spaceNotFound();
       const user = await requireActiveUserById(actor.ownerUserId);
@@ -70,6 +72,7 @@ export function POST(
         requireSpaceIdempotencyKey(req),
         actor.tokenId,
       );
+
       return spaceJson(result, 202);
     },
     (error) => spaceErrorResponse(error, `POST ${endpoint}`),

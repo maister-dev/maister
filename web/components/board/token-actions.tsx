@@ -331,6 +331,8 @@ function scopeText(labels: TokenLabels, scope: UserTokenScope): string {
       return labels.scopeTargetsRestart;
     case "targets:recover":
       return labels.scopeTargetsRecover;
+    case "spaces:release:observe":
+      return labels.scopeSpacesReleaseObserve;
     case "knowledge:read":
       return labels.scopeKnowledgeRead;
     case "knowledge:propose":

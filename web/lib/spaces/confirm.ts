@@ -12,7 +12,7 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { assertSpaceWritable, requireSpaceRole, spaceNotFound } from "./access";
@@ -47,6 +47,7 @@ const log = pino({
   name: "spaces.confirm",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
 type Receipt = SpaceProposalConfirmReceipt;
 type TaskRef = Receipt["tasks"][number];
 
@@ -65,11 +66,12 @@ async function lockEligibleProjects(
   requirements: Map<string, Set<ProjectAction>>,
 ): Promise<void> {
   const ids = [...requirements.keys()].sort();
+
   if (!ids.length) return;
   const projectRows = await tx
     .select({ id: projects.id })
     .from(projects)
-    .where(inArray(projects.id, ids))
+    .where(and(inArray(projects.id, ids), isNull(projects.archivedAt)))
     .orderBy(asc(projects.id))
     .for("no key update");
   const enrolled = await tx
@@ -82,6 +84,7 @@ async function lockEligibleProjects(
         inArray(spaceProjects.projectId, ids),
       ),
     );
+
   if (projectRows.length !== ids.length || enrolled.length !== ids.length)
     conflict("project_withdrawn");
   for (const id of ids) {
@@ -123,12 +126,14 @@ async function addOwnedRelation(
       eq(taskRelations.toTaskId, to.taskId),
       eq(taskRelations.kind, kind),
     );
+
     if (result.created) {
       const [owned] = await tx
         .update(taskRelations)
         .set({ spaceId, initiativeId })
         .where(predicate)
         .returning({ id: taskRelations.id });
+
       if (owned) return owned.id;
     }
     const [existing] = await tx
@@ -139,10 +144,12 @@ async function addOwnedRelation(
       })
       .from(taskRelations)
       .where(predicate);
+
     if (!existing)
       throw new MaisterError("CRASH", "Created relation disappeared");
     if (existing.spaceId !== spaceId || existing.initiativeId !== initiativeId)
       conflict("relation_already_owned");
+
     return existing.id;
   } catch (error) {
     if (isMaisterError(error) && error.code === "CONFLICT") {
@@ -181,6 +188,7 @@ async function materialize(
         forUpdate: true,
         requireWrite: true,
       });
+
     if (
       !space ||
       discussion.scopeKind !== "space" ||
@@ -203,6 +211,7 @@ async function materialize(
         ),
       )
       .for("update");
+
     if (!head) throw spaceNotFound();
     const [revision] = await tx
       .select()
@@ -213,6 +222,7 @@ async function materialize(
           eq(spaceProposalRevisions.revision, request.expectedRevision),
         ),
       );
+
     if (!revision) conflict("proposal_revision_stale");
     if (!(await canReadProposalRevision(tx, viewer, revision)))
       throw spaceNotFound();
@@ -241,6 +251,7 @@ async function materialize(
       .select()
       .from(spaceIdempotencyRecords)
       .where(idemWhere);
+
     if (replay && replay.requestDigest !== digest)
       conflict("idempotency_payload_mismatch");
     if (revision.payloadDigest !== request.payloadDigest)
@@ -255,9 +266,11 @@ async function materialize(
           eq(spaceInitiativeConfirmations.proposalRevision, revision.revision),
         ),
       );
+
     if (logical && logical.requestDigest !== digest)
       conflict("proposal_revision_stale");
     const amendment = request.amendment;
+
     if (!logical && head.status !== "draft")
       conflict("proposal_revision_stale");
     if (
@@ -276,9 +289,11 @@ async function materialize(
     const grants = new Map<string, Set<ProjectAction>>();
     const grant = (id: string, action: ProjectAction): void => {
       const actions = grants.get(id) ?? new Set();
+
       actions.add(action);
       grants.set(id, actions);
     };
+
     for (const item of revision.items) grant(item.projectId, "createTask");
     for (const edge of revision.edges) {
       grant(itemMap.get(edge.fromItemId)!.projectId, "manageTaskRelations");
@@ -314,6 +329,7 @@ async function materialize(
             .for("update")
         : [];
     const previous = prior[0];
+
     if (amendment && !logical) {
       if (!previous) throw spaceNotFound();
       if (previous.ownerUserId !== viewer.id && spaceRole !== "owner")
@@ -379,9 +395,11 @@ async function materialize(
     const withdrawnEdges = (previousDraft?.edges ?? []).filter(
       (edge) => !newEdgeKeys.has(proposalEdgeKey(edge)),
     );
+
     for (const edge of withdrawnEdges) {
       for (const item of [edge.fromItemId, edge.toItemId]) {
         const projectId = mappingByItem.get(item)?.projectId;
+
         if (projectId) grant(projectId, "manageTaskRelations");
       }
     }
@@ -390,6 +408,7 @@ async function materialize(
       const old = previousDraft?.items.find(
         (entry) => entry.itemId === item.itemId,
       );
+
       if (mapping && mapping.projectId !== item.projectId)
         conflict("stale_revision");
       if (mapping?.taskId && old && contentDigest(old) !== contentDigest(item))
@@ -413,15 +432,19 @@ async function materialize(
         expiresAt: new Date(Date.now() + 90 * 86400_000),
       });
     };
+
     if (logical) {
       if (amendment && amendment.initiativeId !== logical.initiativeId)
         throw spaceNotFound();
       const receipt = { ...logical.receipt, created: false };
+
       await remember(receipt);
+
       return receipt;
     }
 
     const agreementRevision = (previous?.currentAgreementRevision ?? 0) + 1;
+
     if (!previous) {
       const [next] = await tx
         .select({
@@ -429,6 +452,7 @@ async function materialize(
         })
         .from(spaceInitiatives)
         .where(eq(spaceInitiatives.spaceId, space.id));
+
       await tx.insert(spaceInitiatives).values({
         id: initiativeId,
         spaceId: space.id,
@@ -485,6 +509,7 @@ async function materialize(
 
     const confirmationId = randomUUID();
     const taskRefsByItem = new Map<string, TaskRef>();
+
     for (const item of revision.items) {
       const previousMapping = mappingByItem.get(item.itemId);
       const old = previousDraft?.items.find(
@@ -492,6 +517,7 @@ async function materialize(
       );
       const prompt = item.summary || item.title;
       let taskId = previousMapping?.taskId;
+
       if (taskId && old && contentDigest(old) !== contentDigest(item)) {
         await updateTask(
           taskId,
@@ -513,6 +539,7 @@ async function materialize(
         ).taskId;
       }
       const ref = { itemId: item.itemId, taskId, projectId: item.projectId };
+
       taskRefsByItem.set(item.itemId, ref);
       await tx.insert(spaceInitiativeTasks).values({
         id: randomUUID(),
@@ -535,6 +562,7 @@ async function materialize(
     for (const edge of withdrawnEdges) {
       const from = mappingByItem.get(edge.fromItemId);
       const to = mappingByItem.get(edge.toItemId);
+
       if (!from?.taskId || !from.projectId || !to?.taskId) continue;
       const [owned] = await tx
         .select({ id: taskRelations.id })
@@ -548,6 +576,7 @@ async function materialize(
           ),
         )
         .for("update");
+
       if (!owned) continue;
       await removeTaskRelation(
         {
@@ -578,6 +607,7 @@ async function materialize(
       created: true,
       tasks: [...taskRefsByItem.values()],
     };
+
     await tx.insert(spaceInitiativeConfirmations).values({
       id: confirmationId,
       initiativeId,
@@ -612,6 +642,7 @@ async function materialize(
       },
       "space proposal materialized",
     );
+
     return receipt;
   });
 }
@@ -644,7 +675,9 @@ export async function amendSpaceInitiative(
         eq(spaceProposals.spaceId, spaceId),
       ),
     );
+
   if (!proposal) throw spaceNotFound();
+
   return materialize(db, viewer, {
     discussionId: proposal.discussionId,
     proposalId: input.proposalId,
@@ -678,6 +711,7 @@ export function createSpaceRelation(
       "contributor",
       { forUpdate: true },
     );
+
     assertSpaceWritable(space);
     const endpoints = await tx
       .select({ id: tasks.id, projectId: tasks.projectId })
@@ -685,6 +719,7 @@ export function createSpaceRelation(
       .where(inArray(tasks.id, [input.fromTaskId, input.toTaskId]));
     const from = endpoints.find((task) => task.id === input.fromTaskId);
     const to = endpoints.find((task) => task.id === input.toTaskId);
+
     if (!from || !to) throw spaceNotFound();
     await lockEligibleProjects(
       tx,
@@ -709,11 +744,13 @@ export function createSpaceRelation(
           eq(spaceIdempotencyRecords.idempotencyKey, key),
         ),
       );
+
     if (existing) {
       if (existing.requestDigest !== digest)
         conflict("idempotency_payload_mismatch");
       if (typeof existing.responseJson.relationId !== "string")
         throw new MaisterError("CRASH", "Invalid relation receipt");
+
       return {
         ...input,
         spaceId,
@@ -729,6 +766,7 @@ export function createSpaceRelation(
       { taskId: to.id, projectId: to.projectId },
       input.kind,
     );
+
     await tx.insert(spaceIdempotencyRecords).values({
       principalUserId: viewer.id,
       spaceId,
@@ -740,6 +778,7 @@ export function createSpaceRelation(
       responseJson: { relationId },
       expiresAt: new Date(Date.now() + 90 * 86400_000),
     });
+
     return { ...input, spaceId, relationId };
   });
 }
@@ -758,6 +797,7 @@ export async function deleteSpaceRelation(
       "contributor",
       { forUpdate: true },
     );
+
     assertSpaceWritable(space);
     const [relation] = await tx
       .select()
@@ -768,11 +808,13 @@ export async function deleteSpaceRelation(
           eq(taskRelations.spaceId, spaceId),
         ),
       );
+
     if (!relation || relation.initiativeId) throw spaceNotFound();
     const [to] = await tx
       .select({ projectId: tasks.projectId })
       .from(tasks)
       .where(eq(tasks.id, relation.toTaskId));
+
     if (!to) throw spaceNotFound();
     await lockEligibleProjects(
       tx,

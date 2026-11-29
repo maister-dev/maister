@@ -24,6 +24,7 @@ export async function POST(
   try {
     const viewer = await requireActiveSession();
     const { spaceId, initiativeId } = await params;
+
     validateResourceIds(spaceId, initiativeId);
     const input = parseProposalRouteBody(
       reviewDecisionSchema,
@@ -37,6 +38,7 @@ export async function POST(
       input,
       requireSpaceIdempotencyKey(req),
     );
+
     return spaceJson(decision, decision.replayed ? 200 : 201);
   } catch (error) {
     return spaceErrorResponse(

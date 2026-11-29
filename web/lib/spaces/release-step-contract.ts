@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const RESTORE_PENDING = "restore_pending";
+
 const version = z.number().int().positive();
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const ref = z.string().trim().min(1).max(256);

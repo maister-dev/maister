@@ -51695,7 +51695,23 @@ components:
         expectedRef: { type: string, minLength: 1, maxLength: 256 }
         expectedDigest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }
         status: { type: string, enum: [pending, ready, claimed, dispatched, unknown, verified, failed, held, skipped] }
-        failureReason: { type: string, nullable: true, maxLength: 2000 }
+        failureReason:
+          type: string
+          nullable: true
+          maxLength: 2000
+          description: An unknown step with restore_pending is awaiting independent evidence of the captured prior installed state.
+        latestReadback:
+          type: object
+          nullable: true
+          description: Latest persisted independent readback in the release-set projection. Its observation time identifies when the target state was verified.
+          required: [ref, digest, verdict, effectiveGeneration, observedAt]
+          additionalProperties: false
+          properties:
+            ref: { type: string, minLength: 1, maxLength: 256 }
+            digest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }
+            verdict: { type: string, enum: [verified, mismatch, failed] }
+            effectiveGeneration: { type: integer, nullable: true, minimum: 1 }
+            observedAt: { type: string, format: date-time }
         revision: { type: integer, minimum: 1 }
         leaseEpoch: { type: integer, minimum: 1 }
         leaseExpiresAt: { type: string, format: date-time }
@@ -51793,12 +51809,12 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [targetId, stepKind, expectedRef]
+            required: [targetId, stepKind, expectedRef, expectedDigest]
             properties:
               targetId: { type: string, format: uuid }
               stepKind: { type: string, enum: [native_package_adopt, external_deploy, joint_verify, rollback] }
               expectedRef: { type: string, minLength: 1, maxLength: 256 }
-              expectedDigest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }
+              expectedDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
     SpaceReleaseSetActionBody:
       type: object
       additionalProperties: false

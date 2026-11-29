@@ -927,7 +927,7 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
       ).rows[0].value,
       token: (
         await partial.pool.query(
-          "SELECT to_jsonb(t)-ARRAY['bound_run_id','origin_kind','revocation_reason','company_id','company_run_id','knowledge_node_attempt_id','installation_run_id'] value FROM project_tokens t WHERE id=$1",
+          "SELECT to_jsonb(t)-ARRAY['bound_run_id','origin_kind','revocation_reason','company_id','company_run_id','knowledge_node_attempt_id','installation_run_id','space_discussion_turn_id'] value FROM project_tokens t WHERE id=$1",
           [tokenId],
         )
       ).rows[0].value,
@@ -969,7 +969,7 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
     expect(
       (
         await partial.pool.query(
-          "SELECT bound_run_id,origin_kind,revocation_reason,company_id,company_run_id,knowledge_node_attempt_id,installation_run_id FROM project_tokens WHERE id=$1",
+          "SELECT bound_run_id,origin_kind,revocation_reason,company_id,company_run_id,knowledge_node_attempt_id,installation_run_id,space_discussion_turn_id FROM project_tokens WHERE id=$1",
           [tokenId],
         )
       ).rows[0],
@@ -981,6 +981,7 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
       company_run_id: null,
       knowledge_node_attempt_id: null,
       installation_run_id: null,
+      space_discussion_turn_id: null,
     });
     expect(
       (

@@ -5,9 +5,12 @@ import type { spaceReleaseSets } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 
 import {
+  spaceReleaseClaims,
+  spaceReleaseObservations,
+  spaceReleaseStepAttempts,
   spaceReleaseStepDependencies,
   spaceReleaseSteps,
   spaceReleaseTargets,
@@ -37,7 +40,75 @@ export async function listReleaseSteps(db: SpaceDb, releaseSetId: string) {
     .from(spaceReleaseSteps)
     .where(eq(spaceReleaseSteps.releaseSetId, releaseSetId))
     .orderBy(asc(spaceReleaseSteps.stepOrder));
-  return rows.map(releaseStepSummary);
+
+  const readbacks =
+    rows.length > 0
+      ? await db
+          .selectDistinctOn([spaceReleaseObservations.releaseStepId], {
+            stepId: spaceReleaseObservations.releaseStepId,
+            ref: spaceReleaseObservations.observedRef,
+            digest: spaceReleaseObservations.observedDigest,
+            verdict: spaceReleaseObservations.verdict,
+            effectiveGeneration: spaceReleaseObservations.effectiveGeneration,
+            observedAt: spaceReleaseObservations.observedAt,
+          })
+          .from(spaceReleaseObservations)
+          .where(eq(spaceReleaseObservations.releaseSetId, releaseSetId))
+          .orderBy(
+            asc(spaceReleaseObservations.releaseStepId),
+            desc(spaceReleaseObservations.observedAt),
+            desc(spaceReleaseObservations.id),
+          )
+      : [];
+  const byStep = new Map(
+    readbacks.map(({ stepId, observedAt, ...value }) => [
+      stepId,
+      { ...value, observedAt: observedAt.toISOString() },
+    ]),
+  );
+
+  return rows.map((step) => ({
+    ...releaseStepSummary(step),
+    latestReadback: byStep.get(step.id) ?? null,
+  }));
+}
+
+export async function listViewerRestoreTargets(
+  db: SpaceDb,
+  releaseSetId: string,
+  viewerId: string,
+) {
+  const rows = await db
+    .select({
+      stepId: spaceReleaseSteps.id,
+      prior: spaceReleaseStepAttempts.priorState,
+    })
+    .from(spaceReleaseClaims)
+    .innerJoin(
+      spaceReleaseSteps,
+      eq(spaceReleaseSteps.id, spaceReleaseClaims.releaseStepId),
+    )
+    .innerJoin(
+      spaceReleaseStepAttempts,
+      and(
+        eq(
+          spaceReleaseStepAttempts.releaseStepId,
+          spaceReleaseClaims.releaseStepId,
+        ),
+        eq(spaceReleaseStepAttempts.leaseEpoch, spaceReleaseClaims.leaseEpoch),
+      ),
+    )
+    .where(
+      and(
+        eq(spaceReleaseClaims.releaseSetId, releaseSetId),
+        eq(spaceReleaseClaims.claimedByUserId, viewerId),
+        eq(spaceReleaseClaims.claimState, "active"),
+        inArray(spaceReleaseSteps.status, ["dispatched", "unknown"]),
+        gt(spaceReleaseClaims.leaseExpiresAt, new Date()),
+      ),
+    );
+
+  return new Map(rows.map(({ stepId, prior }) => [stepId, prior.ref]));
 }
 
 export async function initializeQualifiedReleaseSteps(
@@ -50,6 +121,7 @@ export async function initializeQualifiedReleaseSteps(
     .from(spaceReleaseSteps)
     .where(eq(spaceReleaseSteps.releaseSetId, release.id))
     .limit(1);
+
   if (existing.length) return true;
   const targets = await tx
     .select()
@@ -64,13 +136,20 @@ export async function initializeQualifiedReleaseSteps(
         eq(spaceReleaseTargets.status, "active"),
       ),
     );
+
   if (targets.length !== release.requestedSteps.length) return false;
   const orderByProject = new Map(
     order.map((projectId, index) => [projectId, index]),
   );
-  const pending = [];
+  const pending: {
+    step: Release["requestedSteps"][number];
+    target: typeof spaceReleaseTargets.$inferSelect;
+    position: number;
+  }[] = [];
+
   for (const step of release.requestedSteps) {
     const target = targets.find((row) => row.id === step.targetId);
+
     if (!target) return false;
     const componentId =
       step.stepKind === "native_package_adopt"
@@ -84,6 +163,7 @@ export async function initializeQualifiedReleaseSteps(
         : componentId
           ? orderByProject.get(componentId)
           : undefined;
+
     if (position === undefined) return false;
     pending.push({ step, target, position });
   }
@@ -105,6 +185,7 @@ export async function initializeQualifiedReleaseSteps(
       stepOrder: index + 1,
       status: index === 0 ? ("ready" as const) : ("pending" as const),
     }));
+
   await tx.insert(spaceReleaseSteps).values(rows);
   if (rows.length > 1) {
     await tx.insert(spaceReleaseStepDependencies).values(
@@ -115,5 +196,6 @@ export async function initializeQualifiedReleaseSteps(
       })),
     );
   }
+
   return true;
 }

@@ -18,10 +18,12 @@ export async function GET(
   try {
     const viewer = await requireActiveSession();
     const { discussionId, proposalId } = await params;
+
     validateResourceIds(discussionId, proposalId);
     const rawRevision = req.nextUrl.searchParams.get("revision");
     const revision =
       rawRevision === null ? undefined : parsePositiveRevision(rawRevision);
+
     return spaceJson(
       await getSpaceProposal(
         getDb(),

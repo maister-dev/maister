@@ -15,7 +15,9 @@ export async function GET(
   try {
     const viewer = await requireActiveSession();
     const { releaseSetId } = await params;
+
     validateResourceIds(releaseSetId);
+
     return spaceJson(await getSpaceReleaseSet(getDb(), viewer, releaseSetId));
   } catch (error) {
     return spaceErrorResponse(error, "GET /api/release-sets/[releaseSetId]");

@@ -17,7 +17,7 @@ export default defineConfig({
       ...authenticated,
       name: "product-firefox",
       testMatch:
-        /(?:product-(workspace|artifact-review)|run-transcript-history)\.spec\.ts$/,
+        /(?:product-(workspace|artifact-review)|run-transcript-history|spaces-delivery)\.spec\.ts$/,
       grep: /@product-browser\b/,
       use: { ...authenticated.use, ...devices["Desktop Firefox"] },
     },

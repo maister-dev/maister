@@ -29,3 +29,11 @@ Select an element inside the preview or from the **Element** list:
 Choose **Share** inside the conversation or beside the preview to copy a link. Recipients need current access to the project and the Run's source.
 
 Choose **Send to task** to send discussion messages, a pinned artifact, or both. Create a new task or find an existing one by name or number. If the selected messages change while you edit, choose **Refresh discussion selection** and submit again; MAIster keeps your target task and draft fields in the form.
+
+## Work across projects
+
+Open a Space in **Conversations** to see work across its projects. The project name opens its usual work view. In a shared conversation, ask the Librarian a question about the relevant projects. To change its proposal, reply in that conversation. Confirm the proposal to create the listed tasks and dependencies. Each task links back to the initiative and its original conversation.
+
+Open the initiative to review each agreed criterion and its pinned sample. Choose **Accept outcome** when it is ready. **Return for changes** adds your comment to the same conversation. For an outcome that needs a release, open **Engineering details** to see where compatibility or installation still needs confirmation.
+
+From the Engineering desk or a project, open its Space and select the initiative under **Coordinated delivery**. Review the final combination and the intermediate steps before applying a change. **Check installed state** compares the enrolled target with the pinned revision. If a step needs recovery, the operator can choose **Restore the previous installation**. Platform deployment and rollback are performed in the external deployment system and confirmed by its enrolled observer.

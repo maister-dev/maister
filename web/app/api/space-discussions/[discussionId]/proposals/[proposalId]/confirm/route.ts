@@ -24,6 +24,7 @@ export async function POST(
   try {
     const viewer = await requireActiveSession();
     const { discussionId, proposalId } = await params;
+
     validateResourceIds(discussionId, proposalId);
     const body = parseProposalRouteBody(
       spaceProposalConfirmSchema,
@@ -37,6 +38,7 @@ export async function POST(
       body,
       requireSpaceIdempotencyKey(req),
     );
+
     return spaceJson(receipt, receipt.created ? 201 : 200);
   } catch (error) {
     return spaceErrorResponse(

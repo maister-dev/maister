@@ -1,6 +1,6 @@
 # Multi-project Spaces
 
-**Status:** Phases 1–2 Implemented (`0420`–`0422` Space aggregate, roles, orphan recovery, project enrollment/withdrawal, scope-safe overviews, contextual navigation, durable shared/unbound discussions, isolated `space_librarian` turns, and pointer-only SSE); proposals, confirmation, review, and release remain Designed ([ADR-229](../decisions/adr-229.md), [ADR-230](../decisions/adr-230.md)). Contracts and tests are governed by the [Multi-project Spaces traceability matrix](multi-project-spaces-traceability.md).
+**Status:** Space membership, project enrollment, scoped discussions, proposal revision and atomic confirmation, and exact artifact evidence are implemented. The release matrix, scoped installation ledger, and review of the installed result have local qualification records in the [Multi-project Spaces traceability matrix](multi-project-spaces-traceability.md). See [ADR-229](../decisions/adr-229.md) and [ADR-230](../decisions/adr-230.md).
 
 ## Purpose
 

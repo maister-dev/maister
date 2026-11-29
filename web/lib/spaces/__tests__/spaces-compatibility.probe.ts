@@ -1,13 +1,17 @@
 // Copied by the qualification harness into a pinned checkout. Test-only DB and files.
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 
+import { validatePackageCompatibility } from "../../../scripts/validate-package-compatibility";
+
+import { maisterPackageManifestSchema } from "@/lib/config.schema";
 import { assertPackageOperationalContracts } from "@/lib/agents/package-contract";
 import {
   MAISTER_ENGINE_VERSION,
@@ -17,8 +21,6 @@ import { localDirectoryContentDigest } from "@/lib/flows";
 import { installPackageRevision } from "@/lib/packages/attach";
 import { loadMaisterPackageManifest } from "@/lib/packages/manifest";
 
-import { validatePackageCompatibility } from "../../../scripts/validate-package-compatibility";
-
 it("executes the pinned platform's manifest, package and native installation contracts", async () => {
   const {
     MAISTER_SPACE_PROBE_ROOT: root,
@@ -26,14 +28,20 @@ it("executes the pinned platform's manifest, package and native installation con
     MAISTER_SPACE_PROBE_TAG: tag,
     MAISTER_SPACE_PROBE_DB: dbUrl,
   } = process.env;
+
   if (!root || !source || !tag || !dbUrl)
     throw new Error("Controlled probe parameters are required");
   const envCache = vi.spyOn(os, "homedir").mockReturnValue(root);
   const pool = new Pool({ connectionString: dbUrl });
   const packageName = tag.split("/")[0]!;
   const packagePath = join(source, "packages", packageName);
+
   try {
-    const manifest = await loadMaisterPackageManifest(packagePath);
+    const manifest = maisterPackageManifestSchema.parse(
+      parseYaml(
+        await readFile(join(packagePath, "maister-package.yaml"), "utf8"),
+      ),
+    );
     const digest = await localDirectoryContentDigest(
       packagePath,
       new Set([".git"]),
@@ -42,10 +50,21 @@ it("executes the pinned platform's manifest, package and native installation con
       manifest.compat?.engine_min,
       manifest.compat?.engine_max,
     );
+
     if (!range.compatible) {
       await expect(
-        assertPackageOperationalContracts(packagePath, manifest),
-      ).rejects.toMatchObject({ code: "CONFIG" });
+        installPackageRevision({
+          source: packagePath,
+          version: tag,
+          db: drizzle(pool),
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFIG",
+        message: `package ${packageName}: ${range.reason}`,
+      });
+      expect(
+        (await pool.query("SELECT id FROM package_installs")).rows,
+      ).toEqual([]);
       await writeFile(
         join(root, "witness.json"),
         JSON.stringify({
@@ -58,6 +77,7 @@ it("executes the pinned platform's manifest, package and native installation con
         }),
         { flag: "wx" },
       );
+
       return;
     }
     const validation = await validatePackageCompatibility({
@@ -65,18 +85,24 @@ it("executes the pinned platform's manifest, package and native installation con
       source,
       tag,
     });
-    await assertPackageOperationalContracts(packagePath, manifest);
+
+    await assertPackageOperationalContracts(
+      packagePath,
+      await loadMaisterPackageManifest(packagePath),
+    );
     const proof = await installPackageRevision({
       source: packagePath,
       version: tag,
       db: drizzle(pool),
     });
+
     expect(proof.name).toBe(packageName);
     expect(validation.packageName).toBe(packageName);
     const { rows } = await pool.query(
       "SELECT trust_status, package_status FROM package_installs WHERE id=$1",
       [proof.id],
     );
+
     expect(rows).toEqual([
       { trust_status: "untrusted", package_status: "Installed" },
     ]);

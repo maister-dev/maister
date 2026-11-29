@@ -45,6 +45,9 @@ it("refines a project-scoped draft and materializes one batch under two concurre
   const { amendSpaceInitiative, confirmSpaceProposal } =
     await import("../confirm");
   const { getSpaceInitiative } = await import("../initiatives");
+  const { getSpaceOverview } = await import("../overview");
+  const { listSpacePendingDecisions } = await import("../attention");
+  const { eq } = await import("drizzle-orm");
   const { drizzle } = await import("drizzle-orm/node-postgres");
   const db = drizzle(database.pool, { schema });
   const actor = {
@@ -55,6 +58,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     name: "Reviewer",
     email: `${randomUUID()}@example.test`,
   };
+
   await db.insert(schema.users).values({
     id: actor.id,
     role: actor.role,
@@ -78,6 +82,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       createdByUserId: actor.id,
     })
     .returning();
+
   await db
     .insert(schema.spaceMembers)
     .values({ spaceId: space.id, userId: actor.id, role: "owner" });
@@ -140,15 +145,17 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       },
     ],
   };
+
   async function propose(
     number: number,
     text: string,
-    draft: typeof proposal,
+    draft: typeof proposal | null,
     expectedRevision: number | null,
     amendsInitiativeId?: string,
   ) {
     const sourceMessageId = randomUUID();
     const turnId = randomUUID();
+
     await db.insert(schema.spaceDiscussionMessages).values({
       id: sourceMessageId,
       discussionId: discussion.id,
@@ -169,14 +176,18 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       selectedProjectIds: [core.id, plugins.id],
       status: "running",
     });
-    const reply = `I prepared the proposal.${spaceProposalOpening}\n${JSON.stringify({ expectedRevision, amendsInitiativeId, proposal: draft })}\n\`\`\``;
+    const reply = draft
+      ? `I prepared the proposal.${spaceProposalOpening}\n${JSON.stringify({ expectedRevision, amendsInitiativeId, proposal: draft })}\n\`\`\``
+      : "Which target environment should we use?";
     const result = await db.transaction((tx) =>
       settleSpaceDiscussionTurnInTx(tx, {
         turnId,
         outcome: { status: "completed", reply },
       }),
     );
+
     expect(result?.status).toBe("completed");
+
     return (await getSpaceDiscussion(db, actor, discussion.id))
       .currentProposalId;
   }
@@ -187,8 +198,10 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     proposal,
     null,
   );
+
   expect(proposalId).not.toBeNull();
   const correction = "Atlas requires 4.2. Old runs remain read-only.";
+
   expect(
     await propose(
       2,
@@ -201,7 +214,26 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     ),
   ).toBe(proposalId);
   expect(await propose(3, "Stale edit", proposal, 1)).toBe(proposalId);
+  expect(await propose(4, "Which environment did you mean?", null, null)).toBe(
+    proposalId,
+  );
+  const [exportDiscussion] = await db
+    .insert(schema.spaceDiscussions)
+    .values({
+      id: randomUUID(),
+      scopeKind: "space",
+      spaceId: space.id,
+      title: "Export wording",
+      createdByUserId: actor.id,
+    })
+    .returning();
+
+  expect(
+    (await getSpaceDiscussion(db, actor, exportDiscussion!.id))
+      .currentProposalId,
+  ).toBeNull();
   const draft = await getSpaceProposal(db, actor, discussion.id, proposalId!);
+
   expect(draft).toMatchObject({
     revision: 2,
     diff: { previousRevision: 1 },
@@ -213,6 +245,52 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     payloadDigest: draft.payloadDigest,
   };
 
+  const before = await database.pool.query(
+    "SELECT (SELECT count(*) FROM tasks) AS tasks, (SELECT count(*) FROM task_relations) AS edges, (SELECT count(*) FROM domain_events) AS events",
+  );
+
+  await db
+    .update(schema.projects)
+    .set({ archivedAt: new Date() })
+    .where(eq(schema.projects.id, plugins.id));
+  await expect(
+    confirmSpaceProposal(
+      db,
+      actor,
+      discussion.id,
+      proposalId!,
+      body,
+      "archived-project",
+    ),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "project_withdrawn" },
+  });
+  await db
+    .update(schema.projects)
+    .set({ archivedAt: null })
+    .where(eq(schema.projects.id, plugins.id));
+  class InterruptedBeforeCommit extends Error {}
+  await expect(
+    db.transaction(async (tx) => {
+      await confirmSpaceProposal(
+        tx,
+        actor,
+        discussion.id,
+        proposalId!,
+        body,
+        "crash-before-commit",
+      );
+      throw new InterruptedBeforeCommit(
+        "Controlled rollback just before outer commit",
+      );
+    }),
+  ).rejects.toBeInstanceOf(InterruptedBeforeCommit);
+  const after = await database.pool.query(
+    "SELECT (SELECT count(*) FROM tasks) AS tasks, (SELECT count(*) FROM task_relations) AS edges, (SELECT count(*) FROM domain_events) AS events",
+  );
+
+  expect(after.rows).toEqual(before.rows);
   const requests = await Promise.all([
     confirmSpaceProposal(
       db,
@@ -231,6 +309,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       "concurrent-intent-b",
     ),
   ]);
+
   expect(requests.filter((receipt) => receipt.created)).toHaveLength(1);
   expect(requests[0].confirmationId).toBe(requests[1].confirmationId);
   const detail = await getSpaceInitiative(
@@ -239,6 +318,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     space.id,
     requests[0].initiativeId,
   );
+
   expect(detail.tasks).toHaveLength(3);
   expect(detail.tasks.find(({ itemId }) => itemId === "joint")?.blocked).toBe(
     true,
@@ -258,7 +338,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     details: { reason: "idempotency_payload_mismatch" },
   });
   const newDraft = await propose(
-    4,
+    5,
     "Reverse the dependency",
     {
       ...proposal,
@@ -275,8 +355,10 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     null,
     requests[0].initiativeId,
   );
+
   expect(newDraft).not.toBe(proposalId);
   const amendment = await getSpaceProposal(db, actor, discussion.id, newDraft!);
+
   await expect(
     amendSpaceInitiative(
       db,
@@ -301,6 +383,39 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     space.id,
     requests[0].initiativeId,
   );
+
   expect(afterCycle.initiative.currentAgreementRevision).toBe(1);
   expect(afterCycle.tasks).toEqual(detail.tasks);
+  const third = await seedProjectRow(database.db, { slug: "later-enrollment" });
+  await db
+    .insert(schema.spaceProjects)
+    .values({ spaceId: space.id, projectId: third.id, addedInGeneration: 2 });
+  await db
+    .update(schema.spaces)
+    .set({ scopeGeneration: 2 })
+    .where(eq(schema.spaces.id, space.id));
+  const mappedPlatform = detail.tasks.find(
+    (item) => item.itemId === "platform",
+  )!;
+  await db
+    .update(schema.tasks)
+    .set({ status: "Done" })
+    .where(eq(schema.tasks.id, mappedPlatform.taskId));
+  const advanced = await getSpaceInitiative(
+    db,
+    actor,
+    space.id,
+    requests[0].initiativeId,
+  );
+  expect(advanced.participatingProjectIds).not.toContain(third.id);
+  expect(
+    new Set(advanced.tasks.map(({ stage }) => stage)).size,
+  ).toBeGreaterThan(1);
+  const overview = await getSpaceOverview(db, actor, space.id);
+  expect(
+    overview.standaloneProjects.map(({ projectId }) => projectId),
+  ).toContain(third.id);
+  expect(overview.pendingDecisionCount).toBe(
+    (await listSpacePendingDecisions(db, actor, space.id)).length,
+  );
 });

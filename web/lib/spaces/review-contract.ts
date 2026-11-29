@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const id = z.string().uuid();
+
 export const reviewDecisionSchema = z
   .object({
     reviewBasisId: id,

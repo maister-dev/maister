@@ -47,12 +47,14 @@ export function SpaceProposalCard({
 
   useEffect(() => {
     const controller = new AbortController();
+
     void (async () => {
       try {
         const response = await fetch(endpoint, { signal: controller.signal });
         const proposal = response.ok
           ? ((await response.json()) as Proposal)
           : null;
+
         if (!controller.signal.aborted)
           setValue(proposal ? { sequence: eventSeq, proposal } : null);
       } catch (error) {
@@ -63,6 +65,7 @@ export function SpaceProposalCard({
           setValue(null);
       }
     })();
+
     return () => controller.abort();
   }, [endpoint, eventSeq]);
 
@@ -109,11 +112,14 @@ export function SpaceProposalCard({
           ),
         },
       );
+
       if (!response.ok) {
         setError((await readSpaceApiErrorKey(response)).key);
+
         return;
       }
       const receipt = (await response.json()) as { initiativeId: string };
+
       router.push(
         `/product/spaces/${current.spaceId}/initiatives/${receipt.initiativeId}`,
       );
@@ -173,6 +179,7 @@ export function SpaceProposalCard({
           <ul className="my-2 list-disc space-y-1 pl-4 text-sm">
             {CHANGE_FIELDS.map((field) => {
               const changed = proposal.diff?.[field] ?? [];
+
               if (!changed.length) return null;
               const labels = changed.map(
                 (id) =>
@@ -181,6 +188,7 @@ export function SpaceProposalCard({
                     ?.summary ??
                   id,
               );
+
               return (
                 <li key={field}>
                   {t(`proposal.changes.${field}`)} · {labels.join(", ")}
@@ -200,7 +208,7 @@ export function SpaceProposalCard({
         </details>
       ) : null}
       {error ? (
-        <p role="alert" className="m-0 text-sm text-danger">
+        <p className="m-0 text-sm text-danger" role="alert">
           {t(error)}
         </p>
       ) : null}
@@ -209,9 +217,9 @@ export function SpaceProposalCard({
           <p className="m-0 text-xs text-mute">{t("proposal.publication")}</p>
           <Button
             isDisabled={busy}
-            onPress={() => void confirm(proposal)}
             type="button"
             variant="primary"
+            onPress={() => void confirm(proposal)}
           >
             {t(
               proposal.linkedInitiative

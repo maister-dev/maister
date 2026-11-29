@@ -21,6 +21,7 @@ it("stores a single terminal decision per exact frozen review basis", async () =
   const result = await database.pool.query<{ key: string }>(
     "SELECT conname AS key FROM pg_constraint WHERE conname = 'space_review_decisions_basis_uq'",
   );
+
   expect(result.rows.map(({ key }) => key)).toEqual([
     "space_review_decisions_basis_uq",
   ]);
@@ -29,7 +30,7 @@ it("stores a single terminal decision per exact frozen review basis", async () =
 it("returns with retained evidence history, requires a fresh sample, and records one acceptance", async () => {
   const { randomUUID } = await import("node:crypto");
   const { drizzle } = await import("drizzle-orm/node-postgres");
-  const { eq } = await import("drizzle-orm");
+  const { eq, sql } = await import("drizzle-orm");
   const schema = await import("@/lib/db/schema");
   const { seedProject, seedRun } =
     await import("@/test-support/execution-host-seed");
@@ -47,20 +48,20 @@ it("returns with retained evidence history, requires a fresh sample, and records
     email: "review-owner@example.test",
     mustChangePassword: false,
   };
+
   await db.insert(schema.users).values(actor);
   const projectId = await seedProject(database.db, { slug: "export-phrasing" });
   const spaceId = randomUUID();
   const discussionId = randomUUID();
   const sourceMessageId = randomUUID();
   const proposalId = randomUUID();
-  await db
-    .insert(schema.spaces)
-    .values({
-      id: spaceId,
-      name: "Export",
-      slug: "export-review",
-      createdByUserId: actor.id,
-    });
+
+  await db.insert(schema.spaces).values({
+    id: spaceId,
+    name: "Export",
+    slug: "export-review",
+    createdByUserId: actor.id,
+  });
   await db
     .insert(schema.spaceMembers)
     .values({ spaceId, userId: actor.id, role: "owner" });
@@ -98,6 +99,7 @@ it("returns with retained evidence history, requires a fresh sample, and records
     ],
     edges: [],
   };
+
   await db.insert(schema.spaceProposals).values({
     id: proposalId,
     spaceId,
@@ -106,6 +108,7 @@ it("returns with retained evidence history, requires a fresh sample, and records
     proposedOwnerUserId: actor.id,
   });
   const payloadDigest = contentDigest(payload);
+
   await db.insert(schema.spaceProposalRevisions).values({
     id: randomUUID(),
     proposalId,
@@ -132,6 +135,7 @@ it("returns with retained evidence history, requires a fresh sample, and records
     status: "Done",
   });
   const resultId = randomUUID();
+
   async function sample(
     revision: number,
     prior: string | null,
@@ -140,6 +144,7 @@ it("returns with retained evidence history, requires a fresh sample, and records
     const artifactId = randomUUID();
     const id = randomUUID();
     const digest = contentDigest(body);
+
     await db.insert(schema.artifactInstances).values({
       id: artifactId,
       runId,
@@ -172,6 +177,7 @@ it("returns with retained evidence history, requires a fresh sample, and records
       revisionId: id,
       fingerprint: digest,
     });
+
     return id;
   }
   const prior = await sample(1, null, "Save CSV");
@@ -187,6 +193,7 @@ it("returns with retained evidence history, requires a fresh sample, and records
       expectedReviewGeneration: 1,
     },
   );
+
   expect(
     await readSpaceReviewBasis(db, actor, spaceId, initiativeId),
   ).toMatchObject({ eligibleToDecide: false });
@@ -203,14 +210,84 @@ it("returns with retained evidence history, requires a fresh sample, and records
     comment: "Name it Export CSV",
     affectedIds: ["copy"],
   };
-  const returned = await decideSpaceReview(
-    db,
-    actor,
+  const otherReviewer = {
+    ...actor,
+    id: randomUUID(),
+    email: "other-space-reviewer@example.test",
+  };
+
+  await db.insert(schema.users).values(otherReviewer);
+  await db.insert(schema.spaceMembers).values({
     spaceId,
-    initiativeId,
-    returnBody,
-    "return-request",
-  );
+    userId: otherReviewer.id,
+    role: "owner",
+  });
+  const firstAccept = {
+    reviewBasisId: firstBasis,
+    decision: "accept" as const,
+  };
+
+  await expect(
+    decideSpaceReview(
+      db,
+      otherReviewer,
+      spaceId,
+      initiativeId,
+      firstAccept,
+      "other-reviewer",
+    ),
+  ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+  let competed: Promise<unknown> | undefined;
+  const returned = await db.transaction(async (tx) => {
+    const {
+      rows: [connection],
+    } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+    const receipt = await decideSpaceReview(
+      tx,
+      actor,
+      spaceId,
+      initiativeId,
+      returnBody,
+      "return-request",
+    );
+
+    competed = decideSpaceReview(
+      db,
+      actor,
+      spaceId,
+      initiativeId,
+      firstAccept,
+      "same-basis-accept",
+    ).then(
+      (unexpectedReceipt) => ({ unexpectedReceipt }),
+      (error: unknown) => error,
+    );
+    await expect
+      .poll(async () => {
+        const {
+          rows: [observation],
+        } = await database.pool.query<{ blocked: boolean }>(
+          `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE
+          datname=current_database() AND $1::integer=ANY(pg_blocking_pids(pid))) AS blocked`,
+          [connection!.pid],
+        );
+
+        return observation?.blocked;
+      })
+      .toBe(true);
+
+    return receipt;
+  });
+
+  expect(await competed).toMatchObject({ code: "CONFLICT" });
+  const decisions = await db
+    .select({ decision: schema.spaceReviewDecisions.decision })
+    .from(schema.spaceReviewDecisions)
+    .where(eq(schema.spaceReviewDecisions.reviewBasisId, firstBasis));
+
+  expect(decisions).toEqual([{ decision: "return" }]);
+
   expect(returned.discussionMessageId).not.toBeNull();
   expect(
     await decideSpaceReview(
@@ -251,6 +328,7 @@ it("returns with retained evidence history, requires a fresh sample, and records
     decideSpaceReview(db, actor, spaceId, initiativeId, accept, "accept-a"),
     decideSpaceReview(db, actor, spaceId, initiativeId, accept, "accept-b"),
   ]);
+
   expect(outcomes.filter(({ replayed }) => !replayed)).toHaveLength(1);
   expect(outcomes[0].decisionId).toBe(outcomes[1].decisionId);
   expect(
@@ -267,4 +345,11 @@ it("returns with retained evidence history, requires a fresh sample, and records
     eligibleToDecide: false,
     evidence: [{ sourceId: next }],
   });
+  await db
+    .update(schema.users)
+    .set({ accountStatus: "pending" })
+    .where(eq(schema.users.id, actor.id));
+  await expect(
+    decideSpaceReview(db, actor, spaceId, initiativeId, accept, "accept-a"),
+  ).rejects.toMatchObject({ code: "ACCOUNT_INACTIVE" });
 });

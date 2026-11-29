@@ -1,7 +1,7 @@
 # Multi-project Spaces
 
-**Status:** Phases 1–2 Implemented (`/product/spaces/{spaceId}`, `/spaces/{spaceId}` project view, `/product/discussions/{discussionId}`, `Conversations` rail Space/Unbound/Archive groups, Create/Manage Space, `?fromSpace=`, Desk/Portfolio/Board Space chips, and Librarian panel context routing); initiatives, review, and 2×2 release matrix remain Designed ([ADR-229](../../decisions.md#adr-229), [ADR-230](../../decisions.md#adr-230)).
-**Routes:** `/product/spaces/{spaceId}` (Implemented), `/spaces/{spaceId}` (Phase 1 Implemented; matrix Designed), `/product/discussions/{discussionId}` (Implemented), `/product/initiatives/{initiativeId}` (Designed), plus Space links/chips on `/`, `/projects`, and `/product/projects/{slug}?fromSpace={spaceId}` (Implemented).
+**Status:** Product initiative navigation and independent outcome review are implemented and browser-verified. Engineering compatibility and delivery share the initiative agreement. Qualification status for target-specific observations is tracked in the [traceability matrix](../../system-analytics/multi-project-spaces-traceability.md).
+**Routes:** `/product/spaces/{spaceId}`, `/product/discussions/{discussionId}`, `/product/spaces/{spaceId}/initiatives/{initiativeId}`, `/spaces/{spaceId}`, and `/spaces/{spaceId}/initiatives/{initiativeId}`. Contextual Space links are also available on `/`, `/projects`, and `/product/projects/{slug}?fromSpace={spaceId}`.
 **Source components:** `web/components/spaces/*` (Phases 1–2 Implemented), `web/components/product-workspace/*` (Implemented), `web/components/librarian/*` Space extensions (Implemented).
 
 ## JTBD
@@ -36,9 +36,10 @@ flowchart TD
     ProjWork -->|Go to space / chooser| SpaceView
     SpaceView --> SpaceChat["/product/discussions/{discussionId} — Space chat + inline proposal"]
     UnboundChat -->|Bind preview -> confirm| SpaceChat
-    SpaceChat -->|Confirm proposal| InitView["/product/initiatives/{initiativeId} — Progress & review"]
-    Desk["Engineering Desk / Portfolio / Project chips"] --> EngSpace["/spaces/{spaceId} — 2x2 Matrix & Release steps"]
-    InitView <--> EngSpace
+    SpaceChat -->|Confirm proposal| InitView["Product initiative — Progress & review"]
+    Desk["Engineering Desk / Portfolio / Project chips"] --> EngSpace["/spaces/{spaceId} — Release-coupled initiatives"]
+    EngSpace --> EngInitiative["Engineering initiative — Compatibility matrix & delivery steps"]
+    InitView <--> EngInitiative
 ```
 
 ## Layout & regions
@@ -46,8 +47,8 @@ flowchart TD
 - **Product `Conversations` rail & Create space trigger:** Matches `.ai-factory/references/final-product-workspace/{index.html,app.js}` (`rail-head` for `Conversations` above `#product-rail-tree`): adds zero extra buttons or mode switches to the top header bar (`index.html:33-36`). The **Create space** trigger sits in the Product `Conversations` rail section header (`rail-head`, alongside a contextual **Create space** action inside the empty-Space / standalone project contextual management disclosure when zero visible Spaces exist), rendered only for active global `member`/`admin` users and opening a HeroUI modal (`slug`, `name`, `description`, optional initial enrolled projects where the caller holds `manageMembers`) that routes directly to `/product/spaces/{spaceId}` (supporting `0`-project empty Spaces).
 - **Product Space overview (`/product/spaces/{spaceId}`):** Header with Space name, purpose, member project pills, contextual **Manage space** (rename, members, projects, retire/restore behind disclosure), **New space discussion**, and **Engineering space** link when authorized; conditional **Needs your decision** block shown only when actionable decisions exist for the current viewer; work list grouped by **Initiative** by default with an alternative **By project** grouping exposing ordinary active project work without double-counting shared initiatives; disclosed sections for prior accepted outcomes, discussion history, and guarded shared references.
 - **Product Discussion view (`/product/discussions/{discussionId}`):** Main transcript ordered by `seq`, citation chips linking to source project + revision, one inline current **Proposal card** (showing `deliverable_only` vs. `release_coupled`, criteria, per-project tasks, prerequisites, revision diff, and explicit **Confirm** CTA on the current head), **Bind** preview/confirm modal for `unbound` discussions (listing newly admitted readers and restricted-message policy), per-viewer **Archive / Restore** toggle, and single composer preserving unsent drafts locally per `(viewerId, discussionId)`.
-- **Product Initiative view (`/product/initiatives/{initiativeId}`):** Leads with agreed outcome, revision, originating discussion/message link, and next required step; expandable per-project task contributions with native status, blockers, and board links; **Review & Acceptance** panel showing criterion status, isolated user-facing artifact or text/report sample (`readPinnedProductArtifact` / native result preview), primary green-check **Accept** action, and secondary **Return for rework** action requiring a comment and affected item/criterion IDs.
-- **Engineering Space view (`/spaces/{spaceId}`):** Initiative selector (`id` + `revision`), 2×2 compatibility matrix (`current/current`, `candidate/current`, `current/candidate`, `candidate/candidate`) with per-cell pass/fail/guarded badges and failure diffs, rollout order & safe-hold panel highlighting when target passes yet intermediate paths fail (`no_safe_release_order`), candidate replacement + **Recheck**, and ordered release step ledger (`1`..`N`, showing native adoption vs. `held` external observer state and recovery actions).
+- **Product initiative:** The agreed outcome links to the exact originating discussion message and to each native task with its current work stage. Outcome review shows the criterion status and exact sample through the native artifact preview. **Accept outcome** is primary. **Return for changes** records the comment and affected work in the originating discussion. An outcome that requires coordinated delivery shows the installation requirement and an Engineering link.
+- **Engineering initiative:** The Engineering Space lists initiatives that require delivery. Open one to inspect combination outcomes and evidence, including a passing candidate whose intermediate steps are unsafe. Engineering owners can replace candidates, hold the release, and prepare another check. Steps show the expected revision and the latest independently recorded observation. The current owning operator can request recovery to the previously observed installation while the release claim is active.
 - **Upper-right Librarian panel:** Synchronizes with active route context (`chat | initiative | space | project`); when opened on an active Space/unbound discussion, reads and writes the **same** `space_discussions` thread rather than creating a detached thread; opening from a Space overview starts a Space discussion on first send.
 - **Keyboard, responsive, theme & affordances:** Shortcuts `Alt+1` (Product), `Alt+2` (Engineering), `Alt+L` (toggle Librarian), `Alt+B` (toggle rail), `ArrowUp`/`ArrowDown` in `#product-rail-tree`, `Esc` closes overlay Librarian or mobile drawer. Breakpoints: `<= 1180px` renders Librarian panel as overlay `role="dialog"`; `<= 720px` collapses left rail behind a backdrop drawer. Uses HeroUI v3 (`@heroui/react`), `@heroicons/react` icon/icon+label buttons, green check glyphs for verified/accepted states, light/dark theme parity, and bilingual EN/RU copy.
 
@@ -75,6 +76,12 @@ Behavior, locking, and error contracts live in [Multi-project Spaces analytics](
 ## i18n
 
 Reads EN and RU messages from `web/messages/{en,ru}.json` under the `spaces`, `productWorkspace`, and `librarian` namespaces registered in `CLIENT_NAMESPACES` (`web/i18n/client-namespaces.ts`, ADR-225).
+
+## From a discussion to acceptance
+
+A person can clarify a draft by replying in the same conversation. The proposal card keeps the actual revision diff and shows the work and prerequisites before confirmation. Confirmation opens the initiative and links to shared criteria, native tasks and the exact discussion message. The review section opens a specific artifact revision and offers one acceptance action with a secondary return.
+
+The Engineering Space lists release-coupled initiatives and opens each compatibility matrix and target step ledger. Product shows the installation consequence and keeps Engineering controls behind the Engineering link.
 
 ## Linked artifacts
 

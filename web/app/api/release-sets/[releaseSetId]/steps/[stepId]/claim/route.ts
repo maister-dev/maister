@@ -25,12 +25,14 @@ export async function POST(
   try {
     const viewer = await requireActiveSession();
     const { releaseSetId, stepId } = await params;
+
     validateResourceIds(releaseSetId, stepId);
     const key = requireSpaceIdempotencyKey(req);
     const body = parseProposalRouteBody(
       claimReleaseStepSchema,
       await parseSpaceJson(req),
     );
+
     return spaceJson(
       await claimSpaceReleaseStep(getDb(), viewer, releaseSetId, stepId, {
         ...body,

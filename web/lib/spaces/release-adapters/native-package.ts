@@ -6,12 +6,15 @@ import type { PackageInstallManifest } from "@/lib/packages/attach";
 
 import { and, eq } from "drizzle-orm";
 
+import { RESTORE_PENDING } from "../release-step-contract";
+
 import {
   packageInstalls,
   projectDependencyDeclarations,
   projectPackageAttachments,
   projects,
   spaceReleaseClaims,
+  spaceReleaseSteps,
 } from "@/lib/db/schema";
 import {
   captureLaunchPackageFence,
@@ -25,6 +28,7 @@ type Target = { id: string; projectId: string; packageName: string | null };
 
 function material(install: Install) {
   const manifest = install.manifest as PackageInstallManifest;
+
   return {
     digest: manifest.contentWitness ?? null,
     ref: install.sourceCommitSha ?? install.resolvedRevision,
@@ -74,6 +78,7 @@ export async function readNativeReleaseState(
         eq(packageInstalls.packageStatus, "Installed"),
       ),
     );
+
   if (
     !row ||
     row.head.generation !== row.head.effectiveGeneration ||
@@ -87,6 +92,7 @@ export async function readNativeReleaseState(
     attachmentId: row.attachment.id,
     effectiveGeneration: row.head.effectiveGeneration,
   };
+
   return {
     state,
     producer: row.head.id,
@@ -105,8 +111,9 @@ export async function adoptNativeRelease(
   explicitInstallId: string | undefined,
   lease: Pick<
     typeof spaceReleaseClaims.$inferSelect,
-    "id" | "leaseEpoch" | "claimedByUserId"
+    "id" | "leaseEpoch" | "claimedByUserId" | "releaseStepId"
   >,
+  intent: "deploy" | "restore",
 ) {
   if (
     !target.packageName ||
@@ -139,6 +146,7 @@ export async function adoptNativeRelease(
     .limit(100);
   const matches = rows.filter((row) => {
     const pinned = material(row);
+
     return (
       pinned.ref === expectedRef &&
       pinned.digest === expectedDigest &&
@@ -146,6 +154,7 @@ export async function adoptNativeRelease(
     );
   });
   const candidate = matches.length === 1 ? matches[0] : undefined;
+
   if (!project || !candidate || !(await installedBytesVerified(candidate))) {
     throw new MaisterError(
       "CONFLICT",
@@ -165,6 +174,7 @@ export async function adoptNativeRelease(
     prior.attachmentId,
     prior.installId,
   );
+
   if (fence.declaration.generation !== prior.effectiveGeneration)
     throw new MaisterError(
       "CONFLICT",
@@ -181,12 +191,20 @@ export async function adoptNativeRelease(
       actorGrant: { userId: actorId, action: "managePackages" },
       authorizeAdoption: async (transaction) => {
         const tx = transaction as unknown as SpaceDb;
+        const [step] = await tx
+          .select({ failureReason: spaceReleaseSteps.failureReason })
+          .from(spaceReleaseSteps)
+          .where(eq(spaceReleaseSteps.id, lease.releaseStepId))
+          .for("share");
         const [current] = await tx
           .select()
           .from(spaceReleaseClaims)
           .where(eq(spaceReleaseClaims.id, lease.id))
           .for("share");
+
         if (
+          !step ||
+          (step.failureReason === RESTORE_PENDING) !== (intent === "restore") ||
           !current ||
           current.claimState !== "active" ||
           current.leaseEpoch !== lease.leaseEpoch ||

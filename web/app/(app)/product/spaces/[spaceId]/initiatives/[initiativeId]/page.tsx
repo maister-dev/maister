@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
@@ -11,6 +12,12 @@ import { isMaisterError } from "@/lib/errors";
 import { getSpaceReviewInputs } from "@/lib/spaces/evidence";
 import { readSpaceInitiative } from "@/lib/spaces/initiatives";
 
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("spaces.initiative");
+
+  return { title: t("sectionTitle") };
+}
+
 export default async function InitiativePage({
   params,
 }: {
@@ -21,6 +28,7 @@ export default async function InitiativePage({
   const t = await getTranslations("spaces");
   const db = getDb();
   let detail: Awaited<ReturnType<typeof readSpaceInitiative>>;
+
   try {
     detail = await readSpaceInitiative(db, viewer, spaceId, initiativeId);
   } catch (error) {
@@ -33,6 +41,7 @@ export default async function InitiativePage({
     spaceId,
     initiativeId,
   );
+
   return (
     <main className="mx-auto grid max-w-5xl gap-6 px-4 py-6 sm:px-8">
       <nav className="flex flex-wrap gap-3 text-sm text-amber">
@@ -83,7 +92,14 @@ export default async function InitiativePage({
       </section>
       {detail.initiative.coverageKind === "release_coupled" ? (
         <p className="m-0 text-sm text-mute">
-          {t("release.installationNeeded")}{" "}
+          {t(
+            detail.releaseSummary?.status === "qualified" &&
+              detail.releaseSummary.totalStepCount > 0 &&
+              detail.releaseSummary.totalStepCount ===
+                detail.releaseSummary.verifiedStepCount
+              ? "release.installationVerified"
+              : "release.installationNeeded",
+          )}{" "}
           <Link
             className="text-amber"
             href={`/spaces/${spaceId}/initiatives/${initiativeId}`}

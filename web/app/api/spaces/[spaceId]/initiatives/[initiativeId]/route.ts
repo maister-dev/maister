@@ -15,7 +15,9 @@ export async function GET(
   try {
     const viewer = await requireActiveSession();
     const { spaceId, initiativeId } = await params;
+
     validateResourceIds(spaceId, initiativeId);
+
     return spaceJson(
       await getSpaceInitiative(getDb(), viewer, spaceId, initiativeId),
     );

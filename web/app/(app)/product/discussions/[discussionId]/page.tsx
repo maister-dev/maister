@@ -1,8 +1,10 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { DiscussionBindTargetOption } from "@/components/spaces/discussion-bind-modal";
 import type { DiscussionScopeProjectOption } from "@/components/spaces/discussion-view";
 
 import { and, asc, eq, inArray } from "drizzle-orm";
+import { getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
 
 import { DiscussionView } from "@/components/spaces/discussion-view";
@@ -19,6 +21,12 @@ import { spaceUuidSchema } from "@/lib/spaces/schemas";
 import { getSpace } from "@/lib/spaces/store";
 
 const { projects, spaceDiscussionViewerStates, spaceMembers, spaces } = schema;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("spaces.discussions");
+
+  return { title: t("sectionTitle") };
+}
 
 function parseAnchorParam(
   raw: string | string[] | undefined,

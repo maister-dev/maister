@@ -55,6 +55,7 @@ export function planReleaseMatrix(
   const current = canonicalReleaseTuple(baseline).pins;
   const proposed = canonicalReleaseTuple(candidate).pins;
   const ids = current.map(({ projectId }) => projectId);
+
   if (
     !ids.length ||
     ids.length > 50 ||
@@ -87,6 +88,7 @@ export function planReleaseMatrix(
         upgraded.has(pin.projectId) ? proposed[index]! : pin,
       ),
     };
+
     cells.set(cellKey, {
       cellKey,
       cellRole,
@@ -106,8 +108,10 @@ export function planReleaseMatrix(
       packageProject && platformProject
         ? [platformProject, packageProject]
         : (ids as [string, string]);
+
     addCell("candidate/current", "intermediate", [first]);
     addCell("current/candidate", "intermediate", [second]);
+
     return {
       cells: [...cells.values()],
       paths:
@@ -127,6 +131,7 @@ export function planReleaseMatrix(
     };
   }
   const orders = ids.length === 1 ? [updated] : declaredOrders;
+
   if (
     !orders.length ||
     orders.length > 16 ||
@@ -140,11 +145,14 @@ export function planReleaseMatrix(
     return { cells: [...cells.values()], paths: [], coverageComplete: false };
   }
   const paths: ReleasePath[] = [];
+
   for (const order of orders) {
     const intermediateCells: string[] = [];
+
     for (let i = 1; i < order.length; i++) {
       const transitioned = order.slice(0, i);
       const cellKey = `transition/${contentDigest([...transitioned].sort()).slice(0, 32)}`;
+
       if (!cells.has(cellKey)) {
         if (cells.size === 64)
           return {
@@ -158,6 +166,7 @@ export function planReleaseMatrix(
     }
     paths.push({ order: [...order], intermediateCells });
   }
+
   return { cells: [...cells.values()], paths, coverageComplete: true };
 }
 
@@ -173,6 +182,7 @@ export function deriveReleaseQualification(
         observed?.combinationDigest === cell.combinationDigest
           ? observed.outcome
           : "stale";
+
       return [cell.cellKey, outcome] as const;
     }),
   );
@@ -189,6 +199,7 @@ export function deriveReleaseQualification(
   ).length;
   const evaluatedIntermediateCount = intermediate.filter(({ cellKey }) => {
     const outcome = valid.get(cellKey);
+
     return (
       outcome === "passed" ||
       outcome === "failed" ||
@@ -201,6 +212,7 @@ export function deriveReleaseQualification(
     evaluatedIntermediateCount,
     selectedOrder: null,
   };
+
   if (targetOutcome === "failed" || targetOutcome === "guarded_refusal")
     return {
       ...stats,
@@ -223,12 +235,14 @@ export function deriveReleaseQualification(
   const path = matrix.paths.find((path) =>
     path.intermediateCells.every((key) => valid.get(key) === "passed"),
   );
+
   if (!path)
     return {
       ...stats,
       status: "no_safe_order" as const,
       heldReason: "no_safe_release_order",
     };
+
   return {
     ...stats,
     status: "qualified" as const,

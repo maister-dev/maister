@@ -1025,7 +1025,7 @@ test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, an
       contractVersion: "4.2.0",
       baselineTuple: { pins: [validPin] },
       candidateTuple: { pins: [{ ...validPin, commitSha: "d".repeat(40) }] },
-      steps: [{ targetId: crypto.randomUUID(), stepKind: "native_package_adopt", expectedRef: "v4.2.0" }],
+      steps: [{ targetId: crypto.randomUUID(), stepKind: "native_package_adopt", expectedRef: validPin.peeledSha, expectedDigest: validPin.materialDigest }],
     }),
     true,
   );

@@ -27,9 +27,12 @@ export async function GET(
   try {
     const viewer = await requireActiveSession();
     const { spaceId } = await params;
+
     validateResourceIds(spaceId);
     const projectId = req.nextUrl.searchParams.get("projectId");
+
     if (projectId !== null) validateResourceIds(projectId);
+
     return spaceJson(
       await listSpaceReleaseTargets(
         getDb(),
@@ -53,6 +56,7 @@ export async function POST(
   try {
     const viewer = await requireActiveSession();
     const { spaceId } = await params;
+
     validateResourceIds(spaceId);
     const body = parseProposalRouteBody(
       releaseTargetSchema,
@@ -65,6 +69,7 @@ export async function POST(
       body,
       requireSpaceIdempotencyKey(req),
     );
+
     return spaceJson(receipt.result, receipt.replayed ? 200 : 201);
   } catch (error) {
     return spaceErrorResponse(

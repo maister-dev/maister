@@ -5,8 +5,9 @@ import type { SpaceDb } from "./access";
 import { and, asc, eq, lt } from "drizzle-orm";
 import pino from "pino";
 
-import { spaceReleaseClaims, spaceReleaseSteps, users } from "@/lib/db/schema";
 import { recoverSpaceReleaseStep } from "./release-steps";
+
+import { spaceReleaseClaims, spaceReleaseSteps, users } from "@/lib/db/schema";
 
 const log = pino({
   name: "spaces.release-recovery",
@@ -39,6 +40,7 @@ export async function recoverExpiredReleaseClaims(
     .orderBy(asc(spaceReleaseSteps.updatedAt), asc(spaceReleaseSteps.id))
     .limit(25);
   const errors: string[] = [];
+
   for (const { claim, step, viewer } of due) {
     if (
       !viewer ||
@@ -60,6 +62,7 @@ export async function recoverExpiredReleaseClaims(
       );
     } catch (error) {
       const reason = error instanceof Error ? error.name : "Unknown";
+
       log.warn(
         {
           releaseId: claim.releaseSetId,
@@ -72,5 +75,6 @@ export async function recoverExpiredReleaseClaims(
       errors.push(step.id);
     }
   }
+
   return { scanned: due.length, errors };
 }

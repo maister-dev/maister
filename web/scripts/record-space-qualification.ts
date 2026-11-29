@@ -73,12 +73,15 @@ async function main(): Promise<void> {
         "CONFLICT",
         "Every release cell needs one independent qualification report",
       );
-    const [observation] = matching;
+    const observation = matching[0]!;
     if (observation.outcome === "passed" && !observation.nativeInstallId)
       throw new MaisterError(
         "CONFLICT",
         "Passing qualification requires the native installation receipt",
       );
+    const evidence: Record<string, string> = {};
+    if (observation.nativeInstallId)
+      evidence.nativeInstallId = observation.nativeInstallId;
     return {
       cellKey: cell.cellKey,
       check: {
@@ -91,14 +94,14 @@ async function main(): Promise<void> {
         checkName: "native_package_compatibility",
         outcome: observation.outcome,
         refusalReason: observation.refusal,
-        evidence: observation.nativeInstallId
-          ? { nativeInstallId: observation.nativeInstallId }
-          : {},
+        evidence,
       },
     };
   });
-  for (const { cellKey, check } of witnessed)
-    await recordReleaseCheck(db, viewer, releaseId, cellKey, check);
+  await db.transaction(async (tx) => {
+    for (const { cellKey, check } of witnessed)
+      await recordReleaseCheck(tx, viewer, releaseId, cellKey, check);
+  });
   process.stdout.write(
     JSON.stringify({ releaseId, observations: witnessed.length }) + "\n",
   );
