@@ -46,6 +46,8 @@ export class ExecutionEventProjectionError extends Error {
 export type ExecutionEventProjector = {
   consumerName: string;
   project: (tx: Db, event: ExecutionEvent) => Promise<void>;
+  // Acquire any domain lock that ingest also takes before it updates cursors.
+  lockBeforeCursor?: (tx: Db, runId: string) => Promise<void>;
   // Optional batch hook executed inside the single projection transaction.
   // Must call `onProgress(event)` before attributing deterministic/transient
   // failures to a specific event and return the number of prefix events applied.
@@ -412,6 +414,7 @@ export async function applyClaimedExecutionProjection(input: {
     .then((preparedEvents) =>
       projectionTransaction(input.db, async (tx) => {
         input.signal?.throwIfAborted();
+        await input.projector.lockBeforeCursor?.(tx, input.runId);
         const now = await projectionClock(tx, input.now);
         const consumers = await tx
           .select()

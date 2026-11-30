@@ -1,7 +1,7 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import path from "node:path";
+import { productionWebBuild } from "../test-support/real-web.ts";
 
 const webPort = Number(process.env.E2E_LIBRARIAN_WEB_PORT ?? 3103);
 const controlPort = Number(process.env.E2E_LIBRARIAN_WEB_CONTROL_PORT ?? 3104);
@@ -110,19 +110,6 @@ async function shutdown() {
 
 process.on("SIGTERM", () => void shutdown());
 process.on("SIGINT", () => void shutdown());
+await productionWebBuild();
 control.listen(controlPort, "127.0.0.1");
-execFileSync("pnpm", ["run", "clean"], {
-  cwd: process.cwd(),
-  env: process.env,
-  stdio: "inherit",
-});
-execFileSync(
-  process.execPath,
-  [path.resolve("node_modules/next/dist/bin/next"), "build"],
-  {
-    cwd: process.cwd(),
-    env: process.env,
-    stdio: "inherit",
-  },
-);
 startWeb();

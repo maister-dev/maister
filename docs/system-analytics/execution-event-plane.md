@@ -872,9 +872,10 @@ commit the manager wakes each promoted run once and the projection worker once
 per batch.
 
 Lock order: host row read → stream row → runs ascending (`NO KEY UPDATE`) → inserts → event
-updates → one stream-row and one host-row write. A batch is bounded by `N`, so
-the owner apply (run-first), the projection worker and the stall repair wait at
-most one batch.
+updates → consumer horizons → one stream-row and one host-row write. Lifecycle
+projection takes the Run lock before the consumer cursor to match ingestion's
+order. ACK, projection cursor, and retry behavior keep their existing transaction
+boundaries.
 
 | Failure inside a batch | Outcome |
 | --- | --- |

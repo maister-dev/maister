@@ -853,25 +853,38 @@ ${adapterScript}EOF
         build: "passed",
         typecheck: "passed",
       });
-      const logfile = await inContainer(owner.user, [
-        "tail",
-        "-n",
-        "250",
-        owner.root + "/boot.log",
-      ], [], owner.target);
-      const workload = logfile
-        .split("\n")
-        .find(
-          (line) =>
-            line.includes(runId) && line.includes("workspace-workload-settled"),
-        );
-      assert(workload, "missing supervisor workload process evidence");
-      const processWitness = JSON.parse(workload) as {
+      const processWitness = JSON.parse(
+        await inContainer(owner.user, [
+          "node",
+          "--input-type=module",
+          "-e",
+          `import { createReadStream } from "node:fs";
+           import { createInterface } from "node:readline";
+           const [path, runId, objectId] = process.argv.slice(1);
+           const event = "workspace-workload-settled";
+           const lines = createInterface({ input: createReadStream(path) });
+           let witness = null;
+           for await (const line of lines) {
+             if (!line.startsWith("{") || !line.includes(event) || !line.includes(runId)) continue;
+             const record = JSON.parse(line);
+             if (record.msg === event && record.runId === runId &&
+                 record.outputObjectIds?.includes(objectId)) {
+               witness = record;
+               break;
+             }
+           }
+           process.stdout.write(JSON.stringify(witness));`,
+          owner.root + "/boot.log",
+          runId,
+          rows[0].id,
+        ], [], owner.target),
+      ) as {
         hostKey: string;
         exitCode: number;
         quiescence: string;
         processGroup: number;
-      };
+      } | null;
+      assert(processWitness, `missing supervisor workload process evidence for ${runId} on ${identity.hostKey}`);
       assert.equal(processWitness.hostKey, identity.hostKey);
       assert.equal(processWitness.exitCode, 0);
       assert.equal(processWitness.quiescence, "proved");

@@ -187,7 +187,12 @@ test:qualification`). Ordinary lanes never select it, and a qualification whose
 inputs are missing (for example `STAND_PACKAGE_CANDIDATE` and
 `STAND_PACKAGE_REVISION`) fails its suite instead of skipping. On a host where
 the production build exceeds the default e2e web-server wait, set
-`E2E_WEB_SERVER_TIMEOUT_MS`.
+`E2E_WEB_SERVER_TIMEOUT_MS`. The Librarian lane builds Web before Playwright
+starts, then verifies the invocation's build at startup. Its web-server
+deadline covers starting the server and reaching readiness. The Studio
+catalog delivery command and the Web integration runner used by the A/B shards
+and the remainder build the bundled MCP facade from the checkout before tests
+start.
 `test:integration` still selects the complete web integration project; do not
 run it in addition to the partitioned commands above. The remainder discovers
 new ordinary integration files automatically, excludes files owned by A/B,

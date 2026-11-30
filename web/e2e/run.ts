@@ -249,14 +249,14 @@ async function mintE2eInvocation(
   return { invocation, environment: invocationEnvironment };
 }
 
-function runPlaywright(
-  arguments_: readonly string[],
+function runE2eChild(
+  command: { program: string; args: readonly string[]; label: string },
   environment: NodeJS.ProcessEnv,
   signal: AbortSignal | undefined,
   registerChild: (child: ChildProcess) => Promise<unknown>,
 ): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn("pnpm", ["exec", "playwright", "test", ...arguments_], {
+    const child = spawn(command.program, command.args, {
       detached: process.platform !== "win32",
       env: environment,
       stdio: "inherit",
@@ -271,8 +271,12 @@ function runPlaywright(
 
       interruption = shutdownSignalFromAbortReason(signal?.reason);
       logger.warn(
-        { pid: child.pid ?? null, signal: interruption },
-        "[FIX:e2e-shutdown] stopping Playwright process group before database teardown",
+        {
+          pid: child.pid ?? null,
+          signal: interruption,
+          command: command.label,
+        },
+        "[FIX:e2e-shutdown] stopping fixture process group before database teardown",
       );
       void terminatePlaywrightChild(child, interruption).catch(
         (error: unknown) => {
@@ -282,7 +286,7 @@ function runPlaywright(
               pid: child.pid ?? null,
               signal: interruption,
             },
-            "[FIX:e2e-shutdown] Playwright termination failed",
+            "[FIX:e2e-shutdown] fixture process termination failed",
           );
         },
       );
@@ -302,7 +306,7 @@ function runPlaywright(
       }
 
       if (signal !== null) {
-        reject(new Error(`Playwright exited from signal ${signal}`));
+        reject(new Error(`${command.label} exited from signal ${signal}`));
 
         return;
       }
@@ -333,12 +337,11 @@ export async function runE2eInvocation(
 ): Promise<number> {
   const lane = worktreeLaneForE2eArguments(arguments_);
   const worktreesRoot = createTestWorktreesRoot(lane);
-  const nativeCompanyBrain = arguments_.some(
-    (argument) =>
-      [
-        "live-company-brain-specialists.spec.ts",
-        "live-stand-specialists.spec.ts",
-      ].includes(path.basename(argument)),
+  const nativeCompanyBrain = arguments_.some((argument) =>
+    [
+      "live-company-brain-specialists.spec.ts",
+      "live-stand-specialists.spec.ts",
+    ].includes(path.basename(argument)),
   );
   let invocationError: unknown;
   let e2eInvocation: E2eInvocation | undefined;
@@ -372,16 +375,46 @@ export async function runE2eInvocation(
 
     const { invocation } = e2eInvocation;
 
-    return await runPlaywright(
-      arguments_,
+    const childEnvironment = {
+      ...buildE2ePlaywrightEnvironment(
+        environment,
+        testDatabase.databaseUrl,
+        worktreesRoot,
+      ),
+      ...e2eInvocation.environment,
+    };
+    const librarianLane = arguments_.some((argument) =>
+      /(?:^|[=/])playwright\.librarian\.config\.ts$/.test(argument),
+    );
+
+    if (librarianLane && !arguments_.includes("--list")) {
+      const buildExit = await runE2eChild(
+        {
+          program: process.execPath,
+          args: ["--import", "tsx", "e2e/build-web.ts"],
+          label: "Librarian production build",
+        },
+        childEnvironment,
+        signal,
+        (child) =>
+          registerSpawnedProcess(
+            invocation,
+            e2eProcessRecord(invocation, lane, "build"),
+            child,
+          ),
+      );
+
+      if (buildExit !== 0) return buildExit;
+      throwIfE2eInvocationInterrupted(signal);
+    }
+
+    return await runE2eChild(
       {
-        ...buildE2ePlaywrightEnvironment(
-          environment,
-          testDatabase.databaseUrl,
-          worktreesRoot,
-        ),
-        ...e2eInvocation.environment,
+        program: "pnpm",
+        args: ["exec", "playwright", "test", ...arguments_],
+        label: "Playwright",
       },
+      childEnvironment,
       signal,
       (child) =>
         registerSpawnedProcess(

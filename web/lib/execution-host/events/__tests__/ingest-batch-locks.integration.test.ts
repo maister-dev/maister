@@ -20,10 +20,14 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { executionCommands, runs } from "@/lib/db/schema";
+import { mintAssignment } from "@/lib/execution-host/assignments";
 import { ingestRuntimeEventBatch } from "@/lib/execution-host/events/ingest";
+import { projectCanonicalSessionLifecycle } from "@/lib/execution-host/events/lifecycle-projector";
+import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
 import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
+import { seedRun } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -306,5 +310,88 @@ describe("batch ingest lock order (ADR-167 amendment 2026-09-25)", () => {
       await holder.query("ROLLBACK");
       holder.release();
     }
+  });
+
+  it("I5c: a lifecycle projection waiting for the Run leaves its cursor available to ingest", async () => {
+    const runId = await seedRun(testDatabase.db, { projectId: "" });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId, reason: "launch" }),
+    );
+    const {
+      rows: [watermark],
+    } = await testDatabase.pool.query<{ next_sequence: string }>(
+      `SELECT (COALESCE(max(last_contiguous_sequence), -1) + 1)::text AS next_sequence
+      FROM execution_event_streams WHERE execution_host_id = $1 AND stream_id = $2`,
+      [hostId, streamId],
+    );
+    const checkpoint = await ingestRuntimeEventBatch({
+      db,
+      executionHostId: hostId,
+      envelopes: [
+        {
+          ...envelope(Number(watermark.next_sequence), 0),
+          runId,
+          assignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+          eventType: "session.command",
+          payloadSchema: "maister.session.command.v1",
+          payload: {
+            commandId: randomUUID(),
+            kind: "session.checkpoint",
+            phase: "completed",
+            status: "succeeded",
+            result: { sessionId: "9c4e1b7a-3d2f-4a6e-b8c1-5e7d2a9f3b16" },
+          },
+        },
+      ],
+    });
+
+    expect(checkpoint.contiguousThrough).toBe(watermark.next_sequence);
+    const holder = await testDatabase.pool.connect();
+    let projection:
+      ReturnType<typeof projectCanonicalSessionLifecycle> | undefined;
+
+    try {
+      await holder.query("BEGIN");
+      const { rows } = await holder.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid FROM runs WHERE id = $1 FOR NO KEY UPDATE",
+        [runId],
+      );
+
+      projection = projectCanonicalSessionLifecycle({ db, runId });
+      await expect
+        .poll(
+          async () => {
+            const wait = await testDatabase.pool.query<{ blocked: boolean }>(
+              `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))) AS blocked`,
+              [rows[0].pid],
+            );
+
+            return wait.rows[0].blocked;
+          },
+          { interval: 20, timeout: 3_000 },
+        )
+        .toBe(true);
+      const cursor = await holder.query(
+        `SELECT 1 FROM execution_event_consumers
+         WHERE consumer_name = $1 AND run_id = $2 FOR UPDATE NOWAIT`,
+        [CANONICAL_PROJECTION_CONSUMERS.lifecycle, runId],
+      );
+
+      expect(cursor.rowCount).toBe(1);
+    } finally {
+      try {
+        await holder.query("ROLLBACK");
+      } finally {
+        holder.release();
+        await projection;
+      }
+    }
+    expect(await projection).toMatchObject({
+      projected: 1,
+      deferred: false,
+      poisoned: false,
+    });
   });
 });

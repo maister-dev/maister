@@ -369,6 +369,21 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }, 5_000);
   };
+  const runChild = async (program, args, role) => {
+    assert.equal(caughtSignal, undefined, `A/B runner interrupted by ${caughtSignal}`);
+    const processChild = spawn(program, args, { cwd, stdio: "inherit", env, detached: true });
+
+    child = processChild;
+    const exited = new Promise((resolve, reject) => {
+      processChild.once("error", reject);
+      processChild.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+
+    // Registration failure must not leave a concurrently rejected exit promise unobserved.
+    void exited.catch(() => {});
+    await registerProcess(invocation, { role, caseName: slice, rootRole: "invocation", root: null, bootId: invocation.id, logFile: null }, processChild.pid);
+    return await exited;
+  };
   const onInterrupt = () => onSignal("SIGINT");
   const onTerminate = () => onSignal("SIGTERM");
 
@@ -380,22 +395,17 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
       platform: process.platform, slice, files, concurrency,
       requiredCases: files.flatMap((file) => isolationCaseTitles(file)),
     });
+    if (slice === "web") {
+      const build = await runChild("pnpm", ["--filter", "@maister/mcp", "--fail-if-no-match", "build"], "build");
+
+      assert.equal(build.code, 0, `Web integration MCP build failed (exit ${build.code ?? build.signal})`);
+    }
     if (slice !== "supervisor") {
       const reaper = await retainLaneReaper(acquisition.signal);
 
       logInvocation(invocation, "lane-reaper-retained", { role: "runner", caseName: slice, pid: process.pid, rootRole: "shared-reaper", containerId: reaper.containerId, sessionId: reaper.sessionId, outcome: "retained-until-runner-exit" });
     }
-    assert.equal(caughtSignal, undefined, `A/B runner interrupted by ${caughtSignal}`);
-    child = spawn(process.execPath, args, { cwd, stdio: "inherit", env, detached: true });
-    const exited = new Promise((resolve, reject) => {
-      child.once("error", reject);
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-    });
-
-    // Registration failure must not leave a concurrently rejected exit promise unobserved.
-    void exited.catch(() => {});
-    await registerProcess(invocation, { role: "vitest", caseName: slice, rootRole: "invocation", root: null, bootId: invocation.id, logFile: null }, child.pid);
-    status = await exited;
+    status = await runChild(process.execPath, args, "vitest");
     logInvocation(invocation, "lane-suite-complete", { pid: process.pid, caseName: slice, durationMs: Date.now() - startedAt });
     console.log(JSON.stringify({ slice, files, invocationId: invocation.id, ledger: invocation.directory, node: process.versions.node, bundledUndici: process.versions.undici, concurrency, reportPath, ...status }));
     assert.equal(caughtSignal, undefined, `A/B runner interrupted by ${caughtSignal}`);

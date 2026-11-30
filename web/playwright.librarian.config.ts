@@ -43,7 +43,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "exec node e2e/librarian-web-server.mjs",
+    command: "exec node --import tsx e2e/librarian-web-server.mjs",
     url: baseURL,
     timeout: 180_000,
     reuseExistingServer: false,
@@ -60,7 +60,6 @@ export default defineConfig({
       MAISTER_CRON_TOKEN: "librarian-e2e-cron-token",
       MAISTER_SCHEDULER_TIMER_ENABLED: "false",
       MAISTER_MAX_CONCURRENT_RUNS: "64",
-      MAISTER_TEST_WEB_BUILD: "1",
       E2E_LIBRARIAN_WEB_PORT: String(port),
       E2E_LIBRARIAN_WEB_CONTROL_PORT: String(LIBRARIAN_WEB_CONTROL_PORT),
     },

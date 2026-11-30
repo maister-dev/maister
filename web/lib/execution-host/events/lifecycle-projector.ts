@@ -83,6 +83,15 @@ export const canonicalLifecycleProjector: ExecutionEventProjector = {
   consumerName: CANONICAL_PROJECTION_CONSUMERS.lifecycle,
   prepare: prepareWorkspaceEvidence,
   project: projectLifecycle,
+  async lockBeforeCursor(tx, runId) {
+    // Lifecycle writes fence against the Run. Ingest holds that lock while it
+    // advances the consumer's horizon, so take it before locking the cursor.
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for("no key update");
+  },
   afterCommit(events) {
     const lifecycle = events.find(
       (event) =>

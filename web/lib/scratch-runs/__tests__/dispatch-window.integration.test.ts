@@ -825,7 +825,18 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
     },
     "hold-events",
   );
+  const oldPermission = fixture.proxy.arm(
+    {
+      caseId: "s3-parked-permission",
+      method: "GET",
+      path: /^\/runtime-events$/,
+      eventType: "session.permission_request",
+      assignmentEpoch: 1,
+    },
+    "hold-events",
+  );
   let oldReleased = false;
+  let permissionReleased = false;
   let terminalReleased = false;
   let oldTerminal: FaultBarrier | undefined;
   const launching = fixture
@@ -874,6 +885,18 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       "hold-events",
     );
     await signalAdapter(0, "SIGUSR1");
+
+    // Model slow delivery of the permission while the host parks the session.
+    // Both terminal events stay held as the Web projects the earlier request.
+    const parkingDeadline = Date.now() + 60_000;
+    const [exitWitness] = await Promise.all([
+      oldExit.awaitReached(parkingDeadline - Date.now()),
+      oldTerminal.awaitReached(parkingDeadline - Date.now()),
+      oldPermission.awaitReached(parkingDeadline - Date.now()),
+    ]);
+
+    oldPermission.release();
+    permissionReleased = true;
     const request = await poll(
       async () => {
         const result = await fixture!.database.pool.query<{
@@ -886,13 +909,9 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
 
         return result.rows[0] ?? null;
       },
-      10_000,
-      "parked permission before its held exit",
+      parkingDeadline - Date.now(),
+      "canonical permission while the parked exit and prompt terminal are held",
     );
-    const [exitWitness] = await Promise.all([
-      oldExit.awaitReached(60_000),
-      oldTerminal.awaitReached(60_000),
-    ]);
     const responding = fixture.api(
       `/api/runs/${request.run_id}/hitl/${request.id}/respond`,
       {
@@ -965,6 +984,8 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
     await fixture.web.kill("SIGKILL");
     if (!oldReleased && oldExit.observations.length)
       oldExit.ownedProcessKilled();
+    if (!permissionReleased && oldPermission.observations.length)
+      oldPermission.ownedProcessKilled();
     if (!terminalReleased && oldTerminal?.observations.length)
       oldTerminal.ownedProcessKilled();
     await launching;
