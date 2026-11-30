@@ -6,15 +6,11 @@ import type { PackageInstallManifest } from "@/lib/packages/attach";
 
 import { and, eq } from "drizzle-orm";
 
-import { RESTORE_PENDING } from "../release-step-contract";
-
 import {
   packageInstalls,
   projectDependencyDeclarations,
   projectPackageAttachments,
   projects,
-  spaceReleaseClaims,
-  spaceReleaseSteps,
 } from "@/lib/db/schema";
 import {
   captureLaunchPackageFence,
@@ -109,11 +105,7 @@ export async function adoptNativeRelease(
   expectedRef: string,
   expectedDigest: string,
   explicitInstallId: string | undefined,
-  lease: Pick<
-    typeof spaceReleaseClaims.$inferSelect,
-    "id" | "leaseEpoch" | "claimedByUserId" | "releaseStepId"
-  >,
-  intent: "deploy" | "restore",
+  authorizeEffect: (tx: SpaceDb) => Promise<void>,
 ) {
   if (
     !target.packageName ||
@@ -189,35 +181,7 @@ export async function adoptNativeRelease(
       packageInstallId: candidate.id,
       db,
       actorGrant: { userId: actorId, action: "managePackages" },
-      authorizeAdoption: async (transaction) => {
-        const tx = transaction as unknown as SpaceDb;
-        const [step] = await tx
-          .select({ failureReason: spaceReleaseSteps.failureReason })
-          .from(spaceReleaseSteps)
-          .where(eq(spaceReleaseSteps.id, lease.releaseStepId))
-          .for("share");
-        const [current] = await tx
-          .select()
-          .from(spaceReleaseClaims)
-          .where(eq(spaceReleaseClaims.id, lease.id))
-          .for("share");
-
-        if (
-          !step ||
-          (step.failureReason === RESTORE_PENDING) !== (intent === "restore") ||
-          !current ||
-          current.claimState !== "active" ||
-          current.leaseEpoch !== lease.leaseEpoch ||
-          current.leaseExpiresAt <= new Date() ||
-          current.claimedByUserId !== actorId
-        ) {
-          throw new MaisterError(
-            "CONFLICT",
-            "The release lease is no longer current",
-            { details: { reason: "lease_fenced" } },
-          );
-        }
-      },
+      authorizeAdoption: (tx) => authorizeEffect(tx as unknown as SpaceDb),
     },
     fence,
   );

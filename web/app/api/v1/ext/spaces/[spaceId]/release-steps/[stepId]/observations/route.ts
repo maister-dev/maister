@@ -2,13 +2,9 @@ import "server-only";
 
 import type { NextRequest, NextResponse } from "next/server";
 
-import { and, eq } from "drizzle-orm";
-
 import { requireActiveUserById } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import { spaceReleaseSteps } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { spaceNotFound } from "@/lib/spaces/access";
 import {
   parseSpaceJson,
   requireSpaceIdempotencyKey,
@@ -20,7 +16,10 @@ import {
   validateResourceIds,
 } from "@/lib/spaces/initiative-http";
 import { releaseObservationSchema } from "@/lib/spaces/release-step-contract";
-import { observeSpaceReleaseStep } from "@/lib/spaces/release-steps";
+import {
+  observeSpaceReleaseStep,
+  resolveExternalReleaseStep,
+} from "@/lib/spaces/release-steps";
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
 
 const endpoint =
@@ -43,22 +42,14 @@ export function POST(
 
       validateResourceIds(spaceId, stepId);
       const db = getDb();
-      const [step] = await db
-        .select({
-          releaseId: spaceReleaseSteps.releaseSetId,
-          projectId: spaceReleaseSteps.projectId,
-        })
-        .from(spaceReleaseSteps)
-        .where(
-          and(
-            eq(spaceReleaseSteps.spaceId, spaceId),
-            eq(spaceReleaseSteps.id, stepId),
-          ),
-        );
-
-      if (!step || (actor.projectId && actor.projectId !== step.projectId))
-        throw spaceNotFound();
       const user = await requireActiveUserById(actor.ownerUserId);
+      const releaseId = await resolveExternalReleaseStep(
+        db,
+        user,
+        spaceId,
+        stepId,
+        actor.projectId,
+      );
       const body = parseProposalRouteBody(
         releaseObservationSchema,
         await parseSpaceJson(req),
@@ -66,14 +57,14 @@ export function POST(
       const result = await observeSpaceReleaseStep(
         db,
         user,
-        step.releaseId,
+        releaseId,
         stepId,
         body,
         requireSpaceIdempotencyKey(req),
         actor.tokenId,
       );
 
-      return spaceJson(result, 202);
+      return spaceJson(result, result.replayed ? 200 : 201);
     },
     (error) => spaceErrorResponse(error, `POST ${endpoint}`),
   );

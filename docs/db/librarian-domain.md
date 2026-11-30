@@ -453,6 +453,6 @@ Reset may close a pending card or an accepted card awaiting delivery. The
 shape check excludes question fields on every earlier card kind. See the
 [detailed table changes](../database-schema.md#0405_librarian_private_questions-implemented).
 
-## Isolation from shared Space discussions (Designed — ADR-229)
+## Isolation from shared Space discussions (Implemented — ADR-229)
 
 Migrations `0421`–`0422` place shared and unbound Product discussions and their turns in dedicated `space_discussions` and `space_discussion_turns` tables (`run_kind = 'space_librarian'`). Personal `librarian_conversations`, `librarian_turns`, personal memory, and `runs_librarian_shape_check` remain completely untouched. See [`spaces-domain.md`](spaces-domain.md).

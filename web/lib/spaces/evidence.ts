@@ -581,15 +581,23 @@ export async function bindArtifactCriterionEvidence(
       releaseSetId: basis?.releaseSetId,
       releaseSetDigest: basis?.releaseSetDigest,
     });
-    const rows = (existingEvidence?.readable ?? []).filter(
-      ({ row }) => !input.criterionIds.includes(row.criterionId),
-    );
+    const retained = basis
+      ? (
+          await tx
+            .select()
+            .from(spaceCriterionEvidence)
+            .where(eq(spaceCriterionEvidence.reviewBasisId, basis.id))
+        ).filter((row) => !input.criterionIds.includes(row.criterionId))
+      : [];
 
-    for (const { row } of rows) {
-      await tx
-        .insert(spaceCriterionEvidence)
-        .values({ ...row, id: randomUUID(), reviewBasisId: id });
-    }
+    if (retained.length > 0)
+      await tx.insert(spaceCriterionEvidence).values(
+        retained.map((row) => ({
+          ...row,
+          id: randomUUID(),
+          reviewBasisId: id,
+        })),
+      );
     await tx.insert(spaceCriterionEvidence).values(
       input.criterionIds.map((criterionId) => ({
         id: randomUUID(),
@@ -619,7 +627,7 @@ export async function bindArtifactCriterionEvidence(
           agreement.criteria.every(
             (criterion) =>
               input.criterionIds.includes(criterion.criterionId) ||
-              rows.some(({ row }) => row.criterionId === criterion.criterionId),
+              retained.some((row) => row.criterionId === criterion.criterionId),
           )
             ? "ready_for_review"
             : "active",

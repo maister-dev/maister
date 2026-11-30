@@ -594,11 +594,13 @@ const EXPECTED_SPACE_REFUSAL_REASONS = [
   "space_librarian_disabled",
   "space_librarian_daily_cap",
   "proposal_revision_stale",
+  "task_publication_required",
   "gating_cycle_detected",
   "dependency_graph_too_large",
   "relation_already_owned",
   "evidence_missing_or_stale",
   "review_basis_stale",
+  "incomplete_qualification",
   "no_safe_release_order",
   "target_cell_failed",
   "overlapping_release_in_flight",
@@ -637,9 +639,27 @@ function schemaReferencesTarget(doc, schemaOrRef, targetRef, seen = new Set()) {
 export function validateSpacesOpenApiContract(doc, file) {
   if (file === "docs/api/external/operations.openapi.yaml") {
     const extObs = doc.paths?.["/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations"]?.post;
-    const scopes = extObs?.security?.find((entry) => Array.isArray(entry?.projectToken))?.projectToken;
-    if (!Array.isArray(scopes) || !scopes.includes("spaces:release:observe")) {
-      throw new Error(`${file}: submitExternalSpaceReleaseObservation must require projectToken scope 'spaces:release:observe'`);
+    const observer = doc.components?.securitySchemes?.spaceReleaseObserverToken;
+    if (
+      extObs?.["x-required-scope"] !== "spaces:release:observe" ||
+      !extObs.security?.some((entry) =>
+        Object.keys(entry).length === 1 && Array.isArray(entry.spaceReleaseObserverToken)) ||
+      observer?.type !== "http" || observer?.scheme !== "bearer"
+    ) {
+      throw new Error(`${file}: submitExternalSpaceReleaseObservation must require a user observer bearer with 'spaces:release:observe'`);
+    }
+    const turnToken = doc.components?.securitySchemes?.spaceLibrarianTurnToken;
+    for (const kind of ["tree", "file"]) {
+      const route = doc.paths?.[`/api/v1/ext/spaces/repository/${kind}`]?.get;
+      if (
+        route?.["x-required-scope"] !== "projects:read" ||
+        route.security?.length !== 1 ||
+        Object.keys(route.security[0]).length !== 1 ||
+        !Array.isArray(route.security[0].spaceLibrarianTurnToken) ||
+        turnToken?.type !== "http" || turnToken?.scheme !== "bearer"
+      ) {
+        throw new Error(`${file}: Space repository ${kind} must require only the scoped turn bearer and 'projects:read'`);
+      }
     }
     return;
   }

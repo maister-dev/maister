@@ -5,9 +5,10 @@ import type { spaceReleaseSets } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
 
 import {
+  spaceMembers,
   spaceReleaseClaims,
   spaceReleaseObservations,
   spaceReleaseStepAttempts,
@@ -78,6 +79,7 @@ export async function listViewerRestoreTargets(
   releaseSetId: string,
   viewerId: string,
 ) {
+  const now = new Date();
   const rows = await db
     .select({
       stepId: spaceReleaseSteps.id,
@@ -101,10 +103,23 @@ export async function listViewerRestoreTargets(
     .where(
       and(
         eq(spaceReleaseClaims.releaseSetId, releaseSetId),
-        eq(spaceReleaseClaims.claimedByUserId, viewerId),
         eq(spaceReleaseClaims.claimState, "active"),
         inArray(spaceReleaseSteps.status, ["dispatched", "unknown"]),
-        gt(spaceReleaseClaims.leaseExpiresAt, new Date()),
+        or(
+          and(
+            eq(spaceReleaseClaims.claimedByUserId, viewerId),
+            gt(spaceReleaseClaims.leaseExpiresAt, now),
+          ),
+          and(
+            lte(spaceReleaseClaims.leaseExpiresAt, now),
+            sql`EXISTS (
+            SELECT 1 FROM ${spaceMembers}
+            WHERE ${spaceMembers.spaceId} = ${spaceReleaseSteps.spaceId}
+              AND ${spaceMembers.userId} = ${viewerId}
+              AND ${spaceMembers.role} = 'owner'
+          )`,
+          ),
+        ),
       ),
     );
 
@@ -116,13 +131,6 @@ export async function initializeQualifiedReleaseSteps(
   release: Release,
   order: string[],
 ): Promise<boolean> {
-  const existing = await tx
-    .select({ id: spaceReleaseSteps.id })
-    .from(spaceReleaseSteps)
-    .where(eq(spaceReleaseSteps.releaseSetId, release.id))
-    .limit(1);
-
-  if (existing.length) return true;
   const targets = await tx
     .select()
     .from(spaceReleaseTargets)
@@ -185,6 +193,28 @@ export async function initializeQualifiedReleaseSteps(
       stepOrder: index + 1,
       status: index === 0 ? ("ready" as const) : ("pending" as const),
     }));
+
+  const existing = await tx
+    .select()
+    .from(spaceReleaseSteps)
+    .where(eq(spaceReleaseSteps.releaseSetId, release.id))
+    .orderBy(asc(spaceReleaseSteps.stepOrder));
+
+  if (existing.length > 0) {
+    return (
+      existing.length === rows.length &&
+      rows.every((row, index) => {
+        const saved = existing[index];
+
+        return (
+          saved.targetId === row.targetId &&
+          saved.projectId === row.projectId &&
+          saved.stepKind === row.stepKind &&
+          saved.stepOrder === row.stepOrder
+        );
+      })
+    );
+  }
 
   await tx.insert(spaceReleaseSteps).values(rows);
   if (rows.length > 1) {

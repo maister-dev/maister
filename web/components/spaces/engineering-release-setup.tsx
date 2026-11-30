@@ -179,6 +179,7 @@ export function EngineeringReleaseSetup({
     });
   }
   const visibleSource = projects.find(({ id }) => id === packageSource);
+  const supportedTopology = projects.length === 2;
 
   return (
     <div className="grid gap-3 border-t border-line pt-4 text-sm">
@@ -264,7 +265,10 @@ export function EngineeringReleaseSetup({
           </form>
         </details>
       ) : null}
-      {targets.length > 0 ? (
+      {!supportedTopology ? (
+        <p className="text-mute">{t("release.setup.supportedTopology")}</p>
+      ) : null}
+      {supportedTopology && targets.length > 0 ? (
         <details>
           <summary className="cursor-pointer font-medium">
             {t(previous ? "release.setup.replace" : "release.setup.pin")}
@@ -298,6 +302,7 @@ export function EngineeringReleaseSetup({
             <label className="grid gap-1">
               {t("release.setup.packageSource")}
               <select
+                required
                 className={fieldClass}
                 value={packageSource}
                 onChange={(event) =>

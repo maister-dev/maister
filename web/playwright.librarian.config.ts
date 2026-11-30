@@ -13,6 +13,11 @@ import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
 const port = Number(process.env.E2E_LIBRARIAN_WEB_PORT ?? LIBRARIAN_WEB_PORT);
 const baseURL = `http://localhost:${port}`;
 const worktreesRoot = resolveTestWorktreesRoot("e2e", process.env);
+const liveAdapter = process.env.MAISTER_LIBRARIAN_QUALIFY_ADAPTER;
+const liveMatch =
+  liveAdapter === "claude"
+    ? /(?:librarian|spaces)-live\.spec\.ts$/
+    : /librarian-live\.spec\.ts$/;
 
 process.env.MAISTER_WORKTREES_ROOT = worktreesRoot;
 
@@ -30,9 +35,7 @@ export default defineConfig({
     {
       name: "librarian",
       dependencies: ["setup"],
-      testMatch: process.env.MAISTER_LIBRARIAN_QUALIFY_ADAPTER
-        ? /librarian-live\.spec\.ts$/
-        : /librarian-acceptance\.spec\.ts$/,
+      testMatch: liveAdapter ? liveMatch : /librarian-acceptance\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
         storageState: "e2e/.auth/admin.json",

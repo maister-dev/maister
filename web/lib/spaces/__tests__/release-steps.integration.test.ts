@@ -1,4 +1,7 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import type { ReleaseTuple } from "../release-matrix";
+
+import { NextRequest } from "next/server";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { startDisposableDeployment } from "./disposable-deployment";
 
@@ -8,6 +11,8 @@ import {
 } from "@/test-support/pg-container";
 
 let database: StartedPostgresTestDb;
+
+vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
 type Deployment = Awaited<ReturnType<typeof startDisposableDeployment>>;
 let baselineDeployment: Deployment | undefined;
@@ -54,28 +59,34 @@ it("fences simultaneous target, attachment and deployment-scope installation cla
   ]);
 });
 
-it("allows one overlapping deployment lease and only reconciles its exact independent readback", async () => {
+it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDGE-CRL-01 IT-EDGE-CRL-02 IT-EDGE-CRL-03 IT-EDGE-CRL-04 IT-EDGE-CRL-05 allows one overlapping deployment lease and only reconciles its exact independent readback", async () => {
   const { randomUUID } = await import("node:crypto");
-  const { eq } = await import("drizzle-orm");
+  const { and, eq } = await import("drizzle-orm");
   const { createServer } = await import("node:http");
   const { drizzle } = await import("drizzle-orm/node-postgres");
   const schema = await import("@/lib/db/schema");
   const { seedProject, seedRun } =
     await import("@/test-support/execution-host-seed");
   const {
+    actOnReleaseSet,
     claimSpaceReleaseStep,
     dispatchSpaceReleaseStep,
     observeSpaceReleaseStep,
     recoverSpaceReleaseStep,
   } = await import("../release-steps");
+  const { recoverExpiredReleaseClaims } = await import("../release-recovery");
+  const { issueToken } = await import("@/lib/tokens/issue");
+  const { POST: observeRoute } =
+    await import("@/app/api/v1/ext/spaces/[spaceId]/release-steps/[stepId]/observations/route");
   const { readConfirmedReleasePin, verifyCurrentReleaseReadback } =
     await import("../release-review-proof");
   const { bindArtifactCriterionEvidence, readSpaceReviewBasis } =
     await import("../evidence");
   const { decideSpaceReview } = await import("../review");
-  const { createSpaceReleaseSet, getSpaceReleaseSet } =
+  const { createSpaceReleaseSet, getSpaceReleaseSet, recordReleaseCheck } =
     await import("../release-set");
-  const { planReleaseMatrix } = await import("../release-matrix");
+  const { nativeCompatibilityPins, planReleaseMatrix } =
+    await import("../release-matrix");
   const { listViewerRestoreTargets } = await import("../release-step-store");
   const db = drizzle(database.pool, { schema });
 
@@ -100,14 +111,35 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
   const projectId = await seedProject(database.db, {
     slug: "shared-deployment",
   });
+  const packageProjectId = await seedProject(database.db, {
+    slug: "deployment-package",
+  });
 
-  await db
-    .insert(schema.projectMembers)
-    .values({ projectId, userId: observer.id, role: "member" });
+  await db.insert(schema.projectMembers).values(
+    [projectId, packageProjectId].map((projectId) => ({
+      projectId,
+      userId: observer.id,
+      role: "member" as const,
+    })),
+  );
 
   const baseline = baselineDeployment?.ref ?? "1".repeat(40);
   const candidate = candidateDeployment?.ref ?? "2".repeat(40);
   const digest = candidateDeployment?.digest ?? "3".repeat(64);
+  const unchangedPackage = {
+    projectId: packageProjectId,
+    commitSha: "a".repeat(40),
+    packageName: "rah",
+    packageTag: "rah/v1.0.0",
+    peeledSha: "a".repeat(40),
+    materialDigest: "b".repeat(64),
+  };
+  const baselineTuple = {
+    pins: [{ projectId, commitSha: baseline }, unchangedPackage],
+  };
+  const candidateTuple = {
+    pins: [{ projectId, commitSha: candidate }, unchangedPackage],
+  };
   const previous = {
     ref: baseline,
     digest: baselineDeployment?.digest ?? digest,
@@ -156,6 +188,63 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
     },
   });
 
+  function observedChecks(
+    current: ReleaseTuple,
+    intended: ReleaseTuple,
+    executedAt = new Date(),
+    qualificationGeneration = 1,
+  ) {
+    return planReleaseMatrix(current, intended).cells.map((cell) => {
+      const { platform, pkg } = nativeCompatibilityPins(cell.combination)!;
+
+      return {
+        cell,
+        check: {
+          checkName: "native_package_compatibility",
+          combinationDigest: cell.combinationDigest,
+          platformSha: platform.commitSha,
+          packagePeeledSha: pkg.peeledSha,
+          materialDigest: pkg.materialDigest,
+          engineVersion: "3.15.0",
+          outcome: "passed" as const,
+          evidence: {
+            packageName: pkg.packageName!,
+            packageTag: pkg.packageTag!,
+            nativeInstallId: randomUUID(),
+          },
+          executedAt,
+          qualificationGeneration,
+        },
+      };
+    });
+  }
+
+  async function seedQualifiedMatrix(
+    releaseId: string,
+    current: ReleaseTuple = baselineTuple,
+    intended: ReleaseTuple = candidateTuple,
+  ): Promise<void> {
+    const cells = observedChecks(current, intended).map(({ cell, check }) => ({
+      cell: { ...cell, id: randomUUID() },
+      check,
+    }));
+
+    await db.insert(schema.spaceReleaseMatrixCells).values(
+      cells.map(({ cell }) => ({
+        ...cell,
+        releaseSetId: releaseId,
+        outcome: "passed" as const,
+      })),
+    );
+    await db.insert(schema.spaceReleaseChecks).values(
+      cells.map(({ cell, check }) => ({
+        ...check,
+        id: randomUUID(),
+        cellId: cell.id,
+      })),
+    );
+  }
+
   async function readyRelease(suffix: string) {
     const spaceId = randomUUID();
     const discussionId = randomUUID();
@@ -178,9 +267,13 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       { spaceId, userId: observer.id, role: "reader" },
       { spaceId, userId: operator.id, role: "owner" },
     ]);
-    await db
-      .insert(schema.spaceProjects)
-      .values({ spaceId, projectId, addedInGeneration: 1 });
+    await db.insert(schema.spaceProjects).values(
+      [projectId, packageProjectId].map((projectId) => ({
+        spaceId,
+        projectId,
+        addedInGeneration: 1,
+      })),
+    );
     await db.insert(schema.spaceDiscussions).values({
       id: discussionId,
       scopeKind: "space",
@@ -245,7 +338,7 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       proposalId,
       proposalRevision: 1,
       coverageKind: "release_coupled",
-      participatingProjectIds: [projectId],
+      participatingProjectIds: [projectId, packageProjectId],
       criteria: [{ criterionId: "platform", summary: "Installed" }],
       confirmedByUserId: operator.id,
     });
@@ -292,27 +385,15 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       agreementRevision: 1,
       environmentTier: "dev",
       contractVersion: "v1",
-      baselineTuple: { pins: [{ projectId, commitSha: baseline }] },
-      candidateTuple: { pins: [{ projectId, commitSha: candidate }] },
+      baselineTuple,
+      candidateTuple,
       tupleDigest: digest,
       selectedOrder: [projectId],
       requiredChecks: ["native_package_compatibility"],
       requestedSteps: [requestedStep, verificationStep],
       status: "qualified",
     });
-    const matrix = planReleaseMatrix(
-      { pins: [{ projectId, commitSha: baseline }] },
-      { pins: [{ projectId, commitSha: candidate }] },
-    );
-
-    await db.insert(schema.spaceReleaseMatrixCells).values(
-      matrix.cells.map((cell) => ({
-        ...cell,
-        id: randomUUID(),
-        releaseSetId: releaseId,
-        outcome: "passed" as const,
-      })),
-    );
+    await seedQualifiedMatrix(releaseId);
     await db.insert(schema.spaceReleaseSteps).values([
       {
         id: stepId,
@@ -502,6 +583,7 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
     });
     const callback = {
       sourceKind: "external_observer" as const,
+      leaseEpoch: leaseEpoch!,
       verdict: "verified" as const,
       observedRef: candidate,
       observedDigest: digest,
@@ -537,30 +619,85 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       .update(schema.users)
       .set({ accountStatus: "active" })
       .where(eq(schema.users.id, operator.id));
-    const proof = await observeSpaceReleaseStep(
-      db,
-      observer,
-      winner.releaseId,
-      winner.stepId,
-      callback,
-      "installed-callback",
+    const token = await issueToken(
+      {
+        tokenKind: "user",
+        name: "release-observer",
+        ownerUserId: observer.id,
+        projectId: null,
+        scopes: ["spaces:release:observe"],
+      },
+      database.db,
     );
+    const observationParams = {
+      params: Promise.resolve({
+        spaceId: winner.spaceId,
+        stepId: winner.stepId,
+      }),
+    };
+    const observe = (key: string, payload: Record<string, unknown>) =>
+      observeRoute(
+        new NextRequest(
+          `http://localhost/api/v1/ext/spaces/${winner.spaceId}/release-steps/${winner.stepId}/observations`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token.secret}`,
+              "idempotency-key": key,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          },
+        ),
+        observationParams,
+      );
+
+    expect(
+      (
+        await observe("expired-epoch-callback", {
+          ...callback,
+          leaseEpoch: leaseEpoch! + 1,
+        })
+      ).status,
+    ).toBe(409);
+    const negative = await observe("negative-verdict-callback", {
+      ...callback,
+      verdict: "failed",
+    });
+
+    expect(negative.status).toBe(201);
+    const negativeProof = await negative.json();
+
+    expect(negativeProof).toMatchObject({
+      stepStatus: "unknown",
+      verdict: "failed",
+    });
+    expect(await readConfirmedReleasePin(db, winner)).toBeNull();
+
+    const accepted = await observe("installed-callback", callback);
+
+    expect(accepted.status).toBe(201);
+    const proof = await accepted.json();
 
     expect(proof).toMatchObject({
       stepStatus: "verified",
       verdict: "verified",
       replayed: false,
     });
-    expect(
-      await observeSpaceReleaseStep(
-        db,
-        observer,
-        winner.releaseId,
-        winner.stepId,
-        callback,
-        "installed-callback",
-      ),
-    ).toMatchObject({ observationId: proof.observationId, replayed: true });
+    const replay = await observe("installed-callback", callback);
+
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual({ ...proof, replayed: true });
+    const negativeReplay = await observe("negative-verdict-callback", {
+      ...callback,
+      verdict: "failed",
+    });
+
+    expect(negativeReplay.status).toBe(200);
+    expect(await negativeReplay.json()).toEqual({
+      ...negativeProof,
+      replayed: true,
+    });
     expect(await readConfirmedReleasePin(db, winner)).toBeNull();
     expect(
       await readSpaceReviewBasis(
@@ -664,13 +801,71 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       details: { reason: "evidence_missing_or_stale" },
     });
     deployed = { ref: candidate, digest };
+    const oldChecks = observedChecks(
+      baselineTuple,
+      candidateTuple,
+      new Date(0),
+    );
+    const rechecked = await actOnReleaseSet(
+      db,
+      operator,
+      winner.releaseId,
+      "recheck",
+      "new-qualification-run",
+    );
+
+    expect(rechecked).toMatchObject({
+      status: "pending",
+      qualificationGeneration: 2,
+    });
+    expect(await readConfirmedReleasePin(db, winner)).toBeNull();
+    const older = oldChecks[0]!;
+
+    await expect(
+      recordReleaseCheck(db, operator, winner.releaseId, older.cell.cellKey, {
+        ...older.check,
+        qualificationGeneration: 2,
+      }),
+    ).rejects.toMatchObject({ details: { reason: "stale_revision" } });
+    const qualifiedAt = new Date(
+      new Date(rechecked.qualificationRequestedAt!).getTime() + 1,
+    );
+    const refreshedChecks = observedChecks(
+      baselineTuple,
+      candidateTuple,
+      qualifiedAt,
+      rechecked.qualificationGeneration,
+    );
+
+    for (const { cell, check } of refreshedChecks)
+      await recordReleaseCheck(
+        db,
+        operator,
+        winner.releaseId,
+        cell.cellKey,
+        check,
+      );
+    const refreshed = await readConfirmedReleasePin(db, winner);
+    const refreshedBasis = await readSpaceReviewBasis(
+      db,
+      operator,
+      winner.spaceId,
+      winner.initiativeId,
+    );
+
+    expect(refreshed?.pinDigest).not.toBe(installed?.pinDigest);
+    expect(refreshed?.observations.map(({ proof }) => proof.id)).toEqual(
+      installed?.observations.map(({ proof }) => proof.id),
+    );
+    expect(refreshedBasis).toMatchObject({ eligibleToDecide: true });
+    expect(refreshedBasis?.reviewBasisId).not.toBe(ready!.reviewBasisId);
     expect(
       await decideSpaceReview(
         db,
         operator,
         winner.spaceId,
         winner.initiativeId,
-        { reviewBasisId: ready!.reviewBasisId, decision: "accept" },
+        { reviewBasisId: refreshedBasis!.reviewBasisId, decision: "accept" },
         "installed-outcome",
       ),
     ).toMatchObject({ decision: "accept", replayed: false });
@@ -695,17 +890,13 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       .update(schema.spaceReleaseClaims)
       .set({ leaseExpiresAt: new Date(0) })
       .where(eq(schema.spaceReleaseClaims.releaseStepId, contender.stepId));
-    const recoveredBeforeDispatch = await recoverSpaceReleaseStep(
-      db,
-      operator,
-      contender.releaseId,
-      contender.stepId,
-      {
-        revision: reserved.revision,
-        mode: "reconcile",
-        key: "recover-expired-before-dispatch",
-      },
-    );
+    expect(await recoverExpiredReleaseClaims(db)).toEqual({
+      scanned: 1,
+      errors: [],
+    });
+    const recoveredBeforeDispatch = (
+      await getSpaceReleaseSet(db, operator, contender.releaseId)
+    ).steps[0]!;
 
     expect(recoveredBeforeDispatch).toMatchObject({ status: "ready" });
     await expect(
@@ -752,6 +943,10 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
         .size,
     ).toBe(0);
 
+    await db
+      .update(schema.spaceReleaseClaims)
+      .set({ leaseExpiresAt: new Date(0) })
+      .where(eq(schema.spaceReleaseClaims.releaseStepId, contender.stepId));
     deployed = { ref: candidate, digest };
     const awaitingRestore = await recoverSpaceReleaseStep(
       db,
@@ -786,6 +981,25 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       status: "unknown",
       failureReason: "restore_pending",
     });
+    const beforeRepeat = await database.pool.query<{ total: number }>(
+      "SELECT count(*)::int AS total FROM space_release_observations WHERE release_step_id=$1",
+      [contender.stepId],
+    );
+
+    expect(await recoverExpiredReleaseClaims(db)).toEqual({
+      scanned: 1,
+      errors: [],
+    });
+    expect(await recoverExpiredReleaseClaims(db)).toEqual({
+      scanned: 0,
+      errors: [],
+    });
+    expect(
+      await database.pool.query(
+        "SELECT count(*)::int AS total FROM space_release_observations WHERE release_step_id=$1",
+        [contender.stepId],
+      ),
+    ).toMatchObject({ rows: beforeRepeat.rows });
     deployed = previous;
     expect(
       await recoverSpaceReleaseStep(
@@ -807,8 +1021,10 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       expectedAgreementRevision: 1,
       environmentTier: "dev" as const,
       contractVersion: "v1",
-      baselineTuple: { pins: [{ projectId, commitSha: baseline }] },
-      candidateTuple: { pins: [{ projectId, commitSha: "4".repeat(40) }] },
+      baselineTuple,
+      candidateTuple: {
+        pins: [{ projectId, commitSha: "4".repeat(40) }, unchangedPackage],
+      },
       steps: [
         {
           targetId: contender.targetId,
@@ -818,6 +1034,25 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
         },
       ],
     };
+
+    await expect(
+      createSpaceReleaseSet(
+        db,
+        operator,
+        contender.spaceId,
+        contender.initiativeId,
+        {
+          ...replacementInput,
+          baselineTuple: {
+            pins: [
+              ...replacementInput.baselineTuple.pins,
+              { projectId: randomUUID(), commitSha: "5".repeat(40) },
+            ],
+          },
+        },
+        "unsupported-platform-graph",
+      ),
+    ).rejects.toMatchObject({ code: "CONFIG" });
     const replacement = await createSpaceReleaseSet(
       db,
       operator,
@@ -850,6 +1085,121 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       replayed: true,
       result: { releaseSetId: replacement.result.releaseSetId },
     });
+    await actOnReleaseSet(
+      db,
+      operator,
+      replacement.result.releaseSetId,
+      "hold",
+      "hold-exact-tuple",
+    );
+    const repinned = await createSpaceReleaseSet(
+      db,
+      operator,
+      contender.spaceId,
+      contender.initiativeId,
+      replacementInput,
+      "repin-held-tuple",
+    );
+
+    expect(repinned.result.releaseSetId).not.toBe(
+      replacement.result.releaseSetId,
+    );
+    expect(repinned.result.status).toBe("pending");
+    for (const cause of [
+      "amended",
+      "retired",
+      "withdrawn",
+      "failed",
+    ] as const) {
+      const frozen = await readyRelease(cause);
+
+      deployed = previous;
+      const admitted = await claimSpaceReleaseStep(
+        db,
+        operator,
+        frozen.releaseId,
+        frozen.stepId,
+        { revision: 1, ttlSeconds: 60, key: `claim-${cause}` },
+      );
+
+      await dispatchSpaceReleaseStep(
+        db,
+        operator,
+        frozen.releaseId,
+        frozen.stepId,
+        {
+          revision: admitted.revision,
+          leaseEpoch: admitted.leaseEpoch!,
+          key: `dispatch-${cause}`,
+        },
+      );
+      if (cause === "amended") {
+        const [oldAgreement] = await db
+          .select()
+          .from(schema.spaceAgreementRevisions)
+          .where(
+            eq(
+              schema.spaceAgreementRevisions.initiativeId,
+              frozen.initiativeId,
+            ),
+          );
+
+        await db.insert(schema.spaceAgreementRevisions).values({
+          ...oldAgreement!,
+          id: randomUUID(),
+          agreementRevision: 2,
+        });
+        await db
+          .update(schema.spaceInitiatives)
+          .set({ currentAgreementRevision: 2 })
+          .where(eq(schema.spaceInitiatives.id, frozen.initiativeId));
+      } else if (cause === "retired") {
+        await db
+          .update(schema.spaces)
+          .set({ status: "retired", retiredAt: new Date() })
+          .where(eq(schema.spaces.id, frozen.spaceId));
+      } else if (cause === "withdrawn") {
+        await db
+          .update(schema.spaceProjects)
+          .set({ status: "withdrawn", withdrawnAt: new Date() })
+          .where(eq(schema.spaceProjects.spaceId, frozen.spaceId));
+      } else {
+        const failedTarget = observedChecks(
+          baselineTuple,
+          candidateTuple,
+          new Date(Date.now() + 1),
+        ).find(({ cell }) => cell.cellRole === "target")!;
+
+        await recordReleaseCheck(
+          db,
+          operator,
+          frozen.releaseId,
+          failedTarget.cell.cellKey,
+          { ...failedTarget.check, outcome: "failed" },
+        );
+      }
+      await db
+        .update(schema.spaceReleaseClaims)
+        .set({ leaseExpiresAt: new Date(0) })
+        .where(eq(schema.spaceReleaseClaims.releaseStepId, frozen.stepId));
+      deployed = { ref: candidate, digest };
+      expect(await recoverExpiredReleaseClaims(db)).toEqual({
+        scanned: 1,
+        errors: [],
+      });
+      const frozenResult = await getSpaceReleaseSet(
+        db,
+        operator,
+        frozen.releaseId,
+      );
+
+      expect(frozenResult.steps.map(({ status }) => status)).toEqual([
+        "verified",
+        "pending",
+      ]);
+      expect(await readConfirmedReleasePin(db, frozen)).toBeNull();
+    }
+    deployed = previous;
     const unenrolled = await readyRelease("unenrolled");
 
     delete process.env.MAISTER_SPACE_RELEASE_OBSERVERS;
@@ -869,6 +1219,286 @@ it("allows one overlapping deployment lease and only reconciles its exact indepe
       status: "held",
       failureReason: "missing_target_observer",
     });
+    await expect(
+      database.pool.query("DELETE FROM space_release_targets WHERE id=$1", [
+        winner.targetId,
+      ]),
+    ).rejects.toMatchObject({ code: "23503" });
+    await database.pool.query("DELETE FROM spaces WHERE id=$1", [
+      winner.spaceId,
+    ]);
+    expect(
+      await database.pool.query(
+        "SELECT id FROM space_release_observations WHERE id=$1",
+        [proof.observationId],
+      ),
+    ).toMatchObject({ rowCount: 0 });
+    const { appendFile, cp, mkdtemp, rm } = await import("node:fs/promises");
+    const { default: os } = await import("node:os");
+    const { join, resolve } = await import("node:path");
+    const { initRepo } = await import("@/test-support/git-fixture");
+    const { attachPackage, installPackageRevision, trustPackageRevision } =
+      await import("@/lib/packages/attach");
+    const nativeAdapter = await import("../release-adapters/native-package");
+    const { adoptNativeRelease, readNativeReleaseState } = nativeAdapter;
+    const packageRoot = await mkdtemp(
+      join(os.tmpdir(), "space-native-adoption-"),
+    );
+    const sandboxHome = vi.spyOn(os, "homedir").mockReturnValue(packageRoot);
+    const priorRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+
+    process.env.MAISTER_RUNTIME_ROOT = packageRoot;
+    try {
+      const repoPath = await initRepo(join(packageRoot, "project"));
+
+      await db
+        .update(schema.projects)
+        .set({ repoPath, maisterYamlPath: join(repoPath, "maister.yaml") })
+        .where(eq(schema.projects.id, projectId));
+      await db.insert(schema.projectMembers).values(
+        [projectId, packageProjectId].map((projectId) => ({
+          projectId,
+          userId: operator.id,
+          role: "owner" as const,
+        })),
+      );
+      await db
+        .update(schema.users)
+        .set({ role: "member" })
+        .where(eq(schema.users.id, operator.id));
+      const contributor = { ...operator, role: "member" as const };
+      const fixture = resolve("test-fixtures/rah-native");
+      const nextSource = join(packageRoot, "candidate");
+
+      await cp(fixture, nextSource, { recursive: true });
+      await appendFile(
+        join(nextSource, "maister-package.yaml"),
+        "\n# Candidate publication for release adoption.\n",
+      );
+      const prior = await installPackageRevision({
+        source: fixture,
+        version: "rah/frozen-prior",
+        db,
+      });
+      const next = await installPackageRevision({
+        source: nextSource,
+        version: "rah/frozen-candidate",
+        db,
+      });
+
+      await trustPackageRevision({ packageInstallId: prior.id, db });
+      await trustPackageRevision({ packageInstallId: next.id, db });
+      await attachPackage({
+        projectId,
+        projectSlug: "shared-deployment",
+        packageInstallId: prior.id,
+        workspaceRoot: packageRoot,
+        db,
+      });
+      const native = await readyRelease("native");
+      const [target] = await db
+        .update(schema.spaceReleaseTargets)
+        .set({
+          targetKind: "native_project_package",
+          packageName: "rah",
+          canonicalTargetRef: null,
+          deploymentScopeKey: `native:${projectId}:rah`,
+          observerPrincipalId: null,
+        })
+        .where(eq(schema.spaceReleaseTargets.id, native.targetId))
+        .returning();
+      const current = await readNativeReleaseState(db, target);
+      const candidateDigest = (next.manifest as { contentWitness?: string })
+        .contentWitness;
+      const candidateRef = next.resolvedRevision;
+
+      expect(current?.state.installId).toBe(prior.id);
+      expect(candidateDigest).toMatch(/^[a-f0-9]{64}$/);
+      const priorTuple: ReleaseTuple = {
+        pins: [
+          { projectId, commitSha: baseline },
+          {
+            projectId: packageProjectId,
+            packageName: "rah",
+            packageTag: "rah/frozen-prior",
+            commitSha: current!.state.ref,
+            peeledSha: current!.state.ref,
+            materialDigest: current!.state.digest,
+          },
+        ],
+      };
+      const nextTuple: ReleaseTuple = {
+        pins: [
+          { projectId, commitSha: baseline },
+          {
+            projectId: packageProjectId,
+            packageName: "rah",
+            packageTag: "rah/frozen-candidate",
+            commitSha: candidateRef,
+            peeledSha: candidateRef,
+            materialDigest: candidateDigest,
+          },
+        ],
+      };
+
+      await db
+        .update(schema.spaceReleaseSets)
+        .set({
+          baselineTuple: priorTuple,
+          candidateTuple: nextTuple,
+          selectedOrder: [packageProjectId],
+        })
+        .where(eq(schema.spaceReleaseSets.id, native.releaseId));
+      await db
+        .delete(schema.spaceReleaseMatrixCells)
+        .where(
+          eq(schema.spaceReleaseMatrixCells.releaseSetId, native.releaseId),
+        );
+      await seedQualifiedMatrix(native.releaseId, priorTuple, nextTuple);
+      await db
+        .update(schema.spaceReleaseSteps)
+        .set({
+          stepKind: "native_package_adopt",
+          expectedRef: candidateRef,
+          expectedDigest: candidateDigest,
+          expectedPackageInstallId: next.id,
+        })
+        .where(eq(schema.spaceReleaseSteps.id, native.stepId));
+      const originalClaim = await claimSpaceReleaseStep(
+        db,
+        contributor,
+        native.releaseId,
+        native.stepId,
+        {
+          revision: 1,
+          ttlSeconds: 60,
+          key: "native-claim-on-reviewed-install",
+        },
+      );
+
+      await db
+        .update(schema.spaceMembers)
+        .set({ role: "owner" })
+        .where(
+          and(
+            eq(schema.spaceMembers.spaceId, native.spaceId),
+            eq(schema.spaceMembers.userId, observer.id),
+          ),
+        );
+      const revokeWhileStaged = vi
+        .spyOn(nativeAdapter, "adoptNativeRelease")
+        .mockImplementationOnce(async (...args) => {
+          await db
+            .update(schema.spaceMembers)
+            .set({ role: "reader" })
+            .where(
+              and(
+                eq(schema.spaceMembers.spaceId, native.spaceId),
+                eq(schema.spaceMembers.userId, contributor.id),
+              ),
+            );
+
+          return adoptNativeRelease(...args);
+        });
+
+      try {
+        await expect(
+          dispatchSpaceReleaseStep(
+            db,
+            contributor,
+            native.releaseId,
+            native.stepId,
+            {
+              revision: originalClaim.revision,
+              leaseEpoch: originalClaim.leaseEpoch!,
+              key: "native-withdrawn-operator",
+            },
+          ),
+        ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+        expect(revokeWhileStaged).toHaveBeenCalledOnce();
+        expect(await readNativeReleaseState(db, target)).toMatchObject({
+          state: { installId: prior.id },
+        });
+      } finally {
+        revokeWhileStaged.mockRestore();
+        await db
+          .update(schema.spaceMembers)
+          .set({ role: "owner" })
+          .where(
+            and(
+              eq(schema.spaceMembers.spaceId, native.spaceId),
+              eq(schema.spaceMembers.userId, contributor.id),
+            ),
+          );
+      }
+      await db
+        .update(schema.spaceReleaseClaims)
+        .set({ leaseExpiresAt: new Date(0) })
+        .where(eq(schema.spaceReleaseClaims.releaseStepId, native.stepId));
+      expect(await recoverExpiredReleaseClaims(db)).toEqual({
+        scanned: 1,
+        errors: [],
+      });
+      const settled = (
+        await getSpaceReleaseSet(db, contributor, native.releaseId)
+      ).steps.find(({ stepId }) => stepId === native.stepId)!;
+
+      expect(settled.status).toBe("ready");
+      const claim = await claimSpaceReleaseStep(
+        db,
+        contributor,
+        native.releaseId,
+        native.stepId,
+        {
+          revision: settled.revision,
+          ttlSeconds: 60,
+          key: "native-retry-after-recovery",
+        },
+      );
+      const dispatch = {
+        revision: claim.revision,
+        leaseEpoch: claim.leaseEpoch!,
+        key: "native-adoption-once",
+      };
+
+      expect(
+        await dispatchSpaceReleaseStep(
+          db,
+          contributor,
+          native.releaseId,
+          native.stepId,
+          dispatch,
+        ),
+      ).toMatchObject({ status: "verified" });
+      const installedState = {
+        installId: next.id,
+        attachmentId: current!.state.attachmentId,
+        digest: candidateDigest,
+        effectiveGeneration: current!.state.effectiveGeneration! + 1,
+      };
+
+      expect(await readNativeReleaseState(db, target)).toMatchObject({
+        state: installedState,
+      });
+      expect(
+        await dispatchSpaceReleaseStep(
+          db,
+          contributor,
+          native.releaseId,
+          native.stepId,
+          dispatch,
+        ),
+      ).toMatchObject({ status: "verified" });
+      expect(await readNativeReleaseState(db, target)).toMatchObject({
+        state: installedState,
+      });
+    } finally {
+      sandboxHome.mockRestore();
+      if (priorRuntimeRoot === undefined)
+        delete process.env.MAISTER_RUNTIME_ROOT;
+      else process.env.MAISTER_RUNTIME_ROOT = priorRuntimeRoot;
+      await rm(packageRoot, { recursive: true, force: true });
+    }
   } finally {
     if (original === undefined)
       delete process.env.MAISTER_SPACE_RELEASE_OBSERVERS;

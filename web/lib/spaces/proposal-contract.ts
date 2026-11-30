@@ -110,6 +110,7 @@ export const spaceProposalConfirmSchema = z
     expectedRevision: revision,
     expectedScopeGeneration: revision,
     payloadDigest: sha256,
+    taskPublications: z.array(spaceProposalItemSchema).max(100).optional(),
   })
   .strict();
 
@@ -119,6 +120,7 @@ export const spaceInitiativeAmendmentSchema = z
     proposalId: id,
     expectedProposalRevision: revision,
     payloadDigest: sha256,
+    taskPublications: z.array(spaceProposalItemSchema).max(100).optional(),
   })
   .strict();
 
@@ -164,6 +166,7 @@ export function parseSpaceProposalReply(reply: string): {
   }
 }
 
+export type SpaceProposalItem = z.infer<typeof spaceProposalItemSchema>;
 export type SpaceProposalPayload = z.infer<typeof spaceProposalPayloadSchema>;
 export type SpaceProposalEnvelope = z.infer<typeof spaceProposalEnvelopeSchema>;
 export type SpaceProposalEdge = z.infer<typeof spaceProposalEdgeSchema>;

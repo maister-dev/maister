@@ -27,6 +27,7 @@ import {
 import {
   readConfirmedReleasePin,
   verifyCurrentReleaseReadback,
+  verifyLockedNativeReleaseReadback,
 } from "./release-review-proof";
 
 import {
@@ -260,7 +261,8 @@ export async function decideSpaceReview(
         !readback ||
         readback.pinDigest !== pin.pinDigest ||
         basis.releaseSetDigest !== pin.pinDigest ||
-        Date.now() - readback.verifiedAt.getTime() > 120_000
+        Date.now() - readback.verifiedAt.getTime() > 120_000 ||
+        !(await verifyLockedNativeReleaseReadback(tx, pin))
       ) {
         log.warn(
           {

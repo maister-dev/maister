@@ -112,6 +112,15 @@ export const spaceMemberSetBodySchema = z
 
 export type SpaceMemberSetBody = z.infer<typeof spaceMemberSetBodySchema>;
 
+export const spaceMemberInviteBodySchema = spaceMemberSetBodySchema.extend({
+  email: z
+    .email()
+    .max(254)
+    .transform((value) => value.toLowerCase()),
+});
+
+export type SpaceMemberInviteBody = z.infer<typeof spaceMemberInviteBodySchema>;
+
 export const spaceReferenceLinkBodySchema = z
   .object({
     refKind: z.enum(SPACE_REFERENCE_KINDS),

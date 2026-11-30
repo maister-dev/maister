@@ -1280,6 +1280,7 @@ export function captureLaunchPackageFence(
 type AttachPackageOptions = {
   launchFence?: LaunchAttachmentFence;
   actorGrant?: PackageActorGrant;
+  authorizeAdoption?: (tx: Db) => Promise<void>;
   preparedMembers?: PreparedMembers;
   projectId: string;
   projectSlug: string;
@@ -1320,6 +1321,8 @@ export async function prepareManualPackageMutation(
     requestedPin ??
     installedPackageCoordinates({ ...install, manifest: manifestOf(install) });
   const read = async (tx: Db) => {
+    // The domain authority locks its scope before the project and package rows.
+    await opts.authorizeAdoption?.(tx);
     await lockDependencyProject(tx, opts.projectId);
     await requirePackageGrant(tx, opts.projectId, opts.actorGrant);
     const [attachment] = await tx
@@ -1844,7 +1847,7 @@ export function upgradeAttachment(
 export async function changeLaunchPackage(
   opts: UpgradeAttachmentOptions & {
     onCommitted?: (receipt: PackageAdoption) => void;
-    authorizeAdoption?: (tx: Tx) => Promise<void>;
+    authorizeAdoption?: AttachPackageOptions["authorizeAdoption"];
   },
   expected: LaunchAttachmentFence,
   restorePin?: PackageCoordinates,
@@ -1852,7 +1855,6 @@ export async function changeLaunchPackage(
   const receipt = await applyManualPackageMutation(
     { ...opts, launchFence: expected },
     async (tx, preparedMembers, linkOperationId) => {
-      await opts.authorizeAdoption?.(tx);
       const declarations = schemaModule.projectDependencyDeclarations;
       const [prior] = await tx
         .select()

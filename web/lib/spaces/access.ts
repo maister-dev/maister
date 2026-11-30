@@ -389,7 +389,11 @@ export interface SpaceReferenceAccessInput {
   targetRevision: number | null;
 }
 
-const UNSAFE_EXTERNAL_SCHEME = /^\s*(?:javascript|data|vbscript):/i;
+export function isSpaceExternalReferenceUrl(value: string): boolean {
+  const url = URL.parse(value);
+
+  return url !== null && ["https:", "http:"].includes(url.protocol);
+}
 
 export async function hasProjectActionInTx(
   tx: SpaceDb,
@@ -426,10 +430,7 @@ export async function evaluateSpaceReferenceAccess(
   ref: SpaceReferenceAccessInput,
 ): Promise<boolean> {
   if (ref.refKind === "external") {
-    return (
-      ref.targetId.trim().length > 0 &&
-      !UNSAFE_EXTERNAL_SCHEME.test(ref.targetId)
-    );
+    return ref.projectId === null && isSpaceExternalReferenceUrl(ref.targetId);
   }
 
   if (ref.refKind === "task") {

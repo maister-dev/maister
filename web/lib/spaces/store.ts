@@ -3,6 +3,7 @@ import "server-only";
 import type { SessionUser } from "@/lib/authz";
 import type {
   SpaceCreateBody,
+  SpaceMemberInviteBody,
   SpaceMemberSetBody,
   SpacePatchBody,
   SpaceProjectEnrollBody,
@@ -57,6 +58,7 @@ const log = pino({
 
 const {
   projects,
+  spaceDiscussions,
   spaceIdempotencyRecords,
   spaceMembers,
   spaceOrphanRecoveries,
@@ -70,6 +72,16 @@ class OwnerFreezeDetectedError extends Error {
   constructor(readonly spaceId: string) {
     super("Owner freeze detected");
   }
+}
+
+async function bumpSpaceDiscussionScope(
+  tx: SpaceDb,
+  spaceId: string,
+): Promise<void> {
+  await tx
+    .update(spaceDiscussions)
+    .set({ scopeGeneration: sql`${spaceDiscussions.scopeGeneration} + 1` })
+    .where(eq(spaceDiscussions.spaceId, spaceId));
 }
 
 async function persistSpaceOwnerFreeze(
@@ -157,10 +169,10 @@ function assertExpectedRevision(
   }
 }
 
-function memberDisplayName(name: string | null, email: string): string {
+function memberDisplayName(name: string | null, userId: string): string {
   const trimmed = name?.trim();
 
-  return (trimmed && trimmed.length > 0 ? trimmed : email).slice(0, 120);
+  return (trimmed && trimmed.length > 0 ? trimmed : userId).slice(0, 120);
 }
 
 async function loadSpaceDetailsBatch(
@@ -245,7 +257,7 @@ async function loadSpaceDetailsBatch(
     if (list.length < SPACE_MAX_MEMBERS_DTO) {
       list.push({
         userId: row.userId,
-        displayName: memberDisplayName(row.name, row.email),
+        displayName: memberDisplayName(row.name, row.userId),
         role: row.role,
         active,
       });
@@ -293,9 +305,9 @@ async function loadSpaceDetailsBatch(
     list.push({
       referenceId: ref.id,
       refKind: ref.refKind,
-      projectId: ref.projectId ?? null,
-      targetId: ref.targetId,
-      targetRevision: ref.targetRevision ?? null,
+      projectId: available ? ref.projectId : null,
+      targetId: available ? ref.targetId : "restricted",
+      targetRevision: available ? ref.targetRevision : null,
       available,
       createdAt: ref.createdAt.toISOString(),
     });
@@ -693,6 +705,8 @@ export async function updateSpace(
         .where(eq(spaces.id, space.id))
         .returning();
 
+      await bumpSpaceDiscussionScope(tx, space.id);
+
       log.info(
         {
           spaceId: updated.id,
@@ -772,6 +786,8 @@ export async function updateSpace(
         .where(eq(spaces.id, space.id))
         .returning();
 
+      await bumpSpaceDiscussionScope(tx, space.id);
+
       log.info(
         {
           spaceId: updated.id,
@@ -813,6 +829,8 @@ export async function updateSpace(
       })
       .where(eq(spaces.id, space.id))
       .returning();
+
+    await bumpSpaceDiscussionScope(tx, space.id);
 
     log.info(
       {
@@ -960,6 +978,8 @@ export async function enrollSpaceProject(
       .where(eq(spaces.id, space.id))
       .returning();
 
+    await bumpSpaceDiscussionScope(tx, space.id);
+
     log.info(
       {
         spaceId: updated.id,
@@ -1064,6 +1084,8 @@ export async function withdrawSpaceProject(
       .where(eq(spaces.id, space.id))
       .returning();
 
+    await bumpSpaceDiscussionScope(tx, space.id);
+
     log.info(
       {
         spaceId: updated.id,
@@ -1080,6 +1102,38 @@ export async function withdrawSpaceProject(
   });
 }
 
+export async function inviteSpaceMember(
+  db: SpaceDb,
+  actor: SessionUser,
+  spaceId: string,
+  expectedRevision: number,
+  body: SpaceMemberInviteBody,
+): Promise<SpaceMemberSummary> {
+  await requireSpaceRole(db, spaceId, actor.id, "owner");
+  const [target] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(
+      and(
+        eq(users.email, body.email),
+        eq(users.accountStatus, "active"),
+        eq(users.mustChangePassword, false),
+      ),
+    );
+
+  if (!target) throw spaceNotFound();
+
+  return setSpaceMember(
+    db,
+    actor,
+    spaceId,
+    target.id,
+    expectedRevision,
+    body,
+    body.email,
+  );
+}
+
 export async function setSpaceMember(
   db: SpaceDb,
   actor: SessionUser,
@@ -1087,6 +1141,7 @@ export async function setSpaceMember(
   targetUserId: string,
   expectedRevision: number,
   body: SpaceMemberSetBody,
+  expectedEmail?: string,
 ): Promise<SpaceMemberSummary> {
   if (!spaceUuidSchema.safeParse(targetUserId).success) {
     throw new MaisterError("CONFIG", "Invalid userId");
@@ -1110,7 +1165,10 @@ export async function setSpaceMember(
 
     const targetUser = lockedUsers.get(targetUserId);
 
-    if (!targetUser) {
+    if (
+      !targetUser ||
+      (expectedEmail !== undefined && targetUser.email !== expectedEmail)
+    ) {
       throw spaceNotFound();
     }
 
@@ -1182,6 +1240,8 @@ export async function setSpaceMember(
       .where(eq(spaces.id, space.id))
       .returning();
 
+    await bumpSpaceDiscussionScope(tx, space.id);
+
     log.info(
       {
         spaceId: updated.id,
@@ -1197,7 +1257,7 @@ export async function setSpaceMember(
 
     return {
       userId: targetUser.id,
-      displayName: memberDisplayName(targetUser.name, targetUser.email),
+      displayName: memberDisplayName(targetUser.name, targetUser.id),
       role: body.role,
       active: targetActive,
     };
@@ -1279,6 +1339,8 @@ export async function removeSpaceMember(
       })
       .where(eq(spaces.id, space.id))
       .returning();
+
+    await bumpSpaceDiscussionScope(tx, space.id);
 
     log.info(
       {

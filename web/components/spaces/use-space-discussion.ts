@@ -106,6 +106,7 @@ export interface UseSpaceDiscussionOptions {
   discussionId: string | null;
   viewerId: string;
   enabled?: boolean;
+  streamEnabled?: boolean;
   initialDetail?: SpaceDiscussionDetail | null;
   initialMessages?: SpaceDiscussionMessageDTO[];
   initialHasMoreBefore?: boolean;
@@ -121,6 +122,7 @@ export interface UseSpaceDiscussionResult {
   viewerRevision: number;
   loading: boolean;
   accessLost: boolean;
+  proposalAccessEpoch: number;
   errorKey: string | null;
   sending: boolean;
   turnBusy: boolean;
@@ -164,6 +166,7 @@ export function useSpaceDiscussion({
   discussionId,
   viewerId,
   enabled = true,
+  streamEnabled = true,
   initialDetail = null,
   initialMessages = [],
   initialHasMoreBefore = false,
@@ -185,6 +188,7 @@ export function useSpaceDiscussion({
     Boolean(discussionId && enabled && !initialDetail),
   );
   const [accessLost, setAccessLost] = useState(false);
+  const [proposalAccessEpoch, setProposalAccessEpoch] = useState(0);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [turnBusy, setTurnBusy] = useState(false);
@@ -220,6 +224,7 @@ export function useSpaceDiscussion({
   const activeKeyRef = useRef<string | null>(
     discussionId ? spaceDiscussionDraftKey(viewerId, discussionId) : null,
   );
+  const streamOrigin = useRef<object>({});
   const accessLostRef = useRef(false);
 
   useEffect(() => {
@@ -238,14 +243,19 @@ export function useSpaceDiscussion({
   useEffect(() => {
     if (!discussionId) {
       activeKeyRef.current = null;
-      setDraftState("");
+      queueMicrotask(() => {
+        if (activeKeyRef.current === null) setDraftState("");
+      });
 
       return undefined;
     }
     const key = spaceDiscussionDraftKey(viewerId, discussionId);
 
     activeKeyRef.current = key;
-    setDraftState(readStoredSpaceDraft(key));
+    queueMicrotask(() => {
+      if (activeKeyRef.current === key)
+        setDraftState(readStoredSpaceDraft(key));
+    });
 
     const handleStorage = (event: StorageEvent): void => {
       if (event.key === key) {
@@ -287,6 +297,7 @@ export function useSpaceDiscussion({
   const refresh = useCallback(
     async (opts?: { fullReset?: boolean }): Promise<void> => {
       if (!discussionId) return;
+      if (opts?.fullReset) setProposalAccessEpoch((epoch) => epoch + 1);
       const reqId = ++refreshSeqRef.current;
       const encodedId = encodeURIComponent(discussionId);
 
@@ -422,10 +433,31 @@ export function useSpaceDiscussion({
     if (!discussionId || !enabled) return undefined;
 
     const handleSync = (event: Event): void => {
-      const custom = event as CustomEvent<{ discussionId: string }>;
+      const custom = event as CustomEvent<{
+        discussionId: string;
+        origin?: object;
+        reset?: boolean;
+        accessLost?: boolean;
+      }>;
 
-      if (custom.detail?.discussionId === discussionId) {
-        void refresh();
+      if (
+        custom.detail?.discussionId === discussionId &&
+        custom.detail.origin !== streamOrigin.current
+      ) {
+        if (custom.detail.accessLost) {
+          setAccessLost(true);
+          setStreamState("closed");
+          setDetail(null);
+          setMessages([]);
+          setHasMoreBefore(false);
+
+          return;
+        }
+        if (custom.detail.reset) {
+          setMessages([]);
+          setHasMoreBefore(false);
+        }
+        void refresh({ fullReset: custom.detail.reset });
       }
     };
 
@@ -447,6 +479,7 @@ export function useSpaceDiscussion({
     if (
       !discussionId ||
       !enabled ||
+      !streamEnabled ||
       accessLost ||
       typeof window === "undefined" ||
       typeof EventSource === "undefined"
@@ -497,6 +530,21 @@ export function useSpaceDiscussion({
 
       if (candidateId) {
         lastEventIdRef.current = candidateId;
+      }
+
+      if (
+        frame.type === "discussion.reset" ||
+        frame.type === "discussion.changed"
+      ) {
+        window.dispatchEvent(
+          new CustomEvent(THREAD_SYNC_EVENT, {
+            detail: {
+              discussionId,
+              origin: streamOrigin.current,
+              reset: frame.type === "discussion.reset",
+            },
+          }),
+        );
       }
 
       if (frame.type === "discussion.reset") {
@@ -558,6 +606,7 @@ export function useSpaceDiscussion({
 
       next.onerror = () => {
         if (disposed || source !== next) return;
+        setProposalAccessEpoch((epoch) => epoch + 1);
         if (isDocumentHidden()) {
           disconnect();
           retryAttempt = 0;
@@ -581,6 +630,18 @@ export function useSpaceDiscussion({
             ) {
               setAccessLost(true);
               setStreamState("closed");
+              setDetail(null);
+              setMessages([]);
+              setHasMoreBefore(false);
+              window.dispatchEvent(
+                new CustomEvent(THREAD_SYNC_EVENT, {
+                  detail: {
+                    discussionId,
+                    origin: streamOrigin.current,
+                    accessLost: true,
+                  },
+                }),
+              );
 
               return;
             }
@@ -638,12 +699,27 @@ export function useSpaceDiscussion({
       unsubscribeVisibility();
       disconnect();
     };
-  }, [discussionId, enabled, accessLost]);
+  }, [discussionId, enabled, streamEnabled, accessLost]);
 
   const loadOlder = useCallback(async (): Promise<void> => {
     const oldest = messages[0];
+    const scope = detailRef.current?.discussion;
+    const readEpoch = refreshSeqRef.current;
 
-    if (!discussionId || !oldest || loadingOlder || !hasMoreBefore) return;
+    if (!discussionId || !scope || !oldest || loadingOlder || !hasMoreBefore)
+      return;
+    const stillCurrent = () => {
+      const next = detailRef.current?.discussion;
+
+      return (
+        !accessLostRef.current &&
+        readEpoch === refreshSeqRef.current &&
+        next?.id === discussionId &&
+        next.scopeGeneration === scope.scopeGeneration &&
+        next.contextEpoch === scope.contextEpoch
+      );
+    };
+
     setLoadingOlder(true);
 
     try {
@@ -652,20 +728,22 @@ export function useSpaceDiscussion({
         { cache: "no-store" },
       );
 
+      if (!stillCurrent()) return;
       if (!res.ok) {
         const parsed = await readSpaceApiErrorKey(res);
 
-        setErrorKey(parsed.key);
+        if (stillCurrent()) setErrorKey(parsed.key);
 
         return;
       }
 
       const page = (await res.json()) as SpaceDiscussionMessagePage;
 
+      if (!stillCurrent()) return;
       setMessages((current) => mergeDiscussionMessages(current, page.items));
       setHasMoreBefore(page.hasMoreBefore);
     } catch {
-      setErrorKey("errors.generic");
+      if (stillCurrent()) setErrorKey("errors.generic");
     } finally {
       setLoadingOlder(false);
     }
@@ -677,7 +755,11 @@ export function useSpaceDiscussion({
       selectedProjectIds?: string[];
       invokeLibrarian?: boolean;
     }): Promise<boolean> => {
-      if (!discussionId || !detailRef.current || sending) return false;
+      const scope = detailRef.current?.discussion;
+
+      if (!discussionId || !scope || sending) return false;
+      const draftKey = activeKeyRef.current;
+      const originalDraft = draft;
       const trimmed = (opts?.body ?? draft).trim();
 
       if (!trimmed) return false;
@@ -712,13 +794,10 @@ export function useSpaceDiscussion({
               "idempotency-key": idempotencyKey,
             },
             body: JSON.stringify({
-              expectedScopeGeneration:
-                detailRef.current.discussion.scopeGeneration,
+              expectedScopeGeneration: scope.scopeGeneration,
               body: trimmed,
               clientMessageId: idempotencyKey,
-              ...(effectiveProjectIds.length > 0
-                ? { selectedProjectIds: effectiveProjectIds }
-                : {}),
+              selectedProjectIds: effectiveProjectIds,
               invokeLibrarian,
             }),
           },
@@ -727,6 +806,7 @@ export function useSpaceDiscussion({
         if (!res.ok) {
           const parsed = await readSpaceApiErrorKey(res);
 
+          if (activeKeyRef.current !== draftKey) return false;
           if (parsed.key === "errors.idempotency_payload_mismatch") {
             pendingIdempotencyKeyRef.current = null;
           }
@@ -744,8 +824,34 @@ export function useSpaceDiscussion({
 
         const result = (await res.json()) as SpaceDiscussionTurnResult;
 
+        if (
+          draftKey &&
+          (opts?.body === undefined || opts.body === originalDraft)
+        ) {
+          const stored = readStoredSpaceDraft(draftKey);
+
+          if (stored === originalDraft) writeStoredSpaceDraft(draftKey, "");
+          if (
+            (stored === "" || stored === originalDraft) &&
+            activeKeyRef.current === draftKey
+          )
+            setDraftState((current) =>
+              current === originalDraft ? "" : current,
+            );
+        }
+        if (activeKeyRef.current !== draftKey || accessLostRef.current)
+          return true;
         pendingIdempotencyKeyRef.current = null;
-        setDraft("");
+        const next = detailRef.current?.discussion;
+
+        if (
+          next?.scopeGeneration !== scope.scopeGeneration ||
+          next.contextEpoch !== scope.contextEpoch
+        ) {
+          void refresh({ fullReset: true });
+
+          return true;
+        }
         setLastSettledTurn(null);
         setMessages((current) =>
           mergeDiscussionMessages(current, [result.message]),
@@ -769,7 +875,7 @@ export function useSpaceDiscussion({
         setSending(false);
       }
     },
-    [discussionId, draft, refresh, selectedProjectIds, sending, setDraft],
+    [discussionId, draft, refresh, selectedProjectIds, sending],
   );
 
   const actOnTurn = useCallback(
@@ -866,10 +972,10 @@ export function useSpaceDiscussion({
   );
 
   const putViewerState = useCallback(
-    async (
+    async function saveViewerState(
       patch: { archived?: boolean; readThroughSeq?: string },
       retryOnConflict = true,
-    ): Promise<SpaceDiscussionViewerStateDTO | null> => {
+    ): Promise<SpaceDiscussionViewerStateDTO | null> {
       if (!discussionId) return null;
 
       const res = await fetch(
@@ -896,7 +1002,7 @@ export function useSpaceDiscussion({
           viewerRevisionRef.current = parsed.currentRevision;
           setViewerRevision(parsed.currentRevision);
 
-          return putViewerState(patch, false);
+          return saveViewerState(patch, false);
         }
         setErrorKey(parsed.key);
 
@@ -959,9 +1065,14 @@ export function useSpaceDiscussion({
 
         return;
       }
-      lastMarkedReadRef.current = seq;
       try {
-        await putViewerState({ readThroughSeq: seq });
+        const result = await putViewerState({ readThroughSeq: seq });
+
+        if (
+          result &&
+          BigInt(result.readThroughSeq) > BigInt(lastMarkedReadRef.current)
+        )
+          lastMarkedReadRef.current = result.readThroughSeq;
       } catch {
         // Non-fatal read cursor update.
       }
@@ -1081,6 +1192,7 @@ export function useSpaceDiscussion({
     viewerRevision,
     loading,
     accessLost,
+    proposalAccessEpoch,
     errorKey,
     sending,
     turnBusy,

@@ -18,12 +18,11 @@ import type {
   SpaceDiscussionEventType,
   SpaceDiscussionTurnDTO,
   SpaceDiscussionTurnStatus,
-  SpaceDiscussionVisibilityRef,
 } from "./types";
 
 import { randomUUID } from "node:crypto";
 
-import { and, count, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -40,10 +39,14 @@ import {
 } from "./proposal-contract";
 import { spaceUuidSchema } from "./schemas";
 import {
-  evaluateVisibilityRefForViewer,
   gatherScopedTurnContext,
-  verifyActorTurnGrants,
+  sourcesWithinTurnScope,
 } from "./source-context";
+import { checkTurnCapsInTx, verifyActorTurnGrants } from "./turn-grants";
+import {
+  deriveVisibilityRefs,
+  evaluateVisibilityRefForViewer,
+} from "./visibility-refs";
 import {
   ensureSpaceLibrarianWorkspace,
   materializeSpaceLibrarianAdapterSettings,
@@ -56,13 +59,16 @@ import {
 } from "./turn-authority";
 import {
   SPACE_DISCUSSION_ASSISTANT_BODY_MAX,
-  SPACE_DISCUSSION_MAX_CITATIONS,
-  SPACE_LIBRARIAN_DAILY_TURNS_PER_USER,
-  SPACE_LIBRARIAN_MAX_CONCURRENT_TURNS_PER_USER,
   SPACE_LIBRARIAN_TURN_MAX_MINUTES,
 } from "./types";
 
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
+import {
+  assertAgentCancellationExecutionQuiescent,
+  hasRejectedSpaceTurnCreateEvidence,
+  lockUndispatchedAgentAssignment,
+  stopCurrentAgentExecution,
+} from "@/lib/agents/execution-quiescence";
 import {
   mergeRunnerAdapterLaunch,
   runnerExecutorInput,
@@ -77,6 +83,7 @@ import {
   createExecutionHosts,
   releaseAssignmentForRun,
 } from "@/lib/execution-host";
+import { markFailed } from "@/lib/execution-host/commands";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
 import { mintPlacement } from "@/lib/execution-host/placement";
 import {
@@ -145,6 +152,10 @@ export type SpaceTurnSettlementOutcome =
       errorCode?: string;
       errorReason?: string;
     }>;
+
+type SpaceTurnStopOutcome = NonNullable<
+  (typeof spaceDiscussionTurns.$inferSelect)["stopOutcome"]
+>;
 
 export type SpaceTurnDispatchOptions = {
   hosts?: ExecutionHosts;
@@ -219,6 +230,14 @@ async function lockSpaceAndDiscussion(
     .for("update");
 
   if (!discussion) return null;
+  if (discussion.spaceId !== peek.spaceId)
+    throw new MaisterError(
+      "CONFLICT",
+      "Discussion scope changed concurrently",
+      {
+        details: { reason: "scope_generation_mismatch" },
+      },
+    );
 
   return { space, discussion };
 }
@@ -302,6 +321,7 @@ async function admitSpaceDiscussionPrompt(
   const [turn] = await tx
     .select({
       status: spaceDiscussionTurns.status,
+      stopOutcome: spaceDiscussionTurns.stopOutcome,
       discussionId: spaceDiscussionTurns.discussionId,
       scopeGeneration: spaceDiscussionTurns.scopeGeneration,
       runId: spaceDiscussionTurns.runId,
@@ -315,6 +335,7 @@ async function admitSpaceDiscussionPrompt(
     run.status !== "Running" ||
     !turn ||
     turn.status !== "running" ||
+    turn.stopOutcome !== null ||
     turn.runId !== runId ||
     turn.discussionId !== input.discussionId ||
     turn.scopeGeneration !== input.scopeGeneration
@@ -434,44 +455,23 @@ async function readSpaceTurnOutcome(
   };
 }
 
-async function closeSpaceTurnSession(
+async function quiesceSpaceTurnExecution(
   db: ExecutionDb,
   runId: string,
   assignmentId: string,
-  hostSessionId: string | null,
-  hosts?: ExecutionHosts,
+  hosts: ExecutionHosts,
 ): Promise<void> {
-  if (!hostSessionId) return;
+  const identity = { id: runId, executionAssignmentId: assignmentId };
 
-  const [run] = await db
-    .select({ assignmentId: runs.executionAssignmentId })
-    .from(runs)
-    .where(eq(runs.id, runId));
-
-  if (run?.assignmentId !== assignmentId) return;
-
-  try {
-    const client = await (hosts ?? createExecutionHosts({ db })).forAssignment({
-      id: assignmentId,
-    });
-
-    await client.deleteSession(hostSessionId);
-  } catch (err) {
-    log.warn(
-      {
-        runId,
-        assignmentId,
-        err: err instanceof Error ? err.message : String(err),
-      },
-      "space discussion turn session close failed",
-    );
-  }
+  await stopCurrentAgentExecution(db, identity, hosts);
+  await assertAgentCancellationExecutionQuiescent(db, identity, hosts);
 }
 
 /**
  * Single transactional settlement boundary for a scoped Space Librarian turn.
  *
- * Lock order: `spaces` (if space-scoped) -> `space_discussions` -> `space_discussion_turns`.
+ * For an assigned Run, the Run and assignment locks precede Space and turn
+ * locks. The create and prompt owners also acquire their Run lock first.
  * Re-checks scope generation AND live actor/source grants before writing any
  * assistant message. Always revokes the turn's `space_librarian` token.
  */
@@ -481,7 +481,7 @@ export async function settleSpaceDiscussionTurnInTx(
     turnId: string;
     outcome: SpaceTurnSettlementOutcome;
     fromStatuses?: readonly ("queued" | "running")[];
-    assignmentId?: string | null;
+    quiescence?: { assignmentId: string; owner: "prompt" | "stop" };
     now?: Date;
   },
 ): Promise<SpaceTurnSettlementResult | null> {
@@ -489,12 +489,35 @@ export async function settleSpaceDiscussionTurnInTx(
   const fromStatuses = input.fromStatuses ?? ["running"];
 
   const [turnPeek] = await tx
-    .select({ discussionId: spaceDiscussionTurns.discussionId })
+    .select({
+      discussionId: spaceDiscussionTurns.discussionId,
+      runId: spaceDiscussionTurns.runId,
+    })
     .from(spaceDiscussionTurns)
     .where(eq(spaceDiscussionTurns.id, input.turnId))
     .limit(1);
 
   if (!turnPeek) return null;
+
+  if (turnPeek.runId && input.quiescence) {
+    const assignment = await lockCurrentSessionAssignment(
+      tx as unknown as ExecutionDb,
+      {
+        runId: turnPeek.runId,
+        assignmentId: input.quiescence.assignmentId,
+      },
+    );
+
+    if (!assignment) return null;
+  } else if (turnPeek.runId) {
+    const [run] = await tx
+      .select({ assignmentId: runs.executionAssignmentId })
+      .from(runs)
+      .where(eq(runs.id, turnPeek.runId))
+      .for("no key update");
+
+    if (!run || run.assignmentId !== null) return null;
+  }
 
   const locked = await lockSpaceAndDiscussion(tx, turnPeek.discussionId);
 
@@ -507,26 +530,21 @@ export async function settleSpaceDiscussionTurnInTx(
     .where(eq(spaceDiscussionTurns.id, input.turnId))
     .for("update");
 
-  if (!turn || !fromStatuses.some((status) => status === turn.status)) {
+  if (
+    !turn ||
+    turn.runId !== turnPeek.runId ||
+    !fromStatuses.some((status) => status === turn.status)
+  ) {
     return null;
   }
 
-  if (input.assignmentId !== undefined && turn.runId) {
-    const [runRow] = await tx
-      .select({ assignmentId: runs.executionAssignmentId })
-      .from(runs)
-      .where(eq(runs.id, turn.runId))
-      .limit(1);
-
-    if ((runRow?.assignmentId ?? null) !== input.assignmentId) {
-      return null;
-    }
-  }
+  if (turn.stopOutcome && input.quiescence?.owner === "prompt") return null;
 
   // Always revoke the turn's ephemeral `space_librarian` token on settlement.
   await revokeSpaceLibrarianTurnToken(tx, turn.id);
 
-  let effectiveOutcome: SpaceTurnSettlementOutcome = input.outcome;
+  let effectiveOutcome: SpaceTurnSettlementOutcome =
+    turn.stopOutcome ?? input.outcome;
   let verifiedActor: Pick<SessionUser, "id" | "role"> | null = null;
 
   if (effectiveOutcome.status === "completed") {
@@ -580,6 +598,7 @@ export async function settleSpaceDiscussionTurnInTx(
               sourceId: src.sourceId,
               sourceRevision: src.sourceRevision,
               restrictionClass: src.restrictionClass,
+              knowledgeRestrictions: src.knowledgeRestrictions,
             },
           );
 
@@ -625,23 +644,7 @@ export async function settleSpaceDiscussionTurnInTx(
         ),
       );
 
-    const seenRefs = new Set<string>();
-    const visibilityRefs: SpaceDiscussionVisibilityRef[] = [];
-
-    for (const src of sources) {
-      if (visibilityRefs.length >= SPACE_DISCUSSION_MAX_CITATIONS) break;
-      const key = `${src.sourceKind}\0${src.projectId ?? ""}\0${src.sourceId}\0${src.sourceRevision ?? ""}`;
-
-      if (seenRefs.has(key)) continue;
-      seenRefs.add(key);
-      visibilityRefs.push({
-        sourceKind: src.sourceKind,
-        projectId: src.projectId,
-        sourceId: src.sourceId,
-        sourceRevision: src.sourceRevision,
-        restrictionClass: src.restrictionClass,
-      });
-    }
+    const visibilityRefs = deriveVisibilityRefs(sources);
 
     const maxSeqResult = await tx.execute<{ max_seq: string }>(sql`
       SELECT COALESCE(MAX(seq), 0)::text AS max_seq
@@ -672,20 +675,13 @@ export async function settleSpaceDiscussionTurnInTx(
     });
     responseMessageId = msgId;
     if (parsedReply.envelope && verifiedActor) {
-      const proposalRefs = sources.map((source) => ({
-        sourceKind: source.sourceKind,
-        projectId: source.projectId,
-        sourceId: source.sourceId,
-        sourceRevision: source.sourceRevision,
-        restrictionClass: source.restrictionClass,
-      }));
       await storeSpaceProposalInTx(tx, discussion, {
         actor: verifiedActor,
         turnId: turn.id,
         sourceMessageId: turn.triggerMessageId,
         projectIds: turn.selectedProjectIds,
         envelope: parsedReply.envelope,
-        visibilityRefs: proposalRefs,
+        visibilityRefs,
       });
     }
 
@@ -743,6 +739,7 @@ export async function settleSpaceDiscussionTurnInTx(
         status: effectiveOutcome.status,
         errorCode,
         errorReason,
+        stopOutcome: null,
         finishedAt: now,
         updatedAt: now,
       })
@@ -798,10 +795,184 @@ export async function settleSpaceDiscussionTurnInTx(
   };
 }
 
+async function retainSpaceTurnStopInTx(
+  tx: SpaceDb,
+  turn: typeof spaceDiscussionTurns.$inferSelect,
+  stop: SpaceTurnStopOutcome,
+  now: Date,
+): Promise<void> {
+  if (turn.status === "queued") {
+    await settleSpaceDiscussionTurnInTx(tx, {
+      turnId: turn.id,
+      outcome: stop,
+      fromStatuses: ["queued"],
+      now,
+    });
+
+    return;
+  }
+  if (turn.status !== "running" || turn.stopOutcome) return;
+
+  // No Run lock here. Prompt and create admissions take it before the turn
+  // lock, and can no longer proceed once this stop transaction commits.
+  await tx
+    .update(spaceDiscussionTurns)
+    .set({ stopOutcome: stop, updatedAt: now })
+    .where(eq(spaceDiscussionTurns.id, turn.id));
+  await revokeSpaceLibrarianTurnToken(tx, turn.id);
+  log.info(
+    { turnId: turn.id, runId: turn.runId, outcome: stop.status },
+    "space discussion turn stop retained",
+  );
+}
+
+async function retainSpaceTurnStop(
+  db: SpaceDb,
+  turnId: string,
+  stop: SpaceTurnStopOutcome,
+  now: Date,
+): Promise<SpaceDiscussionTurnStatus | null> {
+  return db.transaction(async (tx) => {
+    const [peek] = await tx
+      .select({ discussionId: spaceDiscussionTurns.discussionId })
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, turnId));
+
+    if (!peek) return null;
+    const locked = await lockSpaceAndDiscussion(tx, peek.discussionId);
+
+    if (!locked) return null;
+    const [turn] = await tx
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, turnId))
+      .for("update");
+
+    if (!turn || (turn.status !== "running" && turn.status !== "queued"))
+      return null;
+    await retainSpaceTurnStopInTx(tx, turn, stop, now);
+
+    return turn.status === "queued" ? stop.status : "running";
+  });
+}
+
+async function stopOwnedSpaceExecution(
+  db: ExecutionDb,
+  runId: string,
+  assignmentId: string,
+  hosts: ExecutionHosts,
+  turnId?: string,
+): Promise<void> {
+  const undispatched = await db.transaction(async (tx) => {
+    const identity = { id: runId, executionAssignmentId: assignmentId };
+    const assignment = await lockCurrentSessionAssignment(tx, {
+      runId,
+      assignmentId,
+    });
+
+    if (!assignment) throw staleSessionBinding(runId, assignmentId);
+    const queuedCreates = await tx
+      .select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.executionAssignmentId, assignmentId),
+          eq(executionCommands.kind, "session.create"),
+          eq(executionCommands.state, "queued"),
+          eq(executionCommands.attempts, 0),
+        ),
+      );
+
+    for (const command of queuedCreates) {
+      await markFailed(tx, command.id, 0, {
+        code: "CANCELLED",
+        message: "Space discussion stopped before session delivery",
+        reason: "space_turn_stop_before_session_delivery",
+      });
+    }
+
+    return (
+      (await lockUndispatchedAgentAssignment(tx, identity)) ||
+      (turnId !== undefined &&
+        (await hasRejectedSpaceTurnCreateEvidence(tx, {
+          runId,
+          assignmentId,
+          turnId,
+        })))
+    );
+  });
+
+  if (!undispatched)
+    await quiesceSpaceTurnExecution(db, runId, assignmentId, hosts);
+}
+
+async function finishRequestedSpaceTurnStop(
+  db: SpaceDb,
+  turnId: string,
+  now: Date,
+  hosts?: ExecutionHosts,
+): Promise<SpaceTurnSettlementResult | null> {
+  const [pending] = await db
+    .select({
+      runId: spaceDiscussionTurns.runId,
+      stop: spaceDiscussionTurns.stopOutcome,
+      assignmentId: runs.executionAssignmentId,
+    })
+    .from(spaceDiscussionTurns)
+    .leftJoin(runs, eq(spaceDiscussionTurns.runId, runs.id))
+    .where(
+      and(
+        eq(spaceDiscussionTurns.id, turnId),
+        eq(spaceDiscussionTurns.status, "running"),
+      ),
+    );
+
+  if (!pending?.stop) return null;
+  const { runId, assignmentId, stop } = pending;
+
+  try {
+    if (runId && assignmentId) {
+      const executionDb = db as unknown as ExecutionDb;
+
+      await stopOwnedSpaceExecution(
+        executionDb,
+        runId,
+        assignmentId,
+        hosts ?? createExecutionHosts({ db: executionDb }),
+        turnId,
+      );
+    }
+
+    return await db.transaction((tx) =>
+      settleSpaceDiscussionTurnInTx(tx, {
+        turnId,
+        outcome: stop,
+        ...(assignmentId && { quiescence: { assignmentId, owner: "stop" } }),
+        now,
+      }),
+    );
+  } catch (err) {
+    log.warn(
+      { err, turnId, runId, assignmentId },
+      "space discussion turn teardown pending",
+    );
+    await db
+      .update(spaceDiscussionTurns)
+      .set({ updatedAt: now })
+      .where(
+        and(
+          eq(spaceDiscussionTurns.id, turnId),
+          isNotNull(spaceDiscussionTurns.stopOutcome),
+        ),
+      );
+
+    return null;
+  }
+}
+
 export async function prepareSpaceDiscussionPrompt(input: {
   db: ExecutionDb;
   ref: SpaceDiscussionRef;
-  hostSessionId: string | null;
   outcome: PromptOwnerOutcome;
   hosts?: ExecutionHosts;
 }): Promise<PreparedPromptOwner> {
@@ -813,12 +984,22 @@ export async function prepareSpaceDiscussionPrompt(input: {
 
   const settledOutcome = await readSpaceTurnOutcome(outcome);
 
-  await closeSpaceTurnSession(
+  const [turn] = await db
+    .select({
+      status: spaceDiscussionTurns.status,
+      stop: spaceDiscussionTurns.stopOutcome,
+    })
+    .from(spaceDiscussionTurns)
+    .where(eq(spaceDiscussionTurns.id, ref.turnId));
+
+  if (!turn || turn.stop || turn.status !== "running")
+    return { apply: async () => "superseded" as const };
+
+  await quiesceSpaceTurnExecution(
     db,
     ref.runId,
     ref.assignmentId,
-    input.hostSessionId,
-    input.hosts,
+    input.hosts ?? createExecutionHosts({ db }),
   );
 
   return {
@@ -828,7 +1009,7 @@ export async function prepareSpaceDiscussionPrompt(input: {
         {
           turnId: ref.turnId,
           outcome: settledOutcome,
-          assignmentId: ref.assignmentId,
+          quiescence: { assignmentId: ref.assignmentId, owner: "prompt" },
         },
       );
 
@@ -845,7 +1026,6 @@ export function createSpaceDiscussionPromptOwners(
       prepareSpaceDiscussionPrompt({
         db: context.db,
         ref: context.owner.ref,
-        hostSessionId: context.command.targetSessionId,
         outcome: context.outcome,
         hosts,
       }),
@@ -1121,8 +1301,7 @@ export async function dispatchSpaceDiscussionTurn(
   const promptOwners = createSpaceDiscussionPromptOwners(hosts);
   const runnerSnapshot = snapshotRunner(prepared.runner);
 
-  let hostSessionId: string | null = null;
-  let boundClient: BoundClient | null = null;
+  let promptAdmitted = false;
 
   try {
     const context = await gatherScopedTurnContext(db, {
@@ -1146,9 +1325,11 @@ export async function dispatchSpaceDiscussionTurn(
       visibleProposal.revision.items.every((item) =>
         selected.has(item.projectId),
       ) &&
-      visibleProposal.revision.visibilityRefs.every(
-        (ref) => !ref.projectId || selected.has(ref.projectId),
-      );
+      (await sourcesWithinTurnScope(
+        db,
+        visibleProposal.revision.visibilityRefs,
+        selected,
+      ));
     const currentDraft = canIncludeProposal
       ? JSON.stringify({
           revision:
@@ -1164,6 +1345,7 @@ export async function dispatchSpaceDiscussionTurn(
           edges: visibleProposal.revision.edges,
         })
       : "No visible draft for the selected scope.";
+
     if (
       canIncludeProposal &&
       visibleProposal.revision.visibilityRefs.length > 0
@@ -1173,6 +1355,7 @@ export async function dispatchSpaceDiscussionTurn(
         .values(
           visibleProposal.revision.visibilityRefs.map((ref) => ({
             ...ref,
+            knowledgeRestrictions: ref.knowledgeRestrictions,
             restrictionClass: ref.restrictionClass ?? ref.sourceKind,
             turnId: prepared.turnId,
             disclosed: true,
@@ -1201,7 +1384,7 @@ export async function dispatchSpaceDiscussionTurn(
       assignmentId: prepared.assignmentId,
     });
 
-    boundClient = execution.client;
+    const boundClient = execution.client;
 
     const session = await boundClient.createOwnedSession(
       {
@@ -1222,14 +1405,14 @@ export async function dispatchSpaceDiscussionTurn(
       }),
     );
 
-    hostSessionId = session.hostSessionId;
+    const hostSessionId = session.hostSessionId;
 
     const handle = await boundClient.prompt(
       hostSessionId,
       { stepId: SPACE_DISCUSSION_STEP_ID, prompt },
       {
         admitOwner: (tx) =>
-          admitSpaceDiscussionPrompt(tx, boundClient!, hostSessionId!, {
+          admitSpaceDiscussionPrompt(tx, boundClient, hostSessionId, {
             discussionId: prepared.discussionId,
             turnId: prepared.turnId,
             scopeGeneration: prepared.scopeGeneration,
@@ -1238,6 +1421,7 @@ export async function dispatchSpaceDiscussionTurn(
       },
     );
 
+    promptAdmitted = true;
     await boundClient.waitForPromptOwnerApplication(handle, {
       owners: promptOwners,
     });
@@ -1265,16 +1449,11 @@ export async function dispatchSpaceDiscussionTurn(
       return null;
     }
 
-    if (boundClient && hostSessionId) {
-      await boundClient.cancelPrompt(hostSessionId).catch(() => null);
-      await boundClient.deleteSession(hostSessionId).catch(() => null);
-    }
-
     const reason =
       isMaisterError(err) && typeof err.details?.reason === "string"
         ? err.details.reason
         : "execution_failed";
-    const outcome: SpaceTurnSettlementOutcome =
+    const outcome: SpaceTurnStopOutcome =
       reason === "stale_scope"
         ? {
             status: "stale_scope",
@@ -1301,45 +1480,16 @@ export async function dispatchSpaceDiscussionTurn(
         reason,
         err: err instanceof Error ? err.message : String(err),
       },
-      "space discussion turn dispatch failed; settling turn",
+      "space discussion turn driver interrupted",
     );
 
-    return db.transaction((tx) =>
-      settleSpaceDiscussionTurnInTx(tx, {
-        turnId: prepared.turnId,
-        outcome,
-        fromStatuses: ["queued", "running"],
-        assignmentId: prepared.assignmentId,
-      }),
-    );
+    // Once the prompt has durable ownership, its result/teardown can be
+    // recovered by the application worker. The deadline covers lost output.
+    if (promptAdmitted) return null;
+    await retainSpaceTurnStop(db, prepared.turnId, outcome, new Date());
+
+    return finishRequestedSpaceTurnStop(db, prepared.turnId, new Date(), hosts);
   }
-}
-
-async function promptCommandOfSpaceTurn(
-  db: SpaceDb,
-  turnId: string,
-): Promise<{
-  id: string;
-  targetSessionId: string | null;
-  assignmentId: string;
-} | null> {
-  const [row] = await db
-    .select({
-      id: executionCommands.id,
-      targetSessionId: executionCommands.targetSessionId,
-      assignmentId: executionCommands.executionAssignmentId,
-    })
-    .from(executionCommands)
-    .where(
-      and(
-        eq(executionCommands.ownerKind, "space_discussion_turn"),
-        sql`${executionCommands.ownerRef}->>'turnId' = ${turnId}`,
-      ),
-    )
-    .orderBy(sql`${executionCommands.createdAt} DESC`)
-    .limit(1);
-
-  return row ?? null;
 }
 
 async function assertDiscussionContributorInTx(
@@ -1466,10 +1616,10 @@ export async function actOnSpaceDiscussionTurn(
 
         return {
           dto: existingIdem.responseJson as unknown as SpaceDiscussionTurnDTO,
-          postCommit: null as
-            | { kind: "cancel"; turnId: string; runId: string | null }
-            | { kind: "retry"; newTurnId: string }
-            | null,
+          postCommit:
+            input.action === "cancel"
+              ? { kind: "cancel" as const, turnId }
+              : null,
         };
       }
 
@@ -1517,16 +1667,16 @@ export async function actOnSpaceDiscussionTurn(
         });
       }
 
-      await settleSpaceDiscussionTurnInTx(tx, {
-        turnId: turn.id,
-        outcome: {
+      await retainSpaceTurnStopInTx(
+        tx,
+        turn,
+        {
           status: "cancelled",
           errorCode: "CANCELLED",
           errorReason: "cancelled",
         },
-        fromStatuses: ["queued", "running"],
         now,
-      });
+      );
 
       const [updated] = await tx
         .select()
@@ -1550,11 +1700,13 @@ export async function actOnSpaceDiscussionTurn(
 
       return {
         dto,
-        postCommit: {
-          kind: "cancel" as const,
-          turnId: turn.id,
-          runId: turn.runId,
-        },
+        postCommit:
+          turn.status === "running"
+            ? {
+                kind: "cancel" as const,
+                turnId: turn.id,
+              }
+            : null,
       };
     }
 
@@ -1594,49 +1746,7 @@ export async function actOnSpaceDiscussionTurn(
       );
     }
 
-    // Concurrent user turns cap (`maxConcurrentTurnsPerUser = 3`).
-    const [concurrentRow] = await tx
-      .select({ total: count() })
-      .from(spaceDiscussionTurns)
-      .where(
-        and(
-          eq(spaceDiscussionTurns.requestedByUserId, actor.id),
-          inArray(spaceDiscussionTurns.status, ["queued", "running"]),
-        ),
-      );
-
-    if (
-      Number(concurrentRow?.total ?? 0) >=
-      SPACE_LIBRARIAN_MAX_CONCURRENT_TURNS_PER_USER
-    ) {
-      throw new MaisterError(
-        "CONFLICT",
-        "Too many concurrent Space Librarian turns in progress",
-        { details: { reason: "turn_in_progress" } },
-      );
-    }
-
-    // Daily turn budget cap (`dailyTurnsPerUser = 200`).
-    const startOfUtcDay = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-    );
-    const [dailyRow] = await tx
-      .select({ total: count() })
-      .from(spaceDiscussionTurns)
-      .where(
-        and(
-          eq(spaceDiscussionTurns.requestedByUserId, actor.id),
-          gte(spaceDiscussionTurns.createdAt, startOfUtcDay),
-        ),
-      );
-
-    if (Number(dailyRow?.total ?? 0) >= SPACE_LIBRARIAN_DAILY_TURNS_PER_USER) {
-      throw new MaisterError(
-        "BUDGET_EXCEEDED",
-        "Daily Space Librarian turn cap reached",
-        { details: { reason: "space_librarian_daily_cap" } },
-      );
-    }
+    await checkTurnCapsInTx(tx, actor.id, now);
 
     const runnerEntry = opts.runner ?? (await readLibrarianSettings(tx)).runner;
 
@@ -1723,31 +1833,13 @@ export async function actOnSpaceDiscussionTurn(
     };
   });
 
-  if (txResult.postCommit?.kind === "cancel" && txResult.postCommit.runId) {
-    const command = await promptCommandOfSpaceTurn(
+  if (txResult.postCommit?.kind === "cancel") {
+    await finishRequestedSpaceTurnStop(
       db,
       txResult.postCommit.turnId,
+      now,
+      opts.hosts,
     );
-
-    if (command?.targetSessionId) {
-      try {
-        const hosts =
-          opts.hosts ??
-          createExecutionHosts({ db: db as unknown as ExecutionDb });
-        const client = await hosts.forAssignment({ id: command.assignmentId });
-
-        await client.cancelPrompt(command.targetSessionId).catch(() => null);
-        await client.deleteSession(command.targetSessionId).catch(() => null);
-      } catch (err) {
-        log.warn(
-          {
-            turnId: txResult.postCommit.turnId,
-            err: err instanceof Error ? err.message : String(err),
-          },
-          "space turn cancel: best-effort session teardown failed",
-        );
-      }
-    }
   } else if (txResult.postCommit?.kind === "retry") {
     const dispatchFn =
       opts.dispatch ??
@@ -1792,22 +1884,59 @@ export async function failSpaceDiscussionTurnForHostLoss(
     .limit(1);
 
   if (turn) {
-    const settled = await db.transaction((tx) =>
-      settleSpaceDiscussionTurnInTx(tx, {
-        turnId: turn.id,
-        outcome: {
-          status: "failed",
-          errorCode: "EXECUTOR_UNAVAILABLE",
-          errorReason: "host_lost",
-        },
-        fromStatuses: ["queued", "running"],
-      }),
+    const now = new Date();
+    const status = await retainSpaceTurnStop(
+      db,
+      turn.id,
+      {
+        status: "failed",
+        errorCode: "EXECUTOR_UNAVAILABLE",
+        errorReason: "host_lost",
+      },
+      now,
     );
+    const settled =
+      status === "running"
+        ? await finishRequestedSpaceTurnStop(db, turn.id, now)
+        : null;
 
-    return settled ? "failed" : "none";
+    return status === "failed" || settled?.status === "failed"
+      ? "failed"
+      : "none";
   }
 
   // Orphaned Running space_librarian run without an active turn.
+  const [run] = await db
+    .select({ assignmentId: runs.executionAssignmentId })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.id, runId),
+        eq(runs.runKind, "space_librarian"),
+        eq(runs.status, "Running"),
+      ),
+    );
+
+  if (!run) return "none";
+  if (run.assignmentId) {
+    try {
+      const executionDb = db as unknown as ExecutionDb;
+
+      await stopOwnedSpaceExecution(
+        executionDb,
+        runId,
+        run.assignmentId,
+        createExecutionHosts({ db: executionDb }),
+      );
+    } catch (err) {
+      log.warn(
+        { err, runId, assignmentId: run.assignmentId },
+        "orphaned Space discussion Run teardown pending",
+      );
+
+      return "none";
+    }
+  }
   const closed = await db.transaction(async (tx) => {
     const updated = await tx
       .update(runs)
@@ -1817,6 +1946,7 @@ export async function failSpaceDiscussionTurnForHostLoss(
           eq(runs.id, runId),
           eq(runs.runKind, "space_librarian"),
           eq(runs.status, "Running"),
+          sql`${runs.executionAssignmentId} IS NOT DISTINCT FROM ${run.assignmentId}::text`,
         ),
       )
       .returning({ id: runs.id });
@@ -1839,108 +1969,71 @@ export type SpaceDiscussionTurnSweepSummary = {
   staleScoped: number;
 };
 
-/**
- * Periodic backstop sweep for Space discussion turns:
- * 1. Marks overdue `running` turns (`deadline_at < now`) as `timed_out`.
- * 2. Marks active turns whose `scope_generation` drifted behind their
- *    discussion as `stale_scope`.
- */
+/** Discover expired/drifted attempts and retry teardown retained by any owner. */
 export async function reconcileSpaceDiscussionTurns(
   db: SpaceDb = getDb() as unknown as SpaceDb,
   now: Date = new Date(),
+  hosts?: ExecutionHosts,
 ): Promise<SpaceDiscussionTurnSweepSummary> {
   const summary: SpaceDiscussionTurnSweepSummary = {
     timedOut: 0,
     staleScoped: 0,
   };
-
-  const overdue = await db
-    .select({ id: spaceDiscussionTurns.id })
-    .from(spaceDiscussionTurns)
-    .where(
-      and(
-        eq(spaceDiscussionTurns.status, "running"),
-        lt(spaceDiscussionTurns.deadlineAt, now),
-      ),
-    )
-    .limit(100);
-
-  for (const row of overdue) {
-    try {
-      const command = await promptCommandOfSpaceTurn(db, row.id);
-
-      if (command?.targetSessionId) {
-        const client = await createExecutionHosts({
-          db: db as unknown as ExecutionDb,
-        }).forAssignment({ id: command.assignmentId });
-
-        await client.cancelPrompt(command.targetSessionId).catch(() => null);
-        await client.deleteSession(command.targetSessionId).catch(() => null);
-      }
-
-      const settled = await db.transaction((tx) =>
-        settleSpaceDiscussionTurnInTx(tx, {
-          turnId: row.id,
-          outcome: {
-            status: "timed_out",
-            errorCode: "TIMEOUT",
-            errorReason: "deadline",
-          },
-          fromStatuses: ["running"],
-          now,
-        }),
-      );
-
-      if (settled) summary.timedOut += 1;
-    } catch (err) {
-      log.error(
-        {
-          turnId: row.id,
-          err: err instanceof Error ? err.message : String(err),
-        },
-        "space discussion turn deadline sweep failed",
-      );
-    }
-  }
-
-  const drifted = await db
-    .select({ id: spaceDiscussionTurns.id })
+  const needsStop = await db
+    .select({
+      id: spaceDiscussionTurns.id,
+      stop: spaceDiscussionTurns.stopOutcome,
+      stale: sql<boolean>`${spaceDiscussionTurns.scopeGeneration} <> ${spaceDiscussions.scopeGeneration}`,
+    })
     .from(spaceDiscussionTurns)
     .innerJoin(
       spaceDiscussions,
-      eq(spaceDiscussions.id, spaceDiscussionTurns.discussionId),
+      eq(spaceDiscussionTurns.discussionId, spaceDiscussions.id),
     )
     .where(
       and(
         inArray(spaceDiscussionTurns.status, ["queued", "running"]),
-        sql`${spaceDiscussionTurns.scopeGeneration} <> ${spaceDiscussions.scopeGeneration}`,
+        or(
+          isNotNull(spaceDiscussionTurns.stopOutcome),
+          lt(spaceDiscussionTurns.deadlineAt, now),
+          sql`${spaceDiscussionTurns.scopeGeneration} <> ${spaceDiscussions.scopeGeneration}`,
+        ),
       ),
     )
+    .orderBy(spaceDiscussionTurns.updatedAt, spaceDiscussionTurns.id)
     .limit(100);
 
-  for (const row of drifted) {
-    try {
-      const settled = await db.transaction((tx) =>
-        settleSpaceDiscussionTurnInTx(tx, {
-          turnId: row.id,
-          outcome: {
+  for (const row of needsStop) {
+    const requested: SpaceTurnStopOutcome =
+      row.stop ??
+      (row.stale
+        ? {
             status: "stale_scope",
             errorCode: "CONFLICT",
             errorReason: "stale_scope",
-          },
-          fromStatuses: ["queued", "running"],
-          now,
-        }),
-      );
+          }
+        : {
+            status: "timed_out",
+            errorCode: "TIMEOUT",
+            errorReason: "deadline",
+          });
 
-      if (settled) summary.staleScoped += 1;
+    try {
+      const status = row.stop
+        ? "running"
+        : await retainSpaceTurnStop(db, row.id, requested, now);
+      const result =
+        status === "running"
+          ? await finishRequestedSpaceTurnStop(db, row.id, now, hosts)
+          : null;
+      const terminal = result?.status ?? status;
+
+      if (terminal === "timed_out") summary.timedOut += 1;
+      if (terminal === "stale_scope") summary.staleScoped += 1;
     } catch (err) {
       log.error(
-        {
-          turnId: row.id,
-          err: err instanceof Error ? err.message : String(err),
-        },
-        "space discussion turn stale-scope sweep failed",
+        { err, turnId: row.id, status: requested.status },
+        "space discussion turn stop reconciliation failed",
       );
     }
   }

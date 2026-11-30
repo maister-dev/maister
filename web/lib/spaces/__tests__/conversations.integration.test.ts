@@ -323,7 +323,7 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
     });
   });
 
-  it("performs two-account bind preview -> confirm preserving IDs and restricting private-derived messages", async () => {
+  it("IT-SDS-02 performs two-account bind preview -> confirm preserving IDs and restricting private-derived messages", async () => {
     const owner = await insertUser("member", { name: "Bind Owner" });
     const reader = await insertUser("member", { name: "New Space Reader" });
 
@@ -584,7 +584,7 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
     });
   });
 
-  it("refuses bind confirm with 409 audience_changed when target membership shifts after preview", async () => {
+  it("IT-EDGE-SDS-01 refuses bind confirm with 409 audience_changed when target membership shifts after preview", async () => {
     const owner = await insertUser("member", { name: "Audience Owner" });
     const newcomer = await insertUser("member", { name: "Newcomer" });
 
@@ -635,7 +635,7 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
     });
   });
 
-  it("refuses bind preview and confirm with 409 turn_active while a turn is queued or running", async () => {
+  it("IT-EDGE-SDS-01 refuses bind preview and confirm with 409 turn_active while a turn is queued or running", async () => {
     const owner = await insertUser("member", { name: "Turn Active Owner" });
     const space = await createSpace(database.db, owner, "key-turn-space-01", {
       slug: "turn-active-space",
@@ -826,7 +826,7 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
     expect(v3.revision).toBe(4);
   });
 
-  it("enforces message idempotency, single active turn, excluded project 404, and anchor/cursor pagination", async () => {
+  it("IT-SDS-03 IT-EDGE-SDS-02 enforces message idempotency, single active turn, excluded project 404, and anchor/cursor pagination", async () => {
     const owner = await insertUser("member", { name: "Msg Owner" });
     const enrolledProjectId = await seedProject(database.db, {
       slug: "msg-enrolled-proj",
@@ -1104,6 +1104,7 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
       "canBind",
       "canSend",
       "currentProposalId",
+      "currentProposalRevision",
       "discussion",
     ]);
 

@@ -208,7 +208,7 @@ test("M51 group has complete task and test coverage", () => {
 });
 
 test("flat task headers are non-vacuous and missing enforcement fails", () => {
-  const plan = "- [ ] **T1. Specify**\n- [x] **T4. Build**\n- [ ] **T18. Qualify**\nProse refers to **T9**.\n";
+  const plan = "- [ ] **T1. Specify**\n- [x] **T4. Build**\n- [ ] **T18 — Qualify**\nProse refers to **T9**.\n";
   assert.deepEqual(planTaskIds(plan), ["T1", "T4", "T18"]);
   const rows = matrixRows(row("LCV-01", "T4", "IT-LCV-01", "Implemented"), PREFIXES);
   assert.deepEqual(rows.get("LCV-01").tasks, ["T4"]);

@@ -153,6 +153,7 @@ export default async function ProductDiscussionPage({
 
   return (
     <DiscussionView
+      key={discussionId}
       anchorMessageId={anchorMessageId ?? null}
       bindableProjects={bindTargets[1]}
       bindableSpaces={bindTargets[0]}

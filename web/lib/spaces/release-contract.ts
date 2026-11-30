@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { supportsNativeReleaseQualification } from "./release-matrix";
+
 const id = z.string().uuid();
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -53,7 +55,7 @@ const pin = z
       value.materialDigest,
     ].every((entry) => Boolean(entry) === Boolean(value.packageName)),
   );
-const tuple = z.object({ pins: z.array(pin).min(1).max(50) }).strict();
+const tuple = z.object({ pins: z.array(pin).length(2) }).strict();
 const requestedStep = z
   .object({
     targetId: id,
@@ -78,7 +80,15 @@ export const releaseSetSchema = z
     declaredOrders: z.array(z.array(id).min(1).max(50)).max(16).optional(),
     steps: z.array(requestedStep).min(1).max(50),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ baselineTuple, candidateTuple }) =>
+      supportsNativeReleaseQualification(baselineTuple, candidateTuple),
+    {
+      message:
+        "Pin the same platform and package projects in both release tuples",
+    },
+  );
 
 export const releaseActionSchema = z
   .object({

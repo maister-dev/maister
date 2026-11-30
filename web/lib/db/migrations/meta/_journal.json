@@ -2962,6 +2962,27 @@
       "when": 1795991744209,
       "tag": "0426_space_release_steps_and_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 427,
+      "version": "7",
+      "when": 1796026698910,
+      "tag": "0427_space_review_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 428,
+      "version": "7",
+      "when": 1796031433359,
+      "tag": "0428_space_turn_teardown_and_stream",
+      "breakpoints": true
+    },
+    {
+      "idx": 429,
+      "version": "7",
+      "when": 1796031487546,
+      "tag": "0429_space_release_qualification_generation",
+      "breakpoints": true
     }
   ]
 }

@@ -7,12 +7,12 @@ import { expect, it } from "vitest";
 import * as schema from "@/lib/db/schema";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { getHostById } from "@/lib/execution-host/hosts";
-import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import {
   seedLocalHost,
   seedProject,
   seedRun,
 } from "@/test-support/execution-host-seed";
+import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
 
@@ -48,7 +48,7 @@ it("upgrades populated host and command ledgers without changing old witnesses o
         reason: "launch",
       });
 
-      await reserveHostWorkspace(
+      await reserveHistoricalHostWorkspace(
         tx,
         { host: local, assignment: owner },
         { projectId, branch: "main", baseBranch: null, baseCommit: null },
@@ -64,13 +64,19 @@ it("upgrades populated host and command ledgers without changing old witnesses o
       );
     const read = async () =>
       (
-        await client.query<{ witness: string }>(
-          "SELECT row_to_json(c)::text AS witness FROM execution_commands c WHERE run_id=$1 ORDER BY id",
+        await client.query<{ witness: string; capture: string | null }>(
+          `SELECT row_to_json(c)::text AS witness, row_to_json(input)::text AS capture
+           FROM execution_commands AS c
+           LEFT JOIN workspace_input_captures AS input ON input.workspace_id = c.target_session_id
+           WHERE c.run_id = $1 ORDER BY c.id`,
           [run],
         )
-      ).rows.map(({ witness }) => witness);
+      ).rows;
     const witness = await read();
-    expect(witness).toHaveLength(1);
+
+    expect(witness).toEqual([
+      { witness: expect.any(String), capture: expect.any(String) },
+    ]);
     const host = (kind: string, role: string | null = null) =>
       client.query(
         "INSERT INTO execution_hosts (id,host_key,kind,display_name,transport,capabilities,readiness) VALUES ($1,$2,$3,'Test',jsonb_strip_nulls(jsonb_build_object('kind',$3::text,'role',$4::text)),'{}','ready')",

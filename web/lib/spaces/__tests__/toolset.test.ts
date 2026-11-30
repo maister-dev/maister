@@ -24,22 +24,10 @@ import {
 } from "@/lib/workers/runtime";
 
 const EXPECTED_SPACE_LIBRARIAN_TOOLS = [
-  "project_list",
-  "project_get",
-  "task_list",
-  "task_get",
-  "task_search",
-  "comment_list",
-  "relation_list",
-  "run_get",
-  "run_activity",
-  "readiness_get",
-  "memory_recall",
   "knowledge_search",
   "knowledge_get",
-  "knowledge_evidence",
-  "knowledge_witness_get",
-  "knowledge_conflicts",
+  "space_repository_tree",
+  "space_repository_file",
 ] as const;
 
 const FORBIDDEN_TOOLS = [

@@ -3,6 +3,8 @@ import path from "node:path";
 
 import pino from "pino";
 
+import { SPACE_LIBRARIAN_TOOLSET } from "../../../runtime/space-repository-tools";
+
 import { resolveFacadeLaunch } from "@/lib/agents/facade-launch";
 import { atomicWriteText } from "@/lib/atomic";
 import { MaisterError } from "@/lib/errors";
@@ -14,29 +16,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-// ADR-229: strict read-only discovery/source tools exposed to scoped Space
-// Librarian turns (`MAISTER_MCP_TOOLSET=space-librarian`). Mirrored in
-// `mcp/src/toolsets.ts` and drift-checked by `web/lib/spaces/__tests__/toolset.test.ts`.
-// All mutating, task-create, relation-add, launch, HITL, personal-librarian,
-// and vault tools are strictly excluded.
-export const SPACE_LIBRARIAN_TOOLSET = [
-  "project_list",
-  "project_get",
-  "task_list",
-  "task_get",
-  "task_search",
-  "comment_list",
-  "relation_list",
-  "run_get",
-  "run_activity",
-  "readiness_get",
-  "memory_recall",
-  "knowledge_search",
-  "knowledge_get",
-  "knowledge_evidence",
-  "knowledge_witness_get",
-  "knowledge_conflicts",
-] as const;
+export { SPACE_LIBRARIAN_TOOLSET };
 
 export type SpaceLibrarianTool = (typeof SPACE_LIBRARIAN_TOOLSET)[number];
 

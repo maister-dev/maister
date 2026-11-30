@@ -5,7 +5,9 @@ import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
 
 import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
+import { Client } from "pg";
 import {
   afterAll,
   afterEach,
@@ -17,17 +19,22 @@ import {
 } from "vitest";
 
 import { spaceDiscussionEvents, spaceDiscussions } from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { withQueryCount } from "@/test-support/query-count";
 
 let database: StartedPostgresTestDb;
 let mockedSessionUser: SessionUser | null = null;
 
-vi.mock("@/lib/db/client", () => ({
+vi.mock("@/lib/db/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/db/client")>()),
   getDb: () => database.db,
+  createDbNotificationClient: () =>
+    new Client({ connectionString: database.databaseUrl }),
 }));
 
 vi.mock("@/lib/authz", async (importOriginal) => {
@@ -205,7 +212,7 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
     }
   });
 
-  it("replays strictly after Last-Event-ID with pointer-only frames and emits id-less heartbeats", async () => {
+  it("IT-SDS-10 replays strictly after Last-Event-ID with pointer-only frames and emits id-less heartbeats", async () => {
     const owner = await insertUser("member", "Replay Owner");
     const space = await createSpace(
       database.db as unknown as SpaceDb,
@@ -268,7 +275,6 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
 
     const controller = new AbortController();
     const received: string[] = [];
-    let nowMs = Date.now();
 
     for await (const raw of spaceDiscussionStreamFrames({
       db: database.db as unknown as SpaceDb,
@@ -276,16 +282,9 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
       discussionId,
       initialCursor: 1n,
       signal: controller.signal,
-      now: () => new Date(nowMs),
       timings: {
-        activePollMs: 1,
-        idlePollMs: 1,
         heartbeatMs: 100,
         quietCloseMs: 60_000,
-      },
-      sleep: async () => {
-        // Advance virtual clock on sleep so next tick emits one heartbeat.
-        nowMs += 150;
       },
     })) {
       received.push(raw);
@@ -341,7 +340,7 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
 
-  it("emits discussion.reset on expired (>90d), scope-drifted, and out-of-range cursors", async () => {
+  it("IT-EDGE-SDS-05 emits discussion.reset on expired (>90d), scope-drifted, and out-of-range cursors", async () => {
     const owner = await insertUser("member", "Reset Owner");
     const space = await createSpace(
       database.db as unknown as SpaceDb,
@@ -405,7 +404,6 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
         discussionId,
         initialCursor: cursor,
         signal: controller.signal,
-        timings: { activePollMs: 1, idlePollMs: 1 },
       })) {
         controller.abort();
 
@@ -456,7 +454,7 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
     });
   });
 
-  it("closes an idle stream cleanly when viewer thread access is revoked mid-stream", async () => {
+  it("notifies idle readers only for relevant commits and closes on a revoked grant", async () => {
     const owner = await insertUser("member", "Primary Owner");
     const reader = await insertUser("member", "Stream Reader");
     const proj = await seedProjectRow(database.db as never, {
@@ -507,56 +505,88 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
     });
 
     const controller = new AbortController();
-    const frames: string[] = [];
-    let sleepCount = 0;
-
-    for await (const raw of spaceDiscussionStreamFrames({
-      db: database.db as unknown as SpaceDb,
+    const queryTracker = withQueryCount(database.db);
+    const stream = spaceDiscussionStreamFrames({
+      db: queryTracker.db,
       viewer: reader,
       discussionId,
       initialCursor: null,
       signal: controller.signal,
-      timings: {
-        activePollMs: 1,
-        idlePollMs: 1,
-        heartbeatMs: 60_000,
-        quietCloseMs: 60_000,
-      },
-      sleep: async () => {
-        sleepCount += 1;
-        if (sleepCount === 1) {
-          // Revoke reader's Space membership AND emit a new event right after.
-          const revRow = await database.pool.query(
-            `SELECT revision FROM spaces WHERE id = $1`,
-            [space.id],
-          );
+      timings: { heartbeatMs: 100, quietCloseMs: 60_000 },
+    });
+    const unrelatedProject = await seedProjectRow(database.db as never, {
+      slug: "stream-unrelated-project",
+    });
 
-          await removeSpaceMember(
-            database.db as unknown as SpaceDb,
-            owner,
-            space.id,
-            reader.id,
-            Number(revRow.rows[0].revision),
-          );
-          await database.db.transaction(async (tx) => {
-            await appendSpaceDiscussionEventInTx(tx as unknown as SpaceDb, {
-              discussionId,
-              eventType: "discussion.changed",
-              changeKind: "message_created",
-              entityId: randomUUID(),
-              scopeGeneration: 1,
-              contextEpoch: 1,
-            });
-          });
-        }
-      },
-    })) {
-      frames.push(raw);
+    try {
+      const ready = await stream.next();
+
+      expect(parseSseFrame(ready.value!).data.type).toBe(
+        "discussion.heartbeat",
+      );
+      const idleQueryCount = queryTracker.count();
+      const idleFrame = await stream.next();
+
+      expect(parseSseFrame(idleFrame.value!).data.type).toBe(
+        "discussion.heartbeat",
+      );
+      expect(queryTracker.count()).toBe(idleQueryCount);
+
+      await database.pool.query(
+        "INSERT INTO project_members (id, project_id, user_id, role) VALUES ($1, $2, $3, 'viewer')",
+        [randomUUID(), unrelatedProject.id, reader.id],
+      );
+      const afterUnrelatedGrant = await stream.next();
+
+      expect(parseSseFrame(afterUnrelatedGrant.value!).data.type).toBe(
+        "discussion.heartbeat",
+      );
+
+      const livePointer = randomUUID();
+      const liveFrame = stream.next();
+
+      await drizzle(database.pool, { schema }).transaction((tx) =>
+        appendSpaceDiscussionEventInTx(tx, {
+          discussionId,
+          eventType: "discussion.changed",
+          changeKind: "message_created",
+          entityId: livePointer,
+          scopeGeneration: 1,
+          contextEpoch: 1,
+        }),
+      );
+      expect(parseSseFrame((await liveFrame).value!).data).toMatchObject({
+        type: "discussion.changed",
+        entityId: livePointer,
+      });
+
+      const revRow = await database.pool.query(
+        "SELECT revision FROM spaces WHERE id = $1",
+        [space.id],
+      );
+
+      await removeSpaceMember(
+        database.db as unknown as SpaceDb,
+        owner,
+        space.id,
+        reader.id,
+        Number(revRow.rows[0].revision),
+      );
+      await database.db.transaction((tx) =>
+        appendSpaceDiscussionEventInTx(tx as unknown as SpaceDb, {
+          discussionId,
+          eventType: "discussion.changed",
+          changeKind: "message_created",
+          entityId: randomUUID(),
+          scopeGeneration: 1,
+          contextEpoch: 1,
+        }),
+      );
+      expect(await stream.next()).toEqual({ done: true, value: undefined });
+    } finally {
+      controller.abort();
+      await stream.return(undefined);
     }
-
-    // Stream closed immediately on next tick with ZERO leaked frames after revocation!
-    expect(sleepCount).toBe(1);
-    expect(frames).toHaveLength(0);
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
 
     // Verify the discussion actually had the event committed.
@@ -565,6 +595,6 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
       .from(spaceDiscussions)
       .where(eq(spaceDiscussions.id, discussionId));
 
-    expect(BigInt(disc.lastEventSeq)).toBe(1n);
+    expect(BigInt(disc.lastEventSeq)).toBe(2n);
   });
 });

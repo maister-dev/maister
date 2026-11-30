@@ -443,7 +443,6 @@ export function SpaceOverview({
 
       {manageOpen && canShowManage ? (
         <SpaceManagePanel
-          candidateUsers={candidateUsers}
           enrollableProjects={enrollableProjects}
           memberRole={workDetails.memberRole}
           space={space}

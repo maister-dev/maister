@@ -8,6 +8,7 @@ import type {
   SpaceProposalConfirmInput,
   SpaceProposalConfirmReceipt,
   SpaceProposalEdge,
+  SpaceProposalItem,
 } from "./proposal-contract";
 
 import { randomUUID } from "node:crypto";
@@ -21,7 +22,7 @@ import {
   emitSpaceDiscussionEventInTx,
 } from "./conversations";
 import { proposalEdgeKey } from "./proposal-contract";
-import { canReadProposalRevision } from "./proposals";
+import { canReadProposalRevision, changesNativeTaskText } from "./proposals";
 
 import {
   projects,
@@ -175,6 +176,7 @@ async function materialize(
     expectedScopeGeneration?: number;
     payloadDigest: string;
     key: string;
+    taskPublications?: SpaceProposalItem[];
     amendment?: {
       initiativeId: string;
       spaceId: string;
@@ -187,6 +189,7 @@ async function materialize(
       await authorizeDiscussionAccessInTx(tx, viewer, request.discussionId, {
         forUpdate: true,
         requireWrite: true,
+        projectLock: "deferred",
       });
 
     if (
@@ -233,6 +236,9 @@ async function materialize(
       );
     }
 
+    const publications = [...(request.taskPublications ?? [])].sort((a, b) =>
+      a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0,
+    );
     const digest = contentDigest({
       v: 1,
       proposalId: head.id,
@@ -240,6 +246,7 @@ async function materialize(
       expectedScopeGeneration: request.expectedScopeGeneration,
       payloadDigest: request.payloadDigest,
       amendment: request.amendment,
+      ...(publications.length ? { taskPublications: publications } : {}),
     });
     const idemWhere = and(
       eq(spaceIdempotencyRecords.principalUserId, viewer.id),
@@ -403,16 +410,23 @@ async function materialize(
         if (projectId) grant(projectId, "manageTaskRelations");
       }
     }
+    const oldItems = new Map(
+      previousDraft?.items.map((item) => [item.itemId, item]),
+    );
+    const required = new Map<string, string>();
+
     for (const item of revision.items) {
       const mapping = mappingByItem.get(item.itemId);
-      const old = previousDraft?.items.find(
-        (entry) => entry.itemId === item.itemId,
-      );
 
       if (mapping && mapping.projectId !== item.projectId)
         conflict("stale_revision");
-      if (mapping?.taskId && old && contentDigest(old) !== contentDigest(item))
-        grant(item.projectId, "editTask");
+      if (
+        !mapping?.taskId ||
+        changesNativeTaskText(item, oldItems.get(item.itemId))
+      ) {
+        required.set(item.itemId, item.projectId);
+        if (mapping?.taskId) grant(item.projectId, "editTask");
+      }
     }
     await lockEligibleProjects(tx, viewer.id, space.id, grants);
     if (!(await canReadProposalRevision(tx, viewer, revision)))
@@ -441,6 +455,33 @@ async function materialize(
       await remember(receipt);
 
       return receipt;
+    }
+
+    // A Space transcript can shape generated task text independently of the
+    // recorded sources. Only an explicit destination statement may cross into
+    // a native task whose own project readers are a different audience.
+    const nativeWrites = new Map<string, SpaceProposalItem>();
+
+    for (const publication of publications) {
+      if (required.get(publication.itemId) !== publication.projectId)
+        conflict("stale_revision");
+      required.delete(publication.itemId);
+      nativeWrites.set(publication.itemId, publication);
+    }
+    if (required.size > 0) {
+      log.warn(
+        {
+          proposalId: head.id,
+          revision: revision.revision,
+          itemCount: required.size,
+        },
+        "space proposal requires destination task statements",
+      );
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Supply a destination task title and statement for each required proposal item",
+        { details: { reason: "task_publication_required" } },
+      );
     }
 
     const agreementRevision = (previous?.currentAgreementRevision ?? 0) + 1;
@@ -512,32 +553,31 @@ async function materialize(
 
     for (const item of revision.items) {
       const previousMapping = mappingByItem.get(item.itemId);
-      const old = previousDraft?.items.find(
-        (entry) => entry.itemId === item.itemId,
-      );
-      const prompt = item.summary || item.title;
+      const nativeWrite = nativeWrites.get(item.itemId);
       let taskId = previousMapping?.taskId;
 
-      if (taskId && old && contentDigest(old) !== contentDigest(item)) {
-        await updateTask(
-          taskId,
-          item.projectId,
-          { title: item.title, prompt },
-          tx,
-        );
+      if (nativeWrite) {
+        const text = {
+          title: nativeWrite.title,
+          prompt: nativeWrite.summary || nativeWrite.title,
+        };
+
+        if (taskId) {
+          await updateTask(taskId, item.projectId, text, tx);
+        } else {
+          taskId = (
+            await createTaskInTransaction(
+              text,
+              {
+                projectId: item.projectId,
+                actorUserId: viewer.id,
+              },
+              tx,
+            )
+          ).taskId;
+        }
       }
-      if (!taskId) {
-        taskId = (
-          await createTaskInTransaction(
-            { title: item.title, prompt },
-            {
-              projectId: item.projectId,
-              actorUserId: viewer.id,
-            },
-            tx,
-          )
-        ).taskId;
-      }
+      if (!taskId) conflict("stale_revision");
       const ref = { itemId: item.itemId, taskId, projectId: item.projectId };
 
       taskRefsByItem.set(item.itemId, ref);
@@ -683,6 +723,9 @@ export async function amendSpaceInitiative(
     proposalId: input.proposalId,
     expectedRevision: input.expectedProposalRevision,
     payloadDigest: input.payloadDigest,
+    ...(input.taskPublications
+      ? { taskPublications: input.taskPublications }
+      : {}),
     key,
     amendment: {
       initiativeId,

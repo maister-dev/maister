@@ -4,6 +4,7 @@ import type {
   KnowledgeDatabase,
   KnowledgeTransaction,
 } from "./knowledge-access";
+import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
 import type { KnowledgePrincipal } from "./knowledge-types";
 import type { KnowledgeAccessWalk } from "./knowledge-restrictions";
 import type {
@@ -40,6 +41,10 @@ import {
 import { knowledgeRevisionReadPolicyCte } from "./knowledge-query-policy";
 import { knowledgeConflictEdges } from "./knowledge-conflict-query";
 
+import {
+  lockSpaceKnowledgeRead,
+  recordSpaceKnowledgeRead,
+} from "@/lib/spaces/knowledge-disclosure";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { truncateUtf16 } from "@/lib/utf8";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -63,14 +68,27 @@ export async function getKnowledgeRecord(
   db: KnowledgeDatabase,
   principal: KnowledgePrincipal,
   selector: KnowledgeRecordSelector,
+  spaceRead?: SpaceKnowledgeRead,
 ): Promise<KnowledgeRecordDto> {
   try {
     return await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      const selected = spaceRead
+        ? await lockSpaceKnowledgeRead(tx, spaceRead)
+        : null;
       const consumer = await lockKnowledgeReadConsumer(tx, principal);
 
       await resolveKnowledgePrincipal(tx, principal, "knowledge:read");
+      if (selected) {
+        const { rows } = await tx.execute(
+          sql`SELECT project_id FROM brain_items WHERE id=${selector.recordId}`,
+        );
+        const projectId = rows[0]?.project_id;
+
+        if (typeof projectId !== "string" || !selected.includes(projectId))
+          throw unavailableKnowledgeReference();
+      }
       const result = await readKnowledgeRecord(tx, principal, selector);
 
       if (Buffer.byteLength(JSON.stringify(result.record), "utf8") > 524288)
@@ -83,6 +101,13 @@ export async function getKnowledgeRecord(
         consumer,
         restrictionsForKnowledgeAccess(result.access),
       );
+      if (spaceRead && selected)
+        await recordSpaceKnowledgeRead(tx, spaceRead, selected, [
+          {
+            ...result.record,
+            restrictions: restrictionsForKnowledgeAccess(result.access),
+          },
+        ]);
       log.debug(
         {
           recordId: selector.recordId,

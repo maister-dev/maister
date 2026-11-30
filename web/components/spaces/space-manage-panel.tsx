@@ -7,10 +7,7 @@ import type {
   SpaceProjectSummary,
   SpaceRole,
 } from "@/lib/spaces/types";
-import type {
-  SpaceClientProjectOption,
-  SpaceClientUserOption,
-} from "@/lib/spaces/ui-helpers";
+import type { SpaceClientProjectOption } from "@/lib/spaces/ui-helpers";
 
 import {
   ArchiveBoxArrowDownIcon,
@@ -40,7 +37,6 @@ export interface SpaceManagePanelProps {
   space: SpaceDetail;
   memberRole: SpaceRole;
   enrollableProjects: readonly SpaceClientProjectOption[];
-  candidateUsers: readonly SpaceClientUserOption[];
   onSpaceUpdated: (next: SpaceDetail) => void;
 }
 
@@ -48,7 +44,6 @@ export function SpaceManagePanel({
   space,
   memberRole,
   enrollableProjects,
-  candidateUsers,
   onSpaceUpdated,
 }: SpaceManagePanelProps): ReactElement {
   const t = useTranslations("spaces");
@@ -60,7 +55,7 @@ export function SpaceManagePanel({
   const [descDraft, setDescDraft] = useState(space.description);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [roleLabelDraft, setRoleLabelDraft] = useState("");
-  const [selectedUserId, setSelectedUserId] = useState("");
+  const [memberEmail, setMemberEmail] = useState("");
   const [selectedRole, setSelectedRole] = useState<SpaceRole>("contributor");
 
   const [busy, setBusy] = useState(false);
@@ -73,8 +68,6 @@ export function SpaceManagePanel({
   const availableToEnroll = enrollableProjects.filter(
     (p) => !activeProjectIds.has(p.id),
   );
-  const memberIds = new Set(space.members.map((m) => m.userId));
-  const availableUsers = candidateUsers.filter((u) => !memberIds.has(u.userId));
   const canRestore =
     space.status === "retired" && memberRole === "owner" && !space.ownerFrozen;
 
@@ -268,11 +261,44 @@ export function SpaceManagePanel({
         return;
       }
 
-      setSelectedUserId("");
       await refreshSpaceFromServer(true);
       feedback.success({
         message: t("toastMemberUpdated"),
         mutationId: `space-member-set-${space.id}-${userId}-${crypto.randomUUID()}`,
+      });
+    } catch {
+      setErrorKey("errors.generic");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function inviteMember(): Promise<void> {
+    if (!space.canManageMembers || !memberEmail.trim()) return;
+
+    setBusy(true);
+    setErrorKey(null);
+    setStalePrompt(false);
+    try {
+      const res = await fetch(`/api/spaces/${space.id}/members`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "if-match": String(space.revision),
+        },
+        body: JSON.stringify({ email: memberEmail.trim(), role: selectedRole }),
+      });
+
+      if (!res.ok) {
+        handleErrorResult(await readSpaceApiErrorKey(res));
+
+        return;
+      }
+      setMemberEmail("");
+      await refreshSpaceFromServer(true);
+      feedback.success({
+        message: t("toastMemberUpdated"),
+        mutationId: `space-member-invite-${space.id}-${crypto.randomUUID()}`,
       });
     } catch {
       setErrorKey("errors.generic");
@@ -631,25 +657,20 @@ export function SpaceManagePanel({
           ))}
         </ul>
 
-        {space.canManageMembers && availableUsers.length > 0 ? (
+        {space.canManageMembers ? (
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex min-w-[200px] flex-1 flex-col gap-1">
               <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
                 {t("addMember")}
               </span>
-              <select
-                className="rounded-lg border border-line bg-paper px-3 py-1.5 text-xs text-ink outline-none focus:border-amber"
+              <Input
+                autoComplete="off"
                 disabled={busy}
-                value={selectedUserId}
-                onChange={(e) => setSelectedUserId(e.target.value)}
-              >
-                <option value="">{t("selectUserPlaceholder")}</option>
-                {availableUsers.map((candidate) => (
-                  <option key={candidate.userId} value={candidate.userId}>
-                    {candidate.displayName}
-                  </option>
-                ))}
-              </select>
+                placeholder={t("memberEmail")}
+                type="email"
+                value={memberEmail}
+                onChange={(event) => setMemberEmail(event.target.value)}
+              />
             </label>
             <label className="flex w-40 flex-col gap-1">
               <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
@@ -670,11 +691,11 @@ export function SpaceManagePanel({
             </label>
             <Button
               className="inline-flex items-center gap-1 rounded-lg border border-line bg-ivory px-3 py-1.5 text-xs font-semibold text-ink hover:bg-paper"
-              isDisabled={busy || pending || !selectedUserId}
+              isDisabled={busy || pending || !memberEmail.trim()}
               size="sm"
               type="button"
               variant="outline"
-              onPress={() => void handleSetMember(selectedUserId, selectedRole)}
+              onPress={() => void inviteMember()}
             >
               <UserPlusIcon aria-hidden="true" className="size-3.5" />
               {t("addMemberButton")}

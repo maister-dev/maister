@@ -34,6 +34,7 @@ vi.mock("@/lib/authz", async (importOriginal) => ({
 let listRoute: typeof import("../route");
 let spaceRoute: typeof import("../[spaceId]/route");
 let spaceProjectsRoute: typeof import("../[spaceId]/projects/[projectId]/route");
+let spaceInviteRoute: typeof import("../[spaceId]/members/route");
 let spaceMembersRoute: typeof import("../[spaceId]/members/[userId]/route");
 let spaceReferencesRoute: typeof import("../[spaceId]/references/route");
 let spaceReferenceItemRoute: typeof import("../[spaceId]/references/[referenceId]/route");
@@ -41,7 +42,7 @@ let spaceReferenceItemRoute: typeof import("../[spaceId]/references/[referenceId
 async function createUser(
   role: "admin" | "member" | "viewer" = "member",
   name = "User",
-): Promise<SessionUser> {
+): Promise<SessionUser & { email: string }> {
   const id = randomUUID();
   const email = `${id}@example.test`;
 
@@ -83,6 +84,7 @@ beforeAll(async () => {
   listRoute = await import("../route");
   spaceRoute = await import("../[spaceId]/route");
   spaceProjectsRoute = await import("../[spaceId]/projects/[projectId]/route");
+  spaceInviteRoute = await import("../[spaceId]/members/route");
   spaceMembersRoute = await import("../[spaceId]/members/[userId]/route");
   spaceReferencesRoute = await import("../[spaceId]/references/route");
   spaceReferenceItemRoute =
@@ -269,19 +271,19 @@ describe("Spaces Phase 1 HTTP routes (T04)", () => {
     expect(enrolled.projects).toHaveLength(2);
 
     // Add reader member -> 200 SpaceMemberSummary.
-    const addMemberRes = await spaceMembersRoute.PUT(
-      new Request(
-        `http://localhost/api/spaces/${created.id}/members/${reader.id}`,
-        {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            "If-Match": `"${enrolled.revision}"`,
-          },
-          body: JSON.stringify({ role: "reader" }),
+    const addMemberRes = await spaceInviteRoute.POST(
+      new Request(`http://localhost/api/spaces/${created.id}/members`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "If-Match": `"${enrolled.revision}"`,
         },
-      ) as never,
-      { params: Promise.resolve({ spaceId: created.id, userId: reader.id }) },
+        body: JSON.stringify({
+          role: "reader",
+          email: reader.email.toUpperCase(),
+        }),
+      }) as never,
+      { params: Promise.resolve({ spaceId: created.id }) },
     );
 
     expect(addMemberRes.status).toBe(200);

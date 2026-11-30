@@ -28,13 +28,14 @@ export async function EngineeringReleaseMatrix({
   );
   const actions: ("hold" | "recheck" | "apply_next" | "reconcile")[] = [];
 
-  if (canOperate && release.status === "qualified") {
-    if (active) actions.push("reconcile");
-    else if (ready) actions.push("apply_next");
-  }
+  if (canOperate && active && release.status !== "stale")
+    actions.push("reconcile");
+  if (canOperate && !active && ready && release.status === "qualified")
+    actions.push("apply_next");
   if (canManage && !active && release.status !== "stale") {
     if (release.status !== "held") actions.push("hold");
-    actions.push("recheck");
+    if (!release.steps.some((step) => step.status === "skipped"))
+      actions.push("recheck");
   }
 
   return (
@@ -55,52 +56,66 @@ export async function EngineeringReleaseMatrix({
         )}
       </p>
       <ul className="grid gap-2 sm:grid-cols-2">
-        {release.matrixCells.map((cell) => (
-          <li
-            key={cell.cellKey}
-            className="grid gap-1 rounded-xl border border-line bg-paper p-3"
-          >
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <strong className="text-sm">
-                {t.has(`cell.${cell.cellKey}`)
-                  ? t(`cell.${cell.cellKey}`)
-                  : t("transition")}
-              </strong>
-              <span className="text-xs text-mute">
-                {t(`outcome.${cell.outcome}`)}
-              </span>
-            </div>
-            {cell.summary ? (
-              <p className="m-0 text-sm text-ink">{cell.summary}</p>
-            ) : null}
-            <details className="text-xs text-mute">
-              <summary className="cursor-pointer">{t("exactEvidence")}</summary>
-              <code className="break-all">{cell.combinationDigest}</code>
-              {cell.checks.length > 0 ? (
-                <ul className="mt-2 space-y-2">
-                  {cell.checks.map((check) => (
-                    <li key={check.id} className="grid gap-1">
-                      <span>
-                        {check.checkName} · {check.engineVersion}
-                      </span>
-                      <code className="break-all">
-                        {check.platformSha} · {check.packagePeeledSha}
-                      </code>
-                      {check.materialDigest ? (
-                        <code className="break-all">
-                          {check.materialDigest}
-                        </code>
-                      ) : null}
-                      <time dateTime={check.executedAt}>
-                        {check.executedAt}
-                      </time>
-                    </li>
-                  ))}
-                </ul>
+        {release.matrixCells
+          .slice()
+          .sort((left, right) => {
+            const cells = [
+              "current/current",
+              "current/candidate",
+              "candidate/current",
+              "candidate/candidate",
+            ];
+
+            return cells.indexOf(left.cellKey) - cells.indexOf(right.cellKey);
+          })
+          .map((cell) => (
+            <li
+              key={cell.cellKey}
+              className="grid gap-1 rounded-xl border border-line bg-paper p-3"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <strong className="text-sm">
+                  {t.has(`cell.${cell.cellKey}`)
+                    ? t(`cell.${cell.cellKey}`)
+                    : t("transition")}
+                </strong>
+                <span className="text-xs text-mute">
+                  {t(`outcome.${cell.outcome}`)}
+                </span>
+              </div>
+              {cell.summary ? (
+                <p className="m-0 text-sm text-ink">{cell.summary}</p>
               ) : null}
-            </details>
-          </li>
-        ))}
+              <details className="text-xs text-mute">
+                <summary className="cursor-pointer">
+                  {t("exactEvidence")}
+                </summary>
+                <code className="break-all">{cell.combinationDigest}</code>
+                {cell.checks.length > 0 ? (
+                  <ul className="mt-2 space-y-2">
+                    {cell.checks.map((check) => (
+                      <li key={check.id} className="grid gap-1">
+                        <span>
+                          {check.checkName} · {check.engineVersion}
+                        </span>
+                        <code className="break-all">
+                          {check.platformSha} · {check.packagePeeledSha}
+                        </code>
+                        {check.materialDigest ? (
+                          <code className="break-all">
+                            {check.materialDigest}
+                          </code>
+                        ) : null}
+                        <time dateTime={check.executedAt}>
+                          {check.executedAt}
+                        </time>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </details>
+            </li>
+          ))}
       </ul>
       {release.steps.length ? (
         <section aria-labelledby="release-steps">
@@ -129,7 +144,7 @@ export async function EngineeringReleaseMatrix({
                       <span>
                         {t.has(`reason.${step.failureReason}`)
                           ? t(`reason.${step.failureReason}`)
-                          : step.failureReason}
+                          : t("reason.effect_outcome_unknown")}
                       </span>
                     ) : null}
                   </span>

@@ -21,11 +21,12 @@ import { startMainPostgresTestDb } from "@/test-support/pg-container";
 const exec = promisify(execFile);
 const sha = /^[a-f0-9]{40}$/u;
 const tagPattern = /^[a-z0-9][a-z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/u;
+const outcomeSchema = z.enum(["passed", "guarded_refusal"]);
 const receiptSchema = z.object({
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
   engine: z.string(),
   packageName: z.string(),
-  outcome: z.enum(["passed", "guarded_refusal"]),
+  outcome: outcomeSchema,
   refusal: z.string().nullable(),
   nativeInstallId: z.string().nullable(),
 });
@@ -71,16 +72,18 @@ async function checkedOut(
   expect(await git(into, "rev-parse", "HEAD")).toBe(ref);
 }
 
-it("executes four native probes using the exact platform revisions and peeled package tags", async () => {
+it("QL-CRL-04 executes four native probes using the exact platform revisions and peeled package tags", async () => {
   const {
     MAISTER_SPACE_PLATFORM_BASELINE: baseline,
     MAISTER_SPACE_BASELINE_DEPS: baselineDeps,
     MAISTER_SPACE_CANDIDATE_DEPS: candidateDeps,
+    MAISTER_SPACE_EXPECTED_OUTCOMES: rawExpectedOutcomes,
     MAISTER_SPACE_PLATFORM_CANDIDATE: candidate,
     MAISTER_SPACE_PACKAGE_REPO: packageRepo,
     MAISTER_SPACE_QUALIFICATION_REPORT: reportPath,
     MAISTER_SPACE_PACKAGE_BASELINE: oldTag,
     MAISTER_SPACE_PACKAGE_CANDIDATE: newTag,
+    MAISTER_SPACE_QUALIFICATION_GENERATION: rawGeneration,
   } = process.env;
 
   if (
@@ -99,6 +102,14 @@ it("executes four native probes using the exact platform revisions and peeled pa
     throw new Error(
       "Set exact platform SHAs, the local package Git repository, and two explicit package tags",
     );
+  const expected = z
+    .tuple([outcomeSchema, outcomeSchema, outcomeSchema, outcomeSchema])
+    .parse(rawExpectedOutcomes?.split(",").map((outcome) => outcome.trim()));
+  const qualificationGeneration = z.coerce
+    .number()
+    .int()
+    .positive()
+    .parse(rawGeneration ?? 1);
   const webRoot = process.cwd();
   const platformRepo = resolve(webRoot, "..");
 
@@ -111,6 +122,7 @@ it("executes four native probes using the exact platform revisions and peeled pa
     platformSha: string;
     tag: string;
     packagePeeledSha: string;
+    qualificationGeneration: number;
     executedAt: string;
   })[] = [];
 
@@ -203,12 +215,22 @@ it("executes four native probes using the exact platform revisions and peeled pa
             JSON.parse(await readFile(join(pairRoot, "witness.json"), "utf8")),
           );
 
-          if (report.outcome === "passed")
+          expect(
+            report.outcome,
+            `Native probe for ${platformSha} and ${tag}`,
+          ).toBe(expected[reportRows.length]);
+          if (report.outcome === "passed") {
             expect(report.nativeInstallId).toBeTruthy();
+            expect(report.refusal).toBeNull();
+          } else {
+            expect(report.nativeInstallId).toBeNull();
+            expect(report.refusal).toBeTruthy();
+          }
           reportRows.push({
             platformSha,
             tag,
             packagePeeledSha: pkg.peeled,
+            qualificationGeneration,
             executedAt: new Date().toISOString(),
             ...report,
           });

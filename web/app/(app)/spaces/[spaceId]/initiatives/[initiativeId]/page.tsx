@@ -95,7 +95,7 @@ export default async function EngineeringInitiativePage({
       ])
     : [{ items: [] }, []];
   const restoreTargets =
-    canOperate && selected?.status === "qualified"
+    canOperate && selected && selected.status !== "stale"
       ? await listViewerRestoreTargets(db, selected.releaseSetId, viewer.id)
       : new Map<string, string>();
 
@@ -108,6 +108,31 @@ export default async function EngineeringInitiativePage({
         {t("initiative.backToSpace")}
       </Link>
       <h1 className="m-0 text-2xl font-semibold">{initiative.title}</h1>
+      {releases.length > 1 ? (
+        <nav
+          aria-label={t("release.delivery")}
+          className="flex flex-wrap gap-2"
+        >
+          {releases.map((entry) => (
+            <Link
+              key={entry.releaseSetId}
+              aria-current={
+                entry.releaseSetId === selected?.releaseSetId
+                  ? "page"
+                  : undefined
+              }
+              className="rounded-md border border-line px-2 py-1 text-sm text-ink"
+              href={`?release=${entry.releaseSetId}`}
+            >
+              {entry.candidateTuple.pins
+                .map((pin) => (pin.peeledSha ?? pin.commitSha).slice(0, 8))
+                .join(" · ")}
+              {" · "}
+              {t(`release.status.${entry.status}`)}
+            </Link>
+          ))}
+        </nav>
+      ) : null}
       {selected ? (
         <EngineeringReleaseMatrix
           canManage={canOperate && memberRole === "owner"}

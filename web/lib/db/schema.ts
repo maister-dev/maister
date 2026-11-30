@@ -15317,6 +15317,11 @@ export const spaceDiscussionTurns = pgTable(
     responseMessageId: text("response_message_id"),
     errorCode: text("error_code"),
     errorReason: text("error_reason"),
+    stopOutcome: jsonb("stop_outcome_json").$type<{
+      status: "failed" | "cancelled" | "timed_out" | "stale_scope";
+      errorCode: string;
+      errorReason: string;
+    }>(),
     startedAt: timestamp("started_at", { withTimezone: true, mode: "date" }),
     finishedAt: timestamp("finished_at", { withTimezone: true, mode: "date" }),
     deadlineAt: timestamp("deadline_at", { withTimezone: true, mode: "date" }),
@@ -15360,6 +15365,10 @@ export const spaceDiscussionTurns = pgTable(
       "space_discussion_turns_shape_check",
       sql`(${t.attemptSeq} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.contextEpoch} >= 1 AND jsonb_typeof(${t.selectedProjectIds}) = 'array') IS TRUE`,
     ),
+    stopOutcomeCheck: check(
+      "space_discussion_turns_stop_outcome_check",
+      sql`(${t.stopOutcome} IS NULL OR (${t.status} = 'running' AND jsonb_typeof(${t.stopOutcome}) = 'object' AND ${t.stopOutcome}->>'status' IN ('failed','cancelled','timed_out','stale_scope') AND jsonb_typeof(${t.stopOutcome}->'errorCode') = 'string' AND jsonb_typeof(${t.stopOutcome}->'errorReason') = 'string')) IS TRUE`,
+    ),
   }),
 );
 
@@ -15381,6 +15390,9 @@ export const spaceDiscussionTurnSources = pgTable(
     sourceId: text("source_id").notNull(),
     sourceRevision: text("source_revision"),
     sourceDigest: text("source_digest"),
+    knowledgeRestrictions: jsonb("knowledge_restrictions").$type<
+      readonly KnowledgeAccessRestriction[]
+    >(),
     restrictionClass: text("restriction_class").notNull(),
     disclosed: boolean("disclosed").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
@@ -15493,7 +15505,7 @@ export const spaceProposalRevisions = pgTable(
       .references(() => spaceProposals.id, { onDelete: "cascade" }),
     sourceMessageId: text("source_message_id")
       .notNull()
-      .references(() => spaceDiscussionMessages.id, { onDelete: "restrict" }),
+      .references(() => spaceDiscussionMessages.id, { onDelete: "no action" }),
     turnId: text("turn_id").references(() => spaceDiscussionTurns.id, {
       onDelete: "set null",
     }),
@@ -15600,7 +15612,7 @@ export const spaceAgreementRevisions = pgTable(
     agreementRevision: integer("agreement_revision").notNull(),
     proposalId: text("proposal_id")
       .notNull()
-      .references(() => spaceProposals.id, { onDelete: "restrict" }),
+      .references(() => spaceProposals.id, { onDelete: "no action" }),
     proposalRevision: integer("proposal_revision").notNull(),
     coverageKind: text("coverage_kind", {
       enum: ["deliverable_only", "release_coupled"],
@@ -15947,6 +15959,12 @@ export const spaceReleaseSets = pgTable(
       .$type<import("@/lib/spaces/release-contract").RequestedReleaseStep[]>()
       .notNull(),
     requiredChecks: jsonb("required_checks_json").$type<string[]>().notNull(),
+    qualificationGeneration: integer("qualification_generation")
+      .notNull()
+      .default(1),
+    qualificationRequestedAt: timestamp("qualification_requested_at", {
+      withTimezone: true,
+    }),
     tupleDigest: text("tuple_digest").notNull(),
     status: text("status", {
       enum: [
@@ -16044,6 +16062,9 @@ export const spaceReleaseChecks = pgTable(
       .notNull()
       .references(() => spaceReleaseMatrixCells.id, { onDelete: "cascade" }),
     checkName: text("check_name").notNull(),
+    qualificationGeneration: integer("qualification_generation")
+      .notNull()
+      .default(1),
     combinationDigest: text("combination_digest").notNull(),
     platformSha: text("platform_sha").notNull(),
     packagePeeledSha: text("package_peeled_sha"),
@@ -16087,7 +16108,7 @@ export const spaceReleaseSteps = pgTable(
       .references(() => spaces.id, { onDelete: "cascade" }),
     targetId: text("target_id")
       .notNull()
-      .references(() => spaceReleaseTargets.id, { onDelete: "restrict" }),
+      .references(() => spaceReleaseTargets.id, { onDelete: "no action" }),
     projectId: text("project_id")
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
@@ -16198,6 +16219,9 @@ export const spaceReleaseClaims = pgTable(
       withTimezone: true,
     }).notNull(),
     releasedAt: timestamp("released_at", { withTimezone: true }),
+    lastRecoveryAttemptAt: timestamp("last_recovery_attempt_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -16295,7 +16319,7 @@ export const spaceReleaseObservations = pgTable(
       .references(() => spaceReleaseSteps.id, { onDelete: "cascade" }),
     targetId: text("target_id")
       .notNull()
-      .references(() => spaceReleaseTargets.id, { onDelete: "restrict" }),
+      .references(() => spaceReleaseTargets.id, { onDelete: "no action" }),
     sourceKind: text("source_kind", {
       enum: [
         "native_package_attachment",
@@ -16308,10 +16332,7 @@ export const spaceReleaseObservations = pgTable(
     }).notNull(),
     observedRef: text("observed_ref").notNull(),
     observedDigest: text("observed_digest"),
-    observedPackageInstallId: text("observed_package_install_id").references(
-      () => packageInstalls.id,
-      { onDelete: "set null" },
-    ),
+    observedPackageInstallId: text("observed_package_install_id"),
     effectiveGeneration: integer("effective_generation"),
     summary: text("summary").notNull(),
     evidence: jsonb("evidence_json")

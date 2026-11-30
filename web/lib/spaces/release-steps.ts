@@ -7,13 +7,20 @@ import type {
   Observation,
   ReleaseObservationInput,
 } from "./release-step-contract";
+import type { SpaceRole } from "./types";
 
 import { randomUUID } from "node:crypto";
 
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { assertSpaceWritable, spaceNotFound } from "./access";
+import {
+  assertSpaceWritable,
+  hasProjectActionInTx,
+  lockProjectWriteGrantAllowArchived,
+  requireSpaceRole,
+  spaceNotFound,
+} from "./access";
 import {
   adoptNativeRelease,
   readNativeReleaseState,
@@ -24,6 +31,7 @@ import {
 } from "./release-adapters/observers";
 import {
   getSpaceReleaseSet,
+  listCurrentReleaseProjectIds,
   lockReleaseProjects,
   readReleaseSet,
   releaseConflict,
@@ -32,10 +40,12 @@ import { releaseStepSummary } from "./release-step-store";
 import { RESTORE_PENDING } from "./release-step-contract";
 import { sealReleaseReviewBasis } from "./release-review-proof";
 import { readAuthorizedInitiativeAgreement } from "./evidence";
+import { readCurrentReleaseQualification } from "./release-qualification-evidence";
 
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import {
   spaceIdempotencyRecords,
+  spaceInitiatives,
   spaceReleaseClaims,
   spaceReleaseMatrixCells,
   spaceReleaseObservations,
@@ -58,6 +68,7 @@ type Viewer = Pick<SessionUser, "id" | "role">;
 type Step = typeof spaceReleaseSteps.$inferSelect;
 type Target = typeof spaceReleaseTargets.$inferSelect;
 type Claim = typeof spaceReleaseClaims.$inferSelect;
+type RecordedObservation = typeof spaceReleaseObservations.$inferSelect;
 type Operation = { revision: number; key: string };
 type ObservationProof = {
   tokenId?: string;
@@ -90,7 +101,7 @@ async function readAuthorizedStep(
   viewer: Viewer,
   releaseId: string,
   stepId: string,
-  observer?: ObservationProof,
+  action: "execute" | "restore" | "observe" = "execute",
 ) {
   const visible = await readReleaseSet(tx, viewer, releaseId);
   const { space, initiative, agreement, memberRole } =
@@ -109,23 +120,51 @@ async function readAuthorizedStep(
 
   if (!row) throw spaceNotFound();
   assertSpaceWritable(space);
-  if (memberRole === "reader" && !observer)
+  if (memberRole === "reader" && action !== "observe")
     throw new MaisterError(
       "UNAUTHORIZED",
       "Current Space contribution and project release authority are required",
     );
   if (
     row.agreementRevision !== initiative.currentAgreementRevision ||
-    row.status !== "qualified"
+    (row.status !== "qualified" &&
+      !(
+        action === "restore" &&
+        ["held", "pending", "target_failed", "no_safe_order"].includes(
+          row.status,
+        )
+      ))
   )
     releaseConflict("stale_revision");
-  if (!observer)
+  if (action === "execute" && !(await readCurrentReleaseQualification(tx, row)))
+    releaseConflict("incomplete_qualification");
+  if (action !== "observe")
     await lockReleaseProjects(
       tx,
       space.id,
       agreement.participatingProjectIds,
       viewer,
     );
+  const { target, step } = await lockReleaseStep(tx, releaseId, stepId);
+
+  if (target.status !== "active") releaseConflict("release_target_disabled");
+
+  const canAdvance =
+    action === "execute" ||
+    (action === "observe" &&
+      (
+        await listCurrentReleaseProjectIds(
+          tx,
+          space.id,
+          agreement.participatingProjectIds,
+        )
+      ).length === agreement.participatingProjectIds.length &&
+      Boolean(await readCurrentReleaseQualification(tx, row)));
+
+  return { row, target, step, memberRole, canAdvance };
+}
+
+async function lockReleaseStep(tx: SpaceDb, releaseId: string, stepId: string) {
   const result = await readStep(tx, releaseId, stepId);
   const [target] = await tx
     .select()
@@ -139,9 +178,93 @@ async function readAuthorizedStep(
     .for("update");
 
   if (!target || !step) throw spaceNotFound();
-  if (target.status !== "active") releaseConflict("release_target_disabled");
 
-  return { row, target, step };
+  return { target, step };
+}
+
+async function readRecoveryStep(
+  tx: SpaceDb,
+  viewer: Viewer,
+  releaseId: string,
+  stepId: string,
+) {
+  const [identity] = await tx
+    .select({
+      spaceId: spaceReleaseSets.spaceId,
+      initiativeId: spaceReleaseSets.initiativeId,
+    })
+    .from(spaceReleaseSets)
+    .where(eq(spaceReleaseSets.id, releaseId));
+
+  if (!identity) throw spaceNotFound();
+  const { space, memberRole } = await requireSpaceRole(
+    tx,
+    identity.spaceId,
+    viewer.id,
+    "contributor",
+    { forUpdate: true },
+  );
+  const [initiative] = await tx
+    .select({
+      currentAgreementRevision: spaceInitiatives.currentAgreementRevision,
+    })
+    .from(spaceInitiatives)
+    .where(eq(spaceInitiatives.id, identity.initiativeId))
+    .for("update");
+  const [row] = await tx
+    .select()
+    .from(spaceReleaseSets)
+    .where(eq(spaceReleaseSets.id, releaseId))
+    .for("update");
+
+  if (!row || !initiative) throw spaceNotFound();
+  const known = await readStep(tx, releaseId, stepId);
+  let canAdvance = false;
+
+  if (
+    space.status === "active" &&
+    !space.ownerFrozenAt &&
+    row.agreementRevision === initiative.currentAgreementRevision &&
+    row.status === "qualified" &&
+    known.target.status === "active" &&
+    (await readCurrentReleaseQualification(tx, row))
+  ) {
+    const projectIds = row.baselineTuple.pins.map(({ projectId }) => projectId);
+    const active = await listCurrentReleaseProjectIds(tx, space.id, projectIds);
+    const grants = await Promise.all(
+      active.map((id) =>
+        hasProjectActionInTx(tx, id, viewer, [
+          "readRepoFiles",
+          "managePackages",
+        ]),
+      ),
+    );
+
+    if (active.length === projectIds.length && grants.every(Boolean)) {
+      await lockReleaseProjects(tx, space.id, projectIds, viewer);
+      canAdvance = true;
+    }
+  }
+  if (
+    !canAdvance &&
+    !(await lockProjectWriteGrantAllowArchived(
+      tx,
+      known.target.projectId,
+      viewer.id,
+      ["readRepoFiles", "managePackages"],
+    ))
+  )
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Current target project release authority is required for readback",
+    );
+
+  return {
+    row,
+    ...(await lockReleaseStep(tx, releaseId, stepId)),
+    memberRole,
+    canAdvance,
+  };
 }
 
 async function assertPredecessorsVerified(
@@ -420,9 +543,51 @@ async function getActiveClaim(tx: SpaceDb, stepId: string) {
         )
     : [];
 
-  if (!claim || !attempt) releaseConflict("lease_fenced");
+  if (!claim || !attempt) return null;
 
   return { claim, attempt };
+}
+
+async function authorizeNativeEffect(
+  tx: SpaceDb,
+  viewer: Viewer,
+  lease: Claim,
+  intent: "deploy" | "restore",
+): Promise<void> {
+  const { step } = await readAuthorizedStep(
+    tx,
+    viewer,
+    lease.releaseSetId,
+    lease.releaseStepId,
+    intent === "restore" ? "restore" : "execute",
+  );
+  const active = await getActiveClaim(tx, step.id);
+  const restoring = intent === "restore";
+
+  if (
+    (restoring
+      ? step.status !== "unknown" || step.failureReason !== RESTORE_PENDING
+      : step.status !== "dispatched" ||
+        step.failureReason === RESTORE_PENDING) ||
+    !active ||
+    active.claim.id !== lease.id ||
+    active.claim.leaseEpoch !== lease.leaseEpoch ||
+    active.claim.claimedByUserId !== viewer.id ||
+    active.claim.leaseExpiresAt <= new Date()
+  )
+    releaseConflict("lease_fenced");
+}
+
+function requireRecoveryOperator(
+  viewer: Viewer,
+  memberRole: SpaceRole,
+  claim: Claim,
+): void {
+  if (memberRole !== "owner" && claim.claimedByUserId !== viewer.id)
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Only a current Space owner or the assigned operator may recover this claim",
+    );
 }
 
 async function releaseClaim(
@@ -463,6 +628,16 @@ async function findObservationReplay(
   return row;
 }
 
+function observationStepStatus(
+  observation: RecordedObservation,
+): Step["status"] {
+  if (observation.verdict !== "verified") return "unknown";
+
+  return observation.evidence.purpose === "restore_prior_state"
+    ? "skipped"
+    : "verified";
+}
+
 async function reconcileObserved(
   db: SpaceDb,
   viewer: Viewer,
@@ -477,13 +652,15 @@ async function reconcileObserved(
   },
 ) {
   return db.transaction(async (tx) => {
-    const { row, step, target } = await readAuthorizedStep(
-      tx,
-      viewer,
-      releaseId,
-      stepId,
-      opts.proof,
-    );
+    const { row, step, target, canAdvance, memberRole } = opts.recovery
+      ? await readRecoveryStep(tx, viewer, releaseId, stepId)
+      : await readAuthorizedStep(
+          tx,
+          viewer,
+          releaseId,
+          stepId,
+          opts.proof ? "observe" : "execute",
+        );
 
     if (opts.key && opts.proof) {
       const previous = await findObservationReplay(
@@ -499,12 +676,18 @@ async function reconcileObserved(
           step,
           observationId: previous.id,
           verdict: previous.verdict,
+          stepStatus: observationStepStatus(previous),
           replayed: true,
           recordedAt: previous.createdAt,
+          observedRef: previous.observedRef,
         };
     }
-    const { claim, attempt } = await getActiveClaim(tx, stepId);
+    const active = await getActiveClaim(tx, stepId);
 
+    if (!active) releaseConflict("lease_fenced");
+    const { claim, attempt } = active;
+
+    if (opts.recovery) requireRecoveryOperator(viewer, memberRole, claim);
     if (
       opts.proof &&
       (!claim.claimedByUserId ||
@@ -522,6 +705,7 @@ async function reconcileObserved(
     }
     if (
       claim.leaseEpoch !== leaseEpoch ||
+      (opts.proof && opts.proof.callback.leaseEpoch !== claim.leaseEpoch) ||
       (!opts.recovery && claim.leaseExpiresAt <= new Date())
     )
       releaseConflict("lease_fenced");
@@ -569,10 +753,44 @@ async function reconcileObserved(
       observed.state.attachmentId === attempt.priorState.attachmentId &&
       observed.state.installId === attempt.priorState.installId,
     );
-    const verified = reached || restored;
+    const verified =
+      (reached || restored) &&
+      (!opts.proof || opts.proof.callback.verdict === "verified");
+    const verdict = verified
+      ? "verified"
+      : opts.proof?.callback.verdict === "failed"
+        ? "failed"
+        : "mismatch";
+    const failureReason = restoring
+      ? RESTORE_PENDING
+      : "effect_outcome_unknown";
+    const safeToRetry =
+      !restoring &&
+      opts.recovery &&
+      unchanged &&
+      claim.leaseExpiresAt <= new Date() &&
+      (target.targetKind === "native_project_package" ||
+        step.status === "claimed");
     let observationId: string | null = null;
+    let recordedAt: Date | undefined;
 
-    if (observed) {
+    const [previousMismatch] =
+      !opts.proof && observed && !verified
+        ? await tx
+            .select({ id: spaceReleaseObservations.id })
+            .from(spaceReleaseObservations)
+            .where(
+              and(
+                eq(spaceReleaseObservations.releaseStepId, stepId),
+                eq(spaceReleaseObservations.leaseEpoch, leaseEpoch),
+                eq(spaceReleaseObservations.verdict, "mismatch"),
+                sql`${spaceReleaseObservations.idempotencyKey} IS NULL`,
+              ),
+            )
+            .limit(1)
+        : [];
+
+    if (observed && !previousMismatch) {
       observationId = randomUUID();
       const evidence = {
         stepId,
@@ -586,29 +804,34 @@ async function reconcileObserved(
         observedAt: observed.observedAt.toISOString(),
       };
 
-      await tx.insert(spaceReleaseObservations).values({
-        id: observationId,
-        spaceId: step.spaceId,
-        releaseSetId: releaseId,
-        releaseStepId: stepId,
-        targetId: target.id,
-        sourceKind: observed.sourceKind,
-        verdict: verified ? "verified" : "mismatch",
-        observedRef: observed.state.ref,
-        observedDigest: observed.state.digest,
-        observedPackageInstallId: observed.state.installId,
-        effectiveGeneration: observed.state.effectiveGeneration,
-        summary: verified
-          ? "Independent readback matches the expected state"
-          : "Independent readback differs from the expected state",
-        evidence,
-        evidenceDigest: contentDigest(evidence),
-        leaseEpoch,
-        idempotencyKey: opts.key,
-        observedByUserId: viewer.id,
-        tokenId: opts.proof?.tokenId,
-        observedAt: observed.observedAt,
-      });
+      const [observation] = await tx
+        .insert(spaceReleaseObservations)
+        .values({
+          id: observationId,
+          spaceId: step.spaceId,
+          releaseSetId: releaseId,
+          releaseStepId: stepId,
+          targetId: target.id,
+          sourceKind: observed.sourceKind,
+          verdict,
+          observedRef: observed.state.ref,
+          observedDigest: observed.state.digest,
+          observedPackageInstallId: observed.state.installId,
+          effectiveGeneration: observed.state.effectiveGeneration,
+          summary: verified
+            ? "Independent readback matches the expected state"
+            : "The observation does not verify the expected state",
+          evidence,
+          evidenceDigest: contentDigest(evidence),
+          leaseEpoch,
+          idempotencyKey: opts.key,
+          observedByUserId: viewer.id,
+          tokenId: opts.proof?.tokenId,
+          observedAt: observed.observedAt,
+        })
+        .returning({ createdAt: spaceReleaseObservations.createdAt });
+
+      recordedAt = observation.createdAt;
     }
 
     if (verified) {
@@ -623,12 +846,12 @@ async function reconcileObserved(
         .set({ status: "reconciled_verified", updatedAt: new Date() })
         .where(eq(spaceReleaseStepAttempts.id, attempt.id));
       await releaseClaim(tx, claim, "released");
-      if (restored) {
+      if (restored && row.status !== "stale") {
         await tx
           .update(spaceReleaseSets)
           .set({ status: "held", updatedAt: new Date() })
           .where(eq(spaceReleaseSets.id, releaseId));
-      } else {
+      } else if (!restored && canAdvance) {
         const [next] = await tx
           .select()
           .from(spaceReleaseSteps)
@@ -657,6 +880,7 @@ async function reconcileObserved(
           observationId,
           attemptSeq: attempt.attemptSeq,
           restored,
+          canAdvance,
         },
         "release readback reconciled",
       );
@@ -664,35 +888,35 @@ async function reconcileObserved(
       return {
         step: saved,
         observationId,
+        stepStatus: saved.status,
         verdict: "verified" as const,
         replayed: false,
-        recordedAt: observed?.observedAt,
+        recordedAt,
+        observedRef: observed?.state.ref,
       };
     }
 
-    const safeToRetry =
-      !restoring &&
-      opts.recovery &&
-      unchanged &&
-      claim.leaseExpiresAt <= new Date() &&
-      (target.targetKind === "native_project_package" ||
-        step.status === "claimed");
-    const failureReason = restoring
-      ? RESTORE_PENDING
-      : "effect_outcome_unknown";
-    const saved = await updateStep(tx, step, {
-      status: safeToRetry ? "ready" : "unknown",
-      failureReason: safeToRetry ? null : failureReason,
-    });
+    const status = safeToRetry ? (canAdvance ? "ready" : "held") : "unknown";
+    const reason = safeToRetry
+      ? canAdvance
+        ? null
+        : "stale_revision"
+      : failureReason;
+    const changed = step.status !== status || step.failureReason !== reason;
+    const saved = changed
+      ? await updateStep(tx, step, { status, failureReason: reason })
+      : step;
 
-    await tx
-      .update(spaceReleaseStepAttempts)
-      .set({
-        status: safeToRetry ? "reconciled_retryable" : "unknown",
-        errorReason: safeToRetry ? null : failureReason,
-        updatedAt: new Date(),
-      })
-      .where(eq(spaceReleaseStepAttempts.id, attempt.id));
+    if (changed) {
+      await tx
+        .update(spaceReleaseStepAttempts)
+        .set({
+          status: safeToRetry ? "reconciled_retryable" : "unknown",
+          errorReason: reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(spaceReleaseStepAttempts.id, attempt.id));
+    }
     if (safeToRetry) await releaseClaim(tx, claim, "expired");
     log.warn(
       { releaseId, stepId, leaseEpoch, observationId, retryable: safeToRetry },
@@ -702,9 +926,11 @@ async function reconcileObserved(
     return {
       step: saved,
       observationId,
-      verdict: "mismatch" as const,
+      stepStatus: saved.status,
+      verdict,
       replayed: false,
-      recordedAt: observed?.observedAt,
+      recordedAt,
+      observedRef: observed?.state.ref,
     };
   });
 }
@@ -733,7 +959,10 @@ export async function dispatchSpaceReleaseStep(
     );
 
     if (replay) return { result: receipt(step), dispatch: null };
-    const { claim, attempt } = await getActiveClaim(tx, stepId);
+    const active = await getActiveClaim(tx, stepId);
+
+    if (!active) releaseConflict("lease_fenced");
+    const { claim, attempt } = active;
 
     if (
       step.revision !== input.revision ||
@@ -780,8 +1009,7 @@ export async function dispatchSpaceReleaseStep(
         active.step.expectedRef,
         pinnedDigest,
         active.step.expectedPackageInstallId ?? undefined,
-        active.claim,
-        "deploy",
+        (tx) => authorizeNativeEffect(tx, viewer, active.claim, "deploy"),
       );
     } catch (error) {
       log.warn(
@@ -820,12 +1048,14 @@ export async function recoverSpaceReleaseStep(
   },
 ) {
   const context = await db.transaction(async (tx) => {
-    const { step, target } = await readAuthorizedStep(
-      tx,
-      viewer,
-      releaseId,
-      stepId,
-    );
+    await readReleaseSet(tx, viewer, releaseId);
+    const wasNative =
+      input.mode === "restore" &&
+      (await readStep(tx, releaseId, stepId)).target.targetKind ===
+        "native_project_package";
+    const { row, step, target, memberRole } = wasNative
+      ? await readAuthorizedStep(tx, viewer, releaseId, stepId, "restore")
+      : await readRecoveryStep(tx, viewer, releaseId, stepId);
     const digest = contentDigest({ action: "recover", ...input });
     const replay = await replayStepOperation(
       tx,
@@ -834,19 +1064,51 @@ export async function recoverSpaceReleaseStep(
       input.key,
       digest,
     );
-
-    if (replay) return { result: receipt(step), action: null };
-    if (step.revision !== input.revision) releaseConflict("stale_revision");
-    const { claim, attempt } = await getActiveClaim(tx, stepId);
+    const active = await getActiveClaim(tx, stepId);
 
     if (
-      input.mode === "restore" &&
-      (!["dispatched", "unknown"].includes(step.status) ||
-        input.targetRef !== attempt.priorState.ref ||
-        claim.claimedByUserId !== viewer.id ||
-        claim.leaseExpiresAt <= new Date())
+      replay &&
+      (!active ||
+        replay.leaseEpoch !== active.claim.leaseEpoch ||
+        (input.mode === "restore" && step.failureReason !== RESTORE_PENDING))
     )
-      releaseConflict("lease_fenced");
+      return { result: receipt(step), action: null };
+    if (!active) releaseConflict("lease_fenced");
+    if (!replay && step.revision !== input.revision)
+      releaseConflict("stale_revision");
+
+    const { attempt } = active;
+    let { claim } = active;
+
+    requireRecoveryOperator(viewer, memberRole, claim);
+    if (input.mode === "restore") {
+      const expired = claim.leaseExpiresAt <= new Date();
+
+      if (
+        !["dispatched", "unknown"].includes(step.status) ||
+        input.targetRef !== attempt.priorState.ref ||
+        (!expired && claim.claimedByUserId !== viewer.id)
+      )
+        releaseConflict("lease_fenced");
+      if (expired && !replay) {
+        await requireSpaceRole(tx, row.spaceId, viewer.id, "owner");
+        // Preserve the exclusive reservation. The restore intent fences any
+        // earlier deploy while the replacement operator verifies the target.
+        if (target.targetKind === "native_project_package") {
+          const [renewed] = await tx
+            .update(spaceReleaseClaims)
+            .set({
+              claimedByUserId: viewer.id,
+              leaseExpiresAt: new Date(Date.now() + 60_000),
+            })
+            .where(eq(spaceReleaseClaims.id, claim.id))
+            .returning();
+
+          if (!renewed) releaseConflict("lease_fenced");
+          claim = renewed;
+        }
+      }
+    }
     const authorizedStep =
       input.mode === "restore" && step.failureReason !== RESTORE_PENDING
         ? await updateStep(tx, step, {
@@ -855,14 +1117,15 @@ export async function recoverSpaceReleaseStep(
           })
         : step;
 
-    await rememberStepOperation(
-      tx,
-      viewer,
-      step,
-      input.key,
-      digest,
-      receipt(authorizedStep),
-    );
+    if (!replay)
+      await rememberStepOperation(
+        tx,
+        viewer,
+        step,
+        input.key,
+        digest,
+        receipt(authorizedStep, claim),
+      );
 
     return {
       result: receipt(authorizedStep),
@@ -882,17 +1145,28 @@ export async function recoverSpaceReleaseStep(
     attempt.priorState.digest &&
     attempt.priorState.installId
   ) {
-    await adoptNativeRelease(
-      db,
-      viewer.id,
-      target,
-      observed.state,
-      attempt.priorState.ref,
-      attempt.priorState.digest,
-      attempt.priorState.installId,
-      claim,
-      "restore",
-    );
+    try {
+      await adoptNativeRelease(
+        db,
+        viewer.id,
+        target,
+        observed.state,
+        attempt.priorState.ref,
+        attempt.priorState.digest,
+        attempt.priorState.installId,
+        (tx) => authorizeNativeEffect(tx, viewer, claim, "restore"),
+      );
+    } catch (error) {
+      log.warn(
+        {
+          releaseId,
+          stepId,
+          leaseEpoch: claim.leaseEpoch,
+          errorType: error instanceof Error ? error.name : "Unknown",
+        },
+        "native restore effect requires readback",
+      );
+    }
     observed = await readTarget(db, target);
   }
   const result = await reconcileObserved(
@@ -907,15 +1181,72 @@ export async function recoverSpaceReleaseStep(
     },
   );
 
+  await readReleaseSet(db, viewer, releaseId);
+
   return receipt(result.step);
 }
 
-export async function inspectExternalReleaseStep(
+export async function reconcileExpiredReleaseClaim(
   db: SpaceDb,
-  releaseId: string,
+  viewer: Viewer,
+  claim: Claim,
+): Promise<void> {
+  const target = await db.transaction(async (tx) => {
+    const { target, memberRole } = await readRecoveryStep(
+      tx,
+      viewer,
+      claim.releaseSetId,
+      claim.releaseStepId,
+    );
+    const active = await getActiveClaim(tx, claim.releaseStepId);
+
+    if (
+      active?.claim.id !== claim.id ||
+      active.claim.leaseExpiresAt > new Date()
+    )
+      return null;
+    requireRecoveryOperator(viewer, memberRole, active.claim);
+
+    return target;
+  });
+
+  if (target)
+    await reconcileObserved(
+      db,
+      viewer,
+      claim.releaseSetId,
+      claim.releaseStepId,
+      claim.leaseEpoch,
+      await readTarget(db, target),
+      { recovery: true },
+    );
+}
+
+export async function resolveExternalReleaseStep(
+  db: SpaceDb,
+  viewer: Viewer,
+  spaceId: string,
   stepId: string,
-) {
-  return readStep(db, releaseId, stepId);
+  tokenProjectId: string | null,
+): Promise<string> {
+  await requireSpaceRole(db, spaceId, viewer.id, "reader");
+  const [step] = await db
+    .select({
+      releaseId: spaceReleaseSteps.releaseSetId,
+      projectId: spaceReleaseSteps.projectId,
+    })
+    .from(spaceReleaseSteps)
+    .where(
+      and(
+        eq(spaceReleaseSteps.spaceId, spaceId),
+        eq(spaceReleaseSteps.id, stepId),
+      ),
+    );
+
+  if (!step || (tokenProjectId && tokenProjectId !== step.projectId))
+    throw spaceNotFound();
+
+  return step.releaseId;
 }
 
 export async function observeSpaceReleaseStep(
@@ -928,7 +1259,7 @@ export async function observeSpaceReleaseStep(
   tokenId?: string,
 ) {
   await readReleaseSet(db, viewer, releaseId);
-  const { step, target } = await readStep(db, releaseId, stepId);
+  const { target } = await readStep(db, releaseId, stepId);
 
   if (
     target.targetKind !== "external_environment" ||
@@ -951,7 +1282,7 @@ export async function observeSpaceReleaseStep(
     return {
       observationId: existing.id,
       stepId,
-      stepStatus: step.status,
+      stepStatus: observationStepStatus(existing),
       verdict: existing.verdict,
       observedRef: existing.observedRef,
       recordedAt: existing.createdAt.toISOString(),
@@ -968,7 +1299,12 @@ export async function observeSpaceReleaseStep(
       ),
     );
 
-  if (!claim) releaseConflict("lease_fenced");
+  if (
+    !claim ||
+    claim.leaseEpoch !== callback.leaseEpoch ||
+    claim.leaseExpiresAt <= new Date()
+  )
+    releaseConflict("lease_fenced");
   const observed = await readTarget(db, target);
   const result = await reconcileObserved(
     db,
@@ -984,16 +1320,16 @@ export async function observeSpaceReleaseStep(
     },
   );
 
-  if (!result.observationId || !observed)
+  if (!result.observationId || !result.observedRef || !result.recordedAt)
     releaseConflict("effect_outcome_unknown");
 
   return {
     observationId: result.observationId,
     stepId,
-    stepStatus: result.step.status,
+    stepStatus: result.stepStatus,
     verdict: result.verdict,
-    observedRef: observed.state.ref,
-    recordedAt: (result.recordedAt ?? observed.observedAt).toISOString(),
+    observedRef: result.observedRef,
+    recordedAt: result.recordedAt.toISOString(),
     replayed: result.replayed,
   };
 }
@@ -1006,40 +1342,50 @@ export async function actOnReleaseSet(
   key: string,
 ) {
   const actionInput = contentDigest({ action });
+  const recovering = action === "reconcile" || action === "recover";
   const selected = await db.transaction(async (tx) => {
     const visible = await readReleaseSet(tx, viewer, releaseId);
-    const { space, agreement, memberRole } =
+    const { space, memberRole, initiative, agreement } =
       await readAuthorizedInitiativeAgreement(
         tx,
         viewer,
         visible.row.spaceId,
         visible.row.initiativeId,
-        { forUpdate: true },
+        {
+          forUpdate: true,
+          agreementRevision: recovering
+            ? visible.row.agreementRevision
+            : undefined,
+        },
       );
 
-    assertSpaceWritable(space);
     if (memberRole === "reader")
       throw new MaisterError(
         "UNAUTHORIZED",
         "Current Space contributor authority is required",
       );
-    await lockReleaseProjects(
-      tx,
-      space.id,
-      agreement.participatingProjectIds,
-      viewer,
-    );
     const [row] = await tx
       .select()
       .from(spaceReleaseSets)
       .where(eq(spaceReleaseSets.id, releaseId))
       .for("update");
 
-    if (
-      !row ||
-      row.status === "stale" ||
-      row.agreementRevision !== agreement.agreementRevision
-    )
+    if (!row) throw spaceNotFound();
+    if (!recovering) {
+      assertSpaceWritable(space);
+      if (
+        row.status === "stale" ||
+        row.agreementRevision !== initiative.currentAgreementRevision
+      )
+        releaseConflict("stale_revision");
+      await lockReleaseProjects(
+        tx,
+        space.id,
+        agreement.participatingProjectIds,
+        viewer,
+      );
+    }
+    if (action === "apply_next" && row.status !== "qualified")
       releaseConflict("stale_revision");
     const [previous] = await tx
       .select()
@@ -1083,18 +1429,40 @@ export async function actOnReleaseSet(
         .limit(1);
 
       if (active) releaseConflict("stale_revision");
+      if (action === "recheck") {
+        const [restored] = await tx
+          .select({ id: spaceReleaseSteps.id })
+          .from(spaceReleaseSteps)
+          .where(
+            and(
+              eq(spaceReleaseSteps.releaseSetId, releaseId),
+              eq(spaceReleaseSteps.status, "skipped"),
+            ),
+          )
+          .limit(1);
+
+        if (restored) releaseConflict("stale_revision");
+      }
+      const requestedAt = new Date();
+
       await tx
         .update(spaceReleaseSets)
         .set({
           status: action === "hold" ? "held" : "pending",
           selectedOrder: null,
-          updatedAt: new Date(),
+          updatedAt: requestedAt,
+          ...(action === "recheck"
+            ? {
+                qualificationGeneration: row.qualificationGeneration + 1,
+                qualificationRequestedAt: requestedAt,
+              }
+            : {}),
         })
         .where(eq(spaceReleaseSets.id, releaseId));
       if (action === "recheck") {
         await tx
           .update(spaceReleaseMatrixCells)
-          .set({ outcome: "pending", summary: null, updatedAt: new Date() })
+          .set({ outcome: "pending", summary: null, updatedAt: requestedAt })
           .where(eq(spaceReleaseMatrixCells.releaseSetId, releaseId));
       }
     } else {

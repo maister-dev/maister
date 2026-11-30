@@ -153,7 +153,7 @@ tags:
       over the owner's own conversation history.
   - name: spaces
     description: |
-      (Designed — ADR-230) Authenticated bearer intake for enrolled external
+      (Implemented — ADR-230) Authenticated bearer intake for enrolled external
       release observers reporting step observations independently of browser
       session cookies. Browser Space endpoints live in `web.openapi.yaml`.
 paths:
@@ -9500,24 +9500,83 @@ paths:
         "404": { description: Receipt unavailable to this credential }
         "409": { description: The pending publication belongs to a previous or retired assignment }
 
+  /api/v1/ext/spaces/repository/tree:
+    get:
+      tags: [spaces]
+      operationId: listSpaceLibrarianRepositoryTree
+      summary: List tracked entries from the repository revision pinned to this Space Librarian turn
+      description: |
+        Requires a live scoped Space Librarian token, a selected project, and
+        current repository-read authority. The server resolves the registered
+        default branch and retains its immutable commit for this turn and project.
+        Every page is recorded as a source before disclosure.
+      x-required-scope: projects:read
+      security: [{ spaceLibrarianTurnToken: [] }]
+      parameters:
+        - { name: projectId, in: query, required: true, schema: { type: string, format: uuid } }
+        - name: path
+          in: query
+          schema: { type: string, maxLength: 256, default: "" }
+          description: Repository-relative tracked directory. Empty selects the root.
+        - name: cursor
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 100000, default: 0 }
+          description: Canonical unsigned decimal offset from the preceding page.
+      responses:
+        "200":
+          description: Tracked entries and continuation for the pinned revision
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceLibrarianRepositoryTree" } } }
+        "401": { description: Invalid or expired bearer token, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+        "403": { description: Credential kind or scope is ineligible, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+        "404": { description: Repository source is unavailable to this turn, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+        "409": { description: Scoped turn or repository pin changed during the read, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+        "422": { description: Invalid query or turn source limit reached, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+
+  /api/v1/ext/spaces/repository/file:
+    get:
+      tags: [spaces]
+      operationId: readSpaceLibrarianRepositoryFile
+      summary: Read a tracked UTF-8 file at the repository revision pinned to this Space Librarian turn
+      description: |
+        Uses the same live scope, project authority and commit pin as the tree
+        operation. Returns a complete UTF-8 file up to 32 KiB and records its
+        exact commit and path before disclosure. The turn admits at most 64 new
+        repository source observations.
+      x-required-scope: projects:read
+      security: [{ spaceLibrarianTurnToken: [] }]
+      parameters:
+        - { name: projectId, in: query, required: true, schema: { type: string, format: uuid } }
+        - name: path
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 256 }
+          description: Repository-relative tracked file at the pinned commit.
+      responses:
+        "200":
+          description: UTF-8 text at the exact tracked path and commit
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceLibrarianRepositoryFile" } } }
+        "401": { description: Invalid or expired bearer token, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+        "403": { description: Credential kind or scope is ineligible, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+        "404": { description: Repository source is unavailable to this turn, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+        "409": { description: Scoped turn or repository pin changed during the read, content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+        "422": { description: "Invalid query, unsupported blob, or turn source limit reached", content: { application/json: { schema: { $ref: "#/components/schemas/ExtErrorBody" } } } }
+
   /api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations:
     post:
       tags: [spaces]
       operationId: submitExternalSpaceReleaseObservation
       x-required-scope: spaces:release:observe
-      summary: (Designed — ADR-230) Record an authenticated external release observer receipt
+      summary: (ADR-230) Record an authenticated external release observer receipt
       description: |
         Enrolled external observer or CI producer posts a target-bound
         observation receipt with `Idempotency-Key` and canonical digest.
-        Requires a `projectToken` bearing `spaces:release:observe` (or `*`
-        project scope on a matching enrolled project); `agent`, `librarian`, and
-        `space_librarian` token kinds are explicitly excluded (`403`). This is
-        an external observer intake route and is never exposed as an MCP tool.
-        Derives expected target, operation generation, and allowed producer
-        identity from server state; independently verifies observed revision
-        before step settlement.
+        Requires a user-issued bearer token owned by the enrolled active
+        observer with current Space access and the `spaces:release:observe`
+        scope. A project-bound user token must match the step project.
+        The server checks the submitted lease epoch and independently reads
+        the installation before step settlement.
       security:
-        - projectToken: ["spaces:release:observe"]
+        - spaceReleaseObserverToken: []
       parameters:
         - name: spaceId
           in: path
@@ -9545,8 +9604,7 @@ paths:
               verdict: verified
               observedRef: "v4.2.0"
               observedDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-              attestationId: "ci-build-9921"
-              observedAt: "2026-11-29T12:10:00Z"
+              leaseEpoch: 1
               summary: "Observed staging deployment matching pinned commit and engine 4.2.0."
               evidence: { engineVersion: "4.2.0", healthStatus: "ok" }
       responses:
@@ -9594,6 +9652,19 @@ components:
         403 without revealing held scopes. Token failures (invalid, expired,
         revoked, wrong-project, inaccessible-project) map to 401 or 404 per
         the existence-hide policy.
+
+    spaceLibrarianTurnToken:
+      type: http
+      scheme: bearer
+      description: Server-issued token for the running Space Librarian turn. Repository reads require `projects:read` and the speaker's current native grant for a selected project.
+
+    spaceReleaseObserverToken:
+      type: http
+      scheme: bearer
+      description: |
+        MAIster user token used by an enrolled Space release observer.
+        Uses the same bearer format as projectToken. Requires the
+        spaces:release:observe scope and current admission for this target.
 
     librarianTurnToken:
       type: http
@@ -13066,6 +13137,36 @@ components:
         Designed — platform terminal receipt joined to the exact validated
         result revision. Failed ordinary result remains unavailable; this diagnostic
         projection never makes it a successful answer.
+
+    SpaceLibrarianRepositoryTree:
+      type: object
+      additionalProperties: false
+      required: [projectId, commitSha, path, entries, nextCursor]
+      properties:
+        projectId: { type: string, format: uuid }
+        commitSha: { type: string, pattern: "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" }
+        path: { type: string, maxLength: 256 }
+        entries:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, type]
+            properties:
+              name: { type: string, minLength: 1 }
+              type: { type: string, enum: [file, dir] }
+        nextCursor: { type: integer, minimum: 0, maximum: 100000, nullable: true }
+
+    SpaceLibrarianRepositoryFile:
+      type: object
+      additionalProperties: false
+      required: [projectId, commitSha, path, content]
+      properties:
+        projectId: { type: string, format: uuid }
+        commitSha: { type: string, pattern: "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" }
+        path: { type: string, minLength: 1, maxLength: 256 }
+        content: { type: string, maxLength: 32768 }
 
     ExtErrorBody:
       type: object
@@ -22876,7 +22977,7 @@ components:
     SpaceExternalReleaseObservationBody:
       type: object
       additionalProperties: false
-      required: [sourceKind, verdict, observedRef, attestationId, observedAt, summary]
+      required: [sourceKind, verdict, observedRef, leaseEpoch, summary]
       properties:
         sourceKind:
           type: string
@@ -22892,14 +22993,10 @@ components:
           type: string
           nullable: true
           pattern: "^[a-f0-9]{64}$"
-        attestationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-          pattern: "^[A-Za-z0-9._:-]+$"
-        observedAt:
-          type: string
-          format: date-time
+        leaseEpoch:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
         summary:
           type: string
           minLength: 1

@@ -124,14 +124,20 @@ export async function listSpaceInitiatives(
   db: SpaceDb,
   viewer: Viewer,
   spaceId: string,
-  options: { limit?: number; cursor?: string } = {},
+  options: {
+    limit?: number;
+    cursor?: string;
+    status?: SpaceInitiativeSummary["status"];
+  } = {},
 ): Promise<{ items: SpaceInitiativeSummary[]; nextCursor: string | null }> {
   const { space } = await requireSpaceRole(db, spaceId, viewer.id, "reader");
   const limit = options.limit ?? 50;
 
   if (!Number.isInteger(limit) || limit < 1 || limit > 100)
     throw new MaisterError("CONFIG", "Invalid initiative limit");
-  const scope = `initiatives:${spaceId}`;
+  const scope = options.status
+    ? `initiatives:${spaceId}:${options.status}`
+    : `initiatives:${spaceId}`;
   const cursor = options.cursor
     ? decodeSpaceCursor(options.cursor, viewer.id, scope)
     : null;
@@ -159,7 +165,10 @@ export async function listSpaceInitiatives(
         space.status === "retired" ||
         (await projectsAreHeld(db, spaceId, agreement.participatingProjectIds));
 
-      items.push(summary(row, held));
+      const item = summary(row, held);
+
+      if (options.status && item.status !== options.status) continue;
+      items.push(item);
       if (items.length > limit) break;
     }
     if (batch.length === 0 || batch.length < limit + 1) break;

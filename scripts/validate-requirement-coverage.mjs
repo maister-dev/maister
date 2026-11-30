@@ -29,6 +29,15 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "multi-project-spaces": {
+    label: "Multi-project Spaces",
+    planPath: ".ai-factory/plans/feature-multi-project-spaces.md",
+    documents: ["multi-project-spaces.md", "space-discussions.md", "coordinated-release.md"],
+    prefixes: ["SPC", "SDS", "CRL"],
+    matrixPath: "docs/system-analytics/multi-project-spaces-traceability.md",
+    implementationPhases: /^T(?:0[4-9]|1\d|2[0-5])$/,
+    testRoots: ["web", "scripts"],
+  },
   "studio-catalog": {
     label: "Studio catalog and session delivery",
     planPath: ".ai-factory/plans/feature-studio-catalog-imports.md",
@@ -244,7 +253,7 @@ function suiteTestIds(roots, prefixes) {
 export function planTaskIds(src) {
   // Task definitions only — the bold header that opens a task body. Prose
   // cross-references elsewhere in the plan must not be mistaken for one.
-  return [...src.matchAll(/(?:^\*\*(T\d+\.\d+)\s*\[[ x]\]\s*—|^- \[[ x]\] \*\*((?:UX-)?T\d+)\.\s)/gm)]
+  return [...src.matchAll(/(?:^\*\*(T\d+\.\d+)\s*\[[ x]\]\s*—|^- \[[ x]\] \*\*((?:UX-)?T\d+)(?:\.\s|\s+—\s))/gm)]
     .map((match) => match[1] ?? match[2]);
 }
 

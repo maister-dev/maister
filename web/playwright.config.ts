@@ -86,6 +86,7 @@ export default defineConfig({
         /execution-ab-.*\.spec\.ts$/,
         /(?:studio-catalog-delivery|flow-node-question)\.spec\.ts$/,
         /librarian-(acceptance|live)\.spec\.ts$/,
+        /spaces-live\.spec\.ts$/,
       ],
     },
     // M11a/M11b/M11c + portfolio/launch/registration/admin/scratch/platform specs run as

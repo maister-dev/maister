@@ -3,15 +3,18 @@
 import type { getSpaceProposal } from "@/lib/spaces/proposals";
 import type { ReactElement } from "react";
 
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { TextField, TextareaField } from "@/components/ui/text-field";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 
 type Proposal = Awaited<ReturnType<typeof getSpaceProposal>>;
+type PublicationText = { title: string; summary: string };
+const EMPTY_PUBLICATION: PublicationText = { title: "", summary: "" };
 const CHANGE_FIELDS = [
   "addedItems",
   "updatedItems",
@@ -26,37 +29,48 @@ export function SpaceProposalCard({
   discussionId,
   proposalId,
   scopeGeneration,
-  eventSeq,
+  expectedRevision,
+  projects,
 }: {
   discussionId: string;
   proposalId: string;
   scopeGeneration: number;
-  eventSeq: string;
+  expectedRevision: number;
+  projects: readonly { projectId: string; name: string }[];
 }): ReactElement | null {
   const t = useTranslations("spaces");
   const router = useRouter();
   const [value, setValue] = useState<{
-    sequence: string;
+    requestedRevision: number;
     proposal: Proposal;
   } | null>(null);
+  const [publications, setPublications] = useState<
+    Readonly<Record<string, PublicationText>>
+  >({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const sendKey = useRef<{ revision: number; key: string } | null>(null);
+  const sendKey = useRef<{ payload: string; key: string } | null>(null);
   const endpoint = `/api/space-discussions/${discussionId}/proposals/${proposalId}`;
-  const proposal = value?.sequence === eventSeq ? value.proposal : null;
+  const proposal = value?.proposal;
+  const refreshing = value?.requestedRevision !== expectedRevision;
 
   useEffect(() => {
     const controller = new AbortController();
 
     void (async () => {
       try {
-        const response = await fetch(endpoint, { signal: controller.signal });
+        const response = await fetch(endpoint, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const proposal = response.ok
           ? ((await response.json()) as Proposal)
           : null;
 
         if (!controller.signal.aborted)
-          setValue(proposal ? { sequence: eventSeq, proposal } : null);
+          setValue(
+            proposal ? { requestedRevision: expectedRevision, proposal } : null,
+          );
       } catch (error) {
         if (
           !(error instanceof DOMException && error.name === "AbortError") &&
@@ -67,20 +81,66 @@ export function SpaceProposalCard({
     })();
 
     return () => controller.abort();
-  }, [endpoint, eventSeq]);
+  }, [endpoint, expectedRevision]);
 
   if (!proposal) return null;
   const initiativeHref = proposal.linkedInitiative
     ? `/product/spaces/${proposal.spaceId}/initiatives/${proposal.linkedInitiative.id}`
     : null;
+  const projectNames = new Map(
+    projects.map(({ projectId, name }) => [projectId, name]),
+  );
+  const itemsById = new Map(proposal.items.map((item) => [item.itemId, item]));
+  const requiredIds = new Set(proposal.nativeTaskPublicationRequiredItemIds);
+  const publicationKey = (itemId: string): string =>
+    `${proposal.revision}:${itemId}`;
+  const taskPublications = proposal.items
+    .filter((item) => requiredIds.has(item.itemId))
+    .map(({ itemId, projectId }) => ({
+      itemId,
+      projectId,
+      ...(publications[publicationKey(itemId)] ?? EMPTY_PUBLICATION),
+    }));
+  const hasPublicationText = taskPublications.every(
+    ({ title }) => title.trim().length > 0,
+  );
+
+  function updatePublication(
+    itemId: string,
+    field: keyof PublicationText,
+    text: string,
+  ): void {
+    const key = publicationKey(itemId);
+
+    setPublications((previous) => ({
+      ...previous,
+      [key]: { ...(previous[key] ?? EMPTY_PUBLICATION), [field]: text },
+    }));
+  }
 
   async function confirm(current: Proposal): Promise<void> {
-    if (busy) return;
+    if (busy || refreshing || !hasPublicationText) return;
+    const payload = JSON.stringify({
+      ...(current.linkedInitiative
+        ? {
+            expectedAgreementRevision:
+              current.linkedInitiative.agreementRevision,
+            proposalId: current.proposalId,
+            expectedProposalRevision: current.revision,
+          }
+        : {
+            expectedRevision: current.revision,
+            expectedScopeGeneration: scopeGeneration,
+          }),
+      payloadDigest: current.payloadDigest,
+      ...(taskPublications.length ? { taskPublications } : {}),
+    });
+
     setError(null);
     setBusy(true);
-    if (sendKey.current?.revision !== current.revision) {
+    if (sendKey.current?.payload !== payload) {
       sendKey.current = {
-        revision: current.revision,
+        payload,
         key: crypto.randomUUID(),
       };
     }
@@ -95,21 +155,7 @@ export function SpaceProposalCard({
             "Content-Type": "application/json",
             "Idempotency-Key": sendKey.current.key,
           },
-          body: JSON.stringify(
-            current.linkedInitiative
-              ? {
-                  expectedAgreementRevision:
-                    current.linkedInitiative.agreementRevision,
-                  proposalId: current.proposalId,
-                  expectedProposalRevision: current.revision,
-                  payloadDigest: current.payloadDigest,
-                }
-              : {
-                  expectedRevision: current.revision,
-                  expectedScopeGeneration: scopeGeneration,
-                  payloadDigest: current.payloadDigest,
-                },
-          ),
+          body: payload,
         },
       );
 
@@ -132,6 +178,7 @@ export function SpaceProposalCard({
 
   return (
     <section
+      aria-busy={refreshing || busy}
       className="mb-4 grid gap-3 rounded-xl border border-line bg-paper px-4 py-4"
       data-testid="space-proposal"
     >
@@ -154,19 +201,69 @@ export function SpaceProposalCard({
           <li key={criterion.criterionId}>{criterion.summary}</li>
         ))}
       </ul>
-      <details>
+      <details open={taskPublications.length ? true : undefined}>
         <summary className="cursor-pointer text-sm text-ink">
           {t("proposal.contributions")}
         </summary>
+        {taskPublications.length &&
+        proposal.status === "draft" &&
+        proposal.canConfirm ? (
+          <p className="mb-0 mt-2 text-xs text-mute">
+            {t("proposal.protectedPublication")}
+          </p>
+        ) : null}
         <ul className="ml-4 mt-2 space-y-1 text-sm">
           {proposal.items.map((item) => (
             <li key={item.itemId}>
               <strong>{item.title}</strong> · {item.summary}
+              <span className="block text-xs text-mute">
+                {projectNames.get(item.projectId) ??
+                  t("proposal.projectUnavailable")}
+              </span>
+              {proposal.status === "draft" &&
+              proposal.canConfirm &&
+              requiredIds.has(item.itemId) ? (
+                <div
+                  className="my-2 grid gap-2"
+                  data-testid={`task-publication-${item.itemId}`}
+                >
+                  <TextField
+                    isRequired
+                    label={t("proposal.publicationTitle")}
+                    maxLength={200}
+                    testId={`task-publication-title-${item.itemId}`}
+                    value={
+                      publications[publicationKey(item.itemId)]?.title ?? ""
+                    }
+                    onChange={(text) =>
+                      updatePublication(item.itemId, "title", text)
+                    }
+                  />
+                  <TextareaField
+                    label={t("proposal.publicationSummary")}
+                    maxLength={4000}
+                    testId={`task-publication-summary-${item.itemId}`}
+                    value={
+                      publications[publicationKey(item.itemId)]?.summary ?? ""
+                    }
+                    onChange={(text) =>
+                      updatePublication(item.itemId, "summary", text)
+                    }
+                  />
+                </div>
+              ) : null}
             </li>
           ))}
           {proposal.edges.map((edge) => (
             <li key={`${edge.fromItemId}:${edge.kind}:${edge.toItemId}`}>
-              {edge.reason}
+              <span className="block font-medium">
+                {t(`proposal.relations.${edge.kind}`, {
+                  from:
+                    itemsById.get(edge.fromItemId)?.title ?? edge.fromItemId,
+                  to: itemsById.get(edge.toItemId)?.title ?? edge.toItemId,
+                })}
+              </span>
+              <span className="text-xs text-mute">{edge.reason}</span>
             </li>
           ))}
         </ul>
@@ -214,9 +311,11 @@ export function SpaceProposalCard({
       ) : null}
       {proposal.status === "draft" && proposal.canConfirm ? (
         <div className="grid justify-items-start gap-2">
-          <p className="m-0 text-xs text-mute">{t("proposal.publication")}</p>
+          {taskPublications.length ? null : (
+            <p className="m-0 text-xs text-mute">{t("proposal.publication")}</p>
+          )}
           <Button
-            isDisabled={busy}
+            isDisabled={busy || refreshing || !hasPublicationText}
             type="button"
             variant="primary"
             onPress={() => void confirm(proposal)}

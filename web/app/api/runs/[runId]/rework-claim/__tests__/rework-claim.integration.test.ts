@@ -165,7 +165,6 @@ function gatedDb(base: any, gate: () => Promise<void> | null): any {
 let claimPOST: typeof import("../claim/route").POST;
 let returnPOST: typeof import("../return/route").POST;
 let releasePOST: typeof import("../release/route").POST;
-let secondTxResolver: () => void = () => {};
 
 async function provisionWorktree(slug: string): Promise<{
   parentRepo: string;
@@ -452,21 +451,21 @@ describe("ADR-160 rework claim (integration)", () => {
 
     let firstTxSeen = false;
     let releaseFirstTx: () => void = () => {};
+    let signalFirstTx: () => void = () => {};
     const firstTxHold = new Promise<void>((resolve) => {
       releaseFirstTx = resolve;
     });
-    const secondTxEntered = new Promise<void>((resolve) => {
-      // Resolved when a transaction other than the held one starts.
-      secondTxResolver = resolve;
+    const firstTxEntered = new Promise<void>((resolve) => {
+      signalFirstTx = resolve;
     });
 
     dbRef.value = gatedDb(db, () => {
       if (!firstTxSeen) {
         firstTxSeen = true;
+        signalFirstTx();
 
         return firstTxHold;
       }
-      secondTxResolver();
 
       return null;
     });
@@ -475,25 +474,30 @@ describe("ADR-160 rework claim (integration)", () => {
       const a = claimPOST(claimReq(s.runId), {
         params: Promise.resolve({ runId: s.runId }),
       });
-      const b = claimPOST(claimReq(s.runId), {
+
+      await Promise.race([
+        firstTxEntered,
+        a.then((response) => {
+          throw new Error(
+            `First claim completed before the transaction gate (${response.status})`,
+          );
+        }),
+      ]);
+
+      // B commits after A has passed its pre-check and reached the gate.
+      const winner = await claimPOST(claimReq(s.runId), {
         params: Promise.resolve({ runId: s.runId }),
       });
 
-      // B's transaction runs and commits while A is held at its own tx
-      // boundary — A has already passed its pre-check by then.
-      await secondTxEntered;
-      await b;
       releaseFirstTx();
 
-      const [resA, resB] = await Promise.all([a, b]);
-      const statuses = [resA.status, resB.status].sort();
+      const loser = await a;
 
-      expect(statuses).toEqual([200, 409]);
-
-      const loser = resA.status === 409 ? resA : resB;
-
+      expect(winner.status).toBe(200);
+      expect(loser.status).toBe(409);
       expect((await loser.json()).code).toBe("CONFLICT");
     } finally {
+      releaseFirstTx();
       dbRef.value = db;
     }
 
@@ -1056,7 +1060,8 @@ async function domainEventsFor(runId: string): Promise<any[]> {
   return db
     .select()
     .from(schema.domainEvents)
-    .where(eq(schema.domainEvents.runId, runId));
+    .where(eq(schema.domainEvents.runId, runId))
+    .orderBy(schema.domainEvents.id);
 }
 
 describe("T-A16 ADR-160 — claim/return domain events", () => {

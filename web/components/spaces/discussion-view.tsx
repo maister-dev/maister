@@ -391,8 +391,18 @@ export function DiscussionView({
                           aria-hidden="true"
                           className="size-3 shrink-0"
                         />
-                        <span className="truncate">
-                          {citation.sourceKind}
+                        <span
+                          className="truncate"
+                          title={
+                            citation.available
+                              ? (citation.sourceRevision ?? undefined)
+                              : undefined
+                          }
+                        >
+                          {citation.available &&
+                          citation.sourceKind === "repo_file"
+                            ? `${spaceProjects.find((project) => project.projectId === citation.projectId)?.slug ?? citation.sourceKind}/${citation.sourceId}`
+                            : citation.sourceKind}
                           {citation.sourceRevision
                             ? ` · ${citation.sourceRevision}`
                             : ""}
@@ -412,11 +422,14 @@ export function DiscussionView({
         )}
       </section>
 
-      {detail.currentProposalId && !thread.accessLost ? (
+      {detail.currentProposalId &&
+      detail.currentProposalRevision &&
+      !thread.accessLost ? (
         <SpaceProposalCard
-          key={detail.currentProposalId}
+          key={`${detail.currentProposalId}:${detail.discussion.scopeGeneration}:${detail.discussion.contextEpoch}:${thread.proposalAccessEpoch}`}
           discussionId={detail.discussion.id}
-          eventSeq={detail.discussion.lastEventSeq}
+          expectedRevision={detail.currentProposalRevision}
+          projects={spaceProjects}
           proposalId={detail.currentProposalId}
           scopeGeneration={detail.discussion.scopeGeneration}
         />

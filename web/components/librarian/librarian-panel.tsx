@@ -215,7 +215,7 @@ export function LibrarianPanel(): ReactElement | null {
   return <LibrarianPanelBody key={librarian.ownerId} />;
 }
 
-function usePanelPresentation(): {
+function usePanelPresentation(active: boolean): {
   mode: LibrarianPanelMode;
   modal: boolean;
   expanded: boolean;
@@ -257,7 +257,7 @@ function usePanelPresentation(): {
     return () => window.removeEventListener("resize", measure);
   }, []);
 
-  useModalA11y(panelRef, closePanel, open && modal);
+  useModalA11y(panelRef, closePanel, active && open && modal);
 
   useEffect(() => {
     if (open) {
@@ -309,6 +309,7 @@ function SpaceDiscussionLibrarianPanel({
   discussionId: string;
 }): ReactElement {
   const librarian = useLibrarian()!;
+  const pathname = usePathname();
   const t = useTranslations("librarian");
   const tSpaces = useTranslations("spaces");
   const [personalMode, setPersonalMode] = useState(false);
@@ -322,12 +323,13 @@ function SpaceDiscussionLibrarianPanel({
     closePanel,
     panelRef,
     composerRef,
-  } = usePanelPresentation();
+  } = usePanelPresentation(!personalMode);
 
   const thread = useSpaceDiscussion({
     discussionId,
     viewerId: librarian.ownerId,
     enabled: open && !personalMode,
+    streamEnabled: pathname !== `/product/discussions/${discussionId}`,
   });
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -341,7 +343,12 @@ function SpaceDiscussionLibrarianPanel({
   }, [lastMsgId]);
 
   if (personalMode) {
-    return <LibrarianPanelBody key={librarian.ownerId} />;
+    return (
+      <LibrarianPanelBody
+        key={librarian.ownerId}
+        onReturnToSpace={() => setPersonalMode(false)}
+      />
+    );
   }
 
   const detail = thread.detail;
@@ -665,10 +672,18 @@ function SpaceNewLibrarianPanel({
     closePanel,
     panelRef,
     composerRef,
-  } = usePanelPresentation();
+  } = usePanelPresentation(!personalMode && !createdDiscussionId);
 
   useEffect(() => {
-    setDraftState(readStoredSpaceDraft(draftKey));
+    let active = true;
+
+    queueMicrotask(() => {
+      if (active) setDraftState(readStoredSpaceDraft(draftKey));
+    });
+
+    return () => {
+      active = false;
+    };
   }, [draftKey]);
 
   function updateDraft(next: string): void {
@@ -677,7 +692,12 @@ function SpaceNewLibrarianPanel({
   }
 
   if (personalMode) {
-    return <LibrarianPanelBody key={librarian.ownerId} />;
+    return (
+      <LibrarianPanelBody
+        key={librarian.ownerId}
+        onReturnToSpace={() => setPersonalMode(false)}
+      />
+    );
   }
 
   if (createdDiscussionId) {
@@ -881,7 +901,11 @@ function SpaceNewLibrarianPanel({
   );
 }
 
-function LibrarianPanelBody(): ReactElement {
+function LibrarianPanelBody({
+  onReturnToSpace,
+}: {
+  onReturnToSpace?: () => void;
+}): ReactElement {
   const librarian = useLibrarian()!;
   const t = useTranslations("librarian");
   const stageT = useTranslations("workStage");
@@ -1462,6 +1486,15 @@ function LibrarianPanelBody(): ReactElement {
               )}
             </button>
           )}
+          {onReturnToSpace ? (
+            <button
+              className="text-xs text-mute hover:text-ink"
+              type="button"
+              onClick={onReturnToSpace}
+            >
+              {t("switchToSpace")}
+            </button>
+          ) : null}
           <button
             aria-label={t("close")}
             className="rounded-md p-1.5 text-mute hover:text-ink"

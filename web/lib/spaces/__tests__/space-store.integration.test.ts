@@ -98,7 +98,7 @@ afterAll(async () => {
 });
 
 describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
-  it("enforces creator role, empty space, and zero implicit global-admin membership", async () => {
+  it("IT-SPC-01 enforces creator role, empty space, and zero implicit global-admin membership", async () => {
     const member = await insertUser("member", { name: "Space Owner" });
     const viewer = await insertUser("viewer", { name: "Global Viewer" });
     const globalAdmin = await insertUser("admin", { name: "Global Admin" });
@@ -215,7 +215,7 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     expect(Number(rows[0].count)).toBe(1);
   });
 
-  it("serializes simultaneous last-owner removal across two Postgres connections under spaces FOR UPDATE", async () => {
+  it("IT-SPC-02 IT-EDGE-SPC-02 serializes simultaneous last-owner removal across two Postgres connections under spaces FOR UPDATE", async () => {
     const ownerA = await insertUser("member", { name: "Owner A" });
     const ownerB = await insertUser("member", { name: "Owner B" });
 
@@ -448,7 +448,7 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     expect(Number(afterProjGrants[0].n)).toBe(0);
   });
 
-  it("enforces dual authority, multi-space enrollment, 50-project cap, archived withdrawal, and retire/restore", async () => {
+  it("IT-SPC-03 IT-SPC-04 IT-SPC-05 enforces dual authority, multi-space enrollment, 50-project cap, archived withdrawal, and retire/restore", async () => {
     const owner = await insertUser("member");
     const contrib = await insertUser("member");
     const projectA = await seedProject(database.db, { slug: "dual-a" });
@@ -1070,7 +1070,7 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     }
   });
 
-  it("preserves existence-safe 404 without leaking targetUser existence or status to unauthorized callers", async () => {
+  it("IT-EDGE-SPC-01 preserves existence-safe 404 without leaking targetUser existence or status to unauthorized callers", async () => {
     const owner = await insertUser("member", { name: "Secret Space Owner" });
     const nonMember = await insertUser("member", { name: "Non Member" });
     const globalAdmin = await insertUser("admin", { name: "Unenrolled Admin" });

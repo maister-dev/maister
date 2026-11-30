@@ -34,7 +34,7 @@ it("installs the durable initiative agreement and confirmation relations", async
   expect(result.rows.map(({ tablename }) => tablename)).toEqual(expected);
 });
 
-it("refines a project-scoped draft and materializes one batch under two concurrent keys", async () => {
+it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a project-scoped draft and materializes one batch under two concurrent keys", async () => {
   const { randomUUID } = await import("node:crypto");
   const schema = await import("@/lib/db/schema");
   const { seedProjectRow } = await import("@/test-support/execution-host-seed");
@@ -52,7 +52,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
   const db = drizzle(database.pool, { schema });
   const actor = {
     id: randomUUID(),
-    role: "admin" as const,
+    role: "member" as const,
     accountStatus: "active" as const,
     mustChangePassword: false,
     name: "Reviewer",
@@ -73,6 +73,14 @@ it("refines a project-scoped draft and materializes one batch under two concurre
   const plugins = await seedProjectRow(database.db, {
     slug: "space-initiative-plugins",
   });
+
+  await db.insert(schema.projectMembers).values(
+    [core.id, plugins.id].map((projectId) => ({
+      projectId,
+      userId: actor.id,
+      role: "owner" as const,
+    })),
+  );
   const [space] = await db
     .insert(schema.spaces)
     .values({
@@ -176,6 +184,17 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       selectedProjectIds: [core.id, plugins.id],
       status: "running",
     });
+    if (number === 1 || number === 6) {
+      await db.insert(schema.spaceDiscussionTurnSources).values({
+        turnId,
+        projectId: core.id,
+        sourceKind: "repo_file",
+        sourceId: "docs/compatibility.md",
+        sourceRevision: "a".repeat(40),
+        restrictionClass: "project_repo_file",
+        disclosed: true,
+      });
+    }
     const reply = draft
       ? `I prepared the proposal.${spaceProposalOpening}\n${JSON.stringify({ expectedRevision, amendsInitiativeId, proposal: draft })}\n\`\`\``
       : "Which target environment should we use?";
@@ -238,12 +257,34 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     revision: 2,
     diff: { previousRevision: 1 },
     criteria: [{ summary: correction }],
+    nativeTaskPublicationRequiredItemIds: ["platform", "manifest", "joint"],
   });
   const body = {
     expectedRevision: 2,
     expectedScopeGeneration: 1,
     payloadDigest: draft.payloadDigest,
   };
+
+  await expect(
+    confirmSpaceProposal(
+      db,
+      actor,
+      discussion.id,
+      proposalId!,
+      body,
+      "publication-required",
+    ),
+  ).rejects.toMatchObject({
+    code: "UNAUTHORIZED",
+    details: { reason: "task_publication_required" },
+  });
+  const taskPublications = draft.items.map(({ itemId, projectId }, index) => ({
+    itemId,
+    projectId,
+    title: `Compatibility follow-up ${index + 1}`,
+    summary: "Verify the version messaging on the board.",
+  }));
+  const authorizedBody = { ...body, taskPublications };
 
   const before = await database.pool.query(
     "SELECT (SELECT count(*) FROM tasks) AS tasks, (SELECT count(*) FROM task_relations) AS edges, (SELECT count(*) FROM domain_events) AS events",
@@ -259,7 +300,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       actor,
       discussion.id,
       proposalId!,
-      body,
+      authorizedBody,
       "archived-project",
     ),
   ).rejects.toMatchObject({
@@ -278,7 +319,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
         actor,
         discussion.id,
         proposalId!,
-        body,
+        authorizedBody,
         "crash-before-commit",
       );
       throw new InterruptedBeforeCommit(
@@ -297,7 +338,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       actor,
       discussion.id,
       proposalId!,
-      body,
+      authorizedBody,
       "concurrent-intent-a",
     ),
     confirmSpaceProposal(
@@ -305,7 +346,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       actor,
       discussion.id,
       proposalId!,
-      body,
+      authorizedBody,
       "concurrent-intent-b",
     ),
   ]);
@@ -320,6 +361,16 @@ it("refines a project-scoped draft and materializes one batch under two concurre
   );
 
   expect(detail.tasks).toHaveLength(3);
+  const pluginNativeTasks = await database.pool.query(
+    "SELECT title, prompt FROM tasks WHERE project_id=$1 ORDER BY title",
+    [plugins.id],
+  );
+
+  expect(pluginNativeTasks.rows).toEqual(
+    taskPublications
+      .filter(({ projectId }) => projectId === plugins.id)
+      .map(({ title, summary }) => ({ title, prompt: summary })),
+  );
   expect(detail.tasks.find(({ itemId }) => itemId === "joint")?.blocked).toBe(
     true,
   );
@@ -330,7 +381,16 @@ it("refines a project-scoped draft and materializes one batch under two concurre
       actor,
       discussion.id,
       proposalId!,
-      { ...body, payloadDigest: "a".repeat(64) },
+      {
+        ...authorizedBody,
+        taskPublications: [
+          ...taskPublications.slice(0, 2),
+          {
+            ...taskPublications[2]!,
+            title: "Different native title",
+          },
+        ],
+      },
       "concurrent-intent-a",
     ),
   ).rejects.toMatchObject({
@@ -387,6 +447,12 @@ it("refines a project-scoped draft and materializes one batch under two concurre
   expect(afterCycle.initiative.currentAgreementRevision).toBe(1);
   expect(afterCycle.tasks).toEqual(detail.tasks);
   const third = await seedProjectRow(database.db, { slug: "later-enrollment" });
+
+  await db.insert(schema.projectMembers).values({
+    projectId: third.id,
+    userId: actor.id,
+    role: "owner",
+  });
   await db
     .insert(schema.spaceProjects)
     .values({ spaceId: space.id, projectId: third.id, addedInGeneration: 2 });
@@ -397,6 +463,7 @@ it("refines a project-scoped draft and materializes one batch under two concurre
   const mappedPlatform = detail.tasks.find(
     (item) => item.itemId === "platform",
   )!;
+
   await db
     .update(schema.tasks)
     .set({ status: "Done" })
@@ -407,15 +474,105 @@ it("refines a project-scoped draft and materializes one batch under two concurre
     space.id,
     requests[0].initiativeId,
   );
+
   expect(advanced.participatingProjectIds).not.toContain(third.id);
   expect(
     new Set(advanced.tasks.map(({ stage }) => stage)).size,
   ).toBeGreaterThan(1);
   const overview = await getSpaceOverview(db, actor, space.id);
+
   expect(
     overview.standaloneProjects.map(({ projectId }) => projectId),
   ).toContain(third.id);
   expect(overview.pendingDecisionCount).toBe(
     (await listSpacePendingDecisions(db, actor, space.id)).length,
   );
+  const corrected = await propose(
+    6,
+    "Clarify the shared outcome and keep the valid dependencies",
+    {
+      ...proposal,
+      outcomeSummary: "Show the exact compatible version",
+      items: proposal.items.map((item) =>
+        item.itemId === "manifest"
+          ? { ...item, summary: "Review the current manifest field" }
+          : item,
+      ),
+    },
+    amendment.revision,
+    requests[0].initiativeId,
+  );
+
+  expect(corrected).toBe(newDraft);
+  const revision = await getSpaceProposal(db, actor, discussion.id, corrected!);
+
+  expect(revision.nativeTaskPublicationRequiredItemIds).toEqual(["manifest"]);
+  const amendmentBody = {
+    expectedAgreementRevision: 1,
+    proposalId: corrected!,
+    expectedProposalRevision: revision.revision,
+    payloadDigest: revision.payloadDigest,
+  };
+  const identity = [db, actor, space.id, requests[0].initiativeId] as const;
+
+  await expect(
+    amendSpaceInitiative(
+      ...identity,
+      amendmentBody,
+      "amend-publication-required",
+    ),
+  ).rejects.toMatchObject({
+    code: "UNAUTHORIZED",
+    details: { reason: "task_publication_required" },
+  });
+  const authorizedAmendment = {
+    ...amendmentBody,
+    taskPublications: [
+      {
+        itemId: "manifest",
+        projectId: plugins.id,
+        title: "Review the published package",
+        summary: "Verify the version stated on the package board.",
+      },
+    ],
+  };
+  const saved = await amendSpaceInitiative(
+    ...identity,
+    authorizedAmendment,
+    "amend-agreement",
+  );
+
+  expect(saved).toMatchObject({
+    agreementRevision: 2,
+    initiativeId: requests[0].initiativeId,
+    created: true,
+  });
+  expect(saved.tasks.map((row) => row.taskId).sort()).toEqual(
+    detail.tasks.map((row) => row.taskId).sort(),
+  );
+  expect(
+    await amendSpaceInitiative(
+      ...identity,
+      authorizedAmendment,
+      "amend-agreement",
+    ),
+  ).toMatchObject({
+    confirmationId: saved.confirmationId,
+    created: false,
+  });
+  const published = await database.pool.query(
+    "SELECT title, prompt FROM tasks WHERE id=$1",
+    [saved.tasks.find(({ itemId }) => itemId === "manifest")?.taskId],
+  );
+
+  expect(published.rows).toEqual([
+    {
+      title: authorizedAmendment.taskPublications[0]!.title,
+      prompt: authorizedAmendment.taskPublications[0]!.summary,
+    },
+  ]);
+  expect(await getSpaceInitiative(...identity)).toMatchObject({
+    outcomeSummary: "Show the exact compatible version",
+    initiative: { currentAgreementRevision: 2 },
+  });
 });

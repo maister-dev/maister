@@ -9,16 +9,12 @@ import pino from "pino";
 
 import { readNativeReleaseState } from "./release-adapters/native-package";
 import { readExternalReleaseState } from "./release-adapters/observers";
-import {
-  deriveReleaseQualification,
-  planReleaseMatrix,
-} from "./release-matrix";
+import { readCurrentReleaseQualification } from "./release-qualification-evidence";
 
 import {
   spaceCriterionEvidence,
   spaceInitiatives,
   spaceReleaseClaims,
-  spaceReleaseMatrixCells,
   spaceReleaseObservations,
   spaceReleaseSets,
   spaceReleaseSteps,
@@ -57,26 +53,10 @@ export async function readConfirmedReleasePin(
       ),
     );
 
-  if (!release?.selectedOrder) return null;
-  const cells = await db
-    .select()
-    .from(spaceReleaseMatrixCells)
-    .where(eq(spaceReleaseMatrixCells.releaseSetId, release.id));
-  const decision = deriveReleaseQualification(
-    planReleaseMatrix(
-      release.baselineTuple,
-      release.candidateTuple,
-      release.declaredOrders,
-    ),
-    cells,
-  );
+  if (!release) return null;
+  const checkIds = await readCurrentReleaseQualification(db, release);
 
-  if (
-    decision.status !== "qualified" ||
-    contentDigest(decision.selectedOrder) !==
-      contentDigest(release.selectedOrder)
-  )
-    return null;
+  if (!checkIds) return null;
 
   const steps = await db
     .select({ step: spaceReleaseSteps, target: spaceReleaseTargets })
@@ -148,9 +128,11 @@ export async function readConfirmedReleasePin(
 
   if (observations.length !== steps.length) return null;
   const pinDigest = contentDigest({
-    version: 1,
+    version: 2,
     tupleDigest: release.tupleDigest,
     order: release.selectedOrder,
+    qualificationGeneration: release.qualificationGeneration,
+    checkIds,
     observations: observations.map(({ proof, target }) => ({
       id: proof.id,
       digest: proof.evidenceDigest,
@@ -159,6 +141,37 @@ export async function readConfirmedReleasePin(
   });
 
   return { release, observations, pinDigest };
+}
+
+function matchesReleaseReadback(
+  proof: typeof spaceReleaseObservations.$inferSelect,
+  latest: Awaited<ReturnType<typeof readNativeReleaseState>>,
+): boolean {
+  return (
+    latest !== null &&
+    latest.state.ref === proof.observedRef &&
+    latest.state.digest === proof.observedDigest &&
+    latest.state.installId === proof.observedPackageInstallId &&
+    latest.state.effectiveGeneration === proof.effectiveGeneration &&
+    latest.sourceKind === proof.sourceKind &&
+    latest.producer === proof.evidence.producer
+  );
+}
+
+/** The review transaction holds project SHARE locks against the native package writers. */
+export async function verifyLockedNativeReleaseReadback(
+  tx: SpaceDb,
+  pin: NonNullable<Awaited<ReturnType<typeof readConfirmedReleasePin>>>,
+): Promise<boolean> {
+  for (const { target, proof } of pin.observations) {
+    if (
+      target.targetKind === "native_project_package" &&
+      !matchesReleaseReadback(proof, await readNativeReleaseState(tx, target))
+    )
+      return false;
+  }
+
+  return true;
 }
 
 export async function verifyCurrentReleaseReadback(
@@ -174,15 +187,7 @@ export async function verifyCurrentReleaseReadback(
         ? await readNativeReleaseState(db, target)
         : await readExternalReleaseState(target);
 
-    if (
-      !latest ||
-      latest.state.ref !== proof.observedRef ||
-      latest.state.digest !== proof.observedDigest ||
-      latest.state.installId !== proof.observedPackageInstallId ||
-      latest.state.effectiveGeneration !== proof.effectiveGeneration ||
-      latest.sourceKind !== proof.sourceKind ||
-      latest.producer !== proof.evidence.producer
-    ) {
+    if (!matchesReleaseReadback(proof, latest)) {
       log.warn(
         {
           releaseId: identity.releaseId,
@@ -262,9 +267,25 @@ export async function sealReleaseReviewBasis(
     releaseSetDigest: pin.pinDigest,
   });
   if (previous) {
-    // For a different already-deployed candidate require a fresh product artifact.
-    // Existing samples submitted while awaiting this deployment can still be judged against it.
-    if (!previous.releaseSetId) {
+    const previousReceipts =
+      previous.releaseSetId === identity.releaseId
+        ? await tx
+            .select({ id: spaceCriterionEvidence.sourceId })
+            .from(spaceCriterionEvidence)
+            .where(
+              and(
+                eq(spaceCriterionEvidence.reviewBasisId, previous.id),
+                eq(spaceCriterionEvidence.evidenceKind, "release_observation"),
+              ),
+            )
+        : [];
+    const unchangedInstallation =
+      previous.releaseSetId === identity.releaseId &&
+      contentDigest(previousReceipts.map(({ id }) => id).sort()) ===
+        contentDigest(pin.observations.map(({ proof }) => proof.id).sort());
+
+    // Samples remain valid when only qualification evidence changes.
+    if (!previous.releaseSetId || unchangedInstallation) {
       const rows = await tx
         .select()
         .from(spaceCriterionEvidence)

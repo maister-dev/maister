@@ -47,6 +47,43 @@ export function canonicalReleaseTuple(tuple: ReleaseTuple): ReleaseTuple {
   };
 }
 
+export function nativeCompatibilityPins(tuple: ReleaseTuple): {
+  platform: ReleasePin;
+  pkg: ReleasePin;
+} | null {
+  const platform = tuple.pins.find((pin) => !pin.packageName);
+  const pkg = tuple.pins.find((pin) => pin.packageName);
+
+  if (
+    tuple.pins.length !== 2 ||
+    !platform ||
+    !pkg?.packageTag ||
+    platform.projectId === pkg.projectId ||
+    !pkg.materialDigest ||
+    pkg.commitSha !== pkg.peeledSha ||
+    pkg.engineVersion
+  )
+    return null;
+
+  return { platform, pkg };
+}
+
+export function supportsNativeReleaseQualification(
+  baseline: ReleaseTuple,
+  candidate: ReleaseTuple,
+): boolean {
+  const current = nativeCompatibilityPins(baseline);
+  const proposed = nativeCompatibilityPins(candidate);
+
+  return Boolean(
+    current &&
+    proposed &&
+    current.platform.projectId === proposed.platform.projectId &&
+    current.pkg.projectId === proposed.pkg.projectId &&
+    current.pkg.packageName === proposed.pkg.packageName,
+  );
+}
+
 export function planReleaseMatrix(
   baseline: ReleaseTuple,
   candidate: ReleaseTuple,
@@ -112,22 +149,34 @@ export function planReleaseMatrix(
     addCell("candidate/current", "intermediate", [first]);
     addCell("current/candidate", "intermediate", [second]);
 
+    const paths =
+      updated.length === 1
+        ? [{ order: updated, intermediateCells: [] }]
+        : [
+            {
+              order: [first, second],
+              intermediateCells: ["candidate/current"],
+            },
+            {
+              order: [second, first],
+              intermediateCells: ["current/candidate"],
+            },
+          ];
+    const allowed =
+      declaredOrders.length === 0
+        ? paths
+        : paths.filter((path) =>
+            declaredOrders.some(
+              (order) =>
+                order.length === path.order.length &&
+                order.every((id, index) => id === path.order[index]),
+            ),
+          );
+
     return {
       cells: [...cells.values()],
-      paths:
-        updated.length === 1
-          ? [{ order: updated, intermediateCells: [] }]
-          : [
-              {
-                order: [first, second],
-                intermediateCells: ["candidate/current"],
-              },
-              {
-                order: [second, first],
-                intermediateCells: ["current/candidate"],
-              },
-            ],
-      coverageComplete: true,
+      paths: allowed,
+      coverageComplete: allowed.length > 0,
     };
   }
   const orders = ids.length === 1 ? [updated] : declaredOrders;

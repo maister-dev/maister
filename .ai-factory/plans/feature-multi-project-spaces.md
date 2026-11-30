@@ -127,6 +127,13 @@ Paths beginning with `web/lib/spaces/`, `web/components/spaces/` and `web/e2e/sp
 
 ## Traceability and verification
 
+The current repository-grounded journey is `QL-SPACES-01` in the Claude ACP
+qualification profile. Acceptance requires observable tracked-file reads from
+both repositories, same-thread refinement, explicit destination publication,
+and one accepted outcome. Browser tests with seeded drafts and the PostgreSQL
+source tests cover their own layers. Live acceptance remains open when the
+configured provider cannot complete the scoped turn.
+
 | Brief requirement | Implementation owner |
 | --- | --- |
 | S1. Space, membership and conversation scope | T04–T05 and T07–T09 |

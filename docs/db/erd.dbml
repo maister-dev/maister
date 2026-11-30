@@ -4210,6 +4210,7 @@ table space_discussion_turn_sources {
   source_id text [not null]
   source_revision text
   source_digest text
+  knowledge_restrictions jsonb
   restriction_class text [not null]
   disclosed boolean [not null, default: true]
   created_at "timestamp with time zone" [not null, default: `now()`]
@@ -4237,6 +4238,7 @@ table space_discussion_turns {
   response_message_id text
   error_code text
   error_reason text
+  stop_outcome_json jsonb
   started_at "timestamp with time zone"
   finished_at "timestamp with time zone"
   deadline_at "timestamp with time zone"
@@ -4249,6 +4251,7 @@ table space_discussion_turns {
     discussion_id [name: 'space_discussion_turns_one_active_uq', unique]
     (discussion_id, created_at) [name: 'space_discussion_turns_disc_idx']
     (requested_by_user_id, created_at) [name: 'space_discussion_turns_user_day_idx']
+
 
 
   }
@@ -4492,6 +4495,7 @@ table space_release_checks {
   id text [pk, not null]
   cell_id text [not null]
   check_name text [not null]
+  qualification_generation integer [not null, default: 1]
   combination_digest text [not null]
   platform_sha text [not null]
   package_peeled_sha text
@@ -4520,6 +4524,7 @@ table space_release_claims {
   claimed_by_user_id text
   lease_expires_at "timestamp with time zone" [not null]
   released_at "timestamp with time zone"
+  last_recovery_attempt_at "timestamp with time zone"
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
@@ -4590,6 +4595,8 @@ table space_release_sets {
   declared_orders_json jsonb [not null, default: `[]`]
   requested_steps_json jsonb [not null]
   required_checks_json jsonb [not null]
+  qualification_generation integer [not null, default: 1]
+  qualification_requested_at "timestamp with time zone"
   tuple_digest text [not null]
   status text [not null, default: 'pending']
   selected_order_json jsonb
@@ -7049,7 +7056,7 @@ ref sessions_user_id_users_id_fk: sessions.user_id > users.id [delete: cascade, 
 
 ref space_agreement_revisions_initiative_id_space_initiatives_id_fk: space_agreement_revisions.initiative_id > space_initiatives.id [delete: cascade, update: no action]
 
-ref space_agreement_revisions_proposal_id_space_proposals_id_fk: space_agreement_revisions.proposal_id > space_proposals.id [delete: restrict, update: no action]
+ref space_agreement_revisions_proposal_id_space_proposals_id_fk: space_agreement_revisions.proposal_id > space_proposals.id [delete: no action, update: no action]
 
 ref space_agreement_revisions_confirmed_by_user_id_users_id_fk: space_agreement_revisions.confirmed_by_user_id > users.id [delete: restrict, update: no action]
 
@@ -7149,7 +7156,7 @@ ref space_projects_withdrawn_by_user_id_users_id_fk: space_projects.withdrawn_by
 
 ref space_proposal_revisions_proposal_id_space_proposals_id_fk: space_proposal_revisions.proposal_id > space_proposals.id [delete: cascade, update: no action]
 
-ref space_proposal_revisions_source_message_id_space_discussion_messages_id_fk: space_proposal_revisions.source_message_id > space_discussion_messages.id [delete: restrict, update: no action]
+ref space_proposal_revisions_source_message_id_space_discussion_messages_id_fk: space_proposal_revisions.source_message_id > space_discussion_messages.id [delete: no action, update: no action]
 
 ref space_proposal_revisions_turn_id_space_discussion_turns_id_fk: space_proposal_revisions.turn_id > space_discussion_turns.id [delete: set null, update: no action]
 
@@ -7185,9 +7192,7 @@ ref space_release_observations_release_set_id_space_release_sets_id_fk: space_re
 
 ref space_release_observations_release_step_id_space_release_steps_id_fk: space_release_observations.release_step_id > space_release_steps.id [delete: cascade, update: no action]
 
-ref space_release_observations_target_id_space_release_targets_id_fk: space_release_observations.target_id > space_release_targets.id [delete: restrict, update: no action]
-
-ref space_release_observations_observed_package_install_id_package_installs_id_fk: space_release_observations.observed_package_install_id > package_installs.id [delete: set null, update: no action]
+ref space_release_observations_target_id_space_release_targets_id_fk: space_release_observations.target_id > space_release_targets.id [delete: no action, update: no action]
 
 ref space_release_observations_observed_by_user_id_users_id_fk: space_release_observations.observed_by_user_id > users.id [delete: set null, update: no action]
 
@@ -7213,7 +7218,7 @@ ref space_release_steps_release_set_id_space_release_sets_id_fk: space_release_s
 
 ref space_release_steps_space_id_spaces_id_fk: space_release_steps.space_id > spaces.id [delete: cascade, update: no action]
 
-ref space_release_steps_target_id_space_release_targets_id_fk: space_release_steps.target_id > space_release_targets.id [delete: restrict, update: no action]
+ref space_release_steps_target_id_space_release_targets_id_fk: space_release_steps.target_id > space_release_targets.id [delete: no action, update: no action]
 
 ref space_release_steps_project_id_projects_id_fk: space_release_steps.project_id > projects.id [delete: cascade, update: no action]
 

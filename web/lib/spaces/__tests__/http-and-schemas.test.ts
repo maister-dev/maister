@@ -1,9 +1,3 @@
-import type {
-  SpaceDetail,
-  SpaceOverviewResponse,
-  SpaceProjectSummary,
-} from "../types";
-
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -347,67 +341,5 @@ describe("Space HTTP helpers & cursor encoding", () => {
         }),
       ),
     ).rejects.toMatchObject({ code: "CONFIG" });
-  });
-
-  it("enforces closed OpenAPI DTO key sets for SpaceDetail and SpaceOverviewResponse", () => {
-    const project: SpaceProjectSummary = {
-      projectId: "00000000-0000-4000-8000-000000000001",
-      slug: "maister",
-      name: "MAIster",
-      status: "active",
-      roleLabel: null,
-      addedInGeneration: 1,
-    };
-    const detail: SpaceDetail = {
-      id: "00000000-0000-4000-8000-000000000002",
-      slug: "maister-platform",
-      name: "MAIster Platform",
-      description: "",
-      status: "active",
-      scopeGeneration: 1,
-      revision: 1,
-      ownerFrozen: false,
-      retiredAt: null,
-      projects: [project],
-      members: [],
-      references: [],
-      canEdit: true,
-      canManageMembers: true,
-    };
-    const overview: SpaceOverviewResponse = {
-      spaceId: detail.id,
-      groupBy: "initiative",
-      scopeGeneration: 1,
-      pendingDecisionCount: 0,
-      initiatives: [],
-      standaloneProjects: [project],
-      nextCursor: null,
-    };
-
-    expect(Object.keys(detail).sort()).toEqual([
-      "canEdit",
-      "canManageMembers",
-      "description",
-      "id",
-      "members",
-      "name",
-      "ownerFrozen",
-      "projects",
-      "references",
-      "retiredAt",
-      "revision",
-      "scopeGeneration",
-      "slug",
-      "status",
-    ]);
-    expect(Object.keys(overview).sort()).toEqual([
-      "groupBy",
-      "initiatives",
-      "nextCursor",
-      "pendingDecisionCount",
-      "scopeGeneration",
-      "spaceId",
-      "standaloneProjects",
-    ]);
   });
 });

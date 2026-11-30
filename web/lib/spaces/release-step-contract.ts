@@ -17,11 +17,8 @@ export const recoverReleaseStepSchema = z
   .strict();
 export const releaseObservationSchema = z
   .object({
-    sourceKind: z.enum([
-      "native_package_attachment",
-      "external_observer",
-      "human_attestation",
-    ]),
+    sourceKind: z.literal("external_observer"),
+    leaseEpoch: version,
     verdict: z.enum(["verified", "mismatch", "failed"]),
     observedRef: ref,
     observedDigest: digest.nullish(),

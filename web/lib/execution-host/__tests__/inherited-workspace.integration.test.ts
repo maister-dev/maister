@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -88,6 +88,8 @@ import {
 import { reserveHostWorkspace } from "../workspace-preparation";
 import { readAddressedWorkspacePatch } from "../workspace-review";
 import { reserveWorkspaceWorkload } from "../workspace-workloads";
+
+import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
 
 let root: string | undefined;
 let database: StartedPostgresTestDb | undefined;
@@ -240,7 +242,11 @@ async function prepareWorkspaceFixture(options?: { usePullRequestProvider?: true
       runId,
       reason: "launch",
     });
-    await reserveHostWorkspace(
+    const reserveWorkspace = cutoff
+      ? reserveHistoricalHostWorkspace
+      : reserveHostWorkspace;
+
+    await reserveWorkspace(
       tx,
       { host, assignment },
       { projectId, branch: "fixture", baseCommit: base },
@@ -272,16 +278,40 @@ async function prepareWorkspaceFixture(options?: { usePullRequestProvider?: true
         },
       ],
     );
+
     return assignment;
   });
   const readWorkspace = async () =>
     (await db.select().from(workspaces).where(eq(workspaces.runId, runId)))[0];
+
   if (cutoff) {
-    const previousWorkspace = await readWorkspace();
+    const readStoredWorkspace = async (): Promise<Record<string, unknown>> => {
+      const result = await db.execute<{
+        workspace: Record<string, unknown>;
+      }>(sql`
+        SELECT to_jsonb(w) AS workspace FROM workspaces AS w WHERE run_id = ${runId}
+      `);
+      const workspace = result.rows[0]?.workspace;
+
+      if (!workspace) throw new Error("Retained upgrade workspace is missing");
+
+      return workspace;
+    };
+    const previousWorkspace = await readStoredWorkspace();
     const previousAssignment = await getLatestAssignment(db, runId);
     const previousCommands = await listCommandsForRun(db, runId);
+
     await upgradeMainTestDb(testDb, cutoff);
-    expect(await readWorkspace()).toEqual(previousWorkspace);
+    const upgradedWorkspace = await readStoredWorkspace();
+
+    expect(
+      Object.fromEntries(
+        Object.keys(previousWorkspace).map((column) => [
+          column,
+          upgradedWorkspace[column],
+        ]),
+      ),
+    ).toEqual(previousWorkspace);
     expect(await getLatestAssignment(db, runId)).toEqual(previousAssignment);
     expect(await listCommandsForRun(db, runId)).toEqual(previousCommands);
   }

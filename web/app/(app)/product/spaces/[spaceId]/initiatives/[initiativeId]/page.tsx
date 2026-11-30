@@ -11,6 +11,7 @@ import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { getSpaceReviewInputs } from "@/lib/spaces/evidence";
 import { readSpaceInitiative } from "@/lib/spaces/initiatives";
+import { spaceUuidSchema } from "@/lib/spaces/schemas";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("spaces.initiative");
@@ -25,6 +26,12 @@ export default async function InitiativePage({
 }): Promise<ReactElement> {
   const viewer = await requireActiveSession();
   const { spaceId, initiativeId } = await params;
+
+  if (
+    !spaceUuidSchema.safeParse(spaceId).success ||
+    !spaceUuidSchema.safeParse(initiativeId).success
+  )
+    notFound();
   const t = await getTranslations("spaces");
   const db = getDb();
   let detail: Awaited<ReturnType<typeof readSpaceInitiative>>;
@@ -43,7 +50,7 @@ export default async function InitiativePage({
   );
 
   return (
-    <main className="mx-auto grid max-w-5xl gap-6 px-4 py-6 sm:px-8">
+    <article className="mx-auto grid max-w-5xl gap-6 px-4 py-6 sm:px-8">
       <nav className="flex flex-wrap gap-3 text-sm text-amber">
         <Link href={`/product/spaces/${spaceId}`}>
           {t("initiative.backToSpace")}
@@ -116,6 +123,6 @@ export default async function InitiativePage({
         reviewGeneration={detail.initiative.currentReviewGeneration}
         spaceId={spaceId}
       />
-    </main>
+    </article>
   );
 }

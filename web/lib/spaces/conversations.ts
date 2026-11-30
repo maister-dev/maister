@@ -1,8 +1,6 @@
 import "server-only";
 
-import { findVisibleProposalHead } from "./proposals";
-
-import type { ProjectAction, SessionUser } from "@/lib/authz";
+import type { SessionUser } from "@/lib/authz";
 import type {
   SpaceDiscussionBindConfirmBody,
   SpaceDiscussionBindPreviewBody,
@@ -50,10 +48,11 @@ import {
 } from "drizzle-orm";
 import pino from "pino";
 
+import { findVisibleProposalHead } from "./proposals";
 import {
   assertActiveSpaceActorInTx,
   assertSpaceWritable,
-  evaluateSpaceReferenceAccess,
+  hasProjectActionInTx,
   isProjectVisibleToActorInTx,
   lockSpaceUsersShareInOrder,
   requireSpaceRole,
@@ -64,16 +63,16 @@ import { decodeSpaceCursor, encodeSpaceCursor } from "./http";
 import { SPACE_SEQ_REGEX, spaceUuidSchema } from "./schemas";
 import {
   SPACE_DISCUSSION_MAX_CITATIONS,
-  SPACE_LIBRARIAN_DAILY_TURNS_PER_USER,
-  SPACE_LIBRARIAN_MAX_CONCURRENT_TURNS_PER_USER,
   SPACE_MAX_ACTIVE_DISCUSSIONS,
 } from "./types";
+import { checkTurnCapsInTx } from "./turn-grants";
+import { evaluateVisibilityRefForViewer } from "./visibility-refs";
 
-import { hasActiveGlobalRole, projectRolesForActions } from "@/lib/authz";
-import { isUniqueViolation, redactQueryError } from "@/lib/db/pg-error";
-import * as schema from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
 import { contentDigest, sha256 } from "@/lib/evaluations/digest";
+import { MaisterError } from "@/lib/errors";
+import * as schema from "@/lib/db/schema";
+import { isUniqueViolation, redactQueryError } from "@/lib/db/pg-error";
+import { hasActiveGlobalRole } from "@/lib/authz";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 
 const log = pino({
@@ -95,7 +94,6 @@ const {
   spaceIdempotencyRecords,
   spaceMembers,
   spaceProjects,
-  spaceReferences,
   spaces,
   tasks,
   users,
@@ -103,7 +101,6 @@ const {
 
 const BIND_PREVIEW_TTL_MS = 10 * 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const ACTIVE_TURN_STATUSES = ["queued", "running"] as const;
 
 type DiscussionRow = typeof spaceDiscussions.$inferSelect;
@@ -129,35 +126,6 @@ async function runDiscussionTx<T>(
   } catch (error) {
     throw redactQueryError(error);
   }
-}
-
-async function hasProjectActionInTx(
-  tx: SpaceDb,
-  projectId: string,
-  viewer: Pick<SessionUser, "id" | "role">,
-  actions: readonly ProjectAction[],
-): Promise<boolean> {
-  const [project] = await tx
-    .select({ id: projects.id })
-    .from(projects)
-    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)));
-
-  if (!project) return false;
-  if (viewer.role === "admin") return true;
-
-  const allowedRoles = projectRolesForActions(actions);
-  const [member] = await tx
-    .select({ id: projectMembers.id })
-    .from(projectMembers)
-    .where(
-      and(
-        eq(projectMembers.projectId, projectId),
-        eq(projectMembers.userId, viewer.id),
-        inArray(projectMembers.role, allowedRoles),
-      ),
-    );
-
-  return member !== undefined;
 }
 
 function toDiscussionSummary(
@@ -213,16 +181,6 @@ function deriveDiscussionTitle(
   return "New discussion";
 }
 
-function parsePositiveIntRevision(value: string | null): number | null {
-  if (value === null || !/^[1-9][0-9]*$/.test(value)) {
-    return null;
-  }
-
-  const parsed = Number.parseInt(value, 10);
-
-  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
-}
-
 function parseSeqParam(raw: string, label: string): bigint {
   if (!SPACE_SEQ_REGEX.test(raw)) {
     throw new MaisterError("CONFIG", `Invalid ${label}`, {
@@ -233,7 +191,7 @@ function parseSeqParam(raw: string, label: string): bigint {
   return BigInt(raw);
 }
 
-async function lockProjectsShareInOrder(
+async function lockDiscussionProjectsInOrder(
   tx: SpaceDb,
   projectIds: readonly string[],
 ): Promise<string[]> {
@@ -255,7 +213,7 @@ async function listReadableActiveSpaceProjectIdsInTx(
   tx: SpaceDb,
   spaceId: string,
   viewer: Pick<SessionUser, "id" | "role">,
-  forShare: boolean,
+  lock: "share" | false,
 ): Promise<string[]> {
   const enrolled = await tx
     .select({ projectId: spaceProjects.projectId })
@@ -272,8 +230,8 @@ async function listReadableActiveSpaceProjectIdsInTx(
 
   if (candidateIds.length === 0) return [];
 
-  const activeProjectIds = forShare
-    ? await lockProjectsShareInOrder(tx, candidateIds)
+  const activeProjectIds = lock
+    ? await lockDiscussionProjectsInOrder(tx, candidateIds)
     : (
         await tx
           .select({ id: projects.id })
@@ -314,6 +272,7 @@ export async function authorizeDiscussionAccessInTx(
     forUpdate?: boolean;
     requireWrite?: boolean;
     requireBind?: boolean;
+    projectLock?: "deferred";
   } = {},
 ): Promise<{
   discussion: DiscussionRow;
@@ -427,7 +386,7 @@ export async function authorizeDiscussionAccessInTx(
     }
 
     if (opts.forUpdate) {
-      const lockedProjects = await lockProjectsShareInOrder(tx, [
+      const lockedProjects = await lockDiscussionProjectsInOrder(tx, [
         discussion.projectId,
       ]);
 
@@ -493,7 +452,7 @@ export async function authorizeDiscussionAccessInTx(
       tx,
       space.id,
       viewer,
-      Boolean(opts.forUpdate),
+      opts.forUpdate && opts.projectLock !== "deferred" ? "share" : false,
     );
   }
 
@@ -581,52 +540,6 @@ export async function emitSpaceDiscussionEventInTx(
   });
 
   return nextSeq;
-}
-
-async function checkTurnCapsInTx(
-  tx: SpaceDb,
-  actorId: string,
-  now: Date,
-): Promise<void> {
-  const windowStart = new Date(now.getTime() - DAILY_WINDOW_MS);
-
-  const [dailyRow] = await tx
-    .select({ count: sql<number>`count(*)::int` })
-    .from(spaceDiscussionTurns)
-    .where(
-      and(
-        eq(spaceDiscussionTurns.requestedByUserId, actorId),
-        gte(spaceDiscussionTurns.createdAt, windowStart),
-      ),
-    );
-
-  if ((dailyRow?.count ?? 0) >= SPACE_LIBRARIAN_DAILY_TURNS_PER_USER) {
-    throw new MaisterError(
-      "BUDGET_EXCEEDED",
-      "Daily Space Librarian turn budget exceeded",
-      { details: { reason: "space_librarian_daily_cap" } },
-    );
-  }
-
-  const [concurrentRow] = await tx
-    .select({ count: sql<number>`count(*)::int` })
-    .from(spaceDiscussionTurns)
-    .where(
-      and(
-        eq(spaceDiscussionTurns.requestedByUserId, actorId),
-        inArray(spaceDiscussionTurns.status, [...ACTIVE_TURN_STATUSES]),
-      ),
-    );
-
-  if (
-    (concurrentRow?.count ?? 0) >= SPACE_LIBRARIAN_MAX_CONCURRENT_TURNS_PER_USER
-  ) {
-    throw new MaisterError(
-      "CONFLICT",
-      "Maximum concurrent Space Librarian turns reached for this user",
-      { details: { reason: "turn_in_progress" } },
-    );
-  }
 }
 
 async function validateScopedReferencesInTx(
@@ -746,74 +659,6 @@ async function validateScopedReferencesInTx(
   return { effectiveSelectedProjectIds, visibilityRefs };
 }
 
-async function evaluateVisibilityRefAccessInTx(
-  tx: SpaceDb,
-  viewer: Pick<SessionUser, "id" | "role">,
-  ref: SpaceDiscussionVisibilityRef,
-): Promise<boolean> {
-  if (ref.sourceKind === "board") {
-    if (!ref.projectId) return false;
-
-    return hasProjectActionInTx(tx, ref.projectId, viewer, ["readBoard"]);
-  }
-
-  if (ref.sourceKind === "repo_file") {
-    if (!ref.projectId) return false;
-
-    return hasProjectActionInTx(tx, ref.projectId, viewer, ["readRepoFiles"]);
-  }
-
-  if (ref.sourceKind === "brain") {
-    return evaluateSpaceReferenceAccess(tx, viewer, {
-      refKind: "knowledge",
-      projectId: ref.projectId,
-      targetId: ref.sourceId,
-      targetRevision: parsePositiveIntRevision(ref.sourceRevision),
-    });
-  }
-
-  if (ref.sourceKind === "artifact") {
-    return evaluateSpaceReferenceAccess(tx, viewer, {
-      refKind: "artifact",
-      projectId: ref.projectId,
-      targetId: ref.sourceId,
-      targetRevision: parsePositiveIntRevision(ref.sourceRevision),
-    });
-  }
-
-  if (ref.sourceKind === "discussion") {
-    return evaluateSpaceReferenceAccess(tx, viewer, {
-      refKind: "discussion",
-      projectId: ref.projectId,
-      targetId: ref.sourceId,
-      targetRevision: null,
-    });
-  }
-
-  // ref.sourceKind === "reference"
-  if (spaceUuidSchema.safeParse(ref.sourceId).success) {
-    const [spaceRef] = await tx
-      .select()
-      .from(spaceReferences)
-      .where(eq(spaceReferences.id, ref.sourceId));
-
-    if (spaceRef) {
-      return evaluateSpaceReferenceAccess(tx, viewer, {
-        refKind: spaceRef.refKind,
-        projectId: spaceRef.projectId,
-        targetId: spaceRef.targetId,
-        targetRevision: spaceRef.targetRevision,
-      });
-    }
-  }
-
-  if (ref.projectId) {
-    return hasProjectActionInTx(tx, ref.projectId, viewer, ["readBoard"]);
-  }
-
-  return false;
-}
-
 async function projectMessageForViewerInTx(
   tx: SpaceDb,
   viewer: Pick<SessionUser, "id" | "role">,
@@ -847,9 +692,7 @@ async function projectMessageForViewerInTx(
     };
   }
 
-  const refs = Array.isArray(msg.visibilityRefs)
-    ? msg.visibilityRefs.slice(0, SPACE_DISCUSSION_MAX_CITATIONS)
-    : [];
+  const refs = Array.isArray(msg.visibilityRefs) ? msg.visibilityRefs : [];
 
   if (refs.length === 0) {
     return {
@@ -864,7 +707,10 @@ async function projectMessageForViewerInTx(
   let anyInaccessible = false;
 
   for (const ref of refs) {
-    const available = await evaluateVisibilityRefAccessInTx(tx, viewer, ref);
+    const available = await evaluateVisibilityRefForViewer(tx, viewer, ref);
+
+    if (!available) anyInaccessible = true;
+    if (citations.length >= SPACE_DISCUSSION_MAX_CITATIONS) continue;
 
     if (available) {
       citations.push({
@@ -875,7 +721,6 @@ async function projectMessageForViewerInTx(
         available: true,
       });
     } else {
-      anyInaccessible = true;
       citations.push({
         sourceKind: ref.sourceKind,
         projectId: null,
@@ -1211,7 +1056,7 @@ export async function createSpaceDiscussion(
         tx,
         space.id,
         actor,
-        true,
+        "share",
       );
     } else {
       // scopeKind === "project"
@@ -1374,6 +1219,7 @@ export async function createSpaceDiscussion(
       discussion: summary,
       activeTurn: turnDto,
       currentProposalId: null,
+      currentProposalRevision: null,
       canSend: true,
       canBind: input.scopeKind === "unbound",
       message: messageDto,
@@ -1442,12 +1288,13 @@ export async function getSpaceDiscussion(
       )
       .limit(1);
 
+    const proposal = await findVisibleProposalHead(tx, discussion.id, viewer);
+
     return {
       discussion: toDiscussionSummary(discussion, viewerState),
       activeTurn: activeTurn ? toTurnDTO(activeTurn) : null,
-      currentProposalId:
-        (await findVisibleProposalHead(tx, discussion.id, viewer))?.head.id ??
-        null,
+      currentProposalId: proposal?.head.id ?? null,
+      currentProposalRevision: proposal?.head.currentRevision ?? null,
       canSend,
       canBind,
     };
@@ -1827,7 +1674,10 @@ async function evaluateBindTargetInTx(
   actor: SessionUser,
   targetScopeKind: SpaceDiscussionTargetScopeKind,
   targetScopeId: string,
-  options: { alreadyLockedSpace?: SpaceRow | null } = {},
+  options: {
+    alreadyLockedSpace?: SpaceRow | null;
+    freezeProjectAudience?: true;
+  } = {},
 ): Promise<TargetAudienceEvaluation> {
   if (!spaceUuidSchema.safeParse(targetScopeId).success) {
     throw discussionNotFound();
@@ -1938,10 +1788,13 @@ async function evaluateBindTargetInTx(
   }
 
   // targetScopeKind === "project"
-  const [project] = await tx
+  const projectQuery = tx
     .select({ id: projects.id })
     .from(projects)
     .where(and(eq(projects.id, targetScopeId), isNull(projects.archivedAt)));
+  const [project] = options.freezeProjectAudience
+    ? await projectQuery.for("update")
+    : await projectQuery;
 
   if (!project) {
     throw discussionNotFound();
@@ -1964,7 +1817,7 @@ async function evaluateBindTargetInTx(
     );
   }
 
-  const directMembers = await tx
+  const rosterQuery = tx
     .select({
       userId: projectMembers.userId,
       projectRole: projectMembers.role,
@@ -1978,7 +1831,11 @@ async function evaluateBindTargetInTx(
         eq(users.accountStatus, "active"),
         eq(users.mustChangePassword, false),
       ),
-    );
+    )
+    .orderBy(asc(projectMembers.userId));
+  const directMembers = options.freezeProjectAudience
+    ? await rosterQuery.for("share", { of: projectMembers })
+    : await rosterQuery;
 
   const globalAdmins = await tx
     .select({
@@ -2401,7 +2258,7 @@ export async function confirmSpaceDiscussionBind(
       actor,
       preview.targetScopeKind,
       preview.targetScopeId,
-      { alreadyLockedSpace: lockedTargetSpace },
+      { alreadyLockedSpace: lockedTargetSpace, freezeProjectAudience: true },
     );
 
     if (
@@ -2600,11 +2457,35 @@ export async function appendSpaceDiscussionMessage(
           );
         }
 
-        await authorizeDiscussionAccessInTx(tx, actor, discussionId);
+        const { discussion } = await authorizeDiscussionAccessInTx(
+          tx,
+          actor,
+          discussionId,
+        );
+        const previous =
+          existingIdem.responseJson as unknown as SpaceDiscussionTurnResult;
+        const [message] = await tx
+          .select()
+          .from(spaceDiscussionMessages)
+          .where(
+            and(
+              eq(spaceDiscussionMessages.id, previous.message.id),
+              eq(spaceDiscussionMessages.discussionId, discussionId),
+            ),
+          );
+
+        if (!message) throw discussionNotFound();
 
         return {
-          result:
-            existingIdem.responseJson as unknown as SpaceDiscussionTurnResult,
+          result: {
+            ...previous,
+            message: await projectMessageForViewerInTx(
+              tx,
+              actor,
+              discussion,
+              message,
+            ),
+          },
           queuedTurnId: null as string | null,
         };
       }
@@ -2632,10 +2513,27 @@ export async function appendSpaceDiscussionMessage(
         );
 
       if (existingMsg) {
-        if (existingMsg.body !== input.body) {
+        const [original] = await tx
+          .select({ requestDigest: spaceIdempotencyRecords.requestDigest })
+          .from(spaceIdempotencyRecords)
+          .where(
+            and(
+              eq(spaceIdempotencyRecords.principalUserId, actor.id),
+              eq(spaceIdempotencyRecords.scopeKind, "discussion"),
+              eq(spaceIdempotencyRecords.resourceId, resourceId),
+              sql`${spaceIdempotencyRecords.responseJson}->'message'->>'id' = ${existingMsg.id}`,
+            ),
+          )
+          .limit(1);
+
+        if (
+          original
+            ? original.requestDigest !== requestDigest
+            : existingMsg.body !== input.body
+        ) {
           throw new MaisterError(
             "CONFLICT",
-            "clientMessageId already used with a different message body",
+            "clientMessageId already used with a different request",
             { details: { reason: "idempotency_payload_mismatch" } },
           );
         }
@@ -2679,18 +2577,18 @@ export async function appendSpaceDiscussionMessage(
       }
     }
 
+    if (space && (space.status === "retired" || space.retiredAt !== null)) {
+      throw new MaisterError("CONFLICT", "Space is retired", {
+        details: { reason: "space_retired" },
+      });
+    }
+
     if (discussion.scopeGeneration !== input.expectedScopeGeneration) {
       throw new MaisterError(
         "CONFLICT",
         "Discussion scope generation mismatch",
         { details: { reason: "scope_generation_mismatch" } },
       );
-    }
-
-    if (space && (space.status === "retired" || space.retiredAt !== null)) {
-      throw new MaisterError("CONFLICT", "Space is retired", {
-        details: { reason: "space_retired" },
-      });
     }
 
     if (discussion.status !== "open") {

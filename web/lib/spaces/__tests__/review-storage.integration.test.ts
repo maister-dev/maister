@@ -27,7 +27,7 @@ it("stores a single terminal decision per exact frozen review basis", async () =
   ]);
 });
 
-it("returns with retained evidence history, requires a fresh sample, and records one acceptance", async () => {
+it("IT-SPC-10 IT-EDGE-SPC-05 IT-CRL-01 returns with retained evidence history, requires a fresh sample, and records one acceptance", async () => {
   const { randomUUID } = await import("node:crypto");
   const { drizzle } = await import("drizzle-orm/node-postgres");
   const { eq, sql } = await import("drizzle-orm");
@@ -124,7 +124,17 @@ it("returns with retained evidence history, requires a fresh sample, and records
     actor,
     discussionId,
     proposalId,
-    { expectedRevision: 1, expectedScopeGeneration: 1, payloadDigest },
+    {
+      expectedRevision: 1,
+      expectedScopeGeneration: 1,
+      payloadDigest,
+      taskPublications: payload.items.map(({ itemId, projectId }) => ({
+        itemId,
+        projectId,
+        title: "Review the product result",
+        summary: "Verify the example provided for the project team.",
+      })),
+    },
     "review-fixture",
   );
   const { initiativeId } = receipt;

@@ -15,7 +15,7 @@ const candidate = {
 };
 
 describe("release continuity", () => {
-  it("separates final behavior from the safety of installing either component first", () => {
+  it("UT-CRL-03 separates final behavior from the safety of installing either component first", () => {
     const matrix = planReleaseMatrix(baseline, candidate);
     const allowTargetOnly = matrix.cells.map((cell) => ({
       cellKey: cell.cellKey,

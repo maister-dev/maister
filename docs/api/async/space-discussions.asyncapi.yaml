@@ -4,7 +4,7 @@ info:
   title: MAIster Web — shared Space discussion stream
   version: "1.0.0"
   description: |
-    (Designed — ADR-229) Browser-safe, pointer-only change notifications for
+    (Implemented — ADR-229) Browser-safe, pointer-only change notifications for
     unbound, project-bound, and Space-bound Product discussions, delivered by
     `GET /api/space-discussions/{discussionId}/stream`.
 
@@ -60,7 +60,8 @@ channels:
         projections and refetches authorized views. Hidden project/source
         changes emit neither counts nor frames to unauthorized readers. When a
         viewer's thread access is revoked mid-stream, the server closes the
-        stream cleanly.
+        stream cleanly. A running cancellation persists until host quiescence,
+        then emits the terminal turn update.
       bindings:
         http:
           headers:

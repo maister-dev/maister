@@ -1,3 +1,5 @@
+import type { KnowledgeAccessRestriction } from "@/lib/company/types";
+
 export const SPACE_ROLES = ["owner", "contributor", "reader"] as const;
 export type SpaceRole = (typeof SPACE_ROLES)[number];
 
@@ -55,11 +57,13 @@ export const SPACE_REFUSAL_REASONS = [
   "space_librarian_disabled",
   "space_librarian_daily_cap",
   "proposal_revision_stale",
+  "task_publication_required",
   "gating_cycle_detected",
   "dependency_graph_too_large",
   "relation_already_owned",
   "evidence_missing_or_stale",
   "review_basis_stale",
+  "incomplete_qualification",
   "no_safe_release_order",
   "target_cell_failed",
   "overlapping_release_in_flight",
@@ -121,19 +125,22 @@ export interface SpaceListPage {
   nextCursor: string | null;
 }
 
+export const SPACE_INITIATIVE_STATUSES = [
+  "active",
+  "held",
+  "ready_for_review",
+  "returned",
+  "accepted",
+  "retired",
+] as const;
+
 export interface SpaceInitiativeSummary {
   initiativeId: string;
   spaceId: string;
   keySeq: number;
   title: string;
   coverageKind: "deliverable_only" | "release_coupled";
-  status:
-    | "active"
-    | "held"
-    | "ready_for_review"
-    | "returned"
-    | "accepted"
-    | "retired";
+  status: (typeof SPACE_INITIATIVE_STATUSES)[number];
   currentAgreementRevision: number;
   currentReviewGeneration: number;
 }
@@ -251,6 +258,7 @@ export interface SpaceDiscussionVisibilityRef {
   sourceId: string;
   sourceRevision: string | null;
   restrictionClass?: string;
+  knowledgeRestrictions?: readonly KnowledgeAccessRestriction[] | null;
 }
 
 export interface SpaceDiscussionSummary {
@@ -318,6 +326,7 @@ export interface SpaceDiscussionDetail {
   discussion: SpaceDiscussionSummary;
   activeTurn: SpaceDiscussionTurnDTO | null;
   currentProposalId: string | null;
+  currentProposalRevision: number | null;
   canSend: boolean;
   canBind: boolean;
 }

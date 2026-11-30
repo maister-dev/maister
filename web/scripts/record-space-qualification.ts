@@ -3,9 +3,13 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 
 import { requireActiveUserById } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
+import { closeDb, getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
-import { planReleaseMatrix } from "@/lib/spaces/release-matrix";
+import {
+  nativeCompatibilityPins,
+  planReleaseMatrix,
+  supportsNativeReleaseQualification,
+} from "@/lib/spaces/release-matrix";
 import { readReleaseSet, recordReleaseCheck } from "@/lib/spaces/release-set";
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/u);
@@ -22,6 +26,7 @@ const observations = z
       refusal: z.string().max(2000).nullable(),
       nativeInstallId: z.string().nullable(),
       executedAt: z.iso.datetime(),
+      qualificationGeneration: z.number().int().positive().default(1),
     }),
   )
   .min(1)
@@ -47,6 +52,14 @@ async function main(): Promise<void> {
     );
   const report = observations.parse(JSON.parse(content));
   const { row } = await readReleaseSet(db, viewer, releaseId);
+
+  if (
+    !supportsNativeReleaseQualification(row.baselineTuple, row.candidateTuple)
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "The qualification runner requires one platform and one package project",
+    );
   const matrix = planReleaseMatrix(
     row.baselineTuple,
     row.candidateTuple,
@@ -58,15 +71,19 @@ async function main(): Promise<void> {
       "Release matrix has incomplete transition coverage",
     );
   const witnessed = matrix.cells.map((cell) => {
-    const [platform] = cell.combination.pins.filter((pin) => !pin.packageName);
-    const [pkg] = cell.combination.pins.filter((pin) => pin.packageName);
+    const pins = nativeCompatibilityPins(cell.combination);
+
+    if (!pins)
+      throw new MaisterError("CONFIG", "Invalid native qualification cell");
+    const { platform, pkg } = pins;
     const matching = report.filter(
       (entry) =>
-        entry.platformSha === platform?.commitSha &&
-        entry.packagePeeledSha === pkg?.peeledSha &&
-        entry.digest === pkg?.materialDigest &&
-        entry.tag === pkg?.packageTag &&
-        entry.packageName === pkg?.packageName,
+        entry.qualificationGeneration === row.qualificationGeneration &&
+        entry.platformSha === platform.commitSha &&
+        entry.packagePeeledSha === pkg.peeledSha &&
+        entry.digest === pkg.materialDigest &&
+        entry.tag === pkg.packageTag &&
+        entry.packageName === pkg.packageName,
     );
     if (matching.length !== 1)
       throw new MaisterError(
@@ -79,7 +96,10 @@ async function main(): Promise<void> {
         "CONFLICT",
         "Passing qualification requires the native installation receipt",
       );
-    const evidence: Record<string, string> = {};
+    const evidence: Record<string, string> = {
+      packageName: observation.packageName,
+      packageTag: observation.tag,
+    };
     if (observation.nativeInstallId)
       evidence.nativeInstallId = observation.nativeInstallId;
     return {
@@ -89,6 +109,7 @@ async function main(): Promise<void> {
         packagePeeledSha: observation.packagePeeledSha,
         materialDigest: observation.digest,
         engineVersion: observation.engine,
+        qualificationGeneration: observation.qualificationGeneration,
         executedAt: new Date(observation.executedAt),
         combinationDigest: cell.combinationDigest,
         checkName: "native_package_compatibility",
@@ -107,4 +128,8 @@ async function main(): Promise<void> {
   );
 }
 
-await main();
+try {
+  await main();
+} finally {
+  await closeDb();
+}

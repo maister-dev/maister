@@ -1,11 +1,38 @@
-import type { SpaceProposalEdge } from "@/lib/spaces/proposal-contract";
+import type { Page } from "@playwright/test";
+import type {
+  SpaceProposalEdge,
+  SpaceProposalItem,
+} from "@/lib/spaces/proposal-contract";
 
-import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 
 import { expect, test } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+
+const execFileAsync = promisify(execFile);
+
+async function enterNativeTaskText(
+  page: Page,
+  tasks: readonly SpaceProposalItem[],
+): Promise<void> {
+  for (const { itemId, title, summary } of tasks) {
+    await page
+      .getByTestId(`task-publication-title-${itemId}`)
+      .locator("input")
+      .fill(title);
+    await page
+      .getByTestId(`task-publication-summary-${itemId}`)
+      .locator("textarea")
+      .fill(summary);
+  }
+}
 
 async function seedSpaceDraft(
   projectId: string,
@@ -110,7 +137,7 @@ async function seedSpaceDraft(
     );
   });
 
-  return { spaceId, spaceName, discussionId, messageId };
+  return { spaceId, spaceName, discussionId, messageId, tasks: items };
 }
 
 test("SPC-08 confirms a pinned Space draft and navigates to the linked project task @product-browser", async ({
@@ -118,13 +145,14 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
 }) => {
   const { projAlpha, projBeta } = loadFixtures().byKey.spaces;
   const title = "Make package compatibility visible";
-  const { spaceId, spaceName, discussionId, messageId } = await seedSpaceDraft(
-    projAlpha.id,
-    title,
-    "Show atlas 4.2",
-    "Explain atlas requirement",
-    projBeta.id,
-  );
+  const { spaceId, spaceName, discussionId, messageId, tasks } =
+    await seedSpaceDraft(
+      projAlpha.id,
+      title,
+      "Show atlas 4.2",
+      "Explain atlas requirement",
+      projBeta.id,
+    );
 
   await page.goto(`/product/projects/${projAlpha.slug}`);
   await page
@@ -150,6 +178,45 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
       .getByRole("listitem")
       .filter({ hasText: /^Show atlas 4\.2$/ }),
   ).toBeVisible();
+  const contributions = page
+    .getByTestId("space-proposal")
+    .getByText("Project contributions and dependencies", { exact: true });
+
+  if ((await contributions.locator("..").getAttribute("open")) === null) {
+    await contributions.click();
+  }
+  for (const [taskTitle, projectName] of [
+    ["Explain atlas requirement", projAlpha.name],
+    ["Declare atlas minimum", projBeta.name],
+  ]) {
+    await expect(
+      page
+        .getByTestId("space-proposal")
+        .getByRole("listitem")
+        .filter({ has: page.getByText(taskTitle, { exact: true }) }),
+    ).toContainText(projectName);
+  }
+  await expect(
+    page.getByText(
+      "Declare atlas minimum blocks Verify the joint launch behavior",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await enterNativeTaskText(page, tasks);
+  await contributions.focus();
+  const note = "Keep the compatibility explanation short.";
+  const postedNote = await page.request.post(
+    `/api/space-discussions/${discussionId}/messages`,
+    {
+      headers: { "Idempotency-Key": randomUUID() },
+      data: { expectedScopeGeneration: 1, body: note, invokeLibrarian: false },
+    },
+  );
+
+  expect(postedNote.status(), await postedNote.text()).toBe(202);
+  await expect(page.getByTestId("discussion-messages")).toContainText(note);
+  await expect(contributions).toBeFocused();
+  await expect(contributions.locator("..")).toHaveAttribute("open", "");
   await page.getByRole("button", { name: "Confirm and create tasks" }).click();
   await expect(page).toHaveURL(
     new RegExp(`/product/spaces/${spaceId}/initiatives/`),
@@ -209,11 +276,20 @@ test("SPC-REVIEW accepts an independent export sample and reloads the receipt in
   baseURL,
 }) => {
   test.setTimeout(75_000);
-  const { projectId, runId } = loadFixtures().byKey.board;
+  const projectId = randomUUID();
+  const runId = randomUUID();
+  const slug = `export-review-${projectId}`;
+  const taskKey = `EXP${projectId.slice(0, 8).toUpperCase()}`;
 
-  if (!runId) throw new Error("The board fixture needs a native run");
+  await withE2EDb((pool) =>
+    pool.query(
+      "INSERT INTO projects (id,slug,name,repo_path,task_key) VALUES ($1,$2,'E2E Export Review',$3,$4)",
+      [projectId, slug, path.join(tmpdir(), slug), taskKey],
+    ),
+  );
+
   const title = "Export wording";
-  const { spaceId, discussionId } = await seedSpaceDraft(
+  const { spaceId, discussionId, tasks } = await seedSpaceDraft(
     projectId,
     title,
     "Names the exported format",
@@ -221,6 +297,7 @@ test("SPC-REVIEW accepts an independent export sample and reloads the receipt in
   );
 
   await page.goto(`/product/discussions/${discussionId}`);
+  await enterNativeTaskText(page, tasks);
   await page.getByRole("button", { name: "Confirm and create tasks" }).click();
   await expect(page).toHaveURL(
     new RegExp(`/product/spaces/${spaceId}/initiatives/`),
@@ -229,8 +306,8 @@ test("SPC-REVIEW accepts an independent export sample and reloads the receipt in
     page.getByRole("heading", { name: title, level: 1 }),
   ).toBeVisible();
   const artifactId = randomUUID();
-  const digest = "a".repeat(64);
   const previewText = "Export CSV";
+  const digest = createHash("sha256").update(previewText).digest("hex");
 
   await withE2EDb(async (pool) => {
     const {
@@ -244,11 +321,17 @@ test("SPC-REVIEW accepts an independent export sample and reloads the receipt in
       item.task_id,
     ]);
     await pool.query(
-      "INSERT INTO artifact_instances(id,run_id,kind,producer,locator) VALUES ($1,$2,'preview','human',$3)",
+      `INSERT INTO runs(id,project_id,task_id,run_kind,status,flow_version,flow_revision)
+       VALUES ($1,$2,$3,'scratch','Done','scratch','manual')`,
+      [runId, projectId, item.task_id],
+    );
+    await pool.query(
+      "INSERT INTO artifact_instances(id,run_id,kind,producer,locator,hash) VALUES ($1,$2,'preview','human',$3,$4)",
       [
         artifactId,
         runId,
         JSON.stringify({ kind: "inline", text: previewText }),
+        digest,
       ],
     );
     await pool.query(
@@ -347,7 +430,7 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
 }) => {
   const { projAlpha, projBeta } = loadFixtures().byKey.spaces;
   const title = "Coordinate a compatible launch stack";
-  const { spaceId, spaceName, discussionId } = await seedSpaceDraft(
+  const { spaceId, spaceName, discussionId, tasks } = await seedSpaceDraft(
     projAlpha.id,
     title,
     "Explain the installed launch minimum",
@@ -357,20 +440,37 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
   );
 
   await page.goto(`/product/discussions/${discussionId}`);
+  await enterNativeTaskText(page, tasks);
   await page.getByRole("button", { name: "Confirm and create tasks" }).click();
   await expect(page).toHaveURL(
     new RegExp(`/product/spaces/${spaceId}/initiatives/`),
   );
   const initiativeId = new URL(page.url()).pathname.split("/").at(-1);
-  const baseline = {
-    pins: [projAlpha.id, projBeta.id].map((projectId) => ({
-      projectId,
-      commitSha: "1".repeat(40),
-    })),
+  const platformBaseline = {
+    projectId: projAlpha.id,
+    commitSha: "1".repeat(40),
   };
-  const candidate = {
-    pins: baseline.pins.map((pin) => ({ ...pin, commitSha: "2".repeat(40) })),
+  const platformCandidate = {
+    projectId: projAlpha.id,
+    commitSha: "2".repeat(40),
   };
+  const packageBaseline = {
+    projectId: projBeta.id,
+    commitSha: "3".repeat(40),
+    packageName: "atlas",
+    packageTag: "v1.0.0",
+    peeledSha: "3".repeat(40),
+    materialDigest: "4".repeat(64),
+  };
+  const packageCandidate = {
+    ...packageBaseline,
+    commitSha: "5".repeat(40),
+    packageTag: "v2.0.0",
+    peeledSha: "5".repeat(40),
+    materialDigest: "6".repeat(64),
+  };
+  const baseline = { pins: [platformBaseline, packageBaseline] };
+  const candidate = { pins: [platformCandidate, packageCandidate] };
   const steps = await Promise.all(
     candidate.pins.map(async (pin) => {
       const targetResponse = await page.request.post(
@@ -421,16 +521,60 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
     releaseSetId: string;
   };
 
-  await withE2EDb(async (pool) => {
-    await pool.query(
-      "UPDATE space_release_sets SET status='no_safe_order' WHERE id=$1",
-      [releaseSetId],
+  const reportDirectory = await mkdtemp(
+    path.join(tmpdir(), "spaces-browser-qualification-"),
+  );
+
+  try {
+    const reportPath = path.join(reportDirectory, "observations.json");
+    const executedAt = new Date().toISOString();
+    const report = [
+      [platformBaseline, packageBaseline, "passed"],
+      [platformCandidate, packageBaseline, "guarded_refusal"],
+      [platformBaseline, packageCandidate, "guarded_refusal"],
+      [platformCandidate, packageCandidate, "passed"],
+    ] as const;
+
+    // Supply fixture observations through the same trusted importer used by
+    // the isolated compatibility runner. The release status is derived.
+    await writeFile(
+      reportPath,
+      JSON.stringify(
+        report.map(([platform, pkg, outcome]) => ({
+          platformSha: platform.commitSha,
+          packagePeeledSha: pkg.peeledSha,
+          tag: pkg.packageTag,
+          digest: pkg.materialDigest,
+          engine: platform === platformBaseline ? "3.13.0" : "3.15.0",
+          packageName: pkg.packageName,
+          outcome,
+          refusal:
+            outcome === "guarded_refusal"
+              ? "The mixed pair is incompatible"
+              : null,
+          nativeInstallId: outcome === "passed" ? randomUUID() : null,
+          executedAt,
+          qualificationGeneration: 1,
+        })),
+      ),
     );
-    await pool.query(
-      "UPDATE space_release_matrix_cells SET outcome=CASE WHEN cell_role='intermediate' THEN 'guarded_refusal' ELSE 'passed' END WHERE release_set_id=$1",
-      [releaseSetId],
+    await execFileAsync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--import",
+        "./scripts/_register-shim.mjs",
+        "scripts/record-space-qualification.ts",
+        releaseSetId,
+        loadFixtures().users.admin.id,
+        reportPath,
+      ],
+      { timeout: 15_000 },
     );
-  });
+  } finally {
+    await rm(reportDirectory, { recursive: true, force: true });
+  }
   await expect(
     page.getByText("Acceptance requires a verified installation.", {
       exact: false,

@@ -1,8 +1,5 @@
 import "server-only";
 
-import { listSpaceInitiatives } from "./initiatives";
-import { listSpacePendingDecisions } from "./attention";
-
 import type { SessionUser } from "@/lib/authz";
 import type { SpaceDb } from "./access";
 import type { SpaceNavOrigin } from "@/lib/product-workspace/navigation";
@@ -36,6 +33,8 @@ import {
 } from "drizzle-orm";
 import pino from "pino";
 
+import { listSpacePendingDecisions } from "./attention";
+import { listSpaceInitiatives } from "./initiatives";
 import {
   countActiveSpaceOwners,
   requireSpaceRole,
@@ -94,53 +93,62 @@ export async function getSpaceOverview(
   }
 
   const scope = `overview:${spaceId}:${groupBy}`;
-  const decoded =
-    options.cursor !== undefined
+  const { space } = await requireSpaceRole(db, spaceId, actor.id, "reader");
+  const after =
+    groupBy === "project" && options.cursor
       ? decodeSpaceCursor(options.cursor, actor.id, scope)
       : null;
+  const initiativePage =
+    groupBy === "initiative"
+      ? await listSpaceInitiatives(db, actor, spaceId, {
+          limit,
+          cursor: options.cursor,
+        })
+      : null;
 
-  const { space } = await requireSpaceRole(db, spaceId, actor.id, "reader");
-
-  const rows = await db
-    .select({
-      projectId: projects.id,
-      slug: projects.slug,
-      name: projects.name,
-      status: spaceProjects.status,
-      roleLabel: spaceProjects.roleLabel,
-      addedInGeneration: spaceProjects.addedInGeneration,
-      sortAt: sql<string>`to_char(${spaceProjects.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-      memberProjectId: sql<string | null>`${projectMembers.projectId}`,
-    })
-    .from(spaceProjects)
-    .innerJoin(
-      projects,
-      and(
-        eq(projects.id, spaceProjects.projectId),
-        isNull(projects.archivedAt),
-      ),
-    )
-    .leftJoin(
-      projectMembers,
-      and(
-        eq(projectMembers.projectId, projects.id),
-        eq(projectMembers.userId, actor.id),
-      ),
-    )
-    .where(
-      and(
-        eq(spaceProjects.spaceId, space.id),
-        eq(spaceProjects.status, "active"),
-        actor.role === "admin"
-          ? undefined
-          : sql`${projectMembers.projectId} IS NOT NULL`,
-        decoded
-          ? sql`(${spaceProjects.createdAt}, ${spaceProjects.projectId}) > (${decoded.at}::timestamptz, ${decoded.id})`
-          : undefined,
-      ),
-    )
-    .orderBy(asc(spaceProjects.createdAt), asc(spaceProjects.projectId))
-    .limit(limit + 1);
+  const rows =
+    groupBy === "initiative" && options.cursor
+      ? []
+      : await db
+          .select({
+            projectId: projects.id,
+            slug: projects.slug,
+            name: projects.name,
+            status: spaceProjects.status,
+            roleLabel: spaceProjects.roleLabel,
+            addedInGeneration: spaceProjects.addedInGeneration,
+            sortAt: sql<string>`to_char(${spaceProjects.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+            memberProjectId: sql<string | null>`${projectMembers.projectId}`,
+          })
+          .from(spaceProjects)
+          .innerJoin(
+            projects,
+            and(
+              eq(projects.id, spaceProjects.projectId),
+              isNull(projects.archivedAt),
+            ),
+          )
+          .leftJoin(
+            projectMembers,
+            and(
+              eq(projectMembers.projectId, projects.id),
+              eq(projectMembers.userId, actor.id),
+            ),
+          )
+          .where(
+            and(
+              eq(spaceProjects.spaceId, space.id),
+              eq(spaceProjects.status, "active"),
+              actor.role === "admin"
+                ? undefined
+                : sql`${projectMembers.projectId} IS NOT NULL`,
+              after
+                ? sql`(${spaceProjects.createdAt}, ${spaceProjects.projectId}) > (${after.at}::timestamptz, ${after.id})`
+                : undefined,
+            ),
+          )
+          .orderBy(asc(spaceProjects.createdAt), asc(spaceProjects.projectId))
+          .limit(limit + 1);
 
   const hasMore = rows.length > limit;
   const pageRows = rows.slice(0, limit);
@@ -154,7 +162,7 @@ export async function getSpaceOverview(
   }));
 
   const last = pageRows.at(-1);
-  const nextCursor =
+  const projectCursor =
     hasMore && last
       ? encodeSpaceCursor(actor.id, scope, last.sortAt, last.projectId)
       : null;
@@ -164,6 +172,7 @@ export async function getSpaceOverview(
       spaceId: space.id,
       viewerId: actor.id,
       groupBy,
+      initiativeCount: initiativePage?.items.length ?? 0,
       projectCount: standaloneProjects.length,
       limit,
       durationMs: performance.now() - started,
@@ -177,12 +186,9 @@ export async function getSpaceOverview(
     scopeGeneration: space.scopeGeneration,
     pendingDecisionCount: (await listSpacePendingDecisions(db, actor, spaceId))
       .length,
-    initiatives:
-      groupBy === "initiative"
-        ? (await listSpaceInitiatives(db, actor, spaceId, { limit })).items
-        : [],
+    initiatives: initiativePage?.items ?? [],
     standaloneProjects,
-    nextCursor,
+    nextCursor: initiativePage ? initiativePage.nextCursor : projectCursor,
   };
 }
 
@@ -795,14 +801,16 @@ export async function listEnrollableProjects(
     .orderBy(asc(projects.name), asc(projects.id));
 }
 
-export async function listSpaceCandidateUsers(
+export async function listSpaceOwnerRecoveryCandidates(
   db: SpaceDb,
+  viewer: SessionUser,
 ): Promise<SpaceClientUserOption[]> {
+  if (viewer.role !== "admin") throw spaceNotFound();
+
   const rows = await db
     .select({
       userId: users.id,
       name: users.name,
-      email: users.email,
     })
     .from(users)
     .where(
@@ -811,14 +819,15 @@ export async function listSpaceCandidateUsers(
         eq(users.mustChangePassword, false),
       ),
     )
-    .orderBy(asc(users.name), asc(users.email));
+    .orderBy(asc(users.name), asc(users.id))
+    .limit(200);
 
   return rows.map((row) => {
     const trimmed = row.name?.trim();
 
     return {
       userId: row.userId,
-      displayName: (trimmed && trimmed.length > 0 ? trimmed : row.email).slice(
+      displayName: (trimmed && trimmed.length > 0 ? trimmed : row.userId).slice(
         0,
         120,
       ),

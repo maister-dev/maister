@@ -19,6 +19,8 @@ import {
 } from "vitest";
 
 import {
+  executionAssignments,
+  projectTokens,
   runs,
   spaceDiscussionEvents,
   spaceDiscussionMessages,
@@ -27,6 +29,7 @@ import {
   spaceDiscussionTurns,
   tokenAuditLog,
 } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import {
   createFakeExecutionHost,
@@ -68,7 +71,6 @@ vi.mock("@/lib/authz", async (importOriginal) => {
 
 let createSpace: typeof import("../store").createSpace;
 let setSpaceMember: typeof import("../store").setSpaceMember;
-let removeSpaceMember: typeof import("../store").removeSpaceMember;
 let withdrawSpaceProject: typeof import("../store").withdrawSpaceProject;
 let issueSpaceLibrarianTurnToken: typeof import("../turn-authority").issueSpaceLibrarianTurnToken;
 let revokeSpaceLibrarianTurnToken: typeof import("../turn-authority").revokeSpaceLibrarianTurnToken;
@@ -81,7 +83,9 @@ let spaceLibrarianAllowedToolNames: typeof import("../toolset").spaceLibrarianAl
 let issueToken: typeof import("@/lib/tokens/issue").issueToken;
 let verifyToken: typeof import("@/lib/tokens/verify").verifyToken;
 let handleExt: typeof import("@/lib/tokens/ext-handler").handleExt;
-let handleKnowledgeExt: typeof import("@/lib/brain/knowledge-ext").handleKnowledgeExt;
+let knowledgeSearchRoute: typeof import("@/app/api/v1/ext/knowledge/route").GET;
+let knowledgeGetRoute: typeof import("@/app/api/v1/ext/knowledge/[recordId]/route").GET;
+let listDiscussionMessages: typeof import("../conversations").listSpaceDiscussionMessages;
 let projectTranscriptEvent: typeof import("@/lib/execution-host/events/transcript-projector").projectTranscriptEvent;
 let authorizeRuntimeObjectActor: typeof import("@/lib/execution-host/runtime-object-access").authorizeRuntimeObjectActor;
 let authorizeRuntimeObjectContentActor: typeof import("@/lib/execution-host/runtime-object-access").authorizeRuntimeObjectContentActor;
@@ -260,7 +264,7 @@ beforeAll(async () => {
 
   await seedLibrarianPlatform(database.db as never);
 
-  ({ createSpace, setSpaceMember, removeSpaceMember, withdrawSpaceProject } =
+  ({ createSpace, setSpaceMember, withdrawSpaceProject } =
     await import("../store"));
   ({ issueSpaceLibrarianTurnToken, revokeSpaceLibrarianTurnToken } =
     await import("../turn-authority"));
@@ -275,7 +279,12 @@ beforeAll(async () => {
   ({ issueToken } = await import("@/lib/tokens/issue"));
   ({ verifyToken } = await import("@/lib/tokens/verify"));
   ({ handleExt } = await import("@/lib/tokens/ext-handler"));
-  ({ handleKnowledgeExt } = await import("@/lib/brain/knowledge-ext"));
+  ({ GET: knowledgeSearchRoute } =
+    await import("@/app/api/v1/ext/knowledge/route"));
+  ({ GET: knowledgeGetRoute } =
+    await import("@/app/api/v1/ext/knowledge/[recordId]/route"));
+  ({ listSpaceDiscussionMessages: listDiscussionMessages } =
+    await import("../conversations"));
   ({ projectTranscriptEvent } =
     await import("@/lib/execution-host/events/transcript-projector"));
   ({ authorizeRuntimeObjectActor, authorizeRuntimeObjectContentActor } =
@@ -318,7 +327,7 @@ afterAll(async () => {
 });
 
 describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T09 / SDS-04..07)", () => {
-  it("runs an isolated space_librarian turn on A+B only (excluding C and hidden messages) and enforces /api/runs/* 404 guards", async () => {
+  it("IT-SDS-04 IT-SDS-05 IT-SDS-07 runs an isolated space_librarian turn on A+B only (excluding C and hidden messages) and enforces /api/runs/* 404 guards", async () => {
     const owner = await insertUser("member", "Alice");
     const otherUser = await insertUser("member", "Bob");
     const globalAdmin = await insertUser("admin", "Root Admin");
@@ -351,6 +360,17 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
         projectIds: [projA.id, projB.id, projC.id],
       },
     );
+
+    await setSpaceMember(
+      database.db,
+      owner,
+      space.id,
+      otherUser.id,
+      space.revision,
+      { role: "reader" },
+    );
+    await addProjectMember(projA.id, otherUser.id, "viewer");
+    await addProjectMember(projB.id, otherUser.id, "viewer");
 
     const { discussionId, turnId } = await seedSpaceDiscussionWithTurn({
       spaceId: space.id,
@@ -469,6 +489,53 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     expect(assistantMsg.body).toBe("Grounded answer from A+B.");
     expect(assistantMsg.visibilityRefs.length).toBeGreaterThan(0);
 
+    const projectedReply = await listDiscussionMessages(
+      database.db,
+      owner,
+      discussionId,
+      { limit: 20 },
+    );
+
+    expect(projectedReply.items.at(-1)).toMatchObject({
+      body: assistantMsg.body,
+      restricted: false,
+    });
+
+    await database.db.insert(spaceDiscussionMessages).values({
+      discussionId,
+      seq: assistantMsg.seq + 1n,
+      role: "assistant",
+      body: "Internal material beyond the citation cap",
+      scopeGeneration: assistantMsg.scopeGeneration,
+      contextEpoch: assistantMsg.contextEpoch,
+      visibilityRefs: [
+        ...Array.from({ length: 41 }, (_, index) => ({
+          sourceKind: "board" as const,
+          projectId: projA.id,
+          sourceId: `visible-${index}`,
+          sourceRevision: null,
+        })),
+        {
+          sourceKind: "board",
+          projectId: projC.id,
+          sourceId: projC.id,
+          sourceRevision: null,
+        },
+      ],
+    });
+    const otherProjection = await listDiscussionMessages(
+      database.db,
+      otherUser,
+      discussionId,
+      { limit: 20 },
+    );
+
+    expect(otherProjection.items.at(-1)).toMatchObject({
+      body: "",
+      restricted: true,
+    });
+    expect(otherProjection.items.at(-1)?.citations).toHaveLength(40);
+
     const events = await database.db
       .select()
       .from(spaceDiscussionEvents)
@@ -574,7 +641,7 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     }
   });
 
-  it("enforces token isolation, A+B subset boundary on handleExt/handleKnowledgeExt, and PG launch-origin trigger", async () => {
+  it("IT-SDS-06 enforces token isolation, A+B subset boundary on handleExt/handleKnowledgeExt, and PG launch-origin trigger", async () => {
     const owner = await insertUser("member", "Token Owner");
     const projA = await seedProjectRow(database.db as never, {
       slug: "tok-proj-a",
@@ -759,38 +826,61 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
 
     expect(auditRows.length).toBeGreaterThanOrEqual(4);
 
-    // Knowledge ext: refuses company or unselected project C with 404, allows selected A.
-    const kCRes = await handleKnowledgeExt(
-      new Request(
-        `http://localhost:3000/api/v1/ext/knowledge?ownerKind=project&ownerId=${projC.id}`,
-        {
-          method: "GET",
-          headers: { authorization: `Bearer ${issued.secret}` },
-        },
-      ),
-      "knowledge:read",
-      "GET /api/v1/ext/knowledge",
-      async () => NextResponse.json({ items: [], nextCursor: null }),
-      { librarian: "read" },
+    // Exercise the shipped routes and verify the source is committed before disclosure.
+    await database.pool.query(
+      "UPDATE projects SET brain_enabled=true WHERE id=ANY($1::text[])",
+      [[projA.id, projC.id]],
+    );
+    const selectedRecord = randomUUID();
+    const outsideRecord = randomUUID();
+
+    await database.pool.query(
+      `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash)
+        VALUES($1,$2,'procedure','Selected Space knowledge','Exact accepted material',0.99,$1),
+              ($3,$4,'procedure','Outside project knowledge','Outside material',0.99,$3)`,
+      [selectedRecord, projA.id, outsideRecord, projC.id],
+    );
+    const headers = { authorization: `Bearer ${issued.secret}` };
+    const knowledgeUrl = "http://localhost:3000/api/v1/ext/knowledge";
+    const ignored = await knowledgeSearchRoute(
+      new NextRequest(`${knowledgeUrl}?ownerKind=project&ownerId=${projC.id}`, {
+        headers,
+      }),
     );
 
-    expect(kCRes.status).toBe(404);
-
-    const kARes = await handleKnowledgeExt(
-      new Request(
-        `http://localhost:3000/api/v1/ext/knowledge?ownerKind=project&ownerId=${projA.id}`,
-        {
-          method: "GET",
-          headers: { authorization: `Bearer ${issued.secret}` },
-        },
-      ),
-      "knowledge:read",
-      "GET /api/v1/ext/knowledge",
-      async () => NextResponse.json({ items: [], nextCursor: null }),
-      { librarian: "read" },
+    expect(ignored.status).toBe(404);
+    const page = await knowledgeSearchRoute(
+      new NextRequest(`${knowledgeUrl}?limit=1`, { headers }),
     );
 
-    expect(kARes.status).toBe(200);
+    expect(page.status).toBe(200);
+    expect(await page.json()).toMatchObject({
+      items: [{ id: selectedRecord }],
+    });
+    const detail = await knowledgeGetRoute(
+      new NextRequest(`${knowledgeUrl}/${selectedRecord}`, { headers }),
+      { params: Promise.resolve({ recordId: selectedRecord }) },
+    );
+
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({
+      id: selectedRecord,
+      revision: 1,
+    });
+    expect(
+      await database.db
+        .select()
+        .from(spaceDiscussionTurnSources)
+        .where(eq(spaceDiscussionTurnSources.turnId, turnId)),
+    ).toEqual([
+      expect.objectContaining({
+        sourceId: selectedRecord,
+        sourceRevision: "1",
+        projectId: projA.id,
+        restrictionClass: "knowledge_read",
+        knowledgeRestrictions: expect.any(Array),
+      }),
+    ]);
 
     // PostgreSQL trigger `guard_task_launch_token_origin` refuses space_librarian tokens!
     const taskId = await insertTask(projA.id, 99, "Launch trigger test");
@@ -851,7 +941,7 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     await revokeSpaceLibrarianTurnToken(database.db, turnId);
   });
 
-  it("fences mid-turn scope_generation drift (stale_scope) and mid-turn source grant revocation (source_access_revoked)", async () => {
+  it("IT-EDGE-SDS-03 fences mid-turn scope_generation drift (stale_scope) and mid-turn source grant revocation (source_access_revoked)", async () => {
     const owner = await insertUser("member", "Fence Owner");
     const coOwner = await insertUser("member", "Co-Owner");
     const projA = await seedProjectRow(database.db as never, {
@@ -895,10 +985,19 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       .set({ status: "running", startedAt: new Date() })
       .where(eq(spaceDiscussionTurns.id, turn1));
 
-    await database.db
-      .update(spaceDiscussions)
-      .set({ scopeGeneration: 2 })
-      .where(eq(spaceDiscussions.id, disc1));
+    const metadata = await database.pool.query<{ revision: number }>(
+      "SELECT revision FROM spaces WHERE id=$1",
+      [space.id],
+    );
+
+    await setSpaceMember(
+      database.db,
+      owner,
+      space.id,
+      (await insertUser("member")).id,
+      metadata.rows[0].revision,
+      { role: "reader" },
+    );
 
     const staleSettled = await database.db.transaction((tx) =>
       settleSpaceDiscussionTurnInTx(tx as unknown as SpaceDb, {
@@ -926,7 +1025,7 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       true,
     );
 
-    // Case 2: actor removed from space_members mid-turn -> settles as failed (source_access_revoked) with NO assistant message!
+    // Case 2: actor loses a project grant mid-turn -> settles as failed (source_access_revoked) with NO assistant message!
     const { turnId: turn2 } = await seedSpaceDiscussionWithTurn({
       spaceId: space.id,
       actorId: owner.id,
@@ -939,18 +1038,7 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       .set({ status: "running", startedAt: new Date() })
       .where(eq(spaceDiscussionTurns.id, turn2));
 
-    const latestSpace = await database.pool.query(
-      `SELECT revision FROM spaces WHERE id = $1`,
-      [space.id],
-    );
-
-    await removeSpaceMember(
-      database.db as unknown as SpaceDb,
-      coOwner,
-      space.id,
-      owner.id,
-      Number(latestSpace.rows[0].revision),
-    );
+    await removeProjectMember(projA.id, owner.id);
 
     const revokedSettled = await database.db.transaction((tx) =>
       settleSpaceDiscussionTurnInTx(tx as unknown as SpaceDb, {
@@ -1130,5 +1218,90 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     );
 
     expect(Number(evCount.rows[0].c)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("retains a running cancellation through host failure and releases the assignment only after recovery", async () => {
+    const owner = await insertUser("member", "Stop Owner");
+    const space = await createSpace(
+      database.db,
+      owner,
+      "idem-space-stop-0001",
+      {
+        slug: "durable-stop-space",
+        name: "Durable stop",
+        projectIds: [],
+      },
+    );
+    const { discussionId, turnId } = await seedSpaceDiscussionWithTurn({
+      spaceId: space.id,
+      actorId: owner.id,
+      userBody: "Give me an overview",
+      selectedProjectIds: [],
+    });
+    const hostRefusal = () =>
+      new MaisterError("PRECONDITION", "Host cannot stop the session yet");
+
+    fake.failOnce("deleteSession", hostRefusal());
+    await dispatchSpaceDiscussionTurn(database.db, turnId, { hosts });
+
+    fake.failOnce("deleteSession", hostRefusal());
+    const receipt = await actOnSpaceDiscussionTurn(
+      database.db,
+      owner,
+      discussionId,
+      turnId,
+      "idem-durable-stop-001",
+      {
+        action: "cancel",
+        expectedAttemptId: turnId,
+        expectedStatus: "running",
+      },
+      { hosts },
+    );
+    const [pending] = await database.db
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, turnId));
+    const [assignment] = await database.db
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.runId, pending.runId!));
+    const [token] = await database.db
+      .select({ revokedAt: projectTokens.revoked_at })
+      .from(projectTokens)
+      .where(eq(projectTokens.space_discussion_turn_id, turnId));
+
+    expect(receipt.status).toBe("running");
+    expect(pending).toMatchObject({
+      status: "running",
+      stopOutcome: { status: "cancelled" },
+      responseMessageId: null,
+    });
+    expect(assignment.state).toBe("active");
+    expect(token.revokedAt).toBeInstanceOf(Date);
+    expect(
+      [...fake.sessions.values()].some((session) => session.status === "live"),
+    ).toBe(true);
+
+    await reconcileSpaceDiscussionTurns(database.db, new Date(), hosts);
+
+    const [settled] = await database.db
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, turnId));
+    const [released] = await database.db
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, assignment.id));
+
+    expect(settled).toMatchObject({
+      status: "cancelled",
+      stopOutcome: null,
+      responseMessageId: null,
+    });
+    expect(released.state).toBe("released");
+    expect(
+      [...fake.sessions.values()].some((session) => session.status === "live"),
+    ).toBe(false);
   });
 });

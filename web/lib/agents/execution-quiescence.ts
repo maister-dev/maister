@@ -7,6 +7,7 @@ import type {
   ExecutionCommand,
 } from "@/lib/db/schema";
 import type { BoundClient, ExecutionHosts } from "@/lib/execution-host";
+import type { SessionCreateOwner } from "@/lib/execution-host/create-intent";
 
 import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
@@ -116,11 +117,10 @@ export async function hasRejectedAgentCreateEvidence(
   return true;
 }
 
-async function readRejectedAgentCreateOwner(
-  db: Db,
+function readQuiescentCreateRejectionOwner(
   command: ExecutionCommand,
   binding: Readonly<{ assignment: ExecutionAssignment; hostKey: string }>,
-): Promise<AgentTurn | null> {
+): SessionCreateOwner | null {
   const receipt = command.receiptEvidence;
   const details = receipt?.body.details;
   const quiescence =
@@ -151,24 +151,104 @@ async function readRejectedAgentCreateOwner(
         receipt.evidenceV2.assignmentId !== binding.assignment.id))
   )
     return null;
-  const { intent } = readCreateIntent(command, binding.hostKey);
 
-  if (intent.owner.variant !== "agent") return null;
+  return readCreateIntent(command, binding.hostKey).intent.owner;
+}
+
+async function readRejectedAgentCreateOwner(
+  db: Db,
+  command: ExecutionCommand,
+  binding: Readonly<{ assignment: ExecutionAssignment; hostKey: string }>,
+): Promise<AgentTurn | null> {
+  const owner = readQuiescentCreateRejectionOwner(command, binding);
+
+  if (owner?.variant !== "agent") return null;
   const [turn] = await db
     .select()
     .from(agentTurns)
-    .where(eq(agentTurns.id, intent.owner.turnId));
+    .where(eq(agentTurns.id, owner.turnId));
 
   if (
     !turn ||
     turn.runId !== command.runId ||
     turn.executionAssignmentId !== binding.assignment.id ||
     turn.assignmentEpoch !== binding.assignment.epoch ||
-    turn.ordinal !== intent.owner.promptOrdinal
+    turn.ordinal !== owner.promptOrdinal
   )
     return null;
 
   return turn;
+}
+
+/** A Space turn that never bound a session can stop on an exact host rejection. */
+export async function hasRejectedSpaceTurnCreateEvidence(
+  db: Db,
+  input: { runId: string; assignmentId: string; turnId: string },
+): Promise<boolean> {
+  const [binding] = await db
+    .select({
+      assignment: executionAssignments,
+      hostKey: executionHosts.hostKey,
+    })
+    .from(executionAssignments)
+    .innerJoin(
+      executionHosts,
+      eq(executionHosts.id, executionAssignments.executionHostId),
+    )
+    .where(
+      and(
+        eq(executionAssignments.id, input.assignmentId),
+        eq(executionAssignments.runId, input.runId),
+      ),
+    );
+
+  if (!binding) return false;
+  const [incarnation] = await db
+    .select({ id: runSessionIncarnations.id })
+    .from(runSessionIncarnations)
+    .where(eq(runSessionIncarnations.runId, input.runId))
+    .limit(1);
+  const [boundSession] = await db
+    .select({ id: runSessions.id })
+    .from(runSessions)
+    .where(
+      and(
+        eq(runSessions.runId, input.runId),
+        or(
+          isNotNull(runSessions.hostSessionId),
+          isNotNull(runSessions.acpSessionId),
+        ),
+      ),
+    )
+    .limit(1);
+
+  if (incarnation || boundSession) return false;
+  const commands = await db
+    .select()
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, input.runId),
+        inArray(executionCommands.kind, [
+          "session.create",
+          "session.prompt",
+          "session.steer",
+        ]),
+        sql`NOT ((${executionCommands.state} = 'failed' AND ${executionCommands.attempts} = 0
+      AND ${executionCommands.lastError}->>'reason' = 'space_turn_stop_before_session_delivery') IS TRUE)`,
+      ),
+    );
+
+  return (
+    commands.length > 0 &&
+    commands.every((command) => {
+      const owner = readQuiescentCreateRejectionOwner(command, binding);
+
+      return (
+        owner?.variant === "space_discussion" && owner.turnId === input.turnId
+      );
+    })
+  );
 }
 
 /** A fresh qualification may follow completed model work, but cannot hide an unproven failed spawn. */
@@ -279,10 +359,11 @@ async function hasAssignmentDispatchEvidence(
         eq(executionCommands.executionAssignmentId, assignment.id),
         inArray(executionCommands.kind, ["session.create", "session.prompt"]),
         sql`NOT ((${executionCommands.state} = 'failed' AND ${executionCommands.attempts} = 0
-          AND ${executionCommands.lastError}->>'reason' = 'addressed_stop_before_session_delivery') IS TRUE)`,
+          AND ${executionCommands.lastError}->>'reason' IN ('addressed_stop_before_session_delivery', 'space_turn_stop_before_session_delivery')) IS TRUE)`,
       ),
     )
     .limit(1);
+
   if (command) return true;
 
   const [incarnation] = await db
@@ -298,6 +379,7 @@ async function hasAssignmentDispatchEvidence(
       ),
     )
     .limit(1);
+
   if (incarnation) return true;
 
   const [session] = await db
@@ -525,9 +607,11 @@ export async function stopCurrentAgentExecution(
 ): Promise<boolean> {
   if (!run.executionAssignmentId) return false;
   const client = await hosts.forAssignment({ id: run.executionAssignmentId });
+
   await db.transaction((tx) => assertCurrentAgentTeardown(tx, client));
 
   let stopped = false;
+
   for (const session of await client.sessionsForRun()) {
     if (
       session.status !== "live" ||
@@ -555,9 +639,11 @@ export async function assertHistoricalAgentAssignmentsQuiescent(
     .select()
     .from(executionAssignments)
     .where(eq(executionAssignments.runId, run.id));
+
   for (const assignment of assignments) {
     if (assignment.id === run.executionAssignmentId) continue;
     const identity = { id: run.id, executionAssignmentId: assignment.id };
+
     if (!(await hasAssignmentDispatchEvidence(db, assignment))) continue;
     await assertAgentSessionBindingsQuiescent(db, identity);
     await assertNoLiveAgentSessions(db, identity, hosts);
@@ -577,6 +663,7 @@ export async function assertTerminalAgentCleanupExecutionQuiescent(
     .select()
     .from(executionAssignments)
     .where(eq(executionAssignments.runId, run.id));
+
   if (assignments.some((assignment) => assignment.state === "active"))
     throw new MaisterError(
       "PRECONDITION",
@@ -590,8 +677,10 @@ export async function assertTerminalAgentCleanupExecutionQuiescent(
     );
 
   const observedHosts = new Set<string>();
+
   for (const assignment of assignments) {
     const identity = { id: run.id, executionAssignmentId: assignment.id };
+
     if (await hasAssignmentDispatchEvidence(db, assignment))
       await assertAgentSessionBindingsQuiescent(db, identity);
     if (observedHosts.has(assignment.executionHostId)) continue;

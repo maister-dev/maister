@@ -189,7 +189,7 @@ tags:
       history deletion, the conversation SSE stream, and the admin enablement.
   - name: spaces
     description: >-
-      (Designed — ADR-229..230) Multi-project Spaces, membership, orphan-owner
+      (Implemented — ADR-229..230) Multi-project Spaces, membership, orphan-owner
       recovery, scoped Product discussions and bind CAS, isolated `space_librarian`
       turns and SSE stream, proposal revisions and atomic confirmation, outcome
       review basis/decisions, 2×2 release qualification, and target-scoped release
@@ -26746,6 +26746,30 @@ paths:
         "409": { $ref: "#/components/responses/SpaceConflict" }
         "422": { $ref: "#/components/responses/SpaceConfig" }
 
+  /api/spaces/{spaceId}/members:
+    post:
+      tags: [spaces]
+      operationId: inviteSpaceMember
+      summary: Set the Space role of an active account using its exact email address
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceMemberInviteBody" }
+      responses:
+        "200":
+          description: Space member and assigned role
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceMemberSummary" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
   /api/spaces/{spaceId}/members/{userId}:
     put:
       tags: [spaces]
@@ -26843,6 +26867,10 @@ paths:
       tags: [spaces]
       operationId: getSpaceOverview
       summary: (Implemented — ADR-229) Scope-safe Space work overview grouped by initiative or project
+      description: |
+        The cursor continues the selected grouping. `initiative` pages the
+        initiatives and includes a bounded preview of projects on the first
+        page. Use `project` to page the complete visible project list.
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -26870,7 +26898,7 @@ paths:
     get:
       tags: [spaces]
       operationId: listSpaceDiscussions
-      summary: (Designed — ADR-229) List unbound, project, or Space discussions visible to the caller
+      summary: (Implemented — ADR-229) List unbound, project, or Space discussions visible to the caller
       security: [{ sessionCookie: [] }]
       parameters:
         - name: scopeKind
@@ -26903,7 +26931,7 @@ paths:
     post:
       tags: [spaces]
       operationId: createSpaceDiscussion
-      summary: (Designed — ADR-229) Create an unbound, project, or Space discussion with optional first turn
+      summary: (Implemented — ADR-229) Create an unbound, project, or Space discussion with optional first turn
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceIdempotencyKey"
@@ -26932,7 +26960,7 @@ paths:
     get:
       tags: [spaces]
       operationId: getSpaceDiscussion
-      summary: (Designed — ADR-229) Read discussion metadata, scope generation, active turn, and visible proposal pointer
+      summary: (Implemented — ADR-229) Read discussion metadata, scope generation, active turn, and visible proposal pointer
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -26947,7 +26975,7 @@ paths:
     put:
       tags: [spaces]
       operationId: updateSpaceDiscussionViewerState
-      summary: (Designed — ADR-229) Update per-viewer archive state or advance monotonic read cursor
+      summary: (Implemented — ADR-229) Update per-viewer archive state or advance monotonic read cursor
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -26969,7 +26997,7 @@ paths:
     post:
       tags: [spaces]
       operationId: previewSpaceDiscussionBind
-      summary: (Designed — ADR-229) Preview audience & transferable messages before binding an unbound discussion
+      summary: (Implemented — ADR-229) Preview audience & transferable messages before binding an unbound discussion
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -26992,7 +27020,7 @@ paths:
     post:
       tags: [spaces]
       operationId: confirmSpaceDiscussionBind
-      summary: (Designed — ADR-229) Bind an unbound discussion to a project or Space retaining IDs
+      summary: (Implemented — ADR-229) Bind an unbound discussion to a project or Space retaining IDs
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -27016,7 +27044,7 @@ paths:
     get:
       tags: [spaces]
       operationId: listSpaceDiscussionMessages
-      summary: (Designed — ADR-229) List source-filtered discussion messages by sequence cursor or anchor
+      summary: (Implemented — ADR-229) List source-filtered discussion messages by sequence cursor or anchor
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -27046,7 +27074,7 @@ paths:
     post:
       tags: [spaces]
       operationId: appendSpaceDiscussionMessage
-      summary: (Designed — ADR-229) Append a message and admit at most one scoped space_librarian turn
+      summary: (Implemented — ADR-229) Append a message and admit at most one scoped space_librarian turn
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -27079,7 +27107,12 @@ paths:
     post:
       tags: [spaces]
       operationId: actOnSpaceDiscussionTurn
-      summary: (Designed — ADR-229) Retry or cancel a scoped discussion turn
+      description: |
+        Cancelling a running turn persists a stop request and revokes its
+        credential. The response may remain `running` while the host stops.
+        Subsequent discussion events report terminal settlement after confirmed
+        host quiescence.
+      summary: (Implemented — ADR-229) Retry or cancel a scoped discussion turn
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -27107,7 +27140,7 @@ paths:
     get:
       tags: [spaces]
       operationId: streamSpaceDiscussion
-      summary: (Designed — ADR-229) Pointer-only SSE stream for a shared or unbound discussion
+      summary: (Implemented — ADR-229) Pointer-only SSE stream for a shared or unbound discussion
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -27140,7 +27173,7 @@ paths:
     get:
       tags: [spaces]
       operationId: getSpaceProposal
-      summary: (Designed — ADR-230) Read current or exact revision of a discussion proposal draft
+      summary: (Implemented — ADR-230) Read current or exact revision of a discussion proposal draft
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -27161,7 +27194,12 @@ paths:
     post:
       tags: [spaces]
       operationId: confirmSpaceProposal
-      summary: (Designed — ADR-230) Atomically materialize a proposal revision into initiative, tasks, and cross-project relations
+      summary: (Implemented — ADR-230) Atomically materialize a proposal revision into initiative, tasks, and cross-project relations
+      description: |
+        Native task titles and descriptions come from explicitly submitted
+        destination-board publications. Provide one publication for each
+        required item identified by the current proposal. Omission returns
+        `403 task_publication_required` with zero materialized changes.
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceDiscussionId"
@@ -27193,7 +27231,7 @@ paths:
     get:
       tags: [spaces]
       operationId: listSpaceInitiatives
-      summary: (Designed — ADR-230) List Space initiatives filtered by current source grants
+      summary: (Implemented — ADR-230) List Space initiatives filtered by current source grants
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -27221,15 +27259,11 @@ paths:
     get:
       tags: [spaces]
       operationId: getSpaceInitiative
-      summary: (Designed — ADR-230) Read guarded initiative detail, progress, linked tasks, and review basis
+      summary: (Implemented — ADR-230) Read guarded initiative detail, progress, linked tasks, and review basis
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
         - $ref: "#/components/parameters/SpaceInitiativeId"
-        - name: reviewBasisId
-          in: query
-          required: false
-          schema: { type: string, format: uuid }
       responses:
         "200":
           description: Guarded initiative projection
@@ -27242,7 +27276,11 @@ paths:
     post:
       tags: [spaces]
       operationId: createSpaceInitiativeAmendment
-      summary: (Designed — ADR-230) Confirm a scope amendment retaining prior task IDs and historical decisions
+      summary: (Implemented — ADR-230) Confirm a scope amendment retaining prior task IDs and historical decisions
+      description: |
+        Provide a destination-board publication for each new task or changed
+        native task statement identified by the current proposal. The service
+        retains unchanged native task text.
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -27270,7 +27308,7 @@ paths:
     post:
       tags: [spaces]
       operationId: createSpaceTaskRelation
-      summary: (Designed — ADR-230) Create a cycle-guarded cross-project task relation within Space scope
+      summary: (Implemented — ADR-230) Create a cycle-guarded cross-project task relation within Space scope
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -27294,7 +27332,7 @@ paths:
     delete:
       tags: [spaces]
       operationId: deleteSpaceTaskRelation
-      summary: (Designed — ADR-230) Delete a Space-attributed cross-project task relation
+      summary: (Implemented — ADR-230) Delete a Space-attributed cross-project task relation
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -27470,6 +27508,10 @@ paths:
       tags: [spaces]
       operationId: createSpaceReleaseSet
       summary: Pin baseline and candidate commits/digests and initialize 2×2 qualification
+      description: |
+        Initial qualification supports one platform repository and one package
+        repository. Both tuples must use the same projects and package name.
+        Each package commit must equal the peeled tag commit.
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
@@ -50843,7 +50885,7 @@ components:
 
     SpaceRefusalReason:
       type: string
-      description: "(Designed — ADR-229..230) Typed details.reason values matching SPC, SDS, and CRL analytics refusal tables 1:1."
+      description: "(Implemented — ADR-229..230) Typed details.reason values matching SPC, SDS, and CRL analytics refusal tables 1:1."
       enum:
         - space_retired
         - space_owner_frozen
@@ -50864,11 +50906,13 @@ components:
         - space_librarian_disabled
         - space_librarian_daily_cap
         - proposal_revision_stale
+        - task_publication_required
         - gating_cycle_detected
         - dependency_graph_too_large
         - relation_already_owned
         - evidence_missing_or_stale
         - review_basis_stale
+        - incomplete_qualification
         - no_safe_release_order
         - target_cell_failed
         - overlapping_release_in_flight
@@ -51033,6 +51077,14 @@ components:
       additionalProperties: false
       properties:
         roleLabel: { type: string, minLength: 1, maxLength: 64 }
+    SpaceMemberInviteBody:
+      type: object
+      additionalProperties: false
+      required: [email, role]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        role: { $ref: "#/components/schemas/SpaceRole" }
+
     SpaceMemberSetBody:
       type: object
       additionalProperties: false
@@ -51114,7 +51166,7 @@ components:
     SpaceDiscussionDetail:
       type: object
       additionalProperties: false
-      required: [discussion, activeTurn, currentProposalId, canSend, canBind]
+      required: [discussion, activeTurn, currentProposalId, currentProposalRevision, canSend, canBind]
       properties:
         discussion: { $ref: "#/components/schemas/SpaceDiscussionSummary" }
         activeTurn:
@@ -51122,12 +51174,13 @@ components:
             - { $ref: "#/components/schemas/SpaceDiscussionTurn" }
             - { type: object, nullable: true, enum: [null] }
         currentProposalId: { type: string, format: uuid, nullable: true }
+        currentProposalRevision: { type: integer, minimum: 1, nullable: true }
         canSend: { type: boolean }
         canBind: { type: boolean }
     SpaceDiscussionCreateResult:
       type: object
       additionalProperties: false
-      required: [discussion, activeTurn, currentProposalId, canSend, canBind, message, turn]
+      required: [discussion, activeTurn, currentProposalId, currentProposalRevision, canSend, canBind, message, turn]
       properties:
         discussion: { $ref: "#/components/schemas/SpaceDiscussionSummary" }
         activeTurn:
@@ -51135,6 +51188,7 @@ components:
             - { $ref: "#/components/schemas/SpaceDiscussionTurn" }
             - { type: object, nullable: true, enum: [null] }
         currentProposalId: { type: string, format: uuid, nullable: true }
+        currentProposalRevision: { type: integer, minimum: 1, nullable: true }
         canSend: { type: boolean }
         canBind: { type: boolean }
         message:
@@ -51369,7 +51423,7 @@ components:
     SpaceProposalDetail:
       type: object
       additionalProperties: false
-      required: [proposalId, spaceId, discussionId, revision, sourceMessageId, coverageKind, status, title, outcomeSummary, criteria, items, edges, diff, changeLog, payloadDigest]
+      required: [proposalId, spaceId, discussionId, revision, sourceMessageId, coverageKind, status, title, outcomeSummary, criteria, items, edges, diff, changeLog, payloadDigest, nativeTaskPublicationRequiredItemIds]
       properties:
         canConfirm: { type: boolean }
         linkedInitiative:
@@ -51411,6 +51465,11 @@ components:
           maxItems: 50
           items: { $ref: "#/components/schemas/SpaceProposalChangeEntry" }
         payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        nativeTaskPublicationRequiredItemIds:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_-]+$" }
     SpaceProposalConfirmBody:
       type: object
       additionalProperties: false
@@ -51419,6 +51478,10 @@ components:
         expectedRevision: { type: integer, minimum: 1 }
         expectedScopeGeneration: { type: integer, minimum: 1 }
         payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        taskPublications:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceProposalTaskItem" }
     SpaceProposalConfirmReceipt:
       type: object
       additionalProperties: false
@@ -51448,6 +51511,10 @@ components:
         proposalId: { type: string, format: uuid }
         expectedProposalRevision: { type: integer, minimum: 1 }
         payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        taskPublications:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceProposalTaskItem" }
     SpaceInitiativeSummary:
       type: object
       additionalProperties: false
@@ -51740,7 +51807,7 @@ components:
     SpaceReleaseSetDetail:
       type: object
       additionalProperties: false
-      required: [releaseSetId, spaceId, initiativeId, agreementRevision, environmentTier, contractVersion, baselineTuple, candidateTuple, tupleDigest, status, selectedOrder, transitionSafetySummary, matrixCells, steps]
+      required: [releaseSetId, spaceId, initiativeId, agreementRevision, environmentTier, contractVersion, qualificationGeneration, qualificationRequestedAt, baselineTuple, candidateTuple, tupleDigest, status, selectedOrder, transitionSafetySummary, matrixCells, steps]
       properties:
         releaseSetId: { type: string, format: uuid }
         spaceId: { type: string, format: uuid }
@@ -51748,6 +51815,8 @@ components:
         agreementRevision: { type: integer, minimum: 1 }
         environmentTier: { type: string, enum: [dev, staging, canary, production] }
         contractVersion: { type: string, minLength: 1, maxLength: 64 }
+        qualificationGeneration: { type: integer, minimum: 1 }
+        qualificationRequestedAt: { type: string, format: date-time, nullable: true }
         baselineTuple: { $ref: "#/components/schemas/SpaceReleaseTuple" }
         candidateTuple: { $ref: "#/components/schemas/SpaceReleaseTuple" }
         tupleDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
@@ -51791,8 +51860,16 @@ components:
         expectedAgreementRevision: { type: integer, minimum: 1 }
         environmentTier: { type: string, enum: [dev, staging, canary, production] }
         contractVersion: { type: string, minLength: 1, maxLength: 64 }
-        baselineTuple: { $ref: "#/components/schemas/SpaceReleaseTuple" }
-        candidateTuple: { $ref: "#/components/schemas/SpaceReleaseTuple" }
+        baselineTuple:
+          allOf:
+            - $ref: "#/components/schemas/SpaceReleaseTuple"
+            - properties:
+                pins: { minItems: 2, maxItems: 2 }
+        candidateTuple:
+          allOf:
+            - $ref: "#/components/schemas/SpaceReleaseTuple"
+            - properties:
+                pins: { minItems: 2, maxItems: 2 }
         declaredOrders:
           type: array
           maxItems: 16
@@ -51843,9 +51920,10 @@ components:
     SpaceReleaseObservationCreateBody:
       type: object
       additionalProperties: false
-      required: [sourceKind, verdict, observedRef, summary]
+      required: [sourceKind, leaseEpoch, verdict, observedRef, summary]
       properties:
-        sourceKind: { type: string, enum: [native_package_attachment, external_observer, human_attestation] }
+        sourceKind: { type: string, enum: [external_observer] }
+        leaseEpoch: { type: integer, minimum: 1, maximum: 9007199254740991 }
         verdict: { type: string, enum: [verified, mismatch, failed] }
         observedRef: { type: string, minLength: 1, maxLength: 256 }
         observedDigest: { type: string, nullable: true, pattern: "^[a-f0-9]{64}$" }

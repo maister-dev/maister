@@ -12,7 +12,7 @@ A Space discussion provides a durable, addressable Product conversation (`unboun
 - **Discussion message** (`space_discussion_messages`, `0421`): immutable `(discussion_id, seq)`-ordered transcript entry with author, `scope_generation`, `visibility_refs`, and per-author `client_message_id` idempotency.
 - **Viewer state** (`space_discussion_viewer_states`, `0421`): per-`(discussion_id, user_id)` personal `archived_at`, `read_through_seq`, and optimistic `revision`.
 - **Bind preview and receipt** (`space_discussion_bind_previews`, `0421`): short-lived server token pinning `old_scope_generation`, target scope/audience generations, transcript watermark `seq`, and transferable message digest.
-- **Scoped discussion turn** (`space_discussion_turns`, `0422`): isolated execution owner (distinct from `librarian_turns`) snapshotting `requested_by_user_id`, `scope_generation`, `selected_project_ids`, and `run_id` (`run_kind = 'space_librarian'`).
+- **Scoped discussion turn** (`space_discussion_turns`, `0422`, `0428`): isolated execution owner (distinct from `librarian_turns`) snapshotting `requested_by_user_id`, `scope_generation`, `selected_project_ids`, and `run_id` (`run_kind = 'space_librarian'`). A running turn can retain a stop outcome until its exact assignment is quiescent.
 - **Source disclosure set and stream event** (`space_discussion_turn_sources`, `space_discussion_events`, `0422`): full observed tool-boundary source restrictions/revisions and pointer-only SSE replay log (`discussion.changed`, `discussion.reset`).
 - **Proposal draft** (`space_proposals`, `space_proposal_revisions`, `0423`): CAS-versioned structured draft (`deliverable_only | release_coupled`), criteria, proposed project tasks, and directed edges linked to its originating message.
 
@@ -37,11 +37,14 @@ The scoped Librarian turn lifecycle enforces at most one active (`queued | runni
 stateDiagram-v2
     [*] --> Queued: appendDiscussionMessage (atomic message + queued turn)
     Queued --> Running: worker claims turn + mints space_librarian token
-    Running --> Completed: source recheck passes -> write assistant message + optional proposal
-    Running --> StaleScope: scope_generation changed mid-turn
-    Running --> Cancelled: actor/owner stops turn
-    Running --> TimedOut: deadline_at exceeded
-    Running --> Failed: executor or protocol failure (no partial proposal)
+    Running --> Completed: canonical exit + source recheck -> write assistant message + optional proposal
+    Running --> StopPending: retain stop outcome and revoke turn token
+    StopPending --> StopPending: retry unconfirmed host teardown
+    StopPending --> StaleScope: quiescence proved after scope drift
+    StopPending --> Cancelled: quiescence proved after cancellation
+    StopPending --> TimedOut: quiescence proved after deadline
+    StopPending --> Failed: quiescence proved after failure or host loss
+    Running --> Failed: canonical exit + result or source check failed
     Queued --> Cancelled: actor/owner stops before dispatch
 ```
 
@@ -64,7 +67,7 @@ sequenceDiagram
     DB-->>API: COMMIT + emit discussion.changed
 ```
 
-Sending a message and streaming updates uses a subscribe-then-catch-up protocol over pointer-only SSE frames while re-evaluating per-viewer source visibility on every read (`A03`, `E02`).
+The stream subscribes to a shared PostgreSQL notification connection before reading its replay cursor. Commit notifications wake authorized replay or access rechecks for the affected discussion, viewer, or source project. Notification payloads stay inside the server. Idle heartbeats do not query the database. If the listener disconnects, the stream closes and the client reconnects from its durable cursor (`A03`, `E02`).
 
 ```mermaid
 flowchart TD
@@ -77,6 +80,8 @@ flowchart TD
     Recheck --> Emit[Commit assistant message / proposal revision + emit discussion.changed]
     Emit --> SSE[SSE sends pointer-only frame; clients refetch filtered GET /messages]
 ```
+
+Cancellation while a turn is running retains the requested outcome, revokes its capability, and keeps the assignment active until the host stop is proved. The cancellation receipt can still report `running` while teardown is pending. Deadlines, scope drift, host loss, and dispatch failures use the same durable stop path. Prompt application publishes a completed reply only after canonical exit evidence and fresh host inventory agree. A create that never reached the host or was durably rejected can settle without a process exit record.
 
 ## Refusal reason taxonomy
 
@@ -91,14 +96,16 @@ flowchart TD
 | `space_librarian_daily_cap` | `429 BUDGET_EXCEEDED` | Caller exceeded the `200` daily Space Librarian turns budget |
 | `proposal_revision_stale` | `409 CONFLICT` | Proposal revision update or confirm raced against a newer `space_proposals.revision` |
 
+Scoped MCP exposes knowledge search, exact knowledge records, and repository tree and text-file reads. Project and task context is assembled from the selected projects. Repository tools require the live turn token, an actively selected project, and the actor's native `readRepoFiles` grant. The first successful read pins the registered default branch commit per project and turn. Tree reads expose at most 200 entries per page and file reads return at most 32 KiB of tracked text. The tool commits the exact project, path, revision, and disclosure digest before returning data. Knowledge reads likewise commit exact revisions and source restrictions before return. Later replies inherit earlier message restrictions. Viewers must pass every recorded source check even when the UI shows only 40 citations. Replies written before complete tool capture remain restricted.
+
 ## Expectations
 
 - **SDS-01:** Personal `librarian_conversations` singletons, personal memory, and legacy native Run URLs MUST remain isolated from `space_discussions` and `space_discussion_turns`.
 - **SDS-02:** Binding an `unbound` discussion to `project` or `space` MUST execute via `preview` then `confirm` only while zero turns are `queued | running`, preserve `discussion_id` and all `message_id`s, and keep private-derived messages restricted from new readers.
 - **SDS-03:** At most one turn per discussion MUST be `queued | running` at any instant (`space_discussion_turns_one_active_uq`); concurrent different sends MUST fail with `409 CONFLICT` (`turn_in_progress`) while preserving the caller's unsent draft.
-- **SDS-04:** A `space_librarian` execution MUST use `run_kind = 'space_librarian'`, `execution_commands.owner_kind = 'space_discussion_turn'`, `create_intent.owner.variant = 'space_discussion'`, and `project_tokens.token_kind = 'space_librarian'` excluded from `guard_task_launch_token_origin.sql`, with read-only plus proposal-draft `'space-librarian'` MCP tools only.
+- **SDS-04:** A `space_librarian` execution MUST use `run_kind = 'space_librarian'`, `execution_commands.owner_kind = 'space_discussion_turn'`, `create_intent.owner.variant = 'space_discussion'`, and `project_tokens.token_kind = 'space_librarian'` excluded from `guard_task_launch_token_origin.sql`, with source-recorded read-only `'space-librarian'` MCP tools. Proposal drafts travel in the assistant's structured response.
 - **SDS-05:** Generic `/api/runs/{runId}/stream`, `/transcript`, `/artifacts`, and `/runtime-objects/*` endpoints MUST refuse `run_kind = 'space_librarian'` executions so raw execution logs never substitute for guarded shared transcripts.
-- **SDS-06:** A scoped turn MUST snapshot `actor_user_id`, `scope_generation`, `selected_project_ids`, and `source_restrictions`, exposing only the selected authorized project subset (`A+B` out of `A+B+C`) to MCP tools and prompts.
+- **SDS-06:** A scoped turn MUST snapshot `actor_user_id`, `scope_generation`, `selected_project_ids`, and `source_restrictions`, exposing only the selected authorized project subset (`A+B` out of `A+B+C`) to MCP tools and prompts. A repository read MUST recheck current authority at source capture and remain on the pinned commit for the rest of the turn.
 - **SDS-07:** Message reads, proposal diffs, citations, generated titles, and next-speaker prompts MUST apply the native source-disclosure predicate (`readBoard`, `readRepoFiles`, Brain/artifact guards) per viewer before returning any text or metadata.
 - **SDS-08:** Updating a proposal draft MUST use optimistic CAS on `space_proposals.revision` (`409` `proposal_revision_stale`), record its source message and diff, and never allow an informational clarification answer or stale attempt to overwrite a newer draft head.
 - **SDS-09:** `GET /api/space-discussions/{discussionId}/stream` MUST emit only pointer-only `discussion.changed`, `discussion.reset`, and id-less `discussion.heartbeat` frames (`space-discussions.asyncapi.yaml`) with zero message bodies, prompts, tool outputs, or hidden project identifiers.

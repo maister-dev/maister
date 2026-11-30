@@ -14,6 +14,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import pino from "pino";
 
+import { isSpaceRepositoryTool } from "../../runtime/space-repository-tools";
+
 import { isKnowledgeTool } from "./knowledge-tools";
 import { httpAuthContext, type AuthContext } from "./auth";
 import { isLaunchAdmissionTool } from "./task-launch-tools";
@@ -137,7 +139,8 @@ function buildServer(transportType: "stdio" | "http"): Server {
                 toolName === "ask_human" ||
                 isLaunchAdmissionTool(toolName) ||
                 isDelegationAdmissionTool(toolName) ||
-                isKnowledgeTool(toolName)) &&
+                isKnowledgeTool(toolName) ||
+                isSpaceRepositoryTool(toolName)) &&
               result.publicBody
                 ? JSON.stringify(result.publicBody)
                 : (result.message ?? `Error ${result.status}`),

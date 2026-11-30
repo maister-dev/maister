@@ -7,6 +7,7 @@ import pino from "pino";
 import { z } from "zod";
 
 import { MaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 
 type Target = typeof spaceReleaseTargets.$inferSelect;
 const log = pino({
@@ -102,14 +103,12 @@ export async function readExternalReleaseState(
 
       return null;
     }
-    const payload = await response.text();
-    const value =
-      payload.length <= 16_384
-        ? installedStateSchema.safeParse(JSON.parse(payload))
-        : null;
+    const value = installedStateSchema.safeParse(
+      await readBoundedJson(response, 16_384),
+    );
 
     if (
-      !value?.success ||
+      !value.success ||
       value.data.deploymentScopeKey !== target.deploymentScopeKey
     )
       return null;

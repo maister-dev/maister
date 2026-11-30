@@ -335,6 +335,7 @@ export async function lockCreateOwner(
       turn?.runId === run.id &&
       turn.discussionId === input.owner.discussionId &&
       turn.status === "running" &&
+      (check === "ack" || turn.stopOutcome === null) &&
       input.owner.promptOrdinal === 0
     );
   }

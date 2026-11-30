@@ -14,7 +14,7 @@ import { isMaisterError } from "@/lib/errors";
 import {
   getSpaceWorkDetails,
   listEnrollableProjects,
-  listSpaceCandidateUsers,
+  listSpaceOwnerRecoveryCandidates,
 } from "@/lib/spaces/overview";
 import { listSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { listSpaceDiscussions } from "@/lib/spaces/conversations";
@@ -78,12 +78,13 @@ export default async function ProductSpacePage({
 
   const isGlobalAdmin = user.role === "admin";
   const needsProjects = detail.canEdit;
-  const needsCandidates =
-    detail.canManageMembers || (isGlobalAdmin && detail.ownerFrozen);
+  const needsCandidates = isGlobalAdmin && detail.ownerFrozen;
 
   const [enrollableProjects, candidateUsers] = await Promise.all([
     needsProjects ? listEnrollableProjects(db, user) : Promise.resolve([]),
-    needsCandidates ? listSpaceCandidateUsers(db) : Promise.resolve([]),
+    needsCandidates
+      ? listSpaceOwnerRecoveryCandidates(db, user)
+      : Promise.resolve([]),
   ]);
 
   const t = await getTranslations("spaces");

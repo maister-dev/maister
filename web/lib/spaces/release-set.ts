@@ -6,7 +6,6 @@ import type {
   CreateReleaseSetInput,
   CreateReleaseTargetInput,
 } from "./release-contract";
-import type { ReleasePin } from "./release-matrix";
 
 import { randomUUID } from "node:crypto";
 
@@ -28,7 +27,14 @@ import {
   canonicalReleaseTuple,
   deriveReleaseQualification,
   planReleaseMatrix,
+  supportsNativeReleaseQualification,
 } from "./release-matrix";
+import {
+  matchesQualificationGeneration,
+  readCurrentReleaseQualification,
+  releaseCheckMatchesTuple,
+} from "./release-qualification-evidence";
+import { sealReleaseReviewBasis } from "./release-review-proof";
 
 import {
   projects,
@@ -83,6 +89,36 @@ function targetResponse(row: Target) {
   };
 }
 
+function currentReleaseProjects(
+  db: SpaceDb,
+  spaceId: string,
+  projectIds: string[],
+) {
+  return db
+    .select({ id: projects.id })
+    .from(projects)
+    .innerJoin(spaceProjects, eq(spaceProjects.projectId, projects.id))
+    .where(
+      and(
+        inArray(projects.id, projectIds),
+        isNull(projects.archivedAt),
+        eq(spaceProjects.spaceId, spaceId),
+        eq(spaceProjects.status, "active"),
+      ),
+    )
+    .orderBy(asc(projects.id));
+}
+
+export async function listCurrentReleaseProjectIds(
+  db: SpaceDb,
+  spaceId: string,
+  projectIds: string[],
+): Promise<string[]> {
+  const rows = await currentReleaseProjects(db, spaceId, projectIds);
+
+  return rows.map(({ id }) => id);
+}
+
 export async function lockReleaseProjects(
   tx: SpaceDb,
   spaceId: string,
@@ -90,20 +126,12 @@ export async function lockReleaseProjects(
   viewer: Viewer,
 ): Promise<void> {
   const ordered = [...new Set(projectIds)].sort();
-  const rows = await tx
-    .select({ id: projects.id })
-    .from(projects)
-    .innerJoin(spaceProjects, eq(spaceProjects.projectId, projects.id))
-    .where(
-      and(
-        inArray(projects.id, ordered),
-        isNull(projects.archivedAt),
-        eq(spaceProjects.spaceId, spaceId),
-        eq(spaceProjects.status, "active"),
-      ),
-    )
-    .orderBy(asc(projects.id))
-    .for("no key update", { of: projects });
+  const rows = await currentReleaseProjects(tx, spaceId, ordered).for(
+    "update",
+    {
+      of: projects,
+    },
+  );
 
   if (rows.length !== ordered.length) throw spaceNotFound();
   for (const id of ordered) {
@@ -211,7 +239,7 @@ export async function createSpaceReleaseTarget(
       forUpdate: true,
     });
 
-    assertSpaceWritable(space);
+    assertSpaceWritable(space, { requireOwnerActive: true });
     await lockReleaseProjects(tx, spaceId, [body.projectId], viewer);
     const requestDigest = contentDigest({ kind: "target", body });
     const resultId = await readReleaseReplay(
@@ -318,9 +346,15 @@ async function releaseSetDetail(db: SpaceDb, row: ReleaseSet, stale: boolean) {
         )
         .from(spaceReleaseChecks)
         .where(
-          inArray(
-            spaceReleaseChecks.cellId,
-            cells.map((cell) => cell.id),
+          and(
+            inArray(
+              spaceReleaseChecks.cellId,
+              cells.map((cell) => cell.id),
+            ),
+            eq(
+              spaceReleaseChecks.qualificationGeneration,
+              row.qualificationGeneration,
+            ),
           ),
         )
         .orderBy(
@@ -335,7 +369,16 @@ async function releaseSetDetail(db: SpaceDb, row: ReleaseSet, stale: boolean) {
     row.declaredOrders,
   );
   const qualification = deriveReleaseQualification(matrix, cells);
-  const invalidated = stale || row.status === "stale";
+  const unsupported = !supportsNativeReleaseQualification(
+    row.baselineTuple,
+    row.candidateTuple,
+  );
+  const invalidated = stale || row.status === "stale" || unsupported;
+  const needsQualification =
+    !invalidated &&
+    row.status === "qualified" &&
+    !(await readCurrentReleaseQualification(db, row));
+  const evidenceStale = invalidated || needsQualification;
   const {
     targetPassed,
     safeIntermediateCount,
@@ -350,21 +393,35 @@ async function releaseSetDetail(db: SpaceDb, row: ReleaseSet, stale: boolean) {
     agreementRevision: row.agreementRevision,
     environmentTier: row.environmentTier,
     contractVersion: row.contractVersion,
+    qualificationGeneration: row.qualificationGeneration,
+    qualificationRequestedAt:
+      row.qualificationRequestedAt?.toISOString() ?? null,
     baselineTuple: row.baselineTuple,
     candidateTuple: row.candidateTuple,
     tupleDigest: row.tupleDigest,
-    status: invalidated ? ("stale" as const) : row.status,
-    selectedOrder: invalidated ? null : row.selectedOrder,
+    status: invalidated
+      ? ("stale" as const)
+      : needsQualification
+        ? ("held" as const)
+        : row.status,
+    selectedOrder: evidenceStale ? null : row.selectedOrder,
     transitionSafetySummary: {
-      targetPassed: invalidated ? false : targetPassed,
-      safeIntermediateCount: invalidated ? 0 : safeIntermediateCount,
-      evaluatedIntermediateCount: invalidated ? 0 : evaluatedIntermediateCount,
-      heldReason: invalidated ? "stale_revision" : heldReason,
+      targetPassed: evidenceStale ? false : targetPassed,
+      safeIntermediateCount: evidenceStale ? 0 : safeIntermediateCount,
+      evaluatedIntermediateCount: evidenceStale
+        ? 0
+        : evaluatedIntermediateCount,
+      heldReason:
+        unsupported || needsQualification
+          ? "incomplete_qualification"
+          : invalidated
+            ? "stale_revision"
+            : heldReason,
     },
     matrixCells: cells.map((cell) => ({
       cellKey: cell.cellKey,
       cellRole: cell.cellRole,
-      outcome: invalidated ? ("stale" as const) : cell.outcome,
+      outcome: evidenceStale ? ("stale" as const) : cell.outcome,
       combinationDigest: cell.combinationDigest,
       summary: cell.summary,
       checks: checks
@@ -491,9 +548,15 @@ async function carryIndependentReleaseChecks(
     .selectDistinctOn([spaceReleaseChecks.cellId, spaceReleaseChecks.checkName])
     .from(spaceReleaseChecks)
     .where(
-      inArray(
-        spaceReleaseChecks.cellId,
-        priorCells.map((cell) => cell.id),
+      and(
+        inArray(
+          spaceReleaseChecks.cellId,
+          priorCells.map((cell) => cell.id),
+        ),
+        eq(
+          spaceReleaseChecks.qualificationGeneration,
+          prior.qualificationGeneration,
+        ),
       ),
     )
     .orderBy(
@@ -515,7 +578,10 @@ async function carryIndependentReleaseChecks(
     const evidence = checks.filter(
       (check) =>
         check.cellId === source.id &&
-        check.combinationDigest === cell.combinationDigest,
+        check.combinationDigest === cell.combinationDigest &&
+        check.outcome === source.outcome &&
+        matchesQualificationGeneration(prior, check) &&
+        releaseCheckMatchesTuple(cell.combination, check),
     );
 
     if (
@@ -529,6 +595,7 @@ async function carryIndependentReleaseChecks(
         ...check,
         id: randomUUID(),
         cellId: cell.id,
+        qualificationGeneration: 1,
         evidence: { ...check.evidence, retainedFromCheckId: check.id },
       })),
     );
@@ -578,6 +645,11 @@ export async function createSpaceReleaseSet(
     const candidateTuple = canonicalReleaseTuple(input.candidateTuple);
     const projects = [...agreement.participatingProjectIds].sort();
 
+    if (!supportsNativeReleaseQualification(baselineTuple, candidateTuple))
+      throw new MaisterError(
+        "CONFIG",
+        "Qualification requires the same platform project and one pinned package project in both tuples",
+      );
     if (
       baselineTuple.pins.length !== projects.length ||
       baselineTuple.pins.some(
@@ -633,6 +705,7 @@ export async function createSpaceReleaseSet(
         and(
           eq(spaceReleaseSets.initiativeId, initiativeId),
           eq(spaceReleaseSets.tupleDigest, digest),
+          inArray(spaceReleaseSets.status, ["pending", "qualified"]),
         ),
       )
       .orderBy(desc(spaceReleaseSets.createdAt))
@@ -768,25 +841,6 @@ export async function createSpaceReleaseSet(
   };
 }
 
-function pinsMatchCheck(pins: ReleasePin[], check: ReleaseCheck): boolean {
-  const platform = pins.find(
-    (pin) => !pin.packageName && pin.commitSha === check.platformSha,
-  );
-  const pkg = pins.find(
-    (pin) =>
-      pin.peeledSha &&
-      pin.peeledSha === check.packagePeeledSha &&
-      pin.materialDigest === check.materialDigest,
-  );
-
-  return Boolean(
-    platform &&
-    pkg &&
-    check.engineVersion &&
-    (!platform.engineVersion || platform.engineVersion === check.engineVersion),
-  );
-}
-
 // Trusted qualification harness records observed execution only. Browser requests cannot author these rows.
 async function updateReleaseMatrixProjection(tx: SpaceDb, row: ReleaseSet) {
   const cells = await tx
@@ -818,7 +872,14 @@ async function updateReleaseMatrixProjection(tx: SpaceDb, row: ReleaseSet) {
     })
     .where(eq(spaceReleaseSets.id, row.id));
 
-  return qualification;
+  return planned
+    ? qualification
+    : {
+        ...qualification,
+        status: "held" as const,
+        selectedOrder: null,
+        heldReason: "no_safe_release_order" as const,
+      };
 }
 
 export async function recordReleaseCheck(
@@ -830,7 +891,7 @@ export async function recordReleaseCheck(
 ) {
   return db.transaction(async (tx) => {
     const visible = await readReleaseSet(tx, viewer, releaseSetId);
-    const { space, initiative, agreement } =
+    const { space, memberRole, initiative, agreement } =
       await readAuthorizedInitiativeAgreement(
         tx,
         viewer,
@@ -840,6 +901,11 @@ export async function recordReleaseCheck(
       );
 
     assertSpaceWritable(space);
+    if (memberRole === "reader")
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Current Space contribution is required to record release checks",
+      );
     await lockReleaseProjects(
       tx,
       space.id,
@@ -858,6 +924,12 @@ export async function recordReleaseCheck(
       row.agreementRevision !== initiative.currentAgreementRevision
     )
       releaseConflict("stale_revision");
+    if (!matchesQualificationGeneration(row, check))
+      releaseConflict("stale_revision");
+    if (
+      !supportsNativeReleaseQualification(row.baselineTuple, row.candidateTuple)
+    )
+      releaseConflict("incomplete_qualification");
     const [cell] = await tx
       .select()
       .from(spaceReleaseMatrixCells)
@@ -871,7 +943,7 @@ export async function recordReleaseCheck(
     if (
       !cell ||
       cell.combinationDigest !== check.combinationDigest ||
-      !pinsMatchCheck(cell.combination.pins, check)
+      !releaseCheckMatchesTuple(cell.combination, check)
     )
       releaseConflict("release_ref_mismatch");
     if (!row.requiredChecks.includes(check.checkName))
@@ -883,6 +955,10 @@ export async function recordReleaseCheck(
         and(
           eq(spaceReleaseChecks.cellId, cell.id),
           eq(spaceReleaseChecks.checkName, check.checkName),
+          eq(
+            spaceReleaseChecks.qualificationGeneration,
+            row.qualificationGeneration,
+          ),
         ),
       )
       .orderBy(desc(spaceReleaseChecks.executedAt))
@@ -897,7 +973,8 @@ export async function recordReleaseCheck(
       previous.packagePeeledSha === check.packagePeeledSha &&
       previous.materialDigest === check.materialDigest &&
       previous.engineVersion === check.engineVersion &&
-      previous.refusalReason === (check.refusalReason ?? null)
+      previous.refusalReason === (check.refusalReason ?? null) &&
+      contentDigest(previous.evidence) === contentDigest(check.evidence ?? {})
     ) {
       const cells = await tx
         .select()
@@ -929,12 +1006,20 @@ export async function recordReleaseCheck(
       .where(eq(spaceReleaseMatrixCells.id, cell.id));
     const qualification = await updateReleaseMatrixProjection(tx, row);
 
+    if (qualification.status === "qualified")
+      await sealReleaseReviewBasis(tx, {
+        releaseId: row.id,
+        spaceId: row.spaceId,
+        initiativeId: row.initiativeId,
+        agreementRevision: row.agreementRevision,
+      });
     log.info(
       {
         releaseSetId,
         cellKey,
         checkName: check.checkName,
         outcome,
+        qualificationGeneration: row.qualificationGeneration,
         status: qualification.status,
         reason: qualification.heldReason,
         order: qualification.selectedOrder,

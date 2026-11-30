@@ -1069,3 +1069,15 @@ Rework claim on `Failed` and `Crashed` Flow nodes introduces **no new `MaisterEr
 | `invalid_produced_path` | `PRECONDITION` / 409 | Declared `output.produces[].path` is non-relative, contains NUL/`..`, traverses/targets a symlink, targets a directory, or exceeds the size cap (`details` include `artifactId`, `path`). | Fix the path/file or use `restart_node`. |
 | `missing_produced_artifact` | `PRECONDITION` / 409 | `complete_node` preflight sees a non-path, non-`diff`/non-`commit_set` required `output.produces` entry with empty `summary` (`details` include `artifactId`). | Provide a non-empty `summary` (or use `restart_node`). |
 | `evidence_not_ready` | `PRECONDITION` / 409 | Terminal no-gates `complete_node` failed `assertEvidenceReady("review")` (`details` include `reasons[]`). | Satisfy missing review evidence or use `restart_node`. |
+## Multi-project Spaces
+
+| HTTP, code | Reasons and recovery |
+| --- | --- |
+| `403 UNAUTHORIZED` | `task_publication_required` asks the confirmer to enter text approved for each destination board. No tasks or relations are written on refusal. |
+| `404 PRECONDITION` | Space, discussion, initiative, and repository reads use the same unavailable response for hidden or missing identities. |
+| `409 CONFLICT` | `space_retired`, `space_owner_frozen`, or `last_owner_required` blocks a disallowed Space change. `scope_generation_mismatch`, `audience_changed`, `stale_scope`, `source_access_revoked`, and `repo_revision_changed` require a new check of the active context. |
+| `409 CONFLICT` | `stale_revision`, `proposal_revision_stale`, `idempotency_payload_mismatch`, `review_basis_stale`, and `evidence_missing_or_stale` require a current revision, unchanged replay, or refreshed evidence. |
+| `409 CONFLICT` | `overlapping_release_in_flight`, `lease_fenced`, `effect_outcome_unknown`, `incomplete_qualification`, and `release_ref_mismatch` fence release operations. Recovery uses independent readback of the recorded installation. |
+| `422 CONFIG` | Invalid body or cursor, unsupported release topology, or a repository-source request outside the supported bounds. |
+
+The full preconditions and recovery actions are defined in [Spaces analytics](system-analytics/multi-project-spaces.md#authority-lock-order-and-refusal-contract), [discussion analytics](system-analytics/space-discussions.md#refusal-reason-taxonomy), and [coordinated release analytics](system-analytics/coordinated-release.md#refusal-reason-taxonomy).

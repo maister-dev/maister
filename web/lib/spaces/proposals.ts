@@ -5,24 +5,27 @@ import type { SpaceDb } from "./access";
 import type {
   SpaceProposalDiff,
   SpaceProposalEnvelope,
+  SpaceProposalItem,
   SpaceProposalPayload,
 } from "./proposal-contract";
 import type { SpaceDiscussionVisibilityRef } from "./types";
 
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, or } from "drizzle-orm";
 import pino from "pino";
 
 import { isProjectVisibleToActorInTx, spaceNotFound } from "./access";
 import { authorizeDiscussionAccessInTx } from "./conversations";
 import { proposalEdgeKey } from "./proposal-contract";
-import { evaluateVisibilityRefForViewer } from "./source-context";
+import { evaluateVisibilityRefForViewer } from "./visibility-refs";
 
 import { contentDigest } from "@/lib/evaluations/digest";
 import {
+  spaceAgreementRevisions,
   spaceDiscussionMessages,
   spaceDiscussions,
+  spaceInitiativeTasks,
   spaceInitiatives,
   spaceProposalRevisions,
   spaceProposals,
@@ -35,6 +38,78 @@ const log = pino({
 
 type ProposalRow = typeof spaceProposals.$inferSelect;
 type RevisionRow = typeof spaceProposalRevisions.$inferSelect;
+
+export function changesNativeTaskText(
+  current: SpaceProposalItem,
+  previous: SpaceProposalItem | undefined,
+): boolean {
+  return (
+    !previous ||
+    current.title !== previous.title ||
+    current.summary !== previous.summary
+  );
+}
+
+async function nativeTaskPublicationItems(
+  tx: SpaceDb,
+  proposal: RevisionRow,
+  initiative: { id: string; agreementRevision: number } | undefined,
+): Promise<string[]> {
+  const [retained, previous] = initiative
+    ? await Promise.all([
+        tx
+          .select({ itemId: spaceInitiativeTasks.proposalItemId })
+          .from(spaceInitiativeTasks)
+          .where(
+            and(
+              eq(spaceInitiativeTasks.initiativeId, initiative.id),
+              eq(
+                spaceInitiativeTasks.agreementRevision,
+                initiative.agreementRevision,
+              ),
+              isNotNull(spaceInitiativeTasks.taskId),
+            ),
+          ),
+        tx
+          .select({ items: spaceProposalRevisions.items })
+          .from(spaceAgreementRevisions)
+          .innerJoin(
+            spaceProposalRevisions,
+            and(
+              eq(
+                spaceProposalRevisions.proposalId,
+                spaceAgreementRevisions.proposalId,
+              ),
+              eq(
+                spaceProposalRevisions.revision,
+                spaceAgreementRevisions.proposalRevision,
+              ),
+            ),
+          )
+          .where(
+            and(
+              eq(spaceAgreementRevisions.initiativeId, initiative.id),
+              eq(
+                spaceAgreementRevisions.agreementRevision,
+                initiative.agreementRevision,
+              ),
+            ),
+          ),
+      ])
+    : [[], []];
+  const taskIds = new Set(retained.map(({ itemId }) => itemId));
+  const oldItems = new Map(
+    previous[0]?.items.map((item) => [item.itemId, item]),
+  );
+
+  return proposal.items
+    .filter(
+      (item) =>
+        !taskIds.has(item.itemId) ||
+        changesNativeTaskText(item, oldItems.get(item.itemId)),
+    )
+    .map(({ itemId }) => itemId);
+}
 
 export async function canReadProposalRevision(
   tx: SpaceDb,
@@ -280,6 +355,10 @@ export async function getSpaceProposal(
       outcomeSummary: revision.outcomeSummary,
       criteria: revision.criteria,
       items: revision.items,
+      nativeTaskPublicationRequiredItemIds:
+        head.status === "draft" && revisionNumber === head.currentRevision
+          ? await nativeTaskPublicationItems(tx, revision, initiative)
+          : [],
       edges: revision.edges,
       diff:
         revision.diff && visibleRevisionIds.has(revision.diff.previousRevision)

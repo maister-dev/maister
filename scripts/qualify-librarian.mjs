@@ -3,7 +3,17 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-const scenarios = ["L-01", "L-02", "L-03", "L-04", "L-08", "L-12", "D5", "AV-07-live"];
+const personalScenarios = [
+  "L-01",
+  "L-02",
+  "L-03",
+  "L-04",
+  "L-08",
+  "L-12",
+  "D5",
+  "AV-07-live",
+];
+const spaceScenario = "QL-SPACES-01";
 const args = process.argv.slice(2);
 const adapterIndex = args.indexOf("--adapter");
 const adapter = adapterIndex >= 0 ? args[adapterIndex + 1] : undefined;
@@ -14,6 +24,14 @@ if (adapter !== "claude" && adapter !== "codex")
   throw new Error(
     "usage: node scripts/qualify-librarian.mjs --adapter claude|codex [--grep QL-L-01]",
   );
+if (adapter !== "claude" && grep?.includes(spaceScenario))
+  throw new Error(
+    `${spaceScenario} requires the eligible Claude Librarian runner`,
+  );
+const scenarios =
+  adapter === "claude"
+    ? [...personalScenarios, spaceScenario]
+    : personalScenarios;
 if (grep && !scenarios.some((scenario) => grep.includes(scenario)))
   throw new Error(
     `qualification grep must name one of ${scenarios.join(", ")}`,

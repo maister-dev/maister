@@ -567,7 +567,7 @@ test("PW-06 rechecks project access before an expanded board loads @product-brow
 });
 
 test.describe.serial("Working Spaces browser & board-deferral checks", () => {
-  test("SPC-NAV-01 rail grouping, Create space modal, ?fromSpace= origin, chooser, Back and zero board reads @product-browser", async ({
+  test("E2E-SPC-06 SPC-NAV-01 rail grouping, Create space modal, ?fromSpace= origin, chooser, Back and zero board reads @product-browser", async ({
     page,
   }) => {
     const { projAlpha, spaceA, spaceB } = loadFixtures().byKey.spaces;

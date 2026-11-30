@@ -1860,6 +1860,19 @@ An inherited environment value must be a decimal integer in range. If a reset ex
 
 The per-file `config.worktree` limit is 1 MiB. See [operational integrity](system-analytics/operational-agent-lifecycle.md#integrity-boundary) for how to interpret failures.
 
+## Space release observers
+
+`MAISTER_SPACE_RELEASE_OBSERVERS` is an optional Web-tier environment variable.
+Its JSON object maps each canonical deployment scope key to `endpoint`,
+`principalId`, and an optional read-only `bearer` credential. The principal must
+be the enrolled user for that target. The endpoint uses HTTPS, with loopback
+HTTP available for a disposable `dev` target. Its readback returns the same
+scope key, installed ref, material digest, and observation timestamp. Without a
+matching registration, affected release steps remain held.
+
+Store observer credentials in the Web service environment. The observer and
+readback contracts are defined in [Coordinated release](system-analytics/coordinated-release.md#target-reconciliation).
+
 ## Studio catalog sources
 
 Web searches skills.sh using the unauthenticated HTTPS endpoint used by the Skills CLI. It resolves GitHub-backed listings to pinned Git files. The official MCP Registry has its own public HTTPS connector. Both searches use their built-in sources regardless of `MAISTER_STUDIO_CATALOG_REPOS`.

@@ -2,6 +2,8 @@ import "server-only";
 
 import type { NextRequest, NextResponse } from "next/server";
 
+import { z } from "zod";
+
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { spaceErrorResponse, spaceJson } from "@/lib/spaces/http";
@@ -10,6 +12,8 @@ import {
   validateResourceIds,
   parsePositiveRevision,
 } from "@/lib/spaces/initiative-http";
+import { SPACE_INITIATIVE_STATUSES } from "@/lib/spaces/types";
+import { MaisterError } from "@/lib/errors";
 
 export async function GET(
   req: NextRequest,
@@ -21,12 +25,20 @@ export async function GET(
 
     validateResourceIds(spaceId);
     const limit = req.nextUrl.searchParams.get("limit");
+    const status = z
+      .enum(SPACE_INITIATIVE_STATUSES)
+      .optional()
+      .safeParse(req.nextUrl.searchParams.get("status") ?? undefined);
+
+    if (!status.success)
+      throw new MaisterError("CONFIG", "Invalid initiative status");
     const cursor = req.nextUrl.searchParams.get("cursor") ?? undefined;
 
     return spaceJson(
       await listSpaceInitiatives(getDb(), viewer, spaceId, {
         limit: limit === null ? undefined : parsePositiveRevision(limit),
         cursor,
+        status: status.data,
       }),
     );
   } catch (error) {

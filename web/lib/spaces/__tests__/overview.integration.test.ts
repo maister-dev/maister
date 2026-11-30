@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { seedProject, seedRun } from "@/test-support/execution-host-seed";
 import {
@@ -42,6 +43,7 @@ let getProjectSpaceOriginContext: typeof import("../overview").getProjectSpaceOr
 let getDeskSpaceSummaries: typeof import("../overview").getDeskSpaceSummaries;
 let getSpaceChipsByProjectId: typeof import("../overview").getSpaceChipsByProjectId;
 let overviewsRoute: typeof import("@/app/api/spaces/[spaceId]/overviews/route");
+let spaceRoute: typeof import("@/app/api/spaces/[spaceId]/route");
 
 async function createUser(
   role: "admin" | "member" | "viewer" = "member",
@@ -95,6 +97,7 @@ beforeAll(async () => {
     getSpaceChipsByProjectId,
   } = await import("../overview"));
   overviewsRoute = await import("@/app/api/spaces/[spaceId]/overviews/route");
+  spaceRoute = await import("@/app/api/spaces/[spaceId]/route");
 }, 180_000);
 
 afterAll(async () => {
@@ -103,7 +106,7 @@ afterAll(async () => {
 });
 
 describe("Space scope-safe overviews & navigation data (T05 / E01-E02)", () => {
-  it("gives two viewers different safe counts, hides excluded repos, and enforces zero global-admin bypass", async () => {
+  it("IT-SPC-07 gives two viewers different safe counts, hides excluded repos, and enforces zero global-admin bypass", async () => {
     const poOwner = await createUser("member", "PO Owner");
     const repoAOnly = await createUser("member", "Repo A Member");
     const readerOnly = await createUser("member", "Space Reader");
@@ -292,6 +295,173 @@ describe("Space scope-safe overviews & navigation data (T05 / E01-E02)", () => {
     expect(
       dto.standaloneProjects.map((p: { projectId: string }) => p.projectId),
     ).toEqual([maisterProj]);
+    expect(Object.keys(dto).sort()).toEqual([
+      "groupBy",
+      "initiatives",
+      "nextCursor",
+      "pendingDecisionCount",
+      "scopeGeneration",
+      "spaceId",
+      "standaloneProjects",
+    ]);
+
+    const spaceResponse = await spaceRoute.GET(
+      new Request(`http://localhost/api/spaces/${spaceA.id}`) as never,
+      { params: Promise.resolve({ spaceId: spaceA.id }) },
+    );
+
+    expect(spaceResponse.status).toBe(200);
+    const spaceDto = await spaceResponse.json();
+
+    expect(Object.keys(spaceDto).sort()).toEqual([
+      "canEdit",
+      "canManageMembers",
+      "description",
+      "id",
+      "members",
+      "name",
+      "ownerFrozen",
+      "projects",
+      "references",
+      "retiredAt",
+      "revision",
+      "scopeGeneration",
+      "slug",
+      "status",
+    ]);
+    expect(
+      spaceDto.projects.map(
+        (project: { projectId: string }) => project.projectId,
+      ),
+    ).toEqual([maisterProj]);
+  });
+
+  it("pages initiatives when their Space has fewer projects than initiatives", async () => {
+    const owner = await createUser("admin", "Initiative owner");
+    const projectId = await seedProject(database.db, {
+      slug: "overview-initiatives",
+    });
+    const space = await createSpace(
+      database.db,
+      owner,
+      "overview-initiative-pages",
+      {
+        slug: "overview-initiative-pages",
+        name: "Initiative pages",
+        projectIds: [projectId],
+      },
+    );
+    const discussionId = randomUUID();
+    const messageId = randomUUID();
+    const proposalId = randomUUID();
+    const coverageKind = "deliverable_only" as const;
+    const criteria = [{ criterionId: "criterion", summary: "Show the result" }];
+    const initiativeIds = [randomUUID(), randomUUID()];
+
+    await database.db.transaction(async (tx) => {
+      await tx.insert(schema.spaceDiscussions).values({
+        id: discussionId,
+        scopeKind: "space",
+        spaceId: space.id,
+        title: "Initiative pages",
+        createdByUserId: owner.id,
+      });
+      await tx.insert(schema.spaceDiscussionMessages).values({
+        id: messageId,
+        discussionId,
+        seq: 1n,
+        role: "user",
+        body: "Show the result",
+        scopeGeneration: 1,
+        contextEpoch: 1,
+        authorUserId: owner.id,
+      });
+      await tx.insert(schema.spaceProposals).values({
+        id: proposalId,
+        discussionId,
+        spaceId: space.id,
+        coverageKind,
+        status: "confirmed",
+      });
+      await tx.insert(schema.spaceProposalRevisions).values({
+        id: randomUUID(),
+        proposalId,
+        sourceMessageId: messageId,
+        revision: 1,
+        scopeGeneration: 1,
+        coverageKind,
+        title: "Show the result",
+        outcomeSummary: "Review it",
+        criteria,
+        items: [
+          {
+            itemId: "item",
+            projectId,
+            title: "Deliver",
+            summary: "Show the result",
+          },
+        ],
+        edges: [],
+        visibilityRefs: [],
+        payloadDigest: "a".repeat(64),
+      });
+      await tx.insert(schema.spaceInitiatives).values(
+        initiativeIds.map((id, index) => ({
+          id,
+          spaceId: space.id,
+          keySeq: index + 1,
+          title: `Initiative ${index + 1}`,
+          outcomeSummary: "Show the result",
+          coverageKind,
+        })),
+      );
+      await tx.insert(schema.spaceAgreementRevisions).values(
+        initiativeIds.map((initiativeId) => ({
+          id: randomUUID(),
+          initiativeId,
+          agreementRevision: 1,
+          proposalId,
+          proposalRevision: 1,
+          coverageKind,
+          participatingProjectIds: [projectId],
+          criteria,
+          confirmedByUserId: owner.id,
+        })),
+      );
+    });
+
+    activeSession.user = owner;
+    const getOverview = (query: string) =>
+      overviewsRoute.GET(
+        new Request(
+          `http://localhost/api/spaces/${space.id}/overviews?limit=1&${query}`,
+        ) as never,
+        { params: Promise.resolve({ spaceId: space.id }) },
+      );
+    const first = await getOverview("groupBy=initiative");
+
+    expect(first.status).toBe(200);
+    const firstPage = await first.json();
+
+    expect(firstPage).toMatchObject({
+      initiatives: [{ initiativeId: initiativeIds[0] }],
+      standaloneProjects: [{ projectId }],
+      nextCursor: expect.any(String),
+    });
+    const next = await getOverview(
+      `groupBy=initiative&cursor=${firstPage.nextCursor}`,
+    );
+
+    expect(next.status).toBe(200);
+    expect(await next.json()).toMatchObject({
+      initiatives: [{ initiativeId: initiativeIds[1] }],
+      standaloneProjects: [],
+      nextCursor: null,
+    });
+    expect(
+      (await getOverview(`groupBy=project&cursor=${firstPage.nextCursor}`))
+        .status,
+    ).toBe(422);
   });
 
   it("executes a constant O(1) SQL statement count independent of project count", async () => {

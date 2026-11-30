@@ -958,7 +958,7 @@ test("workspace integrity diagnostics preserve exact measurements and historical
   }
 });
 
-test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, and examples", () => {
+test("CT-EDGE-SPC-06 CT-EDGE-SDS-04 Spaces OpenAPI request/response schemas enforce bounds, closed objects, and examples", () => {
   const web = readContract("../docs/api/web.openapi.yaml");
   const operations = readContract("../docs/api/external/operations.openapi.yaml");
   const ajv = addFormats(new Ajv({ strict: false, allErrors: true }));
@@ -1009,37 +1009,52 @@ test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, an
 
   const validateReleaseCreate = ajv.getSchema("web#/components/schemas/SpaceReleaseSetCreateBody");
   assert.ok(validateReleaseCreate);
-  const validPin = {
+  const platformPin = {
     projectId: crypto.randomUUID(),
     commitSha: "a".repeat(40),
+    engineVersion: "4.2.0",
+  };
+  const packagePin = {
+    projectId: crypto.randomUUID(),
+    commitSha: "b".repeat(40),
     packageName: "atlas",
     packageTag: "atlas/v4.2.0",
     peeledSha: "b".repeat(40),
     materialDigest: "c".repeat(64),
-    engineVersion: "4.2.0",
   };
+  const baselineTuple = { pins: [platformPin, packagePin] };
+  const candidateTuple = {
+    pins: [{ ...platformPin, commitSha: "d".repeat(40) }, packagePin],
+  };
+  const releaseRequest = {
+    expectedAgreementRevision: 1,
+    environmentTier: "staging",
+    contractVersion: "4.2.0",
+    baselineTuple,
+    candidateTuple,
+    steps: [{
+      targetId: crypto.randomUUID(),
+      stepKind: "native_package_adopt",
+      expectedRef: packagePin.peeledSha,
+      expectedDigest: packagePin.materialDigest,
+    }],
+  };
+  assert.equal(validateReleaseCreate(releaseRequest), true);
   assert.equal(
     validateReleaseCreate({
-      expectedAgreementRevision: 1,
-      environmentTier: "staging",
-      contractVersion: "4.2.0",
-      baselineTuple: { pins: [validPin] },
-      candidateTuple: { pins: [{ ...validPin, commitSha: "d".repeat(40) }] },
-      steps: [{ targetId: crypto.randomUUID(), stepKind: "native_package_adopt", expectedRef: validPin.peeledSha, expectedDigest: validPin.materialDigest }],
-    }),
-    true,
-  );
-  assert.equal(
-    validateReleaseCreate({
-      expectedAgreementRevision: 1,
-      environmentTier: "staging",
-      contractVersion: "4.2.0",
-      baselineTuple: { pins: [validPin] },
-      candidateTuple: { pins: [validPin] },
-      steps: [],
+      ...releaseRequest,
+      baselineTuple: { pins: [platformPin] },
     }),
     false,
   );
+  assert.equal(
+    validateReleaseCreate({
+      ...releaseRequest,
+      baselineTuple: { pins: [...baselineTuple.pins, { ...platformPin, projectId: crypto.randomUUID() }] },
+    }),
+    false,
+  );
+  assert.equal(validateReleaseCreate({ ...releaseRequest, steps: [] }), false);
   assert.equal(
     validateReleaseCreate({
       expectedAgreementRevision: 1,
@@ -1060,8 +1075,10 @@ test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, an
       agreementRevision: 1,
       environmentTier: "staging",
       contractVersion: "4.2.0",
-      baselineTuple: { pins: [validPin] },
-      candidateTuple: { pins: [{ ...validPin, commitSha: "d".repeat(40) }] },
+      qualificationGeneration: 1,
+      qualificationRequestedAt: null,
+      baselineTuple,
+      candidateTuple,
       tupleDigest: "e".repeat(64),
       status: "qualified",
       selectedOrder: ["maister", "maister-plugins"],
@@ -1148,6 +1165,7 @@ test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, an
       },
     ],
     payloadDigest: "a".repeat(64),
+    nativeTaskPublicationRequiredItemIds: ["item-1"],
   };
   assert.equal(validateProposalDetail(validProposal), true);
   assert.equal(
@@ -1157,6 +1175,23 @@ test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, an
     }),
     false,
   );
+
+  const validateConfirmation = ajv.getSchema("web#/components/schemas/SpaceProposalConfirmBody");
+  const publication = {
+    expectedRevision: 2,
+    expectedScopeGeneration: 1,
+    payloadDigest: "a".repeat(64),
+    taskPublications: [{ itemId: "item-1", projectId: crypto.randomUUID(), title: "Project statement", summary: "" }],
+  };
+  assert.equal(validateConfirmation(publication), true);
+  assert.equal(validateConfirmation({ ...publication, taskPublications: [{ ...publication.taskPublications[0], title: "" }] }), false);
+
+  const validateMessage = ajv.getSchema("web#/components/schemas/SpaceDiscussionMessageCreateBody");
+  const message = { expectedScopeGeneration: 1, body: "x".repeat(20_000) };
+  assert.equal(validateMessage(message), true);
+  assert.equal(validateMessage({ ...message, body: `${message.body}x` }), false);
+  assert.equal(validateMessage({ ...message, body: "" }), false);
+  assert.equal(validateMessage({ ...message, refProjectIds: Array.from({ length: 21 }, () => crypto.randomUUID()) }), false);
 
   const validateRelationCreate = ajv.getSchema("web#/components/schemas/SpaceTaskRelationCreateBody");
   assert.ok(validateRelationCreate);
@@ -1197,6 +1232,7 @@ test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, an
       discussion: discSummary,
       activeTurn: null,
       currentProposalId: null,
+      currentProposalRevision: null,
       canSend: true,
       canBind: false,
       message: {
@@ -1355,16 +1391,18 @@ test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, an
   assert.ok(validateObsCookie);
   assert.equal(
     validateObsCookie({
-      sourceKind: "native_package_attachment",
+      sourceKind: "external_observer",
+      leaseEpoch: 1,
       verdict: "verified",
       observedRef: "atlas/v4.2.0",
-      summary: "Native package attachment readback matched.",
+      summary: "The external observer independently verified the release.",
     }),
     true,
   );
   assert.equal(
     validateObsCookie({
-      sourceKind: "native_package_attachment",
+      sourceKind: "external_observer",
+      leaseEpoch: 1,
       verdict: "verified",
       observedRef: "atlas/v4.2.0",
       summary: "   ",
@@ -1389,7 +1427,7 @@ test("Spaces OpenAPI request/response schemas enforce bounds, closed objects, an
   );
 });
 
-test("space discussions AsyncAPI enforces pointer-only frames and rejects body leaks or heartbeat ids", async () => {
+test("CT-SDS-09 space discussions AsyncAPI enforces pointer-only frames and rejects body leaks or heartbeat ids", async () => {
   const contract = readContract("../docs/api/async/space-discussions.asyncapi.yaml");
   const ajv = addFormats(new Ajv({ strict: false, allErrors: true }));
 

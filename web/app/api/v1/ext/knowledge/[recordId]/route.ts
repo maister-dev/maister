@@ -19,7 +19,7 @@ export async function GET(
     request,
     "knowledge:read",
     "GET /api/v1/ext/knowledge/[recordId]",
-    async (principal) => {
+    async (principal, spaceRead) => {
       const { recordId } = await params;
 
       requireKnowledgeQueryKeys(request.nextUrl.searchParams, ["revision"]);
@@ -29,9 +29,9 @@ export async function GET(
       );
 
       return knowledgeJson(
-        await getKnowledgeRecord(getDb(), principal, selector),
+        await getKnowledgeRecord(getDb(), principal, selector, spaceRead),
       );
     },
-    { installation: true, librarian: "read" },
+    { installation: true, librarian: "read", spaceLibrarian: "read" },
   );
 }
