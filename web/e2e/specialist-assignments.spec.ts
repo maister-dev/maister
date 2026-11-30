@@ -174,14 +174,16 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
 
   await expect(table.getByRole("link", { name: objective })).toBeVisible();
   await chooseSelectOption(page, /Status$/u, { value: "cancelled" });
-  const filters = page.locator('form[action="/specialist-assignments"]');
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("status") === "cancelled",
+  );
+  const filters = page.getByRole("region", { name: "Specialist assignments" });
 
   await chooseSelectOption(filters, /Owner$/u, { value: "company" });
   const mine = filters.getByRole("checkbox", { name: "Requested by me" });
 
   await mine.press("Space");
   await expect(mine).toBeChecked();
-  await page.getByRole("button", { name: "Apply" }).click();
   await expect(page).toHaveURL(
     (url) =>
       url.searchParams.get("status") === "cancelled" &&
@@ -189,7 +191,17 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
       url.searchParams.get("mine") === "1",
   );
   await expect(page.getByRole("link", { name: objective })).toHaveCount(0);
-  await page.getByRole("link", { name: "Clear filters" }).click();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  const project = loadFixtures().byKey.board.projectSlug;
+
+  await page.goto(
+    `/specialist-assignments?project=${project}&status=cancelled&cursor=invalid`,
+  );
+  await expect(filters.getByRole("button", { name: "Owner" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "First page" })).toBeVisible();
+  await filters.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(`/specialist-assignments?project=${project}`);
+  await page.goto("/specialist-assignments");
   await page.getByRole("link", { name: objective }).click();
   await expect(page).toHaveURL(
     new RegExp(`/specialist-assignments/${assignmentId}$`),

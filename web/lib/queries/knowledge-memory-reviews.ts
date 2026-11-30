@@ -29,7 +29,11 @@ import {
 import { knowledgeSourceReadPolicy } from "@/lib/brain/knowledge-query-policy";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
-import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
+import {
+  InvalidKeysetCursorError,
+  parseCursorPayload,
+  signCursorPayload,
+} from "@/lib/keyset-cursor";
 import {
   lockPersonalKnowledgeCredential,
   visibleReviewKinds,
@@ -346,16 +350,15 @@ export async function listProposalReviews(
   const page =
     cursor === undefined
       ? null
-      : validate(
+      : (history ? historyCursorSchema : cursorSchema).safeParse(
           parseCursorPayload(cursorNamespace, cursor),
-          history ? historyCursorSchema : cursorSchema,
         );
 
-  if (page && page.scope !== scope)
-    throw new MaisterError(
-      "CONFIG",
+  if (page && (!page.success || page.data.scope !== scope))
+    throw new InvalidKeysetCursorError(
       "Review cursor belongs to another selection",
     );
+  const boundary = page?.success ? page.data : null;
 
   return db.transaction(async (tx) => {
     const scopes = credential
@@ -363,7 +366,7 @@ export async function listProposalReviews(
       : undefined;
     const kinds = scopes ? visibleReviewKinds(scopes) : null;
     const policy = await reviewPolicy(tx, userId, view, scopes);
-    const upper = page && "upper" in page ? page.upper : undefined;
+    const upper = boundary && "upper" in boundary ? boundary.upper : undefined;
     const [result] = (
       await tx.execute<{
         total: number;
@@ -384,7 +387,7 @@ export async function listProposalReviews(
         ${selection.agentId ? sql`AND agent_id=${selection.agentId}` : sql``}
       ), selected_page AS (
         SELECT ${columns} FROM scoped_reviews
-        WHERE ${page ? sql`(created_at,kind,id)<(${page.at}::timestamptz,${page.kind},${page.id})` : sql`true`}
+        WHERE ${boundary ? sql`(created_at,kind,id)<(${boundary.at}::timestamptz,${boundary.kind},${boundary.id})` : sql`true`}
         ${upper ? sql`AND created_at <= ${upper}::timestamptz` : sql``}
         ORDER BY created_at DESC,kind DESC,id DESC LIMIT ${selection.limit + 1}
       )
@@ -423,6 +426,26 @@ export async function listProposalReviews(
           : null,
     };
   });
+}
+
+export async function readProposalReviewPage(
+  db: Db,
+  userId: string,
+  selection: ReviewFilter,
+) {
+  try {
+    return {
+      page: await listProposalReviews(db, userId, selection),
+      pageExpired: false,
+    };
+  } catch (error) {
+    if (selection.cursor && error instanceof InvalidKeysetCursorError)
+      return {
+        page: { items: [], nextCursor: null, total: 0 },
+        pageExpired: true,
+      };
+    throw error;
+  }
 }
 
 export async function readProposalReviewMetadata(

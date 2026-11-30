@@ -59,11 +59,12 @@ export function knowledgeReviewPageQuery(
 export function knowledgeContinuationHref(
   path: string,
   params: URLSearchParams,
-  cursor: string,
+  cursor?: string,
 ): string {
   const next = new URLSearchParams(params);
 
-  next.set("cursor", cursor);
+  if (cursor !== undefined) next.set("cursor", cursor);
+  else next.delete("cursor");
 
-  return `${path}?${next.toString()}`;
+  return next.size ? `${path}?${next.toString()}` : path;
 }

@@ -21,6 +21,7 @@ vi.mock("next-intl", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace }),
+  usePathname: () => "/settings/specialists",
   useSearchParams: () => search,
 }));
 

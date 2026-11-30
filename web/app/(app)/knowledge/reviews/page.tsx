@@ -5,8 +5,6 @@ import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
-import { SelectField } from "@/components/ui/select-field";
-import { Button } from "@/components/ui/button";
 import { KnowledgeHeader } from "@/components/brain/knowledge-view";
 import { ProposalReviews } from "@/components/inbox/proposal-reviews";
 import { requireActiveSession } from "@/lib/authz";
@@ -17,7 +15,7 @@ import {
 } from "@/lib/brain/knowledge-ui";
 import { getDb } from "@/lib/db/client";
 import {
-  listProposalReviews,
+  readProposalReviewPage,
   parseReviewFilters,
   parseReviewSelector,
 } from "@/lib/queries/knowledge-memory-reviews";
@@ -52,6 +50,10 @@ export default async function KnowledgeReviewPage({
     if (value !== null) candidate[key] = value;
   }
 
+  if (owner) {
+    delete candidate.projectId;
+    delete candidate.companyId;
+  }
   if (owner?.kind === "project") candidate.projectId = owner.projectId;
   if (owner?.kind === "company") candidate.companyId = owner.companyId;
   const { limit, ...filters } = parseReviewFilters(candidate);
@@ -63,8 +65,8 @@ export default async function KnowledgeReviewPage({
       })
     : undefined;
   const db = getDb();
-  const [page, owners] = await Promise.all([
-    listProposalReviews(db, user.id, { ...filters, limit }),
+  const [{ page, pageExpired }, owners] = await Promise.all([
+    readProposalReviewPage(db, user.id, { ...filters, limit }),
     knowledgeOwnerChoices(
       db,
       { kind: "user", userId: user.id },
@@ -84,36 +86,24 @@ export default async function KnowledgeReviewPage({
         <Link href="/knowledge/proposals">{t("proposals")}</Link>
         <Link href="/inbox">{t("inboxLink")}</Link>
       </KnowledgeHeader>
-      <form className="mb-4 flex flex-wrap items-end gap-3" method="get">
-        {filters.view ? (
-          <input name="view" type="hidden" value={filters.view} />
-        ) : null}
-        {filters.kind ? (
-          <input name="kind" type="hidden" value={filters.kind} />
-        ) : null}
-        <SelectField
-          defaultValue={selectedOwner}
-          label={t("owner")}
-          name="owner"
-          options={[
-            { value: "", label: t("allAccessible") },
-            ...owners.map((choice) => ({
-              value: String(choice.value),
-              label: choice.projectName ?? t("company"),
-            })),
-          ]}
-          size="sm"
-        />
-        <Button type="submit" variant="secondary">
-          {t("searchAction")}
-        </Button>
-      </form>
       <ProposalReviews
         key={JSON.stringify(filters)}
         workspace
         filters={filters}
         initial={initial}
+        ownerFilter={{
+          value: selectedOwner,
+          label: t("owner"),
+          options: [
+            { value: "", label: t("allAccessible") },
+            ...owners.map((choice) => ({
+              value: choice.value,
+              label: choice.projectName ?? t("company"),
+            })),
+          ],
+        }}
         page={page}
+        pageExpired={pageExpired}
       />
     </>
   );

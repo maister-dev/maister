@@ -70,6 +70,29 @@ test("AV-17 edits Markdown through Memory and restores a revision on a narrow sc
   await expect(
     memory.getByText("Unresolved: unfiled", { exact: true }),
   ).toBeVisible();
+  const search = memory.getByRole("searchbox", { name: "Search notes" });
+
+  await search.fill("facts");
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("memorySearch") === "facts" &&
+      url.searchParams.get("memoryTag") === "reference" &&
+      url.searchParams.get("memoryPath") === "/memories/index.md",
+  );
+  await expect(
+    results.getByRole("link", { name: "/memories/index.md" }),
+  ).toBeVisible();
+  await page.goto(`${page.url()}&memorySearchCursor=stale`);
+  await expect(
+    memory.getByText("This page link is no longer valid."),
+  ).toBeVisible();
+  await expect(
+    memory.getByRole("link", { name: "reference (1)" }),
+  ).toBeVisible();
+  await memory.getByRole("link", { name: "First page" }).click();
+  await expect(
+    results.getByRole("link", { name: "/memories/index.md" }),
+  ).toBeVisible();
   await memory.getByRole("link", { name: "Clear filters" }).click();
   await memory.getByRole("button", { name: "Edit note" }).click();
   dialog = page.getByRole("dialog", { name: "Edit note" });

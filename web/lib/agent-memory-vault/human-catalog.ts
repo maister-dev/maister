@@ -19,7 +19,11 @@ import { unavailableMemory } from "./store";
 import { projectRolesForActions } from "@/lib/authz";
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { MaisterError } from "@/lib/errors";
-import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
+import {
+  InvalidKeysetCursorError,
+  parseCursorPayload,
+  signCursorPayload,
+} from "@/lib/keyset-cursor";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { lockPersonalKnowledgeCredential } from "@/lib/tokens/personal-knowledge";
 
@@ -190,8 +194,7 @@ export async function listHumanVaultLocations(
     continuation &&
     (!continuation.success || continuation.data.scope !== scope)
   )
-    throw new MaisterError(
-      "CONFIG",
+    throw new InvalidKeysetCursorError(
       "The vault continuation does not match the selection",
     );
 

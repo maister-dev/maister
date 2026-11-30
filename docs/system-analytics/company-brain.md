@@ -143,6 +143,13 @@ sequenceDiagram
 - **K06.** A legacy assertion with missing evidence must remain correctable. Confirmation must independently require a qualifying exact source and its own authority.
 - **K13.** Attention `reviews/reviewVersion` must invalidate the actor's pending queue. Each project count must come from its own authorized selection. History and result links must reauthorize even when the same receipt is replayed.
 
+The Records, Proposals, and Vaults lists use their own signed continuations.
+Browser filters keep the list’s supported limits and omit the previous
+continuation when the selection changes. The review queue can retain a total
+with a cursor because its history read carries an upper boundary. Malformed
+or mismatched list continuations give the reader a link to the first page.
+Every renewed read applies current owner and source authorization.
+
 The native proposal read owner is [knowledge-proposal-read.ts](../../web/lib/brain/knowledge-proposal-read.ts). The shared write boundary is [inbox-review-actions.ts](../../web/lib/queries/inbox-review-actions.ts). See the [session API](../api/web.openapi.yaml) and [attention contract](../api/async/attention-stream.asyncapi.yaml).
 
 ## Expectations

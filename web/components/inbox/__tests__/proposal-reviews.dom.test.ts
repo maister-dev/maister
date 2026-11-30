@@ -581,7 +581,7 @@ it("UIA-11 highlights active view/kind segments, shows Clear for kind-only filte
   // Kind-only filter (C5) is still a filter.
   renderWith({ kind: "knowledge" }, false);
   expect(active()).toEqual([
-    ["pending", "/inbox?view=pending#knowledge-memory"],
+    ["pending", "/inbox?kind=knowledge&view=pending#knowledge-memory"],
     ["kind.knowledge", "/inbox?kind=knowledge#knowledge-memory"],
   ]);
   expect(clearLink()?.getAttribute("href")).toBe("/inbox#knowledge-memory");
@@ -589,6 +589,29 @@ it("UIA-11 highlights active view/kind segments, shows Clear for kind-only filte
   renderWith({ kind: "knowledge" }, true);
   expect(clearLink()?.getAttribute("href")).toBe(
     "/knowledge/reviews#knowledge-memory",
+  );
+});
+
+it("C5 keeps First and Next on an empty continuable queue", () => {
+  act(() => {
+    root.render(
+      createElement(ProposalReviews, {
+        page: { items: [], nextCursor: "following", total: 21 },
+        filters: { kind: "vault", companyId: "company", cursor: "current" },
+      }),
+    );
+  });
+  const links = [...container.querySelectorAll("a")];
+
+  expect(
+    links
+      .find((link) => link.textContent === "firstPage")
+      ?.getAttribute("href"),
+  ).toBe("/inbox?companyId=company&kind=vault#knowledge-memory");
+  expect(
+    links.find((link) => link.textContent === "next")?.getAttribute("href"),
+  ).toBe(
+    "/inbox?companyId=company&kind=vault&cursor=following#knowledge-memory",
   );
 });
 

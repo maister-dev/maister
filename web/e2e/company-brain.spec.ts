@@ -711,14 +711,71 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(surface.getByText("Confirmed", { exact: true })).toBeVisible();
   const recordUrl = page.url();
 
-  await page.goto(`/knowledge?q=${encodeURIComponent(title)}`);
+  await page.goto("/knowledge?limit=1");
+  const search = surface.getByRole("searchbox", {
+    name: "Search knowledge",
+    exact: true,
+  });
+
+  await search.fill(title);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("q") === title &&
+      url.searchParams.get("limit") === "1",
+  );
   await expect(
     surface.getByRole("link", { name: title, exact: true }),
   ).toBeVisible();
+  const knowledgeFilters = surface.getByRole("region", {
+    name: "Company Brain",
+    exact: true,
+  });
+
+  await chooseSelectOption(knowledgeFilters, "Factual confirmation", {
+    value: "confirmed",
+  });
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("confirmation") === "confirmed",
+  );
   await page.reload();
   await expect(
     surface.getByRole("searchbox", { name: "Search knowledge", exact: true }),
   ).toHaveValue(title);
+  await knowledgeFilters.getByRole("button", { name: "Clear search" }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("q") &&
+      url.searchParams.get("confirmation") === "confirmed",
+  );
+  await surface
+    .getByRole("button", { name: "Clear filters", exact: true })
+    .click();
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("q") && url.searchParams.get("limit") === "1",
+  );
+  await page.goto("/knowledge?cursor=invalid&limit=1");
+  await surface.getByRole("link", { name: "First page", exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("cursor") && url.searchParams.get("limit") === "1",
+  );
+  await page.goto("/knowledge/proposals?limit=1");
+  const proposalFilters = surface.getByRole("region", {
+    name: "Proposal review",
+    exact: true,
+  });
+
+  await chooseSelectOption(proposalFilters, "Publication state", {
+    value: "pending",
+  });
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("status") === "pending" &&
+      url.searchParams.get("limit") === "1",
+  );
+  await proposalFilters.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL("/knowledge/proposals?limit=1");
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "ru", url: new URL(recordUrl).origin },
   ]);

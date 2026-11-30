@@ -9,7 +9,19 @@ Status: Implemented locally; cross-surface and full runtime qualification remain
 Source: `web/app/(app)/knowledge/`, `web/components/brain/knowledge-*`,
 `web/components/brain/company-grant-*`.
 
-Knowledge filters keep their GET parameters. The proposal owner, grant principal, and memory promotion destination must be selected from their current choices before submission.
+Knowledge filters keep their URL parameters. The proposal owner, grant
+principal, and memory promotion destination must be selected from their
+current choices before submission.
+
+- **C6 (Implemented):** Records debounce text and immediately apply owner, kind,
+  confirmation, freshness and conflict. Clear preserves the page size. First
+  and Next preserve the applied filters.
+- **C7 (Implemented):** Memory auto-applies its owner selection, preserving a
+  fixed agent. Proposals auto-apply owner and status. Each list uses First and
+  Next. Legacy vault scope links remain valid.
+- **C5 (Implemented):** Review owner changes preserve the selected kind and
+  Pending or History view and restart the scoped result. The review list uses
+  First and Next while preview navigation remains independent.
 
 ## Knowledge workspace
 

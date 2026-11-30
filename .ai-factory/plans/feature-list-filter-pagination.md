@@ -146,6 +146,14 @@ integration gates remain open while fixture failures are classified.
 
 ### Phase 2 — Knowledge, personal memory and assignments
 
+Phase 2 implementation checkpoint. RED reproduced Knowledge text requiring
+submission and Project Brain requiring submit before navigation. The scoped
+PostgreSQL suites passed 52 tests, and the Brain, Memory, and Reviews DOM
+suites passed 16. The browser run passed the Inbox, Memory, and Specialist
+Assignments witnesses. The remaining Company Brain witness required waiting
+for its preview to close before entering a batch reason. The browser rerun
+and full phase gates remain open.
+
 - [ ] **C6 — Knowledge search**
   - **Files.** `web/app/(app)/knowledge/page.tsx`, `web/lib/brain/knowledge-page-query.ts`, and a thin Knowledge filter bar under `web/components/brain/`. Specify in `docs/screens/company-brain.md` and use `docs/system-analytics/company-brain.md` for current reader and source authorization.
   - Debounce `q` with existing length and parser semantics, auto-apply `owner`, `kind`, `confirmation`, `freshness`, and `conflict`. Preserve supported `limit` and use the native search and owner choices. Remove Search submit, add bar-wide Clear and use `CursorPager` with First/Next. Keep the existing signed continuation on the same normalized filters and current source/record authority. Implement First recovery only for the cursor validation failure. Preserve the authorized proposal-owner action and detail links.

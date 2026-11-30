@@ -2,14 +2,11 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { SpecialistAssignmentStatus } from "@/lib/specialist-assignments/types";
 
-import { FunnelIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getFormatter, getTranslations } from "next-intl/server";
 
-import { SelectField } from "@/components/ui/select-field";
-import { CheckboxField } from "@/components/ui/checkbox-field";
-import { Button } from "@/components/ui/button";
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SpecialistAssignmentForm } from "@/components/specialist-assignments/assignment-form";
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
@@ -159,58 +156,42 @@ export default async function SpecialistAssignmentsPage({
           )}
         </div>
       </details>
-      <form
-        action="/specialist-assignments"
-        className="flex flex-wrap items-end gap-3"
-        method="get"
-      >
-        {slug ? <input name="project" type="hidden" value={slug} /> : null}
-        <SelectField
-          defaultValue={status ?? ""}
-          label={t("filterStatus")}
-          name="status"
-          options={[
-            { value: "", label: t("filterAny") },
-            ...SPECIALIST_ASSIGNMENT_STATUSES.map((value) => ({
-              value: String(value),
-              label: t(`status.${value}`),
-            })),
-          ]}
-          size="sm"
-        />
-        {slug ? null : (
-          <SelectField
-            defaultValue={owner ?? ""}
-            label={t("owner")}
-            name="owner"
-            options={[
+      <ListFilterControls
+        applied={{
+          status: status ?? "",
+          owner: owner ?? "",
+          mine: mine ? "1" : "",
+        }}
+        checkbox={{ key: "mine", label: t("filterMine") }}
+        label={t("title")}
+        preserveParams={["project"]}
+        selects={[
+          {
+            key: "status",
+            label: t("filterStatus"),
+            options: [
               { value: "", label: t("filterAny") },
-              { value: "company", label: t("company") },
-              { value: "project", label: t("project") },
-            ]}
-            size="sm"
-          />
-        )}
-        <CheckboxField defaultSelected={mine} name="mine" value="1">
-          {t("filterMine")}
-        </CheckboxField>
-        <Button size="md" type="submit" variant="secondary">
-          <FunnelIcon aria-hidden="true" className="size-4" />
-          {t("applyFilters")}
-        </Button>
-        {status || owner || mine ? (
-          <Link
-            className="pb-2 text-sm underline"
-            href={
-              slug
-                ? `/specialist-assignments?project=${encodeURIComponent(slug)}`
-                : "/specialist-assignments"
-            }
-          >
-            {t("clearFilters")}
-          </Link>
-        ) : null}
-      </form>
+              ...SPECIALIST_ASSIGNMENT_STATUSES.map((value) => ({
+                value: String(value),
+                label: t(`status.${value}`),
+              })),
+            ],
+          },
+          ...(!slug
+            ? [
+                {
+                  key: "owner",
+                  label: t("owner"),
+                  options: [
+                    { value: "", label: t("filterAny") },
+                    { value: "company", label: t("company") },
+                    { value: "project", label: t("project") },
+                  ],
+                },
+              ]
+            : []),
+        ]}
+      />
       {page === null ? (
         <CursorPager
           pageExpired

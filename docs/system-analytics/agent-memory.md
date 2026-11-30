@@ -317,6 +317,11 @@ A worker checks the same witnesses when writing its leased result. Visibility
 checks precede candidate ranking and determine what contributes to tag counts,
 alias resolution and backlinks.
 
+The browser keeps a separate cursor for results, tags and backlinks. Search
+text and tag changes reset the results cursor. Cursors bind the reader, vault,
+stream inputs and index generation. A refused cursor affects only that stream
+and leaves the remaining authorized reads available.
+
 ### Project review and redaction
 
 The attachment's `memoryWritePolicy` defaults to `auto`. Changing it to

@@ -7,8 +7,8 @@ import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
 
-import { Button } from "@/components/ui/button";
-import { SelectField } from "@/components/ui/select-field";
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { AgentMemoryControl } from "@/components/agents/agent-memory-control";
 import { LegacyMemoryReader } from "@/components/agents/legacy-memory-reader";
 import {
@@ -22,10 +22,14 @@ import {
   parseHumanVaultSelection,
 } from "@/lib/agent-memory-vault/human-catalog";
 import { requireActiveSession } from "@/lib/authz";
-import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
+import {
+  knowledgeContinuationHref,
+  knowledgePageParams,
+} from "@/lib/brain/knowledge-page-query";
 import { knowledgeOwnerChoices } from "@/lib/brain/knowledge-ui";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { InvalidKeysetCursorError } from "@/lib/keyset-cursor";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge");
@@ -40,6 +44,7 @@ export default async function AgentMemoryPage({
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
   const t = await getTranslations("knowledge");
+  const common = await getTranslations("common");
   const params = knowledgePageParams(await searchParams);
   const selection = new URLSearchParams();
 
@@ -50,15 +55,31 @@ export default async function AgentMemoryPage({
   }
   const owner = params.get("owner");
 
+  if (owner) {
+    selection.delete("projectId");
+    selection.delete("companyId");
+  }
   if (owner?.startsWith("project:")) selection.set("projectId", owner.slice(8));
   if (owner?.startsWith("installation:"))
     selection.set("companyId", owner.slice(13));
   const locationId = params.get("locationId");
   const db = getDb();
-  const catalogHref = () => `/knowledge/memory?${selection}`;
+  const path = "/knowledge/memory";
+  const listParams = new URLSearchParams(params);
+
+  listParams.delete("locationId");
+  const catalogHref = knowledgeContinuationHref(
+    path,
+    listParams,
+    selection.get("cursor") ?? undefined,
+  );
   const catalog = parseHumanVaultSelection(selection);
   const [page, catalogOwners] = await Promise.all([
-    listHumanVaultLocations(db, user.id, catalog),
+    listHumanVaultLocations(db, user.id, catalog).catch((error: unknown) => {
+      if (catalog.cursor && error instanceof InvalidKeysetCursorError)
+        return null;
+      throw error;
+    }),
     listHumanVaultOwners(db, user.id, catalog.agentId),
   ]);
   const location = locationId
@@ -96,7 +117,6 @@ export default async function AgentMemoryPage({
       : projectAgentHref
         ? `${projectAgentHref}?tab=settings`
         : null;
-  const nextSelection = new URLSearchParams(selection);
   const promotionTargets: MemoryPromotionTarget[] = [];
 
   if (location?.allowedActions.includes("edit")) {
@@ -130,45 +150,40 @@ export default async function AgentMemoryPage({
     }
   }
 
-  if (page.nextCursor) nextSelection.set("cursor", page.nextCursor);
-
   return (
     <>
       <KnowledgeHeader title={t("agentMemory")} />
       <p className="mb-4 text-sm text-mute">{t("personalMemoryLocation")}</p>
       {!location ? (
-        <form className="mb-4 flex flex-wrap items-end gap-2" method="get">
-          {catalog.agentId ? (
-            <input name="agentId" type="hidden" value={catalog.agentId} />
-          ) : null}
-          <SelectField
-            defaultValue={
-              catalog.projectId
-                ? `project:${catalog.projectId}`
-                : catalog.companyId
-                  ? `installation:${catalog.companyId}`
-                  : ""
-            }
-            label={t("owner")}
-            name="owner"
-            options={[
-              { value: "", label: t("allAccessible") },
-              ...catalogOwners.map(({ kind, owner_id, owner_label }) => ({
-                value: String(`${kind}:${owner_id}`),
-                label: kind === "installation" ? t("company") : owner_label,
-              })),
-            ]}
-            size="sm"
-          />
-          <Button size="md" type="submit" variant="secondary">
-            {t("searchAction")}
-          </Button>
-        </form>
+        <ListFilterControls
+          applied={{
+            owner: catalog.projectId
+              ? `project:${catalog.projectId}`
+              : catalog.companyId
+                ? `installation:${catalog.companyId}`
+                : "",
+          }}
+          label={t("agentMemory")}
+          preserveParams={["agentId"]}
+          selects={[
+            {
+              key: "owner",
+              label: t("owner"),
+              options: [
+                { value: "", label: t("allAccessible") },
+                ...catalogOwners.map(({ kind, owner_id, owner_label }) => ({
+                  value: `${kind}:${owner_id}`,
+                  label: kind === "installation" ? t("company") : owner_label,
+                })),
+              ],
+            },
+          ]}
+        />
       ) : null}
       {location && browserLocation ? (
         <section className="space-y-4">
           <nav className="flex flex-wrap gap-4 text-sm">
-            <Link className="underline" href={catalogHref()}>
+            <Link className="underline" href={catalogHref}>
               {t("backToVaults")}
             </Link>
             {settingsHref && location.allowedActions.includes("settings") ? (
@@ -201,10 +216,10 @@ export default async function AgentMemoryPage({
             />
           ) : null}
         </section>
-      ) : page.items.length ? (
+      ) : page?.items.length ? (
         <ul className="divide-y divide-line rounded-xl border border-line bg-paper">
           {page.items.map((item) => {
-            const selected = new URLSearchParams(selection);
+            const selected = new URLSearchParams(listParams);
 
             selected.set("locationId", item.locationId);
 
@@ -234,18 +249,32 @@ export default async function AgentMemoryPage({
             );
           })}
         </ul>
-      ) : (
+      ) : page ? (
         <p className={knowledgePanelClass} role="status">
           {t("noVaults")}
         </p>
-      )}
-      {!location && page.nextCursor ? (
-        <Link
-          className="mt-4 inline-block underline"
-          href={`/knowledge/memory?${nextSelection}`}
-        >
-          {t("next")}
-        </Link>
+      ) : null}
+      {!location ? (
+        <CursorPager
+          className="mt-4"
+          firstHref={
+            catalog.cursor
+              ? knowledgeContinuationHref(path, listParams)
+              : undefined
+          }
+          labels={{
+            ariaLabel: t("agentMemory"),
+            first: common("firstPage"),
+            next: common("nextPage"),
+            pageExpired: common("pageExpired"),
+          }}
+          nextHref={
+            page?.nextCursor
+              ? knowledgeContinuationHref(path, listParams, page.nextCursor)
+              : undefined
+          }
+          pageExpired={page === null}
+        />
       ) : null}
     </>
   );

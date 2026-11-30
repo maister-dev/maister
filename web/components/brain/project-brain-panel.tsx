@@ -245,10 +245,8 @@ function MemorySection({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
         <h2 className={headingClass}>{labels.memoryTitle}</h2>
         <BrainMemorySearch
-          action={labels.searchAction}
           placeholder={labels.searchPlaceholder}
           query={query}
-          slug={slug}
         />
       </div>
       {!hasQuery || memory.length === 0 ? (

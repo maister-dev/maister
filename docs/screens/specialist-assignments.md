@@ -52,8 +52,9 @@ flowchart TD
 ## Layout & regions
 
 **List.** Full-width page (header uses shared `PageHeader` with route `generateMetadata`). A collapsed **New assignment** section holds the
-narrow submission form. A GET filter form (status, owner, requested by me) keeps
-every filter in the URL. A view-only table shows objective, coloured status,
+narrow submission form. C8 (Implemented): Status, owner, and Requested by me
+apply immediately through the shared filter bar. Clear retains the project
+scope and returns to the first page. A view-only table shows objective, coloured status,
 owner and last update. **Next page** carries an opaque cursor (rendered via shared `CursorPager`); a cursor from other
 filters or older authority shows **First page** instead of an error.
 
@@ -123,4 +124,6 @@ controls call `POST /api/specialist-assignments/{id}/cancel|continue`,
 [specialist cooperation](../system-analytics/specialist-cooperation.md),
 [stand maintenance](../system-analytics/stand-maintenance.md).
 
-Assignment intake and filters use shared fields and action controls. Filters keep GET submission and the existing status, owner, and mine query names. Assignment status uses the shared status colors.
+Assignment intake and filters use shared fields and action controls. Filters
+keep the existing status, owner, and mine query names. Assignment status uses
+the shared status colors.

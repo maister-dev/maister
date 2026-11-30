@@ -37,6 +37,9 @@ prompts the user to reload. A successful save gives a check-mark notification.
 
 The Memory tab browses current notes by path and shows revisions for the
 selected note. Links retain the selected path, page or revision in the URL.
+Search applies after a short pause. Results, tags and backlinks each have
+First and Next links that keep the other streams’ selections. An expired
+continuation offers First on the affected stream.
 Readers with `readRepoFiles` can view content. Users with `editSettings` can
 create, edit, rename, delete, clear or restore a revision. Markdown edits use
 a modal with the loaded revision and hash. On a conflict, the modal keeps
