@@ -603,7 +603,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
 
 ### Phase 5: Legacy Cleanup, As-Built Docs Flip & Full Verification
 
-- [ ] **Task 18 (`UIB-22`): Retire `use-modal-focus-trap.ts`, flip all B-scope docs as-built & execute full CI-parity + live verification** (depends on 1–17)
+- [x] **Task 18 (`UIB-22`): Retire `use-modal-focus-trap.ts`, flip all B-scope docs as-built & execute full CI-parity + live verification** (depends on 1–17)
   - **Deliverable:**
     - Verify via `rg "useModalFocusTrap" web/` that zero callers remain and delete `web/components/feedback/use-modal-focus-trap.ts` (and any dedicated unit test solely for that deleted hook).
     - Verify via `rg "useModalA11y" web/` that ONLY the 4 documented responsive dual-mode split-pane drawers remain (`librarian-panel.tsx`, `run-peek-panel.tsx`, `run-shell.tsx`, `flow-run-center.tsx`).
@@ -612,6 +612,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** Delete `web/components/feedback/use-modal-focus-trap.ts`; update `docs/screens/components.md`, `web/CLAUDE.md`, `.ai-factory/rules/frontend.md`, `.ai-factory/specs/ui-compliance-styling-b-scope.md`.
   - **Logging & Diagnostics:** Zero `console.*` across all touched files; live Chrome DevTools pass reports zero console errors, zero hydration mismatches, zero 500s, and zero `MISSING_MESSAGE`.
   - **Verification:** All 8 gates in the Final Verification Matrix below exit `0`.
+  - **Evidence:** All eight final verification gates passed. Vitest discovered every new test file and ran 9,782 passing cases across 972 files. Docs, contracts, TypeScript, production build and source checks passed. ESLint reported 0 errors, 0 changed-file warnings and 4,591 total warnings against 4,661 at baseline. Chrome DevTools verified all eight viewport, locale and theme combinations with exact shared geometry, focus and stacking, fixed caret placement, dialog scrolling, and zero console, hydration, 5xx or missing-message issues.
 <!-- Commit checkpoint: Phase 5 (Task 18) -->
 
 ---

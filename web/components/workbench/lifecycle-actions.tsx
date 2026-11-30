@@ -746,7 +746,7 @@ export function WorkbenchLifecycleActions({
                 ? "px-3 py-1.5 text-[10.5px]"
                 : "px-2 py-1 text-[9.5px]",
               action === "stop"
-                ? "border-danger/40 bg-danger-soft text-danger hover:bg-danger hover:text-white"
+                ? "border-danger/40 bg-danger-soft text-danger hover:bg-danger hover:text-on-danger"
                 : action === "drop"
                   ? "border-amber-line bg-amber-soft text-amber hover:bg-ivory"
                   : "border-line bg-paper text-mute hover:border-mute hover:text-ink-2",
@@ -817,7 +817,7 @@ export function WorkbenchLifecycleActions({
               guardShown &&
               actions.includes("exportBranch") ? (
                 <button
-                  className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-60"
+                  className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-on-amber hover:bg-amber-2 disabled:opacity-60"
                   data-testid="lifecycle-publish-then-remove"
                   disabled={busyAction !== null}
                   type="button"
@@ -832,7 +832,7 @@ export function WorkbenchLifecycleActions({
               dialogAction === "stopArchive" ||
               dialogAction === "stopDrop" ? (
                 <button
-                  className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-60"
+                  className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-on-amber hover:bg-amber-2 disabled:opacity-60"
                   disabled={busyAction !== null}
                   type="button"
                   onClick={() => void postAction(dialogAction)}
@@ -842,7 +842,7 @@ export function WorkbenchLifecycleActions({
               ) : null}
               {dialogAction === "rename" ? (
                 <button
-                  className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-60"
+                  className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-on-amber hover:bg-amber-2 disabled:opacity-60"
                   data-testid="rename-save"
                   disabled={
                     busyAction !== null || renameValue.trim().length === 0

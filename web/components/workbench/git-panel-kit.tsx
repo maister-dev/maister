@@ -122,7 +122,7 @@ export const button =
   "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] transition-colors disabled:cursor-not-allowed disabled:opacity-50";
 export const neutral =
   "border-line bg-paper text-mute hover:border-mute hover:text-ink-2";
-export const primary = "border-amber bg-amber text-white hover:bg-amber-2";
+export const primary = "border-amber bg-amber text-on-amber hover:bg-amber-2";
 export const danger =
   "border-amber-line bg-amber-soft text-amber hover:bg-ivory";
 export const inputClass = fieldRecipe({ size: "sm" });

@@ -191,6 +191,7 @@ describe("UIA-05 web/components/ui/select-field.tsx", () => {
 
     expect(trigger.disabled).toBe(true);
     expect(trigger.className).toContain("h-8");
+    expect(trigger.className).toContain("min-h-0");
     expect(trigger.className).toContain("rounded-md");
     expect(warnSpy).not.toHaveBeenCalled();
   });

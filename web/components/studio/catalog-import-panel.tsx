@@ -13,12 +13,12 @@ import type {
 import type { ReactElement } from "react";
 
 import { DiffModeEnum, DiffView } from "@git-diff-view/react";
-import { ListBox } from "@heroui/react";
 import { createTwoFilesPatch } from "diff";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
+import { ChoiceList } from "@/components/ui/choice-list";
 import { Button } from "@/components/ui/button";
 import { SearchField, TextField } from "@/components/ui/text-field";
 import { SelectField } from "@/components/ui/select-field";
@@ -617,33 +617,23 @@ export function CatalogImportPanel({
           aria-busy={(searching && !resultItems.length) || loadingMore}
           data-testid="catalog-results"
         >
-          <ListBox
-            disallowEmptySelection
-            aria-label={t("results")}
+          <ChoiceList
             className="max-h-44 overflow-y-auto"
-            disabledKeys={applying ? resultItems.map(resultKey) : undefined}
-            items={resultItems}
-            selectedKeys={selected ? [resultKey(selected)] : []}
-            selectionMode="single"
-            onSelectionChange={(keys) => {
-              if (keys === "all") return;
-              const [key] = keys;
+            disabled={applying}
+            label={t("results")}
+            options={resultItems.map((item) => ({
+              value: resultKey(item),
+              label: `${item.name} · ${item.publisher}`,
+            }))}
+            value={selected ? resultKey(selected) : undefined}
+            onChange={(key) => {
               const item = resultItems.find(
                 (result) => resultKey(result) === key,
               );
 
               if (item) choose(item);
             }}
-          >
-            {(r) => (
-              <ListBox.Item
-                id={resultKey(r)}
-                textValue={`${r.name} · ${r.publisher}`}
-              >
-                {r.name} · {r.publisher}
-              </ListBox.Item>
-            )}
-          </ListBox>
+          />
         </div>
       ) : null}
       {data?.nextCursor ? (

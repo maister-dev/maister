@@ -1,6 +1,6 @@
 # Per-screen UI compliance specification
 
-Status: Designed
+Status: Implemented
 
 B-scope adopts the shared UI primitives across the screens in the [implementation plan](../plans/ui_compliance_styling_plan.md). The [shared UI reference](../../docs/screens/components.md) describes the primitive API, semantics, and permitted exceptions.
 
@@ -16,9 +16,9 @@ Every platform contract surface is audited against the live repository before im
 | Error taxonomy (`web/lib/errors*.ts`, `docs/error-taxonomy.md`) | **Unchanged** | Zero new `MaisterError` codes; UI continues branching on existing `code` and rendering localized EN/RU copy inside `role="alert"` / shared toasts. |
 | Runtime & deployment (`Dockerfile`, `compose*.yml`, `.env.example`, `web/package.json`) | **Unchanged** | Zero new env vars, config files, ports, mounts, sidecars, or npm dependencies (`@heroui/react@3.2.6`, `@heroicons/react`, `tailwind-variants@3.3.1` are already runtime dependencies). |
 | i18n & ADR-225 (`web/i18n/client-namespaces.ts`, `web/messages/{en,ru}.json`) | **Exact-cover preserved** | Zero new client `useTranslations(...)` namespaces. RSC shell components (`UserMenu`, `LeftRail`, `RunnersReadinessRail`) resolve `"accountMenu"` and `"nav"` strings on the server and pass plain string props into thin client overlay leaves, keeping `CLIENT_NAMESPACES` exact. Guards: `i18n-parity.test.ts`, `i18n-client-namespaces.test.ts`. |
-| System analytics (`docs/system-analytics/*.md`) | **Targeted drift fix (`LUI-05` only)** | Direct `rg` across `docs/system-analytics/` verified only one stale UI-hook reference: `docs/system-analytics/librarian-surface.md:142` (`LUI-05` currently cites `useModalFocusTrap`, whereas `librarian-panel.tsx` uses `useModalA11y` and `librarian-memory-dialog.tsx` moves to `ModalSurface` in `B10`). Update `LUI-05` in Task 13 (`B10`) so deleting `use-modal-focus-trap.ts` in Task 18 leaves zero stale analytics claims. Per `docs/CLAUDE.md` R7, reusable UI primitive rules live in `docs/screens/components.md` (no duplicate UI analytics file). |
+| System analytics (`docs/system-analytics/*.md`) | **Librarian focus contract** | LUI-05 records the responsive drawer and shared memory dialog. The reusable primitive contracts are documented in `docs/screens/components.md`. |
 | Architectural decisions (`docs/decisions.md`, `docs/decisions/adr-*.md`) | **Unchanged** | Follows ADR-001 (HeroUI v3), ADR-178, and ADR-225; no new ADR or supersession required. |
-| Screens & Chrome docs (`docs/screens/*`, `web/CLAUDE.md`, `.ai-factory/rules/frontend.md`) | **Changed (docs-first → per-PR → as-built)** | Phase 0 updates `docs/screens/components.md` (`Designed`); each B-scope PR updates its matching `docs/screens/*.md` (including fixing stale `useModalFocusTrap` refs in `docs/screens/chrome/librarian-panel.md:88` and `docs/screens/projects/project-settings-agents.md:86`); Phase 5 flips all `Designed` tags to `Implemented` and syncs `web/CLAUDE.md` + `.ai-factory/rules/frontend.md`. Guard: `CI=true pnpm validate:docs:all`. |
+| Screens & Chrome docs (`docs/screens/*`, `web/CLAUDE.md`, `.ai-factory/rules/frontend.md`) | **Implemented** | The screen references describe the shared primitives, each adopted surface, and the responsive drawer exceptions. The documentation gate validates links, diagrams, and requirement coverage. |
 
 ---
 
@@ -51,7 +51,7 @@ This matrix defines the implementation requirements for the B-scope UI migration
 | `UIB-19` | B11a, B11b | Flow Studio, Packages, and Package Sources (`studio/*`, `flows/package-files-editor.tsx`, `settings/package-source*`, `app/(app)/studio/**` `PageHeader`) migrate all 9 hand-rolled Studio/Source modals to `ModalSurface` (keeping native `type="file"` / `webkitdirectory` in `import-dialog.tsx`), remove bare HeroUI imports in `package-composition` & `catalog-import-panel`, and unify action buttons. | Tasks 14a, 14b | 18 Studio unit/DOM suites, `package-files-editor.test.ts`, `package-sources-panel.test.ts`, `e2e/{studio,studio-local-edit,studio-import,studio-diff,studio-package-viewer,package-management}.spec.ts` | `docs/screens/studio/{README,local-workspace,editor,package-viewer,sources}.md` |
 | `UIB-20` | B12 | Flow Graph Editor, Node Forms & Artifact Editors (`flow-graph-editor`, `edge-connect-modal` `ModalSurface`, `node-form/*` preserving `<input type="color">` at `node-side-form.tsx:1679`, `artifact-editors/*`, and flow siblings) migrate all raw controls while preserving documented exceptions (`code-editor-inner`, `multi-select-field`, `editor-top-bar`). | Task 15 | 22 `components/flows/**/__tests__/*` suites, `e2e/{flow-editor,m27-flow-editor,flows-authoring,flow-studio-artifacts,flow-waits}.spec.ts` | `docs/screens/studio/editor.md` |
 | `UIB-21` | B13, B15 | Platform Agents, MCPs, Settings, Project Settings Controls, Webhooks (`B13`) and Specialist Assignments + `/settings/specialists` (`B15`) migrate all remaining modals (`mcp-server-modal`, `acp-runner-modal`, `subscription-modal`) to `ModalSurface`, eliminate all bare HeroUI imports and raw controls, and adopt `PageHeader` on `agents`, `mcps`, `settings`, and `settings/specialists`. | Tasks 16, 17 | 27 settings/panels/webhooks tests, 3+2 specialist-assignments DOM tests, `e2e/{platform-agents-page,platform-acp-runners,model-suggestions,mcps,m27-platform-mcp,outbound-webhooks,auto-promotion,specialist-assignments}.spec.ts` | `docs/screens/{mcps,settings-acp-runners,settings-brain,projects/project-settings-brain,specialist-assignments,settings-specialists}.md` |
-| `UIB-22` | Cleanup / CI | `use-modal-focus-trap.ts` and `auto-close-details.tsx` have zero callers and are deleted; `useModalA11y` remains ONLY on the 4 documented dual-mode responsive drawers; all `Designed` tags flip to `Implemented`; all 8 CI-parity & live Chrome DevTools gates pass with zero console errors. | Task 18 | Full verification matrix (`validate:docs:all`, `validate:contracts`, `typecheck`, `eslint`, `test:unit`, source sentinels, `build`, live Chrome) | All updated docs + `.ai-factory/specs/ui-compliance-styling-b-scope.md` |
+| `UIB-22` | Cleanup / CI | `use-modal-focus-trap.ts` and `auto-close-details.tsx` have zero callers and are deleted; `useModalA11y` remains ONLY on the 4 documented dual-mode responsive drawers; B-scope screen and specification status reflects the implemented controls; all 8 CI-parity & live Chrome DevTools gates pass with zero console errors. | Task 18 | Full verification matrix (`validate:docs:all`, `validate:contracts`, `typecheck`, `eslint`, `test:unit`, source sentinels, `build`, live Chrome) | All updated docs + `.ai-factory/specs/ui-compliance-styling-b-scope.md` |
 
 ### Presentation State Boundaries (Frozen in `.ai-factory/specs/ui-compliance-styling-b-scope.md`)
 
@@ -123,4 +123,36 @@ The compliance test scans every migrated file and reports the file, line, rule, 
 - Search `web/components/` and `web/app/` for direct HeroUI imports. Shared wrappers own wrapped controls. Layout and presentation primitives such as `Spinner` remain available.
 - Search UI source for `text-white` paired with filled `bg-amber` or `bg-danger`.
 - Check `useModalA11y` call sites against the four documented responsive split-pane drawers.
-- Record the outcome of all checks in the plan's final verification matrix before changing this specification to Implemented.
+- The final verification matrix is recorded below and in the implementation plan.
+
+## Verified implementation
+
+| Gate | Result |
+| --- | --- |
+| Test discovery | 8,271 list entries across 972 files. All 28 newly added web test files were discovered. |
+| Documentation and contracts | 619 Mermaid blocks and 5,449 relative links across 482 documents passed. The 244-table ERD is current. All registered contracts passed validation, including the 106 Company Brain surface examples. |
+| Type check | TypeScript completed with zero errors. |
+| Lint | Zero errors and 4,591 warnings against the 4,661-warning baseline. The 374 changed TypeScript files passed with zero warnings. |
+| Unit, DOM, i18n and source guard | 9,782 cases passed across 972 files. The scoped DOM output contained no React or React Aria warnings. |
+| Source checks | The guard covers 227 migrated source files. The scan found zero legacy overlay callers, zero direct imports of wrapped controls, and zero filled-color contrast violations. Four responsive drawers use `useModalA11y`. |
+| Production build | The standard web production build completed successfully. |
+| Production Chrome DevTools | Eight viewport, locale and theme combinations passed at 1440×900 and 390×844. The audit recorded zero console warnings or errors, hydration issues, HTTP 5xx responses and missing messages. |
+
+Chrome measured the visible top-navigation control group at 36px on one row.
+Compact fields and actions measured 32px with 6px corners. Default controls
+measured 36px with 10px corners. Chrome measured amber and danger text
+contrast at 4.60:1 and 5.08:1 in light mode and 8.58:1 and 7.24:1 in dark
+mode.
+
+Account and collapsed-rail popovers used layers 60 and 130 and returned focus
+to their triggers on Escape. The MCP and agent attachment dialogs kept their
+headers and footers stationary while their bodies scrolled within the 85vh
+cap. A fixed-position marker placed at a nonzero caret coordinate in the task
+editor had zero positional offset. Both password screens showed uniform
+36px fields and alert feedback on invalid submission. The sign-in password
+toggle and remember checkbox also passed keyboard interaction checks.
+
+The production acceptance runs included the authentication lifecycle and
+task-editing browser specs. The earlier phase checkpoints record the
+surface-specific Chromium cases, including Specialist GET filters and the
+Studio catalog and forked package workflows.

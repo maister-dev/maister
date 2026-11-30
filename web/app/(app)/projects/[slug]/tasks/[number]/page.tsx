@@ -587,7 +587,7 @@ export default async function TaskDetailPage({
     canAct,
   });
   const actionLink =
-    "inline-flex h-8 items-center rounded-md border border-amber bg-amber px-3 font-mono text-[11px] font-semibold text-white hover:bg-amber-2";
+    "inline-flex h-8 items-center rounded-md border border-amber bg-amber px-3 font-mono text-[11px] font-semibold text-on-amber hover:bg-amber-2";
   const secondaryLink =
     "inline-flex h-8 items-center rounded-md border border-line bg-paper px-3 font-mono text-[11px] font-semibold text-ink-2 hover:border-amber hover:text-amber";
   const relaunch = (label: string, title?: string) =>

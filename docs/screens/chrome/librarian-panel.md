@@ -4,7 +4,7 @@
   on every `(app)` screen).
 - **Route:** none of its own — the panel is mounted once in
   `web/app/(app)/layout.tsx`, so it survives route changes.
-- **Status:** Designed (ADR-191; runtime ADR-185, authority ADR-186,
+- **Status:** Implemented (ADR-191; runtime ADR-185, authority ADR-186,
   operations ADR-187, memory and reset ADR-190).
 - **Source:** `web/components/librarian/librarian-trigger.tsx`,
   `web/components/librarian/librarian-panel.tsx`,

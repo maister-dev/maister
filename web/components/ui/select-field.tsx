@@ -155,9 +155,7 @@ export function SelectField({
         {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
         <Select.Trigger
           className={fieldRecipe({
-            className: triggerClassName
-              ? `flex min-w-0 items-center justify-between gap-2 pe-3 text-left ${triggerClassName}`
-              : "flex min-w-0 items-center justify-between gap-2 pe-3 text-left",
+            className: `flex min-h-0 min-w-0 items-center justify-between gap-2 py-0 pe-3 text-left ${triggerClassName ?? ""}`,
             font,
             size,
             surface,

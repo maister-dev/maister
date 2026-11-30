@@ -2,9 +2,11 @@
 
 import type { ReactElement } from "react";
 
-import { Button, Input } from "@heroui/react";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
+
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 
 export function ShareResult({
   revisionId,
@@ -55,10 +57,11 @@ export function ShareResult({
         </p>
       ) : null}
       {selectable ? (
-        <Input
+        <TextField
           readOnly
           aria-label={t("copyLink")}
           className="mt-1 w-full rounded border border-line px-1"
+          size="sm"
           value={selectable}
           onFocus={(event) => event.currentTarget.select()}
         />

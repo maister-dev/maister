@@ -30,7 +30,7 @@ export const buttonRecipe = tv({
         "border-danger/40 bg-danger-soft text-danger hover:border-danger hover:bg-danger hover:text-on-danger",
     },
     size: {
-      sm: "h-7 rounded-md px-2.5 text-[11px]",
+      sm: "h-8 rounded-md px-2.5 text-[11px]",
       md: "h-9 rounded-lg px-3.5 text-[12.5px]",
       lg: "h-10 rounded-lg px-4 text-[13px]",
     },
@@ -44,7 +44,7 @@ export const buttonRecipe = tv({
     },
   },
   compoundVariants: [
-    { size: "sm", isIconOnly: true, className: "w-7" },
+    { size: "sm", isIconOnly: true, className: "w-8" },
     { size: "md", isIconOnly: true, className: "w-9" },
     { size: "lg", isIconOnly: true, className: "w-10" },
   ],

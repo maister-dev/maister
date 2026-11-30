@@ -2,10 +2,11 @@
 
 import type { ReactElement, ReactNode } from "react";
 
-import { Button } from "@heroui/react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useOptimistic, useTransition } from "react";
+
+import { Button } from "@/components/ui/button";
 
 export function BoardDisclosure({
   open,

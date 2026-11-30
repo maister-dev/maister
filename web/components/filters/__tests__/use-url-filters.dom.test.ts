@@ -2,7 +2,7 @@
 
 import type { Root } from "react-dom/client";
 
-import { act, createElement } from "react";
+import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -47,10 +47,14 @@ const roots: Root[] = [];
 const captured: { current: Handle | null } = { current: null };
 
 function Harness({ preserveParams }: { preserveParams?: readonly string[] }) {
-  captured.current = useUrlFilters({
+  const handle = useUrlFilters({
     defaults: DEFAULTS,
     preserveParams,
   });
+
+  useLayoutEffect(() => {
+    captured.current = handle;
+  }, [handle]);
 
   return null;
 }

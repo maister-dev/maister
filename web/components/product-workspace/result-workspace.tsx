@@ -3,7 +3,6 @@
 import type { ReactElement, ReactNode } from "react";
 import type { ProductArtifactLink } from "@/lib/product-workspace/artifact-read";
 
-import { Button, Label, ListBox, Select, TextArea } from "@heroui/react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -14,6 +13,9 @@ import { ProductArtifactSelection } from "./artifact-selection";
 import { ShareResult } from "./share-result";
 import { TaskHandoff, type HandoffContext } from "./task-handoff";
 
+import { TextareaField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import {
   ARTIFACT_PREVIEW_MAX_BYTES,
   ARTIFACT_PREVIEW_TRUNCATED_HEADER,
@@ -270,30 +272,20 @@ function ArtifactPreview({
             title={item.title}
           />
           {state.frame.targets.length ? (
-            <Select
-              className="mt-2 min-w-0 text-xs"
+            <SelectField
+              className="mt-2"
+              label={t("previewElement")}
+              options={state.frame.targets.map(({ id, label }) => ({
+                value: id,
+                label,
+              }))}
               placeholder={t("chooseElement")}
-              selectedKey={selected?.id ?? null}
-              variant="secondary"
-              onSelectionChange={(key) =>
+              size="sm"
+              value={selected?.id ?? ""}
+              onChange={(key) =>
                 choose(state.frame.targets.find(({ id }) => id === key) ?? null)
               }
-            >
-              <Label>{t("previewElement")}</Label>
-              <Select.Trigger className="min-w-0">
-                <Select.Value />
-                <Select.Indicator />
-              </Select.Trigger>
-              <Select.Popover>
-                <ListBox>
-                  {state.frame.targets.map(({ id, label }) => (
-                    <ListBox.Item key={id} id={id} textValue={label}>
-                      {label}
-                    </ListBox.Item>
-                  ))}
-                </ListBox>
-              </Select.Popover>
-            </Select>
+            />
           ) : null}
           {!controls.canAnnotate && controls.followupProjectSlug && selected ? (
             <Link
@@ -312,28 +304,24 @@ function ArtifactPreview({
                 void send();
               }}
             >
-              <label className="grid gap-1 text-xs text-mute">
-                {t("feedbackOn", { target: selected.label })}
-                <TextArea
-                  className="rounded border border-line bg-paper p-2 text-sm text-ink"
-                  maxLength={4000}
-                  value={controls.draft?.comment ?? ""}
-                  onInput={(event) => {
-                    const comment = event.currentTarget.value;
-                    const intentKey = crypto.randomUUID();
+              <TextareaField
+                label={t("feedbackOn", { target: selected.label })}
+                maxLength={4000}
+                value={controls.draft?.comment ?? ""}
+                onChange={(comment) => {
+                  const intentKey = crypto.randomUUID();
 
-                    controls.updateDraft((previous) =>
-                      previous?.comment === comment
-                        ? previous
-                        : {
-                            targetId: previous?.targetId ?? selected.id,
-                            intentKey,
-                            comment,
-                          },
-                    );
-                  }}
-                />
-              </label>
+                  controls.updateDraft((previous) =>
+                    previous?.comment === comment
+                      ? previous
+                      : {
+                          targetId: previous?.targetId ?? selected.id,
+                          intentKey,
+                          comment,
+                        },
+                  );
+                }}
+              />
               <Button
                 className="justify-self-end rounded bg-ivory px-3 py-1 text-xs font-semibold disabled:opacity-50"
                 isDisabled={

@@ -49,7 +49,7 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
       "danger-soft",
     ] as const;
     const expectedBySize = {
-      sm: { height: "h-7", radius: "rounded-md", square: "w-7" },
+      sm: { height: "h-8", radius: "rounded-md", square: "w-8" },
       md: { height: "h-9", radius: "rounded-lg", square: "w-9" },
       lg: { height: "h-10", radius: "rounded-lg", square: "w-10" },
     } as const;

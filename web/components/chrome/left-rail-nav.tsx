@@ -102,7 +102,7 @@ function RailSectionIcon({
 }
 
 const BADGE_TONE = {
-  attention: "bg-amber text-white",
+  attention: "bg-amber text-on-amber",
   neutral: "border border-line bg-ivory text-mute",
 } as const satisfies Record<RailBadge["tone"], string>;
 
