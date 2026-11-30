@@ -609,6 +609,31 @@ export async function hardDeleteAdminUser(
       { table: actorIdentities, column: actorIdentities.userId },
       { table: projectTokens, column: projectTokens.created_by },
       { table: projectTokens, column: projectTokens.owner_user_id },
+      { table: schema.spaces, column: schema.spaces.createdByUserId },
+      {
+        table: schema.spaceDiscussions,
+        column: schema.spaceDiscussions.ownerUserId,
+      },
+      {
+        table: schema.spaceOrphanRecoveries,
+        column: schema.spaceOrphanRecoveries.recoveredByAdminId,
+      },
+      {
+        table: schema.spaceOrphanRecoveries,
+        column: schema.spaceOrphanRecoveries.grantedOwnerUserId,
+      },
+      {
+        table: schema.spaceAgreementRevisions,
+        column: schema.spaceAgreementRevisions.confirmedByUserId,
+      },
+      {
+        table: schema.spaceInitiativeConfirmations,
+        column: schema.spaceInitiativeConfirmations.confirmedByUserId,
+      },
+      {
+        table: schema.spaceReviewDecisions,
+        column: schema.spaceReviewDecisions.reviewerUserId,
+      },
       { table: tasks, column: tasks.createdByUserId },
       { table: workspaces, column: workspaces.promotionOwnerUserId },
     ];

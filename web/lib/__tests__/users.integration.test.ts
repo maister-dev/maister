@@ -622,6 +622,43 @@ describe("hardDeleteAdminUser (integration)", () => {
     expect(members).toHaveLength(0);
   });
 
+  it("preserves a pending account's authored Space and owned discussion", async () => {
+    const id = await seedPendingUnused();
+
+    await db.insert(schema.spaces).values({
+      slug: `hd-space-${id.slice(0, 8)}`,
+      name: "Referenced Space",
+      createdByUserId: id,
+    });
+
+    await expect(
+      usersApi.hardDeleteAdminUser({
+        adminUserId: "usr_bootstrap_admin",
+        targetUserId: id,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_referenced" },
+    });
+
+    await db.delete(schema.spaces).where(eq(schema.spaces.createdByUserId, id));
+    await db.insert(schema.spaceDiscussions).values({
+      scopeKind: "unbound",
+      title: "Owned discussion",
+      ownerUserId: id,
+    });
+
+    await expect(
+      usersApi.hardDeleteAdminUser({
+        adminUserId: "usr_bootstrap_admin",
+        targetUserId: id,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_referenced" },
+    });
+  });
+
   it("refuses with PRECONDITION when the user is referenced by content", async () => {
     const id = await seedPendingUnused();
     const projectId = await seedProject();

@@ -481,7 +481,7 @@ memoized readers below.
 - **Account token route receives a project id** -> request is invalid; project
   binding is not accepted on `/api/account/tokens`. (Implemented)
 - **Duplicate email on admin create or edit** -> `MaisterError("CONFLICT", ...)`; 409. `(Implemented)`
-- **Hard-delete of a user with linked rows (runs, workspaces, etc.)** -> `MaisterError("PRECONDITION", ...)`; 409; admin is offered disable instead. `(Implemented)`
+- **Hard-delete of a user with protected content references (including Space authorship, owned discussions, recovery records, confirmations, and review decisions)** -> `MaisterError("PRECONDITION", ...)`; 409; admin is offered disable instead. `(Implemented)`
 - **Self-delete, self-disable, or self-demotion** -> `MaisterError("PRECONDITION", ...)`; 409. `(Implemented)`
 - **Admin removes last active global admin** -> `MaisterError("PRECONDITION", ...)`; 409. `(Implemented)`
 - **Project-bound token addresses another project** -> existence-hidden 404 when
