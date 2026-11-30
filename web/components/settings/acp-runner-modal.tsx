@@ -8,9 +8,12 @@ import type {
 } from "@/lib/acp-runners/runner-form";
 import type { ReactElement } from "react";
 
+import { TrashIcon } from "@heroicons/react/24/outline";
 import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 import { SelectField } from "@/components/ui/select-field";
 import { ModalSurface } from "@/components/ui/modal";
 import { TextField } from "@/components/ui/text-field";
@@ -132,34 +135,6 @@ function draftWithEnv(draft: RunnerDraft, rows: KeyValueRow[]): RunnerDraft {
   return env ? { ...draft, env } : { ...draft, env: undefined };
 }
 
-async function sendJson(
-  url: string,
-  method: "POST" | "PATCH",
-  body: unknown,
-): Promise<{ ok: boolean; code?: string; message?: string }> {
-  const res = await fetch(url, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const payload = (await res.json().catch(() => null)) as {
-      code?: string;
-      message?: string;
-    } | null;
-
-    return {
-      ok: false,
-      code: payload?.code,
-      message:
-        payload?.message ?? payload?.code ?? `Request failed: ${res.status}`,
-    };
-  }
-
-  return { ok: true };
-}
-
 export function AcpRunnerModal({
   mode,
   runner,
@@ -170,6 +145,7 @@ export function AcpRunnerModal({
   onSaved,
 }: AcpRunnerModalProps): ReactElement {
   const t = useTranslations("settings");
+  const tApi = useTranslations("apiErrors");
   const [draft, setDraft] = useState<RunnerDraft>(() => {
     if (mode === "create" && initialPresetId) {
       const preset = presets.find((item) => item.id === initialPresetId);
@@ -203,8 +179,8 @@ export function AcpRunnerModal({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [deleteBlocked, setDeleteBlocked] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const originalDraft = useRef<RunnerDraft>(seedDraft(mode, runner));
 
@@ -264,83 +240,121 @@ export function AcpRunnerModal({
     setError(null);
 
     try {
-      const result =
-        mode === "create"
-          ? await sendJson(
-              "/api/admin/acp-runners",
-              "POST",
-              buildCreateBody(submitDraft),
-            )
-          : await sendJson(
-              `/api/admin/acp-runners/${runner?.id ?? ""}`,
-              "PATCH",
-              buildPatchBody(submitDraft, originalDraft.current),
-            );
+      const creating = mode === "create";
+      const endpoint = creating
+        ? "/api/admin/acp-runners"
+        : `/api/admin/acp-runners/${encodeURIComponent(runner?.id ?? "")}`;
+      const res = await fetch(endpoint, {
+        method: creating ? "POST" : "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(
+          creating
+            ? buildCreateBody(submitDraft)
+            : buildPatchBody(submitDraft, originalDraft.current),
+        ),
+      });
 
-      if (!result.ok) {
-        setError(`${t("saveFailed")}: ${result.message ?? ""}`);
+      if (!res.ok) {
+        const failure = await readApiErrorBody(res);
+
+        setError(
+          failure?.code === "CONFLICT"
+            ? t(creating ? "runnerIdInUse" : "runnerDisableReferenced")
+            : apiErrorText(failure, tApi),
+        );
 
         return;
       }
+    } catch {
+      setError(tApi("requestFailed"));
 
-      onSaved();
-      onClose();
-    } catch (err) {
-      setError(
-        `${t("saveFailed")}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      return;
     } finally {
       setBusy(false);
     }
+
+    onSaved();
+    onClose();
   }
 
   async function remove(): Promise<void> {
-    if (!confirmingDelete) {
-      setConfirmingDelete(true);
-
-      return;
-    }
+    if (!runner || busy) return;
 
     setBusy(true);
-    setError(null);
-    setDeleteBlocked(false);
+    setDeleteError(null);
 
     try {
-      const res = await fetch(`/api/admin/acp-runners/${runner?.id ?? ""}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(
+        `/api/admin/acp-runners/${encodeURIComponent(runner.id)}`,
+        {
+          method: "DELETE",
+        },
+      );
 
-      if (res.status === 204) {
-        onSaved();
-        onClose();
+      if (!res.ok) {
+        const failure = await readApiErrorBody(res);
+
+        setDeleteError(
+          failure?.code === "CONFLICT"
+            ? t("runnerDeleteReferenced")
+            : apiErrorText(failure, tApi),
+        );
 
         return;
       }
+    } catch {
+      setDeleteError(tApi("requestFailed"));
 
-      const payload = (await res.json().catch(() => null)) as {
-        code?: string;
-        message?: string;
-      } | null;
-
-      if (payload?.code === "CONFLICT") {
-        setDeleteBlocked(true);
-        setError(payload.message ?? "");
-      } else {
-        setError(payload?.message ?? `Request failed: ${res.status}`);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      return;
     } finally {
       setBusy(false);
     }
+
+    onSaved();
+    onClose();
   }
 
-  return (
+  const editor = (
     <ModalSurface
       isOpen
       bodyClassName="space-y-3"
       busy={busy}
       closeLabel={t("cancel")}
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          <div>
+            {mode === "edit" ? (
+              <Button
+                disabled={busy}
+                size="sm"
+                type="button"
+                variant="danger-soft"
+                onClick={() => {
+                  setDeleteError(null);
+                  setConfirmingDelete(true);
+                }}
+              >
+                <TrashIcon aria-hidden="true" className="size-4" />
+                {t("deleteRunner")}
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button disabled={busy} size="sm" type="button" onClick={onClose}>
+              {t("cancel")}
+            </Button>
+            <Button
+              disabled={busy || !ok}
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={() => void submit()}
+            >
+              {busy ? t("saving") : t("save")}
+            </Button>
+          </div>
+        </div>
+      }
       size="lg"
       title={mode === "create" ? t("createRunnerTitle") : t("editRunnerTitle")}
       titleId="acp-runner-modal-title"
@@ -654,53 +668,29 @@ export function AcpRunnerModal({
             className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
             role="alert"
           >
-            {deleteBlocked ? (
-              <div className="mb-1.5 flex flex-col gap-1">
-                <span>{t("deleteBlockedTitle")}</span>
-                <span className="font-normal">{t("deleteBlockedIntro")}</span>
-              </div>
-            ) : null}
             {error}
           </div>
         ) : null}
       </div>
-
-      <div className="flex items-center justify-between gap-2 border-t border-line px-5 py-4">
-        <div>
-          {mode === "edit" ? (
-            <Button
-              disabled={busy}
-              size="sm"
-              title={confirmingDelete ? t("deleteConfirm") : undefined}
-              type="button"
-              variant="danger-soft"
-              onClick={() => void remove()}
-            >
-              {confirmingDelete ? t("deleteConfirm") : t("deleteRunner")}
-            </Button>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            disabled={busy}
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={onClose}
-          >
-            {t("cancel")}
-          </Button>
-          <Button
-            disabled={busy || !ok}
-            size="sm"
-            type="button"
-            variant="primary"
-            onClick={() => void submit()}
-          >
-            {busy ? t("saving") : t("save")}
-          </Button>
-        </div>
-      </div>
     </ModalSurface>
+  );
+
+  return (
+    <>
+      {editor}
+      {confirmingDelete ? (
+        <ConfirmDeleteDialog
+          body={t("deleteConfirm", { id: runner?.id ?? "" })}
+          busy={busy}
+          cancelLabel={t("cancel")}
+          confirmLabel={t("deleteRunner")}
+          error={deleteError}
+          testId="runner-delete-confirm"
+          title={t("deleteRunnerTitle")}
+          onClose={() => setConfirmingDelete(false)}
+          onConfirm={() => void remove()}
+        />
+      ) : null}
+    </>
   );
 }

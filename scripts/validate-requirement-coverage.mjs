@@ -21,6 +21,7 @@
 // Exit 2 on failure so a Stop hook can block.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -341,7 +342,71 @@ export function evaluateCoverage({
   return failures;
 }
 
+const UI_TEST_SUITES = new Set([
+  "describe",
+  "describe.concurrent",
+  "test.describe",
+  "test.describe.serial",
+  "test.describe.parallel",
+]);
+
+function runnableUiTestIds(ts, file, source) {
+  const ids = new Set();
+  const idPattern = testIdPattern(["UIB"]);
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+
+  function directCall(statement) {
+    if (ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)) {
+      return statement.expression;
+    }
+  }
+
+  function disablesBlock(statement) {
+    const call = directCall(statement);
+    const callee = call?.expression.getText(sourceFile);
+
+    return (
+      (callee === "test.skip" || callee === "test.fixme") &&
+      (!call.arguments.length || call.arguments[0].kind === ts.SyntaxKind.TrueKeyword)
+    );
+  }
+
+  function visit(statements) {
+    if (statements.some(disablesBlock)) return;
+
+    for (const statement of statements) {
+      const call = directCall(statement);
+
+      if (!call) continue;
+
+      const name = call.expression.getText(sourceFile);
+      const [title] = call.arguments;
+      const body = call.arguments.slice(1).find((argument) =>
+        ts.isArrowFunction(argument) || ts.isFunctionExpression(argument),
+      );
+
+      if (!title || !ts.isStringLiteralLike(title) || !body) {
+        continue;
+      }
+
+      const bodyStatements = ts.isBlock(body.body) ? body.body.statements : [];
+
+      // Registered tests and suites must be direct calls in an enabled scope.
+      if (UI_TEST_SUITES.has(name)) {
+        visit(bodyStatements);
+      } else if ((name === "it" || name === "test") && !bodyStatements.some(disablesBlock)) {
+        for (const id of title.text.matchAll(idPattern)) ids.add(id[0]);
+      }
+    }
+  }
+
+  visit(sourceFile.statements);
+
+  return ids;
+}
+
 export function evaluateUiComplianceCoverage(matrix, plan, readEvidence) {
+  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
   const ids = Array.from({ length: 22 }, (_, i) => `UIB-${String(i + 1).padStart(2, "0")}`);
   const tasks = new Map(
     [...plan.matchAll(/^- \[x\] \*\*Task (\d+[a-z]?) \((.*?)\):/gm)]
@@ -375,10 +440,10 @@ export function evaluateUiComplianceCoverage(matrix, plan, readEvidence) {
         failures.push(`${id}: unresolved primary test evidence ${entry || "(empty)"}`);
         continue;
       }
-      const testIds = testIdsInSource(source, ["UIB"]);
+      const testIds = runnableUiTestIds(ts, file, source);
 
       if (![...testIds].some((testId) => testId.endsWith(`-${id}`))) {
-        failures.push(`${id}: ${file} has no matching requirement ID in its test titles`);
+        failures.push(`${id}: ${file} has no runnable test with a matching requirement ID`);
         continue;
       }
       suiteIds.add(file);

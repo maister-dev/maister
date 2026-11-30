@@ -44,9 +44,11 @@ the trust boundary for `kind: 'local'` sources (they resolve
 - **Sources table** — one row per `package_sources` row: URL/path, a **kind
   badge** (`git` | `local`), enabled state, `last_checked_at`, discovered
   package count, and per-row icon actions: **re-check** (refresh/re-digest),
-  edit, delete (usage-guarded).
+  edit, and usage-guarded deletion from the editor.
 - **Add/edit modal** (`package-source-modal.tsx`) — a **kind toggle**
-  (`git` | `local`):
+  (`git` | `local`), with Save and Cancel in the pinned footer. Delete opens
+  a separate confirmation. A failed request unlocks the dialog and announces
+  the error so the administrator can retry or cancel.
   - `git`: URL field + optional **base branch** field (the publish PR base;
     empty = auto-detect the remote default branch, fallback `main`).
   - `local`: an **absolute path** field. Server validation errors surface

@@ -30,3 +30,32 @@ test("admin walks the Studio shell from the Flow Studio rail item", async ({
     page.getByRole("heading", { name: "Package sources" }),
   ).toBeVisible();
 });
+
+test("E2E-UIB-19 a failed package source save unlocks its dialog", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 360 });
+  await page.goto("/studio/sources");
+  await page.getByRole("button", { name: "Add package source" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Add package source" });
+  const save = dialog.getByRole("button", { name: "Save", exact: true });
+
+  await dialog
+    .getByLabel("Git monorepo URL")
+    .fill("https://example.com/test-source");
+  await page.route("**/api/admin/package-sources", (route) => route.abort(), {
+    times: 1,
+  });
+  await save.click();
+
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "Request failed. Try again.",
+  );
+  await expect(save).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Add package source" }),
+  ).toBeFocused();
+});

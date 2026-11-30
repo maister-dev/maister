@@ -624,6 +624,24 @@ verified native Escape propagation with a responsive drawer and busy modal.
 The coverage gate matched 53 test files and rejected a substituted file
 with an unrelated requirement ID.
 
+## Settings dialog and evidence verification
+
+- [x] Restore retry and dismissal after transport failures in Package Sources
+  and both project MCP binding dialogs.
+- [x] Use separate deletion confirmation in Package Sources, platform MCP
+  settings, and both platform ACP runner entry points.
+- [x] Localize the mutation errors and keep settings editor actions visible
+  while the form scrolls.
+- [x] Resolve B-scope evidence to enabled test declarations and reject
+  commented-out, skipped, and unreachable declarations.
+
+The production browser run passed five scenarios plus authentication setup in
+`studio.spec.ts`, `platform-acp-runners.spec.ts`, and `m27-platform-mcp.spec.ts`.
+It verified Package Source transport failure, Escape and focus recovery,
+double-click safety, an actual Runner usage refusal, and MCP deletion. A
+Chromium fixture measured the three pinned footers at 390 × 360 in EN and RU.
+The traceability gate resolved 22 requirements, 24 tasks, and 54 evidence files.
+
 ## Re-plan Triggers
 
 Halt implementation and run `/aif-plan` or `/aif-improve` before proceeding if ANY of the following occur:

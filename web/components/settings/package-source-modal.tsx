@@ -2,9 +2,12 @@
 
 import type { ReactElement } from "react";
 
+import { TrashIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 import { Tabs } from "@/components/navigation/tabs";
 import { ModalSurface } from "@/components/ui/modal";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -39,33 +42,6 @@ export interface PackageSourceModalProps {
   onSaved: () => void;
 }
 
-async function sendJson(
-  url: string,
-  method: "POST" | "PATCH" | "DELETE",
-  body?: unknown,
-): Promise<{ ok: boolean; message?: string }> {
-  const res = await fetch(url, {
-    method,
-    headers: { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-
-  if (!res.ok) {
-    const payload = (await res.json().catch(() => null)) as {
-      message?: string;
-      code?: string;
-    } | null;
-
-    return {
-      ok: false,
-      message:
-        payload?.message ?? payload?.code ?? `Request failed: ${res.status}`,
-    };
-  }
-
-  return { ok: true };
-}
-
 export function PackageSourceModal({
   mode,
   source,
@@ -73,6 +49,7 @@ export function PackageSourceModal({
   onSaved,
 }: PackageSourceModalProps): ReactElement {
   const t = useTranslations("settings");
+  const tApi = useTranslations("apiErrors");
   const [url, setUrl] = useState(source?.url ?? "");
   const [kind, setKind] = useState<"git" | "local">(source?.kind ?? "git");
   const [baseBranch, setBaseBranch] = useState(source?.baseBranch ?? "");
@@ -81,72 +58,142 @@ export function PackageSourceModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   async function save(): Promise<void> {
+    if (busy || (mode === "edit" && !source)) return;
+
     setBusy(true);
     setError(null);
 
     const trimmedBase = baseBranch.trim();
-    const result =
-      mode === "create"
-        ? await sendJson("/api/admin/package-sources", "POST", {
-            url,
-            kind,
-            ...(kind === "git" && trimmedBase
-              ? { baseBranch: trimmedBase }
-              : {}),
-            ...(note ? { note } : {}),
-            enabled,
-          })
-        : await sendJson(`/api/admin/package-sources/${source!.id}`, "PATCH", {
-            enabled,
-            note,
-            // ADR-132 SET/CLEAR symmetry: empty field clears back to
-            // auto-detect (explicit null), git sources only.
-            ...(source!.kind === "git"
-              ? { baseBranch: trimmedBase ? trimmedBase : null }
-              : {}),
-          });
+    const editing = mode === "edit" && source;
+    const fields = editing
+      ? {
+          enabled,
+          note,
+          // Null clears the override and restores branch detection.
+          ...(editing.kind === "git"
+            ? { baseBranch: trimmedBase || null }
+            : {}),
+        }
+      : {
+          url,
+          kind,
+          ...(kind === "git" && trimmedBase ? { baseBranch: trimmedBase } : {}),
+          ...(note ? { note } : {}),
+          enabled,
+        };
 
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.message ?? "failed");
+    try {
+      const endpoint = editing
+        ? `/api/admin/package-sources/${encodeURIComponent(editing.id)}`
+        : "/api/admin/package-sources";
+      const res = await fetch(endpoint, {
+        method: editing ? "PATCH" : "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(fields),
+      });
+
+      if (!res.ok) {
+        const failure = await readApiErrorBody(res);
+
+        setError(
+          !editing && failure?.code === "CONFLICT"
+            ? t("pkgSourceUrlInUse")
+            : apiErrorText(failure, tApi),
+        );
+
+        return;
+      }
+    } catch {
+      setError(tApi("requestFailed"));
 
       return;
+    } finally {
+      setBusy(false);
     }
+
     onSaved();
   }
 
   async function remove(): Promise<void> {
-    if (!confirmingDelete) {
-      setConfirmingDelete(true);
+    if (!source || busy) return;
 
-      return;
-    }
     setBusy(true);
-    setError(null);
+    setDeleteError(null);
 
-    const result = await sendJson(
-      `/api/admin/package-sources/${source!.id}`,
-      "DELETE",
-    );
+    try {
+      const res = await fetch(
+        `/api/admin/package-sources/${encodeURIComponent(source.id)}`,
+        {
+          method: "DELETE",
+        },
+      );
 
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.message ?? "failed");
-      setConfirmingDelete(false);
+      if (!res.ok) {
+        const failure = await readApiErrorBody(res);
+
+        setDeleteError(
+          failure?.code === "CONFLICT"
+            ? t("pkgSourceDeleteReferenced")
+            : apiErrorText(failure, tApi),
+        );
+
+        return;
+      }
+    } catch {
+      setDeleteError(tApi("requestFailed"));
 
       return;
+    } finally {
+      setBusy(false);
     }
+
     onSaved();
   }
 
-  return (
+  const editor = (
     <ModalSurface
       isOpen
       bodyClassName="space-y-3"
       busy={busy}
       closeLabel={t("cancel")}
+      footer={
+        <div className="flex w-full items-center justify-between gap-3">
+          {mode === "edit" ? (
+            <Button
+              disabled={busy}
+              size="sm"
+              type="button"
+              variant="danger-soft"
+              onClick={() => {
+                setDeleteError(null);
+                setConfirmingDelete(true);
+              }}
+            >
+              <TrashIcon aria-hidden="true" className="size-4" />
+              {t("delete")}
+            </Button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <Button disabled={busy} size="sm" type="button" onClick={onClose}>
+              {t("cancel")}
+            </Button>
+            <Button
+              disabled={busy || url.length === 0}
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={() => void save()}
+            >
+              {busy ? t("saving") : t("save")}
+            </Button>
+          </div>
+        </div>
+      }
       size="md"
       title={mode === "create" ? t("pkgSourceAdd") : t("pkgSourceEdit")}
       titleId="package-source-modal-title"
@@ -158,7 +205,7 @@ export function PackageSourceModal({
           <Tabs
             activeKey={kind}
             ariaLabel={t("pkgSourceKind")}
-            disabled={mode === "edit"}
+            disabled={busy || mode === "edit"}
             items={[
               { key: "git", label: t("pkgSourceKindGit") },
               { key: "local", label: t("pkgSourceKindLocal") },
@@ -185,6 +232,7 @@ export function PackageSourceModal({
 
         {kind === "git" ? (
           <TextField
+            disabled={busy}
             label={t("pkgSourceBaseBranch")}
             placeholder={t("pkgSourceBaseBranchHint")}
             size="sm"
@@ -194,6 +242,7 @@ export function PackageSourceModal({
         ) : null}
 
         <TextField
+          disabled={busy}
           label={t("pkgSourceNote")}
           size="sm"
           value={note}
@@ -201,6 +250,7 @@ export function PackageSourceModal({
         />
 
         <CheckboxField
+          disabled={busy}
           isSelected={enabled}
           onChange={(nextValue) => setEnabled(nextValue)}
         >
@@ -212,43 +262,26 @@ export function PackageSourceModal({
             {error}
           </p>
         ) : null}
-
-        <div className="flex items-center justify-between gap-3">
-          {mode === "edit" ? (
-            <Button
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="danger-soft"
-              onClick={remove}
-            >
-              {confirmingDelete ? t("pkgSourceDeleteConfirm") : t("delete")}
-            </Button>
-          ) : (
-            <span />
-          )}
-          <div className="flex gap-2">
-            <Button
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={onClose}
-            >
-              {t("cancel")}
-            </Button>
-            <Button
-              disabled={busy || url.length === 0}
-              size="sm"
-              type="button"
-              variant="primary"
-              onClick={save}
-            >
-              {t("save")}
-            </Button>
-          </div>
-        </div>
       </div>
     </ModalSurface>
+  );
+
+  return (
+    <>
+      {editor}
+      {confirmingDelete ? (
+        <ConfirmDeleteDialog
+          body={t("pkgSourceDeleteConfirm")}
+          busy={busy}
+          cancelLabel={t("cancel")}
+          confirmLabel={t("delete")}
+          error={deleteError}
+          testId="package-source-delete-confirm"
+          title={t("pkgSourceDeleteTitle")}
+          onClose={() => setConfirmingDelete(false)}
+          onConfirm={() => void remove()}
+        />
+      ) : null}
+    </>
   );
 }

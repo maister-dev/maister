@@ -52,8 +52,7 @@ test("admin can create, edit, and delete a platform MCP server via the MCP hub",
       .getByRole("cell", { name: "e2e-mcp-cmd-edited" }),
   ).toBeVisible();
 
-  // --- Delete: unreferenced server → the 204 path removes the row. Two-click:
-  // first arms the confirm gate, second sends the DELETE.
+  // An unreferenced server can be deleted from the separate confirmation.
   await page
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: mcpId }) })
@@ -66,8 +65,10 @@ test("admin can create, edit, and delete a platform MCP server via the MCP hub",
   await deleteModal
     .getByRole("button", { name: "Delete", exact: true })
     .click();
-  await deleteModal
-    .getByRole("button", { name: /Delete this MCP server/ })
+  const confirmation = page.getByRole("dialog", { name: "Delete MCP server?" });
+
+  await confirmation
+    .getByRole("button", { name: "Delete", exact: true })
     .click();
 
   await expect(page.getByRole("cell", { name: mcpId })).toHaveCount(0);

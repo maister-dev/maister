@@ -401,6 +401,41 @@ describe("UIA-13 web/components/ui/modal.tsx (ModalSurface)", () => {
     expect(closeDrawer).not.toHaveBeenCalled();
   });
 
+  it("dismisses a recovered dialog when focus falls back to the dialog or document", () => {
+    const onClose = vi.fn();
+    const props = {
+      isOpen: true,
+      testId: "recovering-dialog",
+      title: "Save source",
+      onClose,
+    };
+
+    const { rerender } = mount(
+      createElement(ModalSurface, { ...props, busy: true }),
+    );
+    const dialog = document.querySelector('[data-testid="recovering-dialog"]')!;
+
+    function pressEscape(target: Element): void {
+      act(() => {
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key: "Escape",
+          }),
+        );
+      });
+    }
+
+    pressEscape(document.body);
+    expect(onClose).not.toHaveBeenCalled();
+
+    rerender(createElement(ModalSurface, props));
+    pressEscape(document.body);
+    pressEscape(dialog);
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
   it("labels the dialog by its title when no titleId is supplied", () => {
     mount(
       createElement(ModalSurface, {

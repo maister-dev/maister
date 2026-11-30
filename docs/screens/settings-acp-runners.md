@@ -74,6 +74,10 @@ The modal contains:
   reference resolved by the supervisor host at launch;
 - permission policy, sidecar, enabled state, and delete affordances.
 
+The editor keeps Save and Cancel in its footer while the fields scroll. Delete
+from a row or the editor opens the same confirmation and names the runner.
+A refusal keeps the confirmation open and points to the usage checks.
+
 Env override rows accept literal values. For example, a Claude runner may store
 `ANTHROPIC_MODEL -> claude-opus-4-1` to pass that exact value, or
 `ANTHROPIC_MODEL -> env:CLAUDE_CODE_MODEL` to make the supervisor resolve

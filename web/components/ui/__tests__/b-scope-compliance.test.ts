@@ -274,7 +274,7 @@ const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
   "components/studio/package-file-navigator.tsx:668:native-control:<button",
   "components/flows/package-files-editor.tsx:306:native-control:<button",
   // Native radio choices keep browser keyboard behavior in the MCP match list.
-  "components/board/panels/mcp-bind-dialogs.tsx:178:native-control:<input",
+  "components/board/panels/mcp-bind-dialogs.tsx:168:native-control:<input",
   // Librarian keeps the native draft caret and keyboard handling.
   "components/librarian/librarian-panel.tsx:1064:native-control:<textarea",
   // The mention composer owns caret selection and combobox keyboard events.

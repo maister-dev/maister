@@ -6,6 +6,7 @@ import type { ReactElement } from "react";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { readApiError } from "@/lib/api-error";
 import { ModalSurface } from "@/components/ui/modal";
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
@@ -27,32 +28,7 @@ export type MatchCandidate = {
   trust?: string;
 };
 
-type ApiResult = { ok: boolean; message?: string };
-
-async function sendJson(
-  url: string,
-  method: "POST" | "PATCH",
-  body: unknown,
-): Promise<ApiResult> {
-  const res = await fetch(url, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  if (res.ok) return { ok: true };
-
-  const payload = (await res.json().catch(() => null)) as {
-    code?: string;
-    message?: string;
-  } | null;
-
-  return {
-    ok: false,
-    message:
-      payload?.message ?? payload?.code ?? `Request failed: ${res.status}`,
-  };
-}
+const JSON_HEADERS = { "content-type": "application/json" };
 
 const fieldLabel =
   "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
@@ -85,6 +61,7 @@ export function MatchDialog({
   onDone: () => void;
 }): ReactElement {
   const t = useTranslations("mcpPanel");
+  const tApi = useTranslations("apiErrors");
   const initial =
     candidates.find((c) => c.targetId === recommendedTargetId) ?? candidates[0];
   const [picked, setPicked] = useState<string>(
@@ -98,22 +75,35 @@ export function MatchDialog({
       (c) => `${c.targetKind}:${c.targetId}` === picked,
     );
 
-    if (!chosen) return;
+    if (!chosen || busy) return;
     setBusy(true);
     setError(null);
 
-    const result = await sendJson(
-      `/api/projects/${encodeURIComponent(slug)}/mcp/bindings`,
-      "POST",
-      { refId, targetKind: chosen.targetKind, targetId: chosen.targetId },
-    );
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(slug)}/mcp/bindings`,
+        {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({
+            refId,
+            targetKind: chosen.targetKind,
+            targetId: chosen.targetId,
+          }),
+        },
+      );
 
-    setBusy(false);
+      if (!res.ok) {
+        setError(await readApiError(res, tApi));
 
-    if (!result.ok) {
-      setError(`${t("actionFailed")}: ${result.message ?? ""}`);
+        return;
+      }
+    } catch {
+      setError(tApi("requestFailed"));
 
       return;
+    } finally {
+      setBusy(false);
     }
 
     onDone();
@@ -249,6 +239,7 @@ export function OverlayDialog({
   onDone: () => void;
 }): ReactElement {
   const t = useTranslations("mcpPanel");
+  const tApi = useTranslations("apiErrors");
   const overlay = binding.configOverlay ?? {};
   const [envRows, setEnvRows] = useState<RemapRow[]>(() =>
     toRows(overlay.envRemap),
@@ -270,6 +261,8 @@ export function OverlayDialog({
     (slots?.env.length ?? 0) > 0 || (slots?.header.length ?? 0) > 0;
 
   async function save(): Promise<void> {
+    if (busy) return;
+
     setBusy(true);
     setError(null);
 
@@ -285,18 +278,31 @@ export function OverlayDialog({
       ...(url.length > 0 ? { urlOverride: url } : {}),
     };
 
-    const result = await sendJson(
-      `/api/projects/${encodeURIComponent(slug)}/mcp/bindings/${encodeURIComponent(binding.refId)}`,
-      "PATCH",
-      { configOverlay },
-    );
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(slug)}/mcp/bindings/${encodeURIComponent(binding.refId)}`,
+        {
+          method: "PATCH",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ configOverlay }),
+        },
+      );
 
-    setBusy(false);
+      if (!res.ok) {
+        setError(
+          res.status === 404
+            ? tApi("NOT_FOUND")
+            : await readApiError(res, tApi),
+        );
 
-    if (!result.ok) {
-      setError(`${t("actionFailed")}: ${result.message ?? ""}`);
+        return;
+      }
+    } catch {
+      setError(tApi("requestFailed"));
 
       return;
+    } finally {
+      setBusy(false);
     }
 
     onDone();

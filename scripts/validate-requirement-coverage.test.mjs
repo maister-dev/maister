@@ -325,6 +325,33 @@ test("B-scope coverage rejects an existing test for an unrelated requirement", (
   const report = evaluateUiComplianceCoverage(matrix, readSource(planPath), readSource);
 
   assert.deepEqual(report.failures, [
-    `UIB-04: ${unrelated} has no matching requirement ID in its test titles`,
+    `UIB-04: ${unrelated} has no runnable test with a matching requirement ID`,
   ]);
+});
+
+test("B-scope coverage requires an enabled test declaration as evidence", () => {
+  const { matrixPath, planPath } = COVERAGE_GROUPS["ui-compliance"];
+  const readSource = (path) => readFileSync(join(repoRoot, path), "utf8");
+  const evidence = "web/e2e/admin-users.spec.ts";
+  const failure = `UIB-04: ${evidence} has no runnable test with a matching requirement ID`;
+  const original = readSource(evidence);
+  const inactiveEvidence = original.replace("E2E-UIB-04", "inactive");
+  assert.notEqual(inactiveEvidence, original);
+
+  for (const fixture of [
+    '// test("E2E-UIB-04 commented out", () => {});',
+    'test.skip("E2E-UIB-04 skipped", () => {});',
+    'test("E2E-UIB-04 disabled at runtime", () => { test.fixme(); });',
+    'describe.skip("disabled group", () => { it("UT-UIB-04 nested", () => {}); });',
+    'test.describe.skip("disabled group", () => { test("E2E-UIB-04 nested", () => {}); });',
+    'test.describe("E2E-UIB-04 group title", () => { test("unlabelled", () => {}); });',
+    'function neverCalled() { test("E2E-UIB-04 unreachable", () => {}); }',
+    'test.describe("disabled group", () => { test.skip(); test("E2E-UIB-04 nested", () => {}); });',
+  ]) {
+    const report = evaluateUiComplianceCoverage(readSource(matrixPath), readSource(planPath), (path) =>
+      path === evidence ? `${inactiveEvidence}\n${fixture}` : readSource(path),
+    );
+
+    assert.deepEqual(report.failures, [failure], fixture);
+  }
 });

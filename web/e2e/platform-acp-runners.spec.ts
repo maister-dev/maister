@@ -138,30 +138,47 @@ test("E2E-UIB-21 admin can create, edit, and delete a platform ACP runner via th
   const deleteModal = page.getByRole("dialog");
 
   await expect(deleteModal).toBeVisible();
-  // First click arms the confirm gate, second click sends the DELETE.
-  await deleteModal.getByRole("button", { name: "Delete" }).click();
-  await deleteModal.getByRole("button", { name: /Delete this runner/ }).click();
+  const deleteOpener = deleteModal.getByRole("button", { name: "Delete" });
+  const confirmation = page.getByRole("dialog", { name: "Delete runner?" });
+
+  const deleteRequests: string[] = [];
+
+  page.on("request", (request) => {
+    if (request.method() === "DELETE") deleteRequests.push(request.url());
+  });
+  await deleteOpener.dblclick();
+  await page.reload();
+  await expect(createdRow).toBeVisible();
+  expect(deleteRequests).toEqual([]);
+
+  await createdRow.getByRole("button", { name: "Edit" }).click();
+  await deleteOpener.click();
+  await expect(confirmation).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toHaveCount(0);
+  await expect(deleteOpener).toBeFocused();
+  await deleteOpener.click();
+  await confirmation
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
 
   await expect(page.getByRole("cell", { name: runnerId })).toHaveCount(0);
 
-  // --- Block path: deleting the seeded platform default ("claude-code") is
-  // refused with 409 CONFLICT → the modal surfaces the blocked message.
-  await page
-    .getByRole("row")
-    .filter({
-      has: page.getByRole("cell", { name: "claude-code", exact: true }),
-    })
-    .getByRole("button", { name: "Edit" })
+  // The table's quick-delete action uses the same confirmation. The platform
+  // default runner remains assigned, so the real API refuses the deletion.
+  const defaultRunnerRow = page.getByRole("row").filter({
+    has: page.getByRole("cell", { name: "claude-code", exact: true }),
+  });
+  const quickDelete = defaultRunnerRow.getByRole("button", { name: "Delete" });
+
+  await quickDelete.click();
+  await confirmation
+    .getByRole("button", { name: "Delete", exact: true })
     .click();
 
-  const blockModal = page.getByRole("dialog");
-
-  await expect(blockModal).toBeVisible();
-  await blockModal.getByRole("button", { name: "Delete" }).click();
-  await blockModal.getByRole("button", { name: /Delete this runner/ }).click();
-
-  await expect(blockModal.getByText("Cannot delete runner")).toBeVisible();
-  await expect(
-    page.getByRole("cell", { name: "claude-code", exact: true }),
-  ).toBeVisible();
+  await expect(confirmation.getByRole("alert")).toContainText(
+    "This runner is still in use.",
+  );
+  await page.keyboard.press("Escape");
+  await expect(quickDelete).toBeFocused();
 });

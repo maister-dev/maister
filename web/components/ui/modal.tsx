@@ -117,24 +117,27 @@ export function ModalSurface({
     document.dispatchEvent(new Event(MODAL_SURFACE_OPEN_EVENT));
 
     function onDocumentKeyDown(event: KeyboardEvent): void {
-      if (event.key !== "Escape") return;
-      if (event.target !== document) return;
-      if (!isTopmostModal(instanceId)) return;
-
-      if (busyRef.current) {
-        event.preventDefault();
-        event.stopPropagation();
-
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // A disabled focused action can send focus to the dialog or document.
+      if (
+        event.target !== document &&
+        event.target !== document.body &&
+        event.target !== document.documentElement &&
+        event.target !== dialogRef.current
+      ) {
         return;
       }
+      if (!isTopmostModal(instanceId)) return;
+
       event.preventDefault();
-      onCloseRef.current();
+      event.stopPropagation();
+      if (!busyRef.current) onCloseRef.current();
     }
 
-    document.addEventListener("keydown", onDocumentKeyDown);
+    document.addEventListener("keydown", onDocumentKeyDown, true);
 
     return () => {
-      document.removeEventListener("keydown", onDocumentKeyDown);
+      document.removeEventListener("keydown", onDocumentKeyDown, true);
       openModals.delete(instanceId);
 
       const active = document.activeElement;
