@@ -399,22 +399,24 @@ function SpaceDiscussionLibrarianPanel({
           <h2 className="m-0 mr-auto truncate text-[14px] font-semibold">
             {detail?.discussion.title ?? t("title")}
           </h2>
-          <button
-            className="inline-flex items-center gap-1 text-xs underline"
+          <Button
             data-testid="librarian-switch-personal"
+            size="sm"
             type="button"
+            variant="ghost"
             onClick={() => setPersonalMode(true)}
           >
             {t("switchToPersonal")}
-          </button>
+          </Button>
           {mode === "fullscreen" ? null : (
-            <button
+            <Button
               aria-label={expanded ? t("collapseReading") : t("expandReading")}
               aria-pressed={expanded}
-              className="rounded-md p-1.5 text-mute hover:text-ink"
               data-testid="librarian-expand"
+              size="sm"
               title={expanded ? t("collapseReading") : t("expandReading")}
               type="button"
+              variant="ghost"
               onClick={() => setExpanded((value) => !value)}
             >
               {expanded ? (
@@ -422,18 +424,19 @@ function SpaceDiscussionLibrarianPanel({
               ) : (
                 <ArrowsPointingOutIcon aria-hidden className="h-4 w-4" />
               )}
-            </button>
+            </Button>
           )}
-          <button
+          <Button
             aria-label={t("close")}
-            className="rounded-md p-1.5 text-mute hover:text-ink"
             data-testid="librarian-close"
+            size="sm"
             title={t("close")}
             type="button"
+            variant="ghost"
             onClick={closePanel}
           >
             <XMarkIcon aria-hidden className="h-4 w-4" />
-          </button>
+          </Button>
           <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
             <span
               className="inline-flex min-w-0 items-center gap-1 truncate rounded-full border border-amber-line bg-amber-soft px-2.5 py-0.5 font-mono text-[11px] text-amber"
@@ -462,16 +465,18 @@ function SpaceDiscussionLibrarianPanel({
             role="log"
           >
             {thread.hasMoreBefore ? (
-              <button
-                className="justify-self-start text-xs underline"
+              <Button
+                className="justify-self-start"
                 disabled={thread.loadingOlder}
+                size="sm"
                 type="button"
+                variant="ghost"
                 onClick={() => void thread.loadOlder()}
               >
                 {thread.loadingOlder
                   ? tSpaces("discussions.loadingOlder")
                   : tSpaces("discussions.loadOlder")}
-              </button>
+              </Button>
             ) : null}
 
             {thread.loading && thread.messages.length === 0 ? (
@@ -558,15 +563,16 @@ function SpaceDiscussionLibrarianPanel({
                     ? tSpaces("discussions.turnCancelled")
                     : tSpaces("discussions.turnFailed")}
                 </span>
-                <button
-                  className="inline-flex items-center gap-1 font-semibold text-amber underline disabled:opacity-50"
+                <Button
                   disabled={thread.turnBusy}
+                  size="sm"
                   type="button"
+                  variant="ghost"
                   onClick={() => void thread.retryTurn(retryableTurn)}
                 >
                   <ArrowPathIcon aria-hidden className="h-3.5 w-3.5" />
                   {tSpaces("discussions.turnRetry")}
-                </button>
+                </Button>
               </div>
             ) : null}
           </div>
@@ -582,7 +588,10 @@ function SpaceDiscussionLibrarianPanel({
           <textarea
             ref={composerRef}
             aria-label={t("composerLabel")}
-            className="block max-h-40 min-h-[64px] w-full resize-y rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-ink disabled:opacity-50"
+            className={fieldRecipe({
+              className: "max-h-40 resize-y",
+              multiline: true,
+            })}
             data-testid="librarian-composer"
             disabled={!detail?.canSend || thread.accessLost}
             placeholder={t("composerPlaceholder")}
@@ -603,8 +612,7 @@ function SpaceDiscussionLibrarianPanel({
             }}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <button
-              className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-1.5 text-[12.5px] font-semibold text-paper disabled:opacity-50"
+            <Button
               data-testid="librarian-send"
               disabled={
                 !detail?.canSend ||
@@ -612,27 +620,30 @@ function SpaceDiscussionLibrarianPanel({
                 thread.sending ||
                 thread.draft.trim().length === 0
               }
+              size="sm"
               type="submit"
+              variant="primary"
             >
               <PaperAirplaneIcon aria-hidden className="h-4 w-4" />
               {t("send")}
-            </button>
-            <button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-[12.5px] text-ink disabled:opacity-50"
+            </Button>
+            <Button
               data-testid="librarian-stop-response"
               disabled={!activeTurn || thread.turnBusy}
+              size="sm"
               type="button"
+              variant="ghost"
               onClick={() => {
                 if (activeTurn) void thread.cancelTurn(activeTurn);
               }}
             >
               <StopIcon aria-hidden className="h-4 w-4" />
               {t("stopResponse")}
-            </button>
+            </Button>
           </div>
           {thread.errorKey ? (
             <p
-              className="m-0 mt-1.5 text-[12px] leading-[1.45] text-red-700"
+              className="m-0 mt-1.5 text-[12px] leading-[1.45] text-danger"
               data-testid="librarian-error"
               role="alert"
             >
@@ -797,22 +808,24 @@ function SpaceNewLibrarianPanel({
           <h2 className="m-0 mr-auto text-[14px] font-semibold">
             {t("title")}
           </h2>
-          <button
-            className="inline-flex items-center gap-1 text-xs underline"
+          <Button
             data-testid="librarian-switch-personal"
+            size="sm"
             type="button"
+            variant="ghost"
             onClick={() => setPersonalMode(true)}
           >
             {t("switchToPersonal")}
-          </button>
+          </Button>
           {mode === "fullscreen" ? null : (
-            <button
+            <Button
               aria-label={expanded ? t("collapseReading") : t("expandReading")}
               aria-pressed={expanded}
-              className="rounded-md p-1.5 text-mute hover:text-ink"
               data-testid="librarian-expand"
+              size="sm"
               title={expanded ? t("collapseReading") : t("expandReading")}
               type="button"
+              variant="ghost"
               onClick={() => setExpanded((value) => !value)}
             >
               {expanded ? (
@@ -820,18 +833,19 @@ function SpaceNewLibrarianPanel({
               ) : (
                 <ArrowsPointingOutIcon aria-hidden className="h-4 w-4" />
               )}
-            </button>
+            </Button>
           )}
-          <button
+          <Button
             aria-label={t("close")}
-            className="rounded-md p-1.5 text-mute hover:text-ink"
             data-testid="librarian-close"
+            size="sm"
             title={t("close")}
             type="button"
+            variant="ghost"
             onClick={closePanel}
           >
             <XMarkIcon aria-hidden className="h-4 w-4" />
-          </button>
+          </Button>
           <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
             <span
               className="inline-flex min-w-0 items-center gap-1 truncate rounded-full border border-amber-line bg-amber-soft px-2.5 py-0.5 font-mono text-[11px] text-amber"
@@ -858,7 +872,10 @@ function SpaceNewLibrarianPanel({
           <textarea
             ref={composerRef}
             aria-label={t("composerLabel")}
-            className="block max-h-40 min-h-[64px] w-full resize-y rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-ink"
+            className={fieldRecipe({
+              className: "max-h-40 resize-y",
+              multiline: true,
+            })}
             data-testid="librarian-composer"
             placeholder={t("composerPlaceholder")}
             value={draft}
@@ -878,19 +895,20 @@ function SpaceNewLibrarianPanel({
             }}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <button
-              className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-1.5 text-[12.5px] font-semibold text-paper disabled:opacity-50"
+            <Button
               data-testid="librarian-send"
               disabled={sending || draft.trim().length === 0}
+              size="sm"
               type="submit"
+              variant="primary"
             >
               <PaperAirplaneIcon aria-hidden className="h-4 w-4" />
               {t("send")}
-            </button>
+            </Button>
           </div>
           {errorKey ? (
             <p
-              className="m-0 mt-1.5 text-[12px] leading-[1.45] text-red-700"
+              className="m-0 mt-1.5 text-[12px] leading-[1.45] text-danger"
               data-testid="librarian-error"
               role="alert"
             >

@@ -340,6 +340,7 @@ export function SearchField({
 
 export interface TextareaFieldProps extends SharedFieldProps {
   rows?: number;
+  inputRef?: Ref<HTMLTextAreaElement>;
   maxLength?: number;
 }
 
@@ -355,6 +356,7 @@ export function TextareaField({
   font = "mono",
   id,
   inputClassName,
+  inputRef,
   invalid,
   isDisabled,
   isInvalid,
@@ -403,6 +405,7 @@ export function TextareaField({
     >
       {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
       <TextArea
+        ref={inputRef}
         aria-label={label ? undefined : ariaLabel}
         autoComplete={autoComplete}
         className={fieldRecipe({

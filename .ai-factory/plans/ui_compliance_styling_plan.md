@@ -642,6 +642,23 @@ double-click safety, an actual Runner usage refusal, and MCP deletion. A
 Chromium fixture measured the three pinned footers at 390 × 360 in EN and RU.
 The traceability gate resolved 22 requirements, 24 tasks, and 54 evidence files.
 
+## Master rebase and Spaces interface verification
+
+- [x] Replay all 25 feature commits onto master `804e79317`. Preserve ADRs
+  228–230, migrations 0419–0429, their journal and snapshots, and the schema.
+- [x] Apply the shared controls to the new Spaces forms, discussion binding,
+  and Librarian and Rework actions. Keep native radio and composer behavior
+  under explicit source-guard exemptions.
+- [x] Protect authored Spaces and owned discussions from pending-account
+  deletion. Restore English and Russian Personal Token scope labels.
+- [x] Verify both coverage groups and the updated browser scenarios.
+
+The full Web suite passed 9,869 tests. The PostgreSQL run passed 69 tests,
+including incremental Spaces migration and pending-account deletion. Production
+Chromium passed 29 scenarios and its authentication setup across eight specs.
+It verified discussion bind preview and persistence, Product navigation,
+rework claim and return, and English and Russian message resolution.
+
 ## Re-plan Triggers
 
 Halt implementation and run `/aif-plan` or `/aif-improve` before proceeding if ANY of the following occur:

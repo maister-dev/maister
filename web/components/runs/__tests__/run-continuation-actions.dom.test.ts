@@ -211,7 +211,7 @@ describe("RunContinuationActions — interactive DOM flows (ADR-160 / ADR-228)",
 
     // Editing summary must clear the stale empty-commit confirmation dialog.
     const textarea = container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="rework-summary-input"]',
+      '[data-testid="rework-summary-input"] textarea',
     )!;
 
     act(() => {

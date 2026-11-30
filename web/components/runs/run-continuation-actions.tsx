@@ -21,7 +21,7 @@ import clsx from "clsx";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useEffect, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
@@ -256,10 +256,25 @@ export function RunContinuationActions({
   );
   const [summary, setSummary] = useState("");
 
-  useEffect(() => {
+  const [returnModeInputs, setReturnModeInputs] = useState({
+    resolvedDefaultMode,
+    canCompleteNode,
+    claimOwnerUserId,
+  });
+
+  if (
+    returnModeInputs.resolvedDefaultMode !== resolvedDefaultMode ||
+    returnModeInputs.canCompleteNode !== canCompleteNode ||
+    returnModeInputs.claimOwnerUserId !== claimOwnerUserId
+  ) {
+    setReturnModeInputs({
+      resolvedDefaultMode,
+      canCompleteNode,
+      claimOwnerUserId,
+    });
     setSelectedMode(resolvedDefaultMode);
     setConfirmEmptyCommits(false);
-  }, [resolvedDefaultMode, canCompleteNode, claimOwnerUserId]);
+  }
 
   const busy = activeAction !== null;
   const claimed = claimOwnerUserId !== null;
@@ -501,8 +516,8 @@ export function RunContinuationActions({
           aria-label={t("takeForRework")}
           data-testid="rework-claim-btn"
           disabled={disabled || !reworkClaimAvailable}
-          title={disabledText ?? undefined}
           size="sm"
+          title={disabledText ?? undefined}
           type="button"
           variant="secondary"
           onClick={() => void post("claim")}
@@ -582,7 +597,10 @@ export function RunContinuationActions({
               <div className="flex flex-wrap items-center gap-2">
                 {gitPanelTreeHref ? (
                   <Link
-                    className={buttonRecipe({ size: "sm", variant: "secondary" })}
+                    className={buttonRecipe({
+                      size: "sm",
+                      variant: "secondary",
+                    })}
                     href={gitPanelTreeHref}
                   >
                     <ArrowTopRightOnSquareIcon
@@ -594,7 +612,10 @@ export function RunContinuationActions({
                 ) : null}
                 {gitPanelPublishHref ? (
                   <Link
-                    className={buttonRecipe({ size: "sm", variant: "secondary" })}
+                    className={buttonRecipe({
+                      size: "sm",
+                      variant: "secondary",
+                    })}
                     href={gitPanelPublishHref}
                   >
                     <ArrowTopRightOnSquareIcon
@@ -695,8 +716,8 @@ export function RunContinuationActions({
                 </legend>
                 <label className="flex items-center gap-2 font-mono text-[11px] text-ink-2">
                   <input
-                    className="accent-amber"
                     checked={sourceKind === "published"}
+                    className="accent-amber"
                     disabled={disabled}
                     name={`rework-source-${runId}`}
                     type="radio"
@@ -716,8 +737,8 @@ export function RunContinuationActions({
                 </label>
                 <label className="flex items-center gap-2 font-mono text-[11px] text-ink-2">
                   <input
-                    className="accent-amber"
                     checked={sourceKind === "handoff"}
+                    className="accent-amber"
                     disabled={disabled}
                     name={`rework-source-${runId}`}
                     type="radio"

@@ -24,7 +24,6 @@ import {
   FolderIcon,
   ShieldExclamationIcon,
 } from "@heroicons/react/24/outline";
-import { Button, Input } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -32,6 +31,9 @@ import { useRef, useState, useTransition } from "react";
 
 import { SpaceManagePanel } from "./space-manage-panel";
 
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { productProjectHref } from "@/lib/product-workspace/navigation";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
@@ -292,12 +294,12 @@ export function SpaceOverview({
         <div className="flex flex-wrap items-center gap-2">
           {canStartDiscussion ? (
             <Button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-2"
               data-testid="space-new-discussion-btn"
               isDisabled={creatingDiscussion || pending}
               size="sm"
               type="button"
-              onPress={() => void handleNewDiscussion()}
+              variant="primary"
+              onClick={() => void handleNewDiscussion()}
             >
               <ChatBubbleLeftRightIcon
                 aria-hidden="true"
@@ -322,11 +324,10 @@ export function SpaceOverview({
           {canShowManage ? (
             <Button
               aria-expanded={manageOpen}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink hover:bg-ivory"
               size="sm"
               type="button"
-              variant="outline"
-              onPress={() => setManageOpen((current) => !current)}
+              variant="secondary"
+              onClick={() => setManageOpen((current) => !current)}
             >
               <AdjustmentsHorizontalIcon
                 aria-hidden="true"
@@ -363,37 +364,27 @@ export function SpaceOverview({
               <p className="m-0 text-xs text-mute">
                 {t("orphanRecoveryDescription")}
               </p>
-              <label className="flex flex-col gap-1">
-                <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-                  {t("orphanRecoveryUserLabel")}
-                </span>
-                <select
-                  className="rounded-lg border border-line bg-paper px-3 py-1.5 text-xs text-ink outline-none focus:border-amber"
-                  disabled={recoveryBusy}
-                  value={recoveryUserId}
-                  onChange={(e) => setRecoveryUserId(e.target.value)}
-                >
-                  <option value="">{t("selectUserPlaceholder")}</option>
-                  {candidateUsers.map((candidate) => (
-                    <option key={candidate.userId} value={candidate.userId}>
-                      {candidate.displayName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-                  {t("orphanRecoveryReasonLabel")}
-                </span>
-                <Input
-                  className="rounded-lg border border-line bg-paper px-3 py-1.5 text-xs text-ink outline-none focus:border-amber"
-                  disabled={recoveryBusy}
-                  placeholder={t("orphanRecoveryReasonPlaceholder")}
-                  type="text"
-                  value={recoveryReason}
-                  onChange={(e) => setRecoveryReason(e.target.value)}
-                />
-              </label>
+              <SelectField
+                disabled={recoveryBusy}
+                label={t("orphanRecoveryUserLabel")}
+                options={[
+                  { value: "", label: t("selectUserPlaceholder") },
+                  ...candidateUsers.map((candidate) => ({
+                    value: candidate.userId,
+                    label: candidate.displayName,
+                  })),
+                ]}
+                value={recoveryUserId}
+                onChange={(nextValue) => setRecoveryUserId(nextValue)}
+              />
+              <TextField
+                disabled={recoveryBusy}
+                label={t("orphanRecoveryReasonLabel")}
+                placeholder={t("orphanRecoveryReasonPlaceholder")}
+                type="text"
+                value={recoveryReason}
+                onChange={(nextValue) => setRecoveryReason(nextValue)}
+              />
               {recoveryErrorKey ? (
                 <p className="m-0 text-xs text-amber" role="alert">
                   {t(recoveryErrorKey)}
@@ -401,7 +392,6 @@ export function SpaceOverview({
               ) : null}
               <div>
                 <Button
-                  className="rounded-lg border border-amber bg-amber px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-2"
                   isDisabled={
                     recoveryBusy ||
                     pending ||
@@ -410,7 +400,8 @@ export function SpaceOverview({
                   }
                   size="sm"
                   type="button"
-                  onPress={() => void handleOrphanRecovery()}
+                  variant="primary"
+                  onClick={() => void handleOrphanRecovery()}
                 >
                   {t("orphanRecoverySubmit")}
                 </Button>
@@ -428,11 +419,11 @@ export function SpaceOverview({
           <p className="m-0">{t("retiredBanner")}</p>
           {workDetails.memberRole === "owner" && !space.ownerFrozen ? (
             <Button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-2"
               isDisabled={restoreBusy || pending}
               size="sm"
               type="button"
-              onPress={() => void handleRestore()}
+              variant="primary"
+              onClick={() => void handleRestore()}
             >
               <ArrowPathIcon aria-hidden="true" className="size-3.5" />
               {t("restoreSpace")}
@@ -461,29 +452,19 @@ export function SpaceOverview({
         >
           <Button
             aria-pressed={groupBy === "initiative"}
-            className={
-              groupBy === "initiative"
-                ? "rounded-md bg-ivory px-3 py-1 text-xs font-semibold text-ink"
-                : "rounded-md px-3 py-1 text-xs text-mute hover:text-ink"
-            }
             size="sm"
             type="button"
-            variant="ghost"
-            onPress={() => changeGroupBy("initiative")}
+            variant={groupBy === "initiative" ? "primary" : "ghost"}
+            onClick={() => changeGroupBy("initiative")}
           >
             {t("groupByInitiative")}
           </Button>
           <Button
             aria-pressed={groupBy === "project"}
-            className={
-              groupBy === "project"
-                ? "rounded-md bg-ivory px-3 py-1 text-xs font-semibold text-ink"
-                : "rounded-md px-3 py-1 text-xs text-mute hover:text-ink"
-            }
             size="sm"
             type="button"
-            variant="ghost"
-            onPress={() => changeGroupBy("project")}
+            variant={groupBy === "project" ? "primary" : "ghost"}
+            onClick={() => changeGroupBy("project")}
           >
             {t("groupByProject")}
           </Button>
@@ -529,8 +510,8 @@ export function SpaceOverview({
             <Button
               size="sm"
               type="button"
-              variant="outline"
-              onPress={() => changeGroupBy("project")}
+              variant="secondary"
+              onClick={() => changeGroupBy("project")}
             >
               {t("groupByProject")}
             </Button>
@@ -549,10 +530,10 @@ export function SpaceOverview({
               <p className="mt-1 text-xs text-mute">{t("emptyProjectsHint")}</p>
               <div className="mt-3">
                 <Button
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-2"
                   size="sm"
                   type="button"
-                  onPress={() => setManageOpen(true)}
+                  variant="primary"
+                  onClick={() => setManageOpen(true)}
                 >
                   <AdjustmentsHorizontalIcon
                     aria-hidden="true"
@@ -649,11 +630,10 @@ export function SpaceOverview({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button
             aria-expanded={discussionsOpen}
-            className="inline-flex items-center gap-1.5 px-1 text-sm font-semibold text-ink"
             size="sm"
             type="button"
             variant="ghost"
-            onPress={() => setDiscussionsOpen((open) => !open)}
+            onClick={() => setDiscussionsOpen((open) => !open)}
           >
             {discussionsOpen ? (
               <ChevronDownIcon aria-hidden="true" className="size-4" />

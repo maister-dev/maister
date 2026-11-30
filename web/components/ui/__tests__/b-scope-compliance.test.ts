@@ -207,6 +207,19 @@ const MIGRATED_B_SCOPE_FILES: ReadonlySet<string> = new Set([
   "components/specialist-assignments/binding-review-form.tsx",
   "components/specialist-assignments/operation-controls.tsx",
   "components/specialist-assignments/stand-inspection-schedule-form.tsx",
+  "components/spaces/create-space-modal.tsx",
+  "components/spaces/discussion-bind-modal.tsx",
+  "components/spaces/discussion-view.tsx",
+  "components/spaces/engineering-release-actions.tsx",
+  "components/spaces/engineering-release-matrix.tsx",
+  "components/spaces/engineering-release-setup.tsx",
+  "components/spaces/engineering-space-view.tsx",
+  "components/spaces/space-attention-list.tsx",
+  "components/spaces/space-manage-panel.tsx",
+  "components/spaces/space-origin-bar.tsx",
+  "components/spaces/space-overview.tsx",
+  "components/spaces/space-proposal-card.tsx",
+  "components/spaces/space-review.tsx",
   "components/studio/attach-to-project-button.tsx",
   "components/studio/catalog-import-panel.tsx",
   "components/studio/change-review-dialog.tsx",
@@ -275,8 +288,14 @@ const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
   "components/flows/package-files-editor.tsx:306:native-control:<button",
   // Native radio choices keep browser keyboard behavior in the MCP match list.
   "components/board/panels/mcp-bind-dialogs.tsx:168:native-control:<input",
-  // Librarian keeps the native draft caret and keyboard handling.
-  "components/librarian/librarian-panel.tsx:1064:native-control:<textarea",
+  // Librarian preserves the native draft caret. Rework keeps native radio navigation.
+  "components/librarian/librarian-panel.tsx:588:native-control:<textarea",
+  "components/librarian/librarian-panel.tsx:872:native-control:<textarea",
+  "components/librarian/librarian-panel.tsx:1821:native-control:<textarea",
+  "components/runs/run-continuation-actions.tsx:645:native-control:<input",
+  "components/runs/run-continuation-actions.tsx:676:native-control:<input",
+  "components/runs/run-continuation-actions.tsx:718:native-control:<input",
+  "components/runs/run-continuation-actions.tsx:739:native-control:<input",
   // The mention composer owns caret selection and combobox keyboard events.
   "components/social/comment-composer.tsx:190:native-control:<textarea",
   // The responsive Peek keeps its backdrop outside the focusable controls.

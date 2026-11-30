@@ -6,12 +6,15 @@ import type {
   readSpaceReviewBasis,
 } from "@/lib/spaces/evidence";
 
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextareaField } from "@/components/ui/text-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 
 type ReviewInputs = Awaited<ReturnType<typeof getSpaceReviewInputs>>;
@@ -85,11 +88,23 @@ export function SpaceReview({
     event.preventDefault();
     const form = new FormData(event.currentTarget);
 
+    const artifact = form.get("artifact");
+    const criterion = form.get("criterion");
+
+    if (
+      !inputs.candidates.some(({ id }) => id === artifact) ||
+      !inputs.criteria.some(({ criterionId }) => criterionId === criterion)
+    ) {
+      setError("errors.generic");
+
+      return;
+    }
+
     void submit("evidence", {
       expectedAgreementRevision: agreementRevision,
       expectedReviewGeneration: reviewGeneration,
-      artifactRevisionId: form.get("artifact"),
-      criterionIds: [form.get("criterion")],
+      artifactRevisionId: artifact,
+      criterionIds: [criterion],
     });
   }
 
@@ -153,37 +168,30 @@ export function SpaceReview({
         <details className="text-sm">
           <summary className="cursor-pointer">{t("review.attach")}</summary>
           <form className="my-3 grid max-w-lg gap-3" onSubmit={bindEvidence}>
-            <label className="grid gap-1">
-              {t("review.criterion")}
-              <select
-                required
-                className="rounded-md border border-line bg-paper p-2"
-                name="criterion"
-              >
-                {inputs.criteria.map((item) => (
-                  <option key={item.criterionId} value={item.criterionId}>
-                    {item.summary}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1">
-              {t("review.revision")}
-              <select
-                required
-                className="rounded-md border border-line bg-paper p-2"
-                name="artifact"
-              >
-                {inputs.candidates.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.title}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SelectField
+              required
+              defaultValue={inputs.criteria[0]?.criterionId ?? ""}
+              label={t("review.criterion")}
+              name="criterion"
+              options={inputs.criteria.map((item) => ({
+                value: item.criterionId,
+                label: item.summary,
+              }))}
+            />
+            <SelectField
+              required
+              defaultValue={inputs.candidates[0]?.id ?? ""}
+              label={t("review.revision")}
+              name="artifact"
+              options={inputs.candidates.map((item) => ({
+                value: item.id,
+                label: item.title,
+              }))}
+            />
             <Button
               className="justify-self-start"
               isDisabled={busy}
+              size="sm"
               type="submit"
               variant="secondary"
             >
@@ -198,42 +206,41 @@ export function SpaceReview({
             className="grid max-w-lg gap-3 rounded-lg border border-line p-3 text-sm"
             onSubmit={returnOutcome}
           >
-            <label className="grid gap-1">
-              {t("review.explainReturn")}
-              <textarea
-                ref={returnComment}
-                required
-                className="rounded-md border border-line bg-paper p-2"
-                maxLength={4000}
-                name="comment"
-                rows={3}
-              />
-            </label>
+            <TextareaField
+              required
+              inputRef={returnComment}
+              label={t("review.explainReturn")}
+              maxLength={4000}
+              name="comment"
+              rows={3}
+            />
             <fieldset className="grid gap-1">
               <legend>{t("review.affected")}</legend>
               {inputs.criteria.map((item) => (
-                <label
+                <CheckboxField
                   key={item.criterionId}
-                  className="flex items-baseline gap-2"
+                  name="affected"
+                  value={item.criterionId}
                 >
-                  <input
-                    name="affected"
-                    type="checkbox"
-                    value={item.criterionId}
-                  />{" "}
                   {item.summary}
-                </label>
+                </CheckboxField>
               ))}
             </fieldset>
             <div className="flex flex-wrap gap-2">
-              <Button isDisabled={busy} type="submit">
+              <Button
+                isDisabled={busy}
+                size="sm"
+                type="submit"
+                variant="primary"
+              >
                 {t("review.return")}
               </Button>
               <Button
                 isDisabled={busy}
+                size="sm"
                 type="button"
                 variant="ghost"
-                onPress={() => {
+                onClick={() => {
                   setReturning(false);
                   requestAnimationFrame(() => returnButton.current?.focus());
                 }}
@@ -246,8 +253,10 @@ export function SpaceReview({
           <div className="flex flex-wrap gap-2">
             <Button
               isDisabled={busy}
+              size="sm"
               type="button"
-              onPress={() =>
+              variant="primary"
+              onClick={() =>
                 void submit("review-decisions", {
                   reviewBasisId: basis.reviewBasisId,
                   decision: "accept",
@@ -259,9 +268,10 @@ export function SpaceReview({
             <Button
               ref={returnButton}
               isDisabled={busy}
+              size="sm"
               type="button"
               variant="ghost"
-              onPress={() => setReturning(true)}
+              onClick={() => setReturning(true)}
             >
               {t("review.return")}
             </Button>

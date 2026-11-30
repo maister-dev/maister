@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 
 import { expect, test } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 
 const git = promisify(execFile);
@@ -74,7 +75,7 @@ async function seedRepository(
 }
 
 async function send(page: Page, text: string): Promise<void> {
-  await page.getByTestId("discussion-composer").fill(text);
+  await page.getByTestId("discussion-composer").getByRole("textbox").fill(text);
   await page.getByTestId("discussion-send").click();
 }
 
@@ -342,9 +343,9 @@ test("QL-SPACES-01: real ACP grounds and refines a cross-repository Space outcom
       .locator("summary")
       .filter({ hasText: "Attach evidence" })
       .click();
-    await review
-      .getByRole("combobox", { name: "Artifact revision" })
-      .selectOption(proof.artifactId);
+    await chooseSelectOption(review, "Artifact revision", {
+      value: proof.artifactId,
+    });
     await review.getByRole("button", { name: "Attach evidence" }).click();
     await expect(
       review.getByRole("link", { name: "View exact sample" }),

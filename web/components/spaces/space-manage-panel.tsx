@@ -18,11 +18,13 @@ import {
   TrashIcon,
   UserPlusIcon,
 } from "@heroicons/react/24/outline";
-import { Button, Input } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
+import { Button } from "@/components/ui/button";
+import { TextField, TextareaField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { SPACE_ROLES } from "@/lib/spaces/types";
@@ -436,8 +438,8 @@ export function SpaceManagePanel({
             isDisabled={busy || pending}
             size="sm"
             type="button"
-            variant="outline"
-            onPress={() => void refreshSpaceFromServer(true)}
+            variant="secondary"
+            onClick={() => void refreshSpaceFromServer(true)}
           >
             <ArrowPathIcon aria-hidden="true" className="size-3.5" />
             {t("refreshLatest")}
@@ -458,37 +460,27 @@ export function SpaceManagePanel({
         <h2 className="m-0 text-sm font-semibold text-ink">
           {t("renameTitle")}
         </h2>
-        <label className="flex flex-col gap-1">
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-            {t("nameLabel")}
-          </span>
-          <Input
-            className="rounded-lg border border-line bg-paper px-3 py-1.5 text-sm text-ink outline-none focus:border-amber"
-            disabled={!space.canEdit || busy}
-            type="text"
-            value={nameDraft}
-            onChange={(e) => setNameDraft(e.target.value)}
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-            {t("descriptionLabel")}
-          </span>
-          <textarea
-            className="min-h-[70px] resize-y rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink outline-none focus:border-amber disabled:opacity-60"
-            disabled={!space.canEdit || busy}
-            value={descDraft}
-            onChange={(e) => setDescDraft(e.target.value)}
-          />
-        </label>
+        <TextField
+          disabled={!space.canEdit || busy}
+          label={t("nameLabel")}
+          type="text"
+          value={nameDraft}
+          onChange={(nextValue) => setNameDraft(nextValue)}
+        />
+        <TextareaField
+          disabled={!space.canEdit || busy}
+          label={t("descriptionLabel")}
+          value={descDraft}
+          onChange={(nextValue) => setDescDraft(nextValue)}
+        />
         {space.canEdit ? (
           <div>
             <Button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3 py-1.5 font-mono text-[11px] font-semibold text-white hover:bg-amber-2"
               isDisabled={busy || pending || nameDraft.trim().length === 0}
               size="sm"
               type="button"
-              onPress={() => void handleRename()}
+              variant="primary"
+              onClick={() => void handleRename()}
             >
               <CheckIcon aria-hidden="true" className="size-3.5" />
               {busy ? t("saving") : t("renameSave")}
@@ -523,12 +515,11 @@ export function SpaceManagePanel({
                 </div>
                 {space.canEdit ? (
                   <Button
-                    className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-rose-600 hover:bg-rose-500/10"
                     isDisabled={busy || pending}
                     size="sm"
                     type="button"
                     variant="ghost"
-                    onPress={() =>
+                    onClick={() =>
                       setConfirmState({ kind: "withdraw", project })
                     }
                   >
@@ -543,44 +534,34 @@ export function SpaceManagePanel({
 
         {space.canEdit && availableToEnroll.length > 0 ? (
           <div className="flex flex-wrap items-end gap-2">
-            <label className="flex min-w-[200px] flex-1 flex-col gap-1">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-                {t("enrollProject")}
-              </span>
-              <select
-                className="rounded-lg border border-line bg-paper px-3 py-1.5 text-xs text-ink outline-none focus:border-amber"
-                disabled={busy}
-                value={selectedProjectId}
-                onChange={(e) => setSelectedProjectId(e.target.value)}
-              >
-                <option value="">{t("selectProjectPlaceholder")}</option>
-                {availableToEnroll.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex w-44 flex-col gap-1">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-                {t("projectRoleLabel")}
-              </span>
-              <Input
-                className="rounded-lg border border-line bg-paper px-3 py-1.5 text-xs text-ink outline-none focus:border-amber"
-                disabled={busy}
-                placeholder={t("projectRolePlaceholder")}
-                type="text"
-                value={roleLabelDraft}
-                onChange={(e) => setRoleLabelDraft(e.target.value)}
-              />
-            </label>
+            <SelectField
+              disabled={busy}
+              label={t("enrollProject")}
+              options={[
+                { value: "", label: t("selectProjectPlaceholder") },
+                ...availableToEnroll.map((project) => ({
+                  value: project.id,
+                  label: project.name,
+                })),
+              ]}
+              value={selectedProjectId}
+              onChange={(nextValue) => setSelectedProjectId(nextValue)}
+            />
+            <TextField
+              className="w-44"
+              disabled={busy}
+              label={t("projectRoleLabel")}
+              placeholder={t("projectRolePlaceholder")}
+              type="text"
+              value={roleLabelDraft}
+              onChange={(nextValue) => setRoleLabelDraft(nextValue)}
+            />
             <Button
-              className="inline-flex items-center gap-1 rounded-lg border border-line bg-ivory px-3 py-1.5 text-xs font-semibold text-ink hover:bg-paper"
               isDisabled={busy || pending || !selectedProjectId}
               size="sm"
               type="button"
-              variant="outline"
-              onPress={() => void handleEnrollProject()}
+              variant="secondary"
+              onClick={() => void handleEnrollProject()}
             >
               <FolderPlusIcon aria-hidden="true" className="size-3.5" />
               {t("enrollButton")}
@@ -611,26 +592,23 @@ export function SpaceManagePanel({
               </div>
               <div className="flex items-center gap-2">
                 {space.canManageMembers ? (
-                  <select
+                  <SelectField
                     aria-label={t("updateRoleLabel", {
                       name: member.displayName,
                     })}
-                    className="rounded-md border border-line bg-paper px-2 py-1 text-xs text-ink outline-none focus:border-amber"
                     disabled={busy || pending}
+                    options={SPACE_ROLES.map((role) => ({
+                      value: role,
+                      label: t(`roles.${role}`),
+                    }))}
                     value={member.role}
-                    onChange={(e) =>
+                    onChange={(nextValue) =>
                       void handleSetMember(
                         member.userId,
-                        e.target.value as SpaceRole,
+                        nextValue as SpaceRole,
                       )
                     }
-                  >
-                    {SPACE_ROLES.map((role) => (
-                      <option key={role} value={role}>
-                        {t(`roles.${role}`)}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 ) : (
                   <span className="font-mono text-[11px] text-mute">
                     {t(`roles.${member.role}`)}
@@ -640,12 +618,11 @@ export function SpaceManagePanel({
                   <Button
                     isIconOnly
                     aria-label={`${t("removeMember")} · ${member.displayName}`}
-                    className="text-rose-600 hover:bg-rose-500/10"
                     isDisabled={busy || pending}
                     size="sm"
                     type="button"
                     variant="ghost"
-                    onPress={() =>
+                    onClick={() =>
                       setConfirmState({ kind: "removeMember", member })
                     }
                   >
@@ -659,43 +636,31 @@ export function SpaceManagePanel({
 
         {space.canManageMembers ? (
           <div className="flex flex-wrap items-end gap-2">
-            <label className="flex min-w-[200px] flex-1 flex-col gap-1">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-                {t("addMember")}
-              </span>
-              <Input
-                autoComplete="off"
-                disabled={busy}
-                placeholder={t("memberEmail")}
-                type="email"
-                value={memberEmail}
-                onChange={(event) => setMemberEmail(event.target.value)}
-              />
-            </label>
-            <label className="flex w-40 flex-col gap-1">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-                {t("memberRoleLabel")}
-              </span>
-              <select
-                className="rounded-lg border border-line bg-paper px-3 py-1.5 text-xs text-ink outline-none focus:border-amber"
-                disabled={busy}
-                value={selectedRole}
-                onChange={(e) => setSelectedRole(e.target.value as SpaceRole)}
-              >
-                {SPACE_ROLES.map((role) => (
-                  <option key={role} value={role}>
-                    {t(`roles.${role}`)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              label={t("addMember")}
+              placeholder={t("memberEmail")}
+              type="email"
+              value={memberEmail}
+              onChange={(nextValue) => setMemberEmail(nextValue)}
+            />
+            <SelectField
+              disabled={busy}
+              label={t("memberRoleLabel")}
+              options={SPACE_ROLES.map((role) => ({
+                value: role,
+                label: t(`roles.${role}`),
+              }))}
+              value={selectedRole}
+              onChange={(nextValue) => setSelectedRole(nextValue as SpaceRole)}
+            />
             <Button
-              className="inline-flex items-center gap-1 rounded-lg border border-line bg-ivory px-3 py-1.5 text-xs font-semibold text-ink hover:bg-paper"
               isDisabled={busy || pending || !memberEmail.trim()}
               size="sm"
               type="button"
-              variant="outline"
-              onPress={() => void inviteMember()}
+              variant="secondary"
+              onClick={() => void inviteMember()}
             >
               <UserPlusIcon aria-hidden="true" className="size-3.5" />
               {t("addMemberButton")}
@@ -708,12 +673,11 @@ export function SpaceManagePanel({
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">
           {space.canEdit ? (
             <Button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-500/10"
               isDisabled={busy || pending}
               size="sm"
               type="button"
-              variant="outline"
-              onPress={() => setConfirmState({ kind: "retire" })}
+              variant="secondary"
+              onClick={() => setConfirmState({ kind: "retire" })}
             >
               <ArchiveBoxArrowDownIcon aria-hidden="true" className="size-4" />
               {t("retireSpace")}
@@ -721,11 +685,11 @@ export function SpaceManagePanel({
           ) : null}
           {canRestore ? (
             <Button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-2"
               isDisabled={busy || pending}
               size="sm"
               type="button"
-              onPress={() => void handleLifecycle("restore")}
+              variant="primary"
+              onClick={() => void handleLifecycle("restore")}
             >
               <ArrowPathIcon aria-hidden="true" className="size-4" />
               {t("restoreSpace")}
@@ -749,17 +713,17 @@ export function SpaceManagePanel({
               isDisabled={busy}
               size="sm"
               type="button"
-              variant="outline"
-              onPress={() => setConfirmState(null)}
+              variant="secondary"
+              onClick={() => setConfirmState(null)}
             >
               {t("cancel")}
             </Button>
             <Button
-              className="rounded-lg border border-rose-500/40 bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
               isDisabled={busy}
               size="sm"
               type="button"
-              onPress={() => void confirmPendingAction()}
+              variant="danger"
+              onClick={() => void confirmPendingAction()}
             >
               {confirmDialogProps.confirmLabel}
             </Button>
