@@ -11,6 +11,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
+vi.mock("@/components/feedback/feedback-provider", () => ({
+  useFeedback: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
+
 import {
   buildReworkReturnPayload,
   classifyReworkApiError,
@@ -51,15 +55,17 @@ describe("RunContinuationActions", () => {
     expect(html).toContain("runContinuation.reentryAt");
   });
 
-  it("disables the claim and shows the server-supplied reason", () => {
+  it("disables the claim and shows the localized reason from disabledReasonCode (never raw server English prose)", () => {
     const html = render({
       reworkClaimAvailable: false,
       disabledReason: "an orchestrator child run cannot be taken for rework",
+      disabledReasonCode: "orchestrator_child",
       reentryNodeId: null,
     });
 
     expect(html).toContain("disabled=");
-    expect(html).toContain("orchestrator child run cannot be taken");
+    expect(html).toContain("runContinuation.disabledOrchestratorChild");
+    expect(html).not.toContain("orchestrator child run cannot be taken");
   });
 
   it("shows Return and Release to the claim owner", () => {
@@ -104,7 +110,7 @@ describe("RunContinuationActions", () => {
     expect(html).toContain("/repos/app/.maister/app/runs/r1/worktree");
   });
 
-  it("hides Return and Release from a non-owner", () => {
+  it("hides Return, Release, and CheckoutContext worktree path from a non-owner", () => {
     const html = render({
       claimOwnerUserId: "user-owner",
       viewerUserId: "user-other",
@@ -114,6 +120,23 @@ describe("RunContinuationActions", () => {
     expect(html).toContain("runContinuation.notOwner");
     expect(html).not.toContain("runContinuation.returnToFlow");
     expect(html).not.toContain("runContinuation.release");
+    expect(html).not.toContain("checkoutContext.title");
+    expect(html).not.toContain("/repos/app/.maister/app/runs/r1/worktree");
+  });
+
+  it("renders handoff source selector and summary input for Review rework claims too", () => {
+    const html = render({
+      claimOwnerUserId: "user-owner",
+      viewerUserId: "user-owner",
+      reworkClaimAvailable: false,
+      originStatus: "Review",
+      reentryNodeId: "checks",
+      handoffSource: { remote: "origin", branch: "maister/handoff/run-1" },
+    });
+
+    expect(html).toContain("runContinuation.sourceHandoff");
+    expect(html).toContain("runContinuation.summaryLabel");
+    expect(html).not.toContain("runContinuation.modeCompleteNode");
   });
 
   it("disables the owner's actions when the viewer cannot act", () => {

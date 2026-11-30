@@ -224,9 +224,9 @@ export type LifecycleContext = {
   project: LifecycleProject;
   run: LifecycleRun;
   workspace: LifecycleWorkspace | null;
-  // ADR-160: `owner_user_id` of an OPEN rework claim on this run
-  // (`node_attempts.decision = 'review_rework_claim'`, `ended_at IS NULL`),
-  // else null. An M11b takeover leaves it null and opens no carve-out.
+  // ADR-160 / ADR-228: `owner_user_id` of an OPEN rework claim on this run
+  // (`node_attempts.decision IN ('review_rework_claim', 'failed_rework_claim', 'crashed_rework_claim')`,
+  // `ended_at IS NULL`), else null. An M11b takeover leaves it null and opens no carve-out.
   reworkClaimOwnerUserId?: string | null;
   // The acting user, for the owner comparison in the policy.
   viewerUserId?: string | null;
@@ -1825,10 +1825,11 @@ export async function createWorkbenchHandoffBranch(
       throw err;
     }
 
-    await deps.finalizeLifecycleOperation({
+    await markLifecycleClaimFailed({
+      deps,
       workspaceId: workspace.id,
       attemptId: claim.attemptId,
-      state: "failed",
+      err,
     });
 
     throw err;
@@ -3273,6 +3274,7 @@ export async function claimLifecycleOperation(args: {
     const rows = await tx
       .select({
         id: workspaces.id,
+        removedAt: workspaces.removedAt,
         lifecycleOperationAttemptId: workspaces.lifecycleOperationAttemptId,
         lifecycleOperationName: workspaces.lifecycleOperationName,
         lifecycleOperationState: workspaces.lifecycleOperationState,
@@ -3290,6 +3292,31 @@ export async function claimLifecycleOperation(args: {
       throw new MaisterError(
         "PRECONDITION",
         `workspace not found for lifecycle operation: ${args.workspaceId}`,
+      );
+    }
+
+    const requiresLiveTree =
+      args.operation === "exportBranch" ||
+      args.operation === "snapshotCommit" ||
+      args.operation === "handoffBranch" ||
+      args.operation === "sync" ||
+      args.operation === "discardChanges" ||
+      args.operation === "prOpen";
+
+    if (requiresLiveTree && workspace.removedAt !== null) {
+      log.warn(
+        {
+          runId: args.runId,
+          workspaceId: args.workspaceId,
+          operation: args.operation,
+        },
+        "[FIX:ADR-228] workbench lifecycle claim refused: workspace removed",
+      );
+
+      throw new MaisterError(
+        "PRECONDITION",
+        `workspace for run ${args.runId} has already been removed`,
+        { details: { reason: "workspace_removed" } },
       );
     }
 

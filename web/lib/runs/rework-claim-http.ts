@@ -27,6 +27,50 @@ export function reworkClaimHttpStatusForCode(code: string): number {
   }
 }
 
+// Allow-listed client-safe `MaisterError.details` keys for rework-claim HTTP
+// responses. Internal host keys or cross-project run lists (`liveRunIds`,
+// `hostKey`) are stripped at this boundary so they never leak across projects.
+const SAFE_REWORK_CLAIM_DETAIL_KEYS = new Set<string>([
+  "reason",
+  "reasons",
+  "nodeType",
+  "artifactId",
+  "path",
+  "requestedRemote",
+  "handoffRemote",
+  "operatorCommitCount",
+  "claimHeadSha",
+  "remote",
+  "trackingRef",
+  "localSha",
+  "remoteSha",
+  "aheadBy",
+  "behindBy",
+  "command",
+  "instructions",
+  "liveCount",
+  "cap",
+  "blockingIntentId",
+]);
+
+function sanitizeReworkClaimDetails(
+  details: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!details) return undefined;
+
+  const filtered: Record<string, unknown> = {};
+  let hasKeys = false;
+
+  for (const [key, value] of Object.entries(details)) {
+    if (SAFE_REWORK_CLAIM_DETAIL_KEYS.has(key)) {
+      filtered[key] = value;
+      hasKeys = true;
+    }
+  }
+
+  return hasKeys ? filtered : undefined;
+}
+
 export function reworkClaimErrorResponse(
   err: unknown,
   ctx: { runId: string; operation: "claim" | "return" | "release" },
@@ -41,6 +85,9 @@ export function reworkClaimErrorResponse(
     }
 
     const status = reworkClaimHttpStatusForCode(err.code);
+    const safeDetails = sanitizeReworkClaimDetails(
+      err.details as Record<string, unknown> | undefined,
+    );
 
     log.warn(
       {
@@ -58,7 +105,7 @@ export function reworkClaimErrorResponse(
       {
         code: err.code,
         message: err.message,
-        ...(err.details ? { details: err.details } : {}),
+        ...(safeDetails ? { details: safeDetails } : {}),
       },
       { status },
     );

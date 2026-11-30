@@ -561,8 +561,9 @@ export async function claimTakeover(args: {
   // rarely a `human` node — so the type is explicit rather than assumed.
   // Defaults preserve the ADR-030 takeover shape byte-for-byte.
   nodeType?: NodeAttemptType;
-  // ADR-160: `review_rework_claim` marks the Review provenance. An ADR-030
-  // takeover leaves this unset, which is what every consumer branches on.
+  // ADR-160 / ADR-228: `review_rework_claim`, `failed_rework_claim`, or
+  // `crashed_rework_claim` marks rework-claim provenance. An ADR-030 takeover
+  // leaves this unset, which is what every consumer branches on.
   decision?: string;
   // The branch HEAD at the instant of the claim. The return compares it against
   // the live tip to tell whether the operator committed anything; the
@@ -736,9 +737,9 @@ export async function endActiveTakeover(runId: string, db?: Db): Promise<void> {
 
 // The active (un-returned) takeover for a run: the latest node_attempts row
 // with owner_user_id set and ended_at still null. Returns null when none.
-// ADR-160 (`review_rework_claim`): the ONLY thing distinguishing a Review
-// rework claim from an ADR-030 manual takeover on the ledger — an M11b claim
-// row writes no `decision`.
+// ADR-160 / ADR-228 (`review_rework_claim` | `failed_rework_claim` |
+// `crashed_rework_claim`): distinguishes rework claims from an ADR-030 manual
+// takeover on the ledger — an M11b claim row writes no `decision`.
 // ADR-161 (`operator_interrupt`): marks an attempt closed by an OPERATOR node
 // interrupt rather than a flow-declared rework. Excluded from `rework.maxLoops`
 // accounting and from both Observatory correction counters.

@@ -1,8 +1,10 @@
 import type { CompiledNode } from "@/lib/flows/graph/compile";
 
+import pino from "pino";
 import { describe, expect, it } from "vitest";
 
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { reworkClaimErrorResponse } from "@/lib/runs/rework-claim-http";
 import {
   assertReworkClaimEligible,
   evaluateCompleteNodePreflight,
@@ -124,32 +126,37 @@ describe("T-A1 / T-FC4 ADR-160 + ADR-228 — rework-claim eligibility allow-list
     expect(r?.message.toLowerCase()).toContain("evaluation");
   });
 
-  it("T-FC4: refuses company, agentKind, specialist-linked, archived project, archived/host_owned/missing-path/busy workspace", () => {
-    expect(refusal(run({ status: "Failed", companyId: "co-1" }))?.code).toBe(
-      "PRECONDITION",
+  it("T-FC4: refuses company, agentKind, specialist-linked, archived project, archived/host_owned/future-ownership/missing-path/busy workspace with structured details.reason", () => {
+    expect(refusal(run({ status: "Failed", companyId: "co-1" }))).toMatchObject(
+      { code: "PRECONDITION", reason: "company_flow_run" },
     );
     expect(
-      refusal(run({ status: "Failed", agentKind: "operational" }))?.code,
-    ).toBe("PRECONDITION");
+      refusal(run({ status: "Failed", agentKind: "operational" })),
+    ).toMatchObject({ code: "PRECONDITION", reason: "agent_kind_run" });
     expect(
-      refusal(run({ status: "Failed", isSpecialistLinked: true }))?.code,
-    ).toBe("PRECONDITION");
+      refusal(run({ status: "Failed", isSpecialistLinked: true })),
+    ).toMatchObject({ code: "PRECONDITION", reason: "specialist_linked" });
     expect(
-      refusal(run({ status: "Failed", projectArchivedAt: new Date() }))?.code,
-    ).toBe("PRECONDITION");
+      refusal(run({ status: "Failed", projectArchivedAt: new Date() })),
+    ).toMatchObject({ code: "PRECONDITION", reason: "project_archived" });
     expect(
-      refusal(run({ status: "Failed" }), ws({ archivedAt: new Date() }))?.code,
-    ).toBe("PRECONDITION");
+      refusal(run({ status: "Failed" }), ws({ archivedAt: new Date() })),
+    ).toMatchObject({ code: "PRECONDITION", reason: "workspace_archived" });
     expect(
-      refusal(run({ status: "Failed" }), ws({ ownershipKind: "host_owned" }))
-        ?.code,
-    ).toBe("PRECONDITION");
+      refusal(run({ status: "Failed" }), ws({ ownershipKind: "host_owned" })),
+    ).toMatchObject({ code: "PRECONDITION", reason: "workspace_host_owned" });
     expect(
-      refusal(run({ status: "Failed" }), ws({ worktreePath: null }))?.code,
-    ).toBe("PRECONDITION");
+      refusal(
+        run({ status: "Failed" }),
+        ws({ ownershipKind: "future_remote_lease" as never }),
+      ),
+    ).toMatchObject({ code: "PRECONDITION", reason: "workspace_host_owned" });
     expect(
-      refusal(run({ status: "Failed" }), ws({ worktreePath: "   " }))?.code,
-    ).toBe("PRECONDITION");
+      refusal(run({ status: "Failed" }), ws({ worktreePath: null })),
+    ).toMatchObject({ code: "PRECONDITION", reason: "workspace_path_missing" });
+    expect(
+      refusal(run({ status: "Failed" }), ws({ worktreePath: "   " })),
+    ).toMatchObject({ code: "PRECONDITION", reason: "workspace_path_missing" });
 
     const busy = refusal(run({ status: "Crashed" }), ws({ claimBusy: true }));
 
@@ -435,5 +442,94 @@ describe("T-FC5 ADR-228 — resolveFailedReturnMode & evaluateCompleteNodePrefli
       ok: false,
       reason: "complete_node_requires_decide_output",
     });
+
+    expect(
+      evaluateCompleteNodePreflight(
+        compiledNode("impl", "ai_coding", {
+          transitions: { success: { end: "failed", reason: "rework_exhausted" } },
+        }),
+      ),
+    ).toMatchObject({
+      ok: false,
+      reason: "complete_node_terminal_failure_transition",
+    });
+
+    const planReviewGraph = {
+      nodes: new Map<string, CompiledNode>([
+        [
+          "plan",
+          compiledNode("plan", "ai_coding", {
+            transitions: { success: "approve_plan" },
+          }),
+        ],
+        [
+          "approve_plan",
+          compiledNode("approve_plan", "human", {
+            settings: { plan_review: { allow_rework: true } } as never,
+          }),
+        ],
+      ]),
+    };
+
+    expect(
+      evaluateCompleteNodePreflight(planReviewGraph.nodes.get("plan")!, {
+        graph: planReviewGraph,
+      }),
+    ).toMatchObject({
+      ok: false,
+      reason: "complete_node_requires_plan_review_artifacts",
+    });
+
+    expect(
+      evaluateCompleteNodePreflight(
+        compiledNode("impl", "ai_coding", {
+          transitions: { success: "done" },
+          gates: [],
+        }),
+        {
+          resultContract: {
+            kind: "result_only",
+            required: true,
+          },
+        },
+      ),
+    ).toMatchObject({
+      ok: false,
+      reason: "complete_node_requires_result_contract",
+    });
+  });
+
+  it("reworkClaimErrorResponse allow-lists client-safe detail keys and strips internal hostKey/liveRunIds", async () => {
+    const err = new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "execution host unavailable",
+      {
+        details: {
+          reason: "host_unreachable",
+          hostKey: "internal-secret-host-1",
+          liveRunIds: ["other-project-run-1", "other-project-run-2"],
+          claimHeadSha: "deadbeef",
+        },
+      },
+    );
+    const res = reworkClaimErrorResponse(
+      err,
+      { runId: "run-1", operation: "claim" },
+      pino({ level: "silent" }),
+    );
+
+    expect(res.status).toBe(503);
+    const body = await res.json();
+
+    expect(body).toEqual({
+      code: "EXECUTOR_UNAVAILABLE",
+      message: "execution host unavailable",
+      details: {
+        reason: "host_unreachable",
+        claimHeadSha: "deadbeef",
+      },
+    });
+    expect(body.details).not.toHaveProperty("hostKey");
+    expect(body.details).not.toHaveProperty("liveRunIds");
   });
 });

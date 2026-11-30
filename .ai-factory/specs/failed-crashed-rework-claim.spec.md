@@ -196,17 +196,24 @@ All refusals reuse existing `MaisterErrorCode` values (`PRECONDITION`, `CONFLICT
 | `launch_recovery_conflict` | `CONFLICT` / 409 | `claim` (`Failed`/`Crashed`) | Newer active `task_launch_intents` owns the task, or `23514 task_launch_shared_reservation`. |
 | `launch_recovery_unresumable` | `PRECONDITION` / 409 | `claim` (`Failed`/`Crashed`) | `prepareTaskLaunchRecovery` marks the run's launch intent unresumable. |
 | `no_failed_anchor_attempt` | `PRECONDITION` / 409 | `claim` (`Failed`/`Crashed`) | No `owner_user_id IS NULL` attempt (`Failed` or open `Running`) matches the compiled graph. |
-| `unsupported_anchor_node_type` | `PRECONDITION` / 409 | `claim` (`Failed`/`Crashed`) | Latest non-human attempt `node_type` is not in `ai_coding \| cli \| check`. |
-| `workspace_busy` | `CONFLICT` / 409 | `claim`, `release` | `workbenchClaimHoldsTree(workspace)` is true. |
+| `unsupported_anchor_node_type` | `PRECONDITION` / 409 | `claim` (`Failed`/`Crashed`) | Latest non-human attempt `node_type` is not in `ai_coding \| cli \| check`; details `{ reason, nodeType }`. |
+| `launch_interactive_origin_required` | `UNAUTHORIZED` / 403 | `claim` (`Failed`/`Crashed`) | Missing or cross-origin interactive `Origin` header (`assertInteractiveLaunchOrigin`). |
+| `launch_origin_configuration_invalid` | `CONFIG` / 400 | `claim` (`Failed`/`Crashed`) | Invalid server origin allow-list configuration (`assertInteractiveLaunchOrigin`). |
+| `workspace_busy` | `CONFLICT` / 409 | `claim`, `return`, `release`, `abandon` | `workbenchClaimHoldsTree(workspace)` is true. |
 | `dirty_worktree` | `CONFLICT` / 409 | `return` | `git status --porcelain` is non-empty. |
 | `empty_commits_confirmation_required` | `CONFLICT` / 409 | `return` (`Failed`/`Crashed`) | `0` operator commits past `claim_head_sha` and `allowEmptyCommits !== true`; details `{ reason, claimHeadSha, operatorCommitCount: 0 }`. |
 | `handoff_branch_not_recorded` | `PRECONDITION` / 409 | `return` | `source.kind = "handoff"` when `workspaces.handoff_branch` or `handoff_remote` is `NULL`. |
-| `handoff_remote_mismatch` | `PRECONDITION` / 409 | `return` | `source.kind = "handoff"` with `source.remote` differing from `workspaces.handoff_remote`. |
-| `complete_node_unsupported_for_node_type` | `PRECONDITION` / 409 | `return` | `mode = "complete_node"` on `cli` or `check` anchor node. |
+| `handoff_remote_mismatch` | `PRECONDITION` / 409 | `return` | `source.kind = "handoff"` with `source.remote` differing from `workspaces.handoff_remote`; details `{ reason, requestedRemote, handoffRemote }`. |
+| `complete_node_unsupported_for_node_type` | `PRECONDITION` / 409 | `return` | `mode = "complete_node"` on `cli` or `check` anchor node; details `{ reason, nodeType }`. |
 | `complete_node_requires_structured_output` | `PRECONDITION` / 409 | `return` | `mode = "complete_node"` on `ai_coding` node with `output.result.required === true`. |
 | `complete_node_requires_decide_output` | `PRECONDITION` / 409 | `return` | `mode = "complete_node"` on `ai_coding` node whose `decide.from` starts with `"output."`. |
+| `complete_node_terminal_failure_transition` | `PRECONDITION` / 409 | `return` | `mode = "complete_node"` on `ai_coding` node whose `transitions.success` ends in a classified failure. |
+| `complete_node_requires_plan_review_artifacts` | `PRECONDITION` / 409 | `return` | `mode = "complete_node"` on an `ai_coding` `plan_review` producer node requiring host-sealed runtime objects. |
+| `complete_node_requires_result_contract` | `PRECONDITION` / 409 | `return` | `mode = "complete_node"` on a terminal no-gates `ai_coding` node of a flow with a required/result-only `resultContract`. |
 | `missing_produced_file` | `PRECONDITION` / 409 | `return` | Required file-based `output.produces` entry missing on disk; details `{ reason, artifactId, path }`. |
+| `invalid_produced_path` | `PRECONDITION` / 409 | `return` | Declared `output.produces[].path` is non-relative, contains NUL/`..`, traverses/targets a symlink, targets a directory, or exceeds the size cap; details `{ reason, artifactId, path }`. |
 | `missing_produced_artifact` | `PRECONDITION` / 409 | `return` | Non-path, non-`diff`/non-`commit_set` required `output.produces` entry with empty `summary`; details `{ reason, artifactId }`. |
+| `evidence_not_ready` | `PRECONDITION` / 409 | `return` | Terminal no-gates `complete_node` failed `assertEvidenceReady("review")`; details `{ reason, reasons[] }`. |
 | *(non-FF divergence)* | `PRECONDITION` / 409 | `return` | Existing `{ command, localSha, remoteSha, aheadBy, behindBy, instructions[] }`. |
 
 ### 6. Outbound Webhooks & Domain Events (`outbound-webhooks.asyncapi.yaml` + `domain_events`)
@@ -678,12 +685,12 @@ Note: No new indexes are required because `workspaces_run_created_idx` (migratio
 `docs/system-analytics/run-continuation.md` MUST satisfy `docs/CLAUDE.md`:
 
 - **R2**: Mermaid is the only authored diagramming language, every diagram stays `< 50,000` chars and `<= 25` nodes, and every diagram is preceded by a one-sentence prose annotation naming its purpose.
-- **R5**: Exact section order: Purpose → Domain entities → State machine (`stateDiagram-v2`) → Process flows → `## Host-pressure park` → `## Failed and Crashed node rework claim (Designed — ADR-228)` → Expectations → Edge cases → Linked artifacts.
+- **R5**: Exact section order: Purpose → Domain entities → State machine (`stateDiagram-v2`) → Process flows → `## Host-pressure park` → `## Failed and Crashed node rework claim (Implemented — ADR-228)` → Expectations → Edge cases → Linked artifacts.
 - **R5a**: Expectations MUST contain `<= 12` normative RFC-2119 bullets (one sentence each, testable, referencing identifiers verbatim, no duplication of diagrams or Edge cases).
 - **R6**: Every described piece carries `(Implemented)` / `(Designed)` / `(Phase 2)`; no milestone labels (`M11a`, `M43`, etc.).
 - **R7**: Cross-reference ADRs rather than restating their rationale.
 
-Companion updates in the same Phase 0 freeze: `docs/system-analytics/manual-takeover.md`, `docs/system-analytics/workbench-git.md`, `docs/database-schema.md`, `docs/db/runs-domain.md` (`docs/db/erd.dbml` is NOT edited in Phase 0), `docs/error-taxonomy.md`, and `docs/screens/runs/flow-run.md`.
+Companion updates shipped alongside ADR-228: `docs/system-analytics/manual-takeover.md`, `docs/system-analytics/workbench-git.md`, `docs/system-analytics/workbench-lifecycle.md`, `docs/system-analytics/README.md`, `docs/database-schema.md`, `docs/db/runs-domain.md`, `docs/db/erd.dbml`, `docs/error-taxonomy.md`, `docs/screens/runs/flow-run.md`, `docs/api/web.openapi.yaml`, and `docs/api/async/outbound-webhooks.asyncapi.yaml`.
 
 ---
 

@@ -146,7 +146,7 @@ tags:
   - name: takeover
     description: Manual takeover — local worktree handoff (M11b, ADR-030).
   - name: run-continuation
-    description: Run continuation — Review rework claim with fast-forward-only handoff round-trip, and the operator node interrupt (ADR-160/160).
+    description: Run continuation — Review, Failed, and Crashed Flow-node rework claim with fast-forward-only published/handoff round-trip, and the operator node interrupt (ADR-160/161/228).
   - name: review-comments
     description: Line-anchored review-comment threads on the review-gate diff (Implemented, ADR-072).
   - name: flow-packages
@@ -11954,6 +11954,10 @@ paths:
             One of (`MaisterErrorBody`):
             - run is not `HumanWorking` (already returned / wrong state)
               (`PRECONDITION`);
+            - run holds a rework claim (`review_rework_claim`,
+              `failed_rework_claim`, or `crashed_rework_claim`) rather than an
+              ADR-030 manual takeover (`PRECONDITION` — return through
+              `POST /api/runs/{runId}/rework-claim/return`);
             - the worktree has uncommitted tracked edits or untracked files
               (`git status --porcelain` non-empty) (`CONFLICT`) — no ledger write,
               no status flip; retryable after the operator commits or discards;
@@ -11979,7 +11983,7 @@ paths:
       tags: [run-continuation]
       summary: (ADR-160 / ADR-228) Claim a Review, Failed, or Crashed flow run for rework
       description: |
-        (ADR-160 — Implemented for Review; ADR-228 — Designed for Failed and Crashed.)
+        (ADR-160 — Implemented for Review; ADR-228 — Implemented for Failed and Crashed.)
 
         Takes a run in `Review`, `Failed`, or `Crashed` (anchored on `ai_coding | cli | check`,
         including `discard-only` crashes) into human hands so the operator can fix it and
@@ -12127,10 +12131,18 @@ paths:
                     anchorNodeType: ai_coding
                     reentryNodeId: null
                     reentrySource: null
+        "400":
+          description: Invalid server interactive origin configuration (`CONFIG`, `details.reason = "launch_origin_configuration_invalid"`) on `Failed`/`Crashed` claim.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: Forbidden — missing `answerHitl` / `recoverRun` project permission, password-change gate, inactive account, or missing/invalid interactive `Origin` header (`launch_interactive_origin_required`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
           description: Run not found, or not visible to the caller's projects.
           content:
@@ -12196,7 +12208,7 @@ paths:
       tags: [run-continuation]
       summary: (ADR-160 / ADR-228) Return a rework-claimed run to the graph
       description: |
-        (ADR-160 — Implemented for Review; ADR-228 — Designed for Failed and Crashed.)
+        (ADR-160 — Implemented for Review; ADR-228 — Implemented for Failed and Crashed.)
 
         Returns a `HumanWorking` run held under a rework claim (`review_rework_claim`,
         `failed_rework_claim`, or `crashed_rework_claim`). The route fast-forwards the
@@ -12424,12 +12436,12 @@ paths:
             One of (`MaisterErrorBody`):
             - run is not `HumanWorking`, holds an ADR-030 takeover instead of a rework claim, or unknown remote (`PRECONDITION`);
             - `handoff_branch_not_recorded` / `handoff_remote_mismatch` (`PRECONDITION`);
-            - `complete_node_unsupported_for_node_type` / `complete_node_requires_structured_output` / `complete_node_requires_decide_output` (`PRECONDITION`);
-            - `missing_produced_file` / `missing_produced_artifact` (`PRECONDITION`);
-            - terminal `complete_node` readiness unsatisfied (`PRECONDITION`);
+            - `complete_node_unsupported_for_node_type` / `complete_node_requires_structured_output` / `complete_node_requires_decide_output` / `complete_node_terminal_failure_transition` / `complete_node_requires_plan_review_artifacts` / `complete_node_requires_result_contract` (`PRECONDITION`);
+            - `missing_produced_file` / `invalid_produced_path` / `missing_produced_artifact` (`PRECONDITION`);
+            - terminal `complete_node` readiness unsatisfied (`evidence_not_ready`, `PRECONDITION`);
             - branch not fast-forwardable (`PRECONDITION` carrying `{command, localSha, remoteSha, aheadBy, behindBy, instructions[]}`);
             - dirty worktree (`dirty_worktree`, `CONFLICT`), 0-commit `Review` return (`CONFLICT`), or 0-commit `Failed`/`Crashed` without `allowEmptyCommits: true` (`empty_commits_confirmation_required`, `CONFLICT`);
-            - `HumanWorking` CAS lost (`CONFLICT`).
+            - `HumanWorking` CAS / claim-owner fence lost or `workspace_busy` (`CONFLICT`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12509,7 +12521,7 @@ paths:
       tags: [run-continuation]
       summary: (ADR-160 / ADR-228) Release a rework claim without changes
       description: |
-        (ADR-160 — Implemented for Review; ADR-228 — Designed for Failed and Crashed.)
+        (ADR-160 — Implemented for Review; ADR-228 — Implemented for Failed and Crashed.)
 
         Releases a rework claim the operator decided not to act on. The run
         returns solely to its provenance `originStatus` (`Review | Failed | Crashed`)
@@ -13747,7 +13759,7 @@ paths:
   /api/runs/{runId}/handoff-branch:
     post:
       tags: [runs]
-      summary: Implemented — create and push a continuation branch (handoff persistence Designed — ADR-228)
+      summary: Implemented — create and push a continuation branch (handoff persistence Implemented — ADR-228)
       description: |
         Creates a handoff branch at the workbench HEAD without switching the
         server-owned run worktree, pushes that handoff branch to a selected
@@ -13757,7 +13769,7 @@ paths:
         idempotent. The route refuses dirty worktrees; operators must
         snapshot-commit first.
 
-        (ADR-228 — Designed) Upon push success, `createWorkbenchHandoffBranch`
+        (ADR-228 — Implemented) Upon push success, `createWorkbenchHandoffBranch`
         atomically persists `{ handoff_branch, handoff_remote, handoff_at }` onto
         `workspaces` (guarded by `workspaces_handoff_shape_check`, migration
         `0419`) in the same finalization transaction that releases the
@@ -36617,6 +36629,9 @@ components:
         - publicBranch
         - publishedRemote
         - publishedAt
+        - handoffBranch
+        - handoffRemote
+        - handoffAt
         - suggestedPublicBranch
         - upstream
         - remotes
@@ -36676,6 +36691,19 @@ components:
           type: string
           format: date-time
           nullable: true
+        handoffBranch:
+          type: string
+          nullable: true
+          description: "(ADR-228 — Implemented) `workspaces.handoff_branch` pushed via `POST /api/runs/{runId}/handoff-branch`; null until pushed."
+        handoffRemote:
+          type: string
+          nullable: true
+          description: "(ADR-228 — Implemented) `workspaces.handoff_remote`; co-null with `handoffBranch` and `handoffAt`."
+        handoffAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: "(ADR-228 — Implemented) Timestamp when the handoff branch push was committed."
         suggestedPublicBranch:
           type: string
           nullable: true

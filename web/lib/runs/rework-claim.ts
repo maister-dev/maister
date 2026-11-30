@@ -6,6 +6,10 @@ import {
   type ReworkClaimOriginStatus,
 } from "@/lib/flows/graph/attempt-decisions";
 import { getActiveTakeover } from "@/lib/flows/graph/ledger";
+import {
+  transitionFailureReason,
+  transitionNodeId,
+} from "@/lib/flows/graph/transition-target";
 
 export const REWORK_CLAIM_ELIGIBLE_STATUSES: readonly ReworkClaimOriginStatus[] =
   ["Review", "Failed", "Crashed"] as const;
@@ -24,11 +28,36 @@ export type FailedReworkReturnMode = "complete_node" | "restart_node";
 export type CompleteNodePreflightReason =
   | "complete_node_unsupported_for_node_type"
   | "complete_node_requires_structured_output"
-  | "complete_node_requires_decide_output";
+  | "complete_node_requires_decide_output"
+  | "complete_node_terminal_failure_transition"
+  | "complete_node_requires_plan_review_artifacts"
+  | "complete_node_requires_result_contract";
 
 export type CompleteNodePreflightResult =
   | { ok: true }
   | { ok: false; reason: CompleteNodePreflightReason; message: string };
+
+export type ReworkClaimDisabledReasonCode =
+  | "ineligible_status"
+  | "non_flow_run"
+  | "company_flow_run"
+  | "agent_kind_run"
+  | "orchestrator_child"
+  | "shared_tree"
+  | "launched_lineage"
+  | "specialist_linked"
+  | "project_archived"
+  | "workspace_missing"
+  | "workspace_removed"
+  | "workspace_archived"
+  | "workspace_host_owned"
+  | "workspace_path_missing"
+  | "workspace_busy"
+  | "no_failed_anchor_attempt"
+  | "unsupported_anchor_node_type"
+  | "no_reentry_resolved"
+  | "manifest_unavailable"
+  | "ineligible_other";
 
 export function isFailedClaimAnchorNodeType(
   nodeType: string | null | undefined,
@@ -110,6 +139,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       `run must be Review, Failed, or Crashed to take for rework (is ${run.status})`,
+      { details: { reason: "ineligible_status" } },
     );
   }
 
@@ -121,6 +151,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       `only flow runs can be taken for rework (is ${run.runKind}) — a non-flow run has no graph to re-enter; use branch sync, or launch a new run from this branch`,
+      { details: { reason: "non_flow_run" } },
     );
   }
 
@@ -128,6 +159,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "a company flow run cannot be taken for rework — rework claims are limited to top-level project flows",
+      { details: { reason: "company_flow_run" } },
     );
   }
 
@@ -135,6 +167,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       `a specialized agent flow run (${run.agentKind}) cannot be taken for rework`,
+      { details: { reason: "agent_kind_run" } },
     );
   }
 
@@ -142,6 +175,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "an orchestrator child run cannot be taken for rework — claiming it would un-settle a parked parent",
+      { details: { reason: "orchestrator_child" } },
     );
   }
 
@@ -149,6 +183,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "a shared-tree run cannot be taken for rework — the tree is one branch",
+      { details: { reason: "shared_tree" } },
     );
   }
 
@@ -156,6 +191,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "a launched evaluation participant cannot be taken for rework — decide the study first",
+      { details: { reason: "launched_lineage" } },
     );
   }
 
@@ -163,6 +199,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "a specialist-linked run cannot be taken for rework",
+      { details: { reason: "specialist_linked" } },
     );
   }
 
@@ -170,6 +207,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "an archived project run cannot be taken for rework",
+      { details: { reason: "project_archived" } },
     );
   }
 
@@ -177,6 +215,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "the run has no workspace — nothing to take for rework",
+      { details: { reason: "workspace_missing" } },
     );
   }
 
@@ -184,6 +223,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "the run workspace was removed — nothing to take for rework",
+      { details: { reason: "workspace_removed" } },
     );
   }
 
@@ -191,13 +231,20 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "the run workspace was archived — nothing to take for rework",
+      { details: { reason: "workspace_archived" } },
     );
   }
 
-  if (workspace.ownershipKind === "host_owned") {
+  // Allow-list per ADR-228 REQ-FC1: only legacy_path workspaces (or omitted in
+  // legacy unit fixtures) support local worktree rework claims.
+  if (
+    workspace.ownershipKind != null &&
+    workspace.ownershipKind !== "legacy_path"
+  ) {
     throw new MaisterError(
       "PRECONDITION",
       "a host-owned workspace cannot be taken for local rework claim",
+      { details: { reason: "workspace_host_owned" } },
     );
   }
 
@@ -209,6 +256,7 @@ export function assertReworkClaimEligible(
     throw new MaisterError(
       "PRECONDITION",
       "the run workspace has no local worktree path — nothing to take for rework",
+      { details: { reason: "workspace_path_missing" } },
     );
   }
 
@@ -343,13 +391,54 @@ export function resolveFailedReturnMode(
   return requestedMode ?? "complete_node";
 }
 
+export type CompleteNodePreflightOptions = {
+  graph?: Pick<FlowGraph, "nodes">;
+  resultContract?: {
+    kind: string;
+    required?: boolean;
+    producerNodeIds?: readonly string[];
+  } | null;
+};
+
+function isPlanReviewProducerNode(
+  node: Pick<CompiledNode, "id" | "transitions">,
+  graph: Pick<FlowGraph, "nodes">,
+): boolean {
+  const directTargets = new Set<string>();
+
+  for (const target of Object.values(node.transitions ?? {})) {
+    const nextId = transitionNodeId(target);
+
+    if (nextId) directTargets.add(nextId);
+  }
+
+  for (const targetId of directTargets) {
+    const reviewNode = graph.nodes.get(targetId);
+
+    if (
+      reviewNode &&
+      reviewNode.nodeType === "human" &&
+      reviewNode.settings &&
+      typeof reviewNode.settings === "object" &&
+      "plan_review" in reviewNode.settings &&
+      (reviewNode.settings as { plan_review?: unknown }).plan_review != null
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * ADR-228 REQ-FC12: static output-contract preflight for `complete_node`.
  * Checked both in read models (to disable `complete_node` in UI) and on Return
  * Phase 1/2a before any DB mutation.
  */
 export function evaluateCompleteNodePreflight(
-  node: Pick<CompiledNode, "id" | "nodeType" | "output" | "decide">,
+  node: Pick<CompiledNode, "id" | "nodeType" | "output" | "decide"> &
+    Partial<Pick<CompiledNode, "transitions" | "gates">>,
+  opts?: CompleteNodePreflightOptions,
 ): CompleteNodePreflightResult {
   if (node.nodeType !== "ai_coding") {
     return {
@@ -375,6 +464,52 @@ export function evaluateCompleteNodePreflight(
       ok: false,
       reason: "complete_node_requires_decide_output",
       message: `node "${node.id}" routes on structured output (${node.decide.from}) — use restart_node instead`,
+    };
+  }
+
+  if (
+    node.transitions?.success !== undefined &&
+    transitionFailureReason(node.transitions.success) !== null
+  ) {
+    return {
+      ok: false,
+      reason: "complete_node_terminal_failure_transition",
+      message: `node "${node.id}" transitions.success ends in a classified failure — use restart_node instead`,
+    };
+  }
+
+  if (
+    opts?.graph &&
+    node.transitions &&
+    isPlanReviewProducerNode(
+      { id: node.id, transitions: node.transitions },
+      opts.graph,
+    )
+  ) {
+    return {
+      ok: false,
+      reason: "complete_node_requires_plan_review_artifacts",
+      message: `node "${node.id}" produces plan-review artifacts sealed by the agent host — use restart_node instead`,
+    };
+  }
+
+  const contract = opts?.resultContract ?? null;
+  const isTerminalNoGates =
+    (node.gates?.length ?? 0) === 0 &&
+    node.transitions !== undefined &&
+    transitionNodeId(node.transitions.success) === null;
+
+  if (
+    contract &&
+    isTerminalNoGates &&
+    (contract.kind === "result_only" ||
+      contract.required === true ||
+      (contract.producerNodeIds?.includes(node.id) ?? false))
+  ) {
+    return {
+      ok: false,
+      reason: "complete_node_requires_result_contract",
+      message: `node "${node.id}" must satisfy a flow result contract before terminal settlement — use restart_node instead`,
     };
   }
 

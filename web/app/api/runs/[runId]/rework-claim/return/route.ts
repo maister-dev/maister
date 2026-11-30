@@ -12,7 +12,10 @@ import {
   loadRunProjectId,
 } from "@/lib/flows/graph/runner-core";
 import { reworkClaimErrorResponse } from "@/lib/runs/rework-claim-http";
-import { returnRunFromReworkClaim } from "@/lib/runs/rework-claim-service";
+import {
+  assertReworkRouteRunAndWorkspace,
+  returnRunFromReworkClaim,
+} from "@/lib/runs/rework-claim-service";
 
 // FIXME(any): dual drizzle-orm peer-dep variants — Db handle.
 type Db = any;
@@ -48,7 +51,20 @@ export async function POST(
   const { runId } = await params;
 
   try {
+    // Auth-first: authenticate and authorize project access BEFORE parsing JSON
+    // or Zod body so non-members/viewers cannot probe the request schema (400).
     const user = await requireActiveSession();
+    const db = getDb() as Db;
+    const projectId = await loadRunProjectId(db, runId);
+
+    if (!projectId) {
+      return NextResponse.json(
+        { code: "PRECONDITION", message: `run not found: ${runId}` },
+        { status: 404 },
+      );
+    }
+
+    await requireProjectAction(projectId, "answerHitl");
 
     let rawBody: unknown = {};
     const text = await req.text();
@@ -81,17 +97,18 @@ export async function POST(
       );
     }
 
-    const db = getDb() as Db;
-    const projectId = await loadRunProjectId(db, runId);
+    const preCheck = await assertReworkRouteRunAndWorkspace(
+      db,
+      runId,
+      "return",
+    );
 
-    if (!projectId) {
+    if (!preCheck) {
       return NextResponse.json(
         { code: "PRECONDITION", message: `run not found: ${runId}` },
         { status: 404 },
       );
     }
-
-    await requireProjectAction(projectId, "answerHitl");
 
     let loaded;
 

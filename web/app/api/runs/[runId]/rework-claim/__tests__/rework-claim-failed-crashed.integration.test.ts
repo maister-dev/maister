@@ -137,12 +137,14 @@ function gatedDb(base: any, gate: () => Promise<void> | null): any {
 let claimPOST: typeof import("../claim/route").POST;
 let returnPOST: typeof import("../return/route").POST;
 let releasePOST: typeof import("../release/route").POST;
+let abandonPOST: typeof import("../../abandon/route").POST;
 let takeoverReturnPOST: typeof import("../../takeover/return/route").POST;
 let snapshotWorkbenchCommit: typeof import("@/lib/workbench-lifecycle/service").snapshotWorkbenchCommit;
 let exportWorkbenchBranch: typeof import("@/lib/workbench-lifecycle/service").exportWorkbenchBranch;
 let createWorkbenchHandoffBranch: typeof import("@/lib/workbench-lifecycle/service").createWorkbenchHandoffBranch;
 let resumeCrashedRun: typeof import("@/lib/runs/recover").resumeCrashedRun;
 let realRunFlow: typeof import("@/lib/flows/runner").runFlow;
+let runReconcileSweep: typeof import("@/lib/reconcile").runReconcileSweep;
 let runTakeoverReturnRecoverySweep: typeof import("@/lib/runs/resume-recovery").runTakeoverReturnRecoverySweep;
 let getProjectObservatory: typeof import("@/lib/queries/observatory").getProjectObservatory;
 let getRunDetail: typeof import("@/lib/queries/run").getRunDetail;
@@ -243,10 +245,13 @@ const DEFAULT_MANIFEST = {
   ],
 };
 
-async function seedUser(role: "admin" | "member" = "admin"): Promise<{
+async function seedUser(
+  role: "admin" | "member" | "viewer" = "admin",
+): Promise<{
   id: string;
   email: string;
   name: string;
+  role: "admin" | "member" | "viewer";
 }> {
   const id = randomUUID();
   const email = `${id}@test.local`;
@@ -261,16 +266,21 @@ async function seedUser(role: "admin" | "member" = "admin"): Promise<{
     mustChangePassword: false,
   });
 
-  return { id, email, name };
+  return { id, email, name, role };
 }
 
-function setSessionUser(user: { id: string; email: string; name: string }) {
+function setSessionUser(user: {
+  id: string;
+  email: string;
+  name: string;
+  role?: "admin" | "member" | "viewer";
+}) {
   sessionRef.value = {
     user: {
       id: user.id,
       email: user.email,
       name: user.name,
-      role: "admin",
+      role: user.role ?? "admin",
       mustChangePassword: false,
     },
     expires: new Date(Date.now() + 3_600_000).toISOString(),
@@ -289,7 +299,7 @@ async function seedFlowRun(args: {
   withLaunchIntent?: boolean;
   scheduledRemovalAt?: Date | null;
   manifest?: Record<string, unknown>;
-  extraUsers?: Array<{ id: string; role?: "maintainer" | "member" }>;
+  extraUsers?: Array<{ id: string; role?: "maintainer" | "member" | "viewer" }>;
   existingProjectId?: string;
   existingFlowId?: string;
   existingFlowRevisionId?: string;
@@ -739,6 +749,7 @@ beforeAll(async () => {
   claimPOST = (await import("../claim/route")).POST;
   returnPOST = (await import("../return/route")).POST;
   releasePOST = (await import("../release/route")).POST;
+  abandonPOST = (await import("../../abandon/route")).POST;
   takeoverReturnPOST = (await import("../../takeover/return/route")).POST;
   const lifecycle = await import("@/lib/workbench-lifecycle/service");
 
@@ -751,6 +762,7 @@ beforeAll(async () => {
       "@/lib/flows/runner",
     )
   ).runFlow;
+  runReconcileSweep = (await import("@/lib/reconcile")).runReconcileSweep;
   runTakeoverReturnRecoverySweep = (await import("@/lib/runs/resume-recovery"))
     .runTakeoverReturnRecoverySweep;
   getProjectObservatory = (await import("@/lib/queries/observatory"))
@@ -1162,17 +1174,27 @@ describe("T-FC7..T-FC10 ADR-228 — Claim safety gates, owner carve-out, racers 
       return null;
     });
 
-    const [sameA, sameB] = await Promise.all([
-      claimPOST(postReq(`/api/runs/${race.runId}/rework-claim/claim`), {
-        params: Promise.resolve({ runId: race.runId }),
-      }),
-      claimPOST(postReq(`/api/runs/${race.runId}/rework-claim/claim`), {
-        params: Promise.resolve({ runId: race.runId }),
-      }),
-    ]);
+    let sameA!: Response;
+    let sameB!: Response;
 
-    dbRef.value = db;
+    try {
+      [sameA, sameB] = await Promise.all([
+        claimPOST(postReq(`/api/runs/${race.runId}/rework-claim/claim`), {
+          params: Promise.resolve({ runId: race.runId }),
+        }),
+        claimPOST(postReq(`/api/runs/${race.runId}/rework-claim/claim`), {
+          params: Promise.resolve({ runId: race.runId }),
+        }),
+      ]);
+    } finally {
+      releaseFirst();
+      dbRef.value = db;
+    }
+
     expect([sameA.status, sameB.status].sort()).toEqual([200, 409]);
+    const loser = sameA.status === 409 ? sameA : sameB;
+
+    expect((await loser.json()).code).toBe("CONFLICT");
 
     // (d) Live lifecycle claim blocks Claim with 409 workspace_busy
     const busySeed = await seedFlowRun({
@@ -1465,9 +1487,12 @@ describe("T-FC13..T-FC16 ADR-228 — Return orchestration, round-trips, mode mat
 
     expect(reduced.implement?.output).toBe("Fixed auth regression externally");
 
-    // Microtask dispatches runFlow.
-    await new Promise((r) => setTimeout(r, 20));
-    expect(runFlowSpy).toHaveBeenCalledWith(seeded.runId, undefined);
+    // Microtask dispatches runFlow with threaded db handle.
+    await Promise.resolve();
+    expect(runFlowSpy).toHaveBeenCalledWith(
+      seeded.runId,
+      expect.objectContaining({ db: expect.anything() }),
+    );
 
     // Terminal `done` (no pre_finish.gates): assertEvidenceReady("review") refusal, then direct Review settlement.
     const terminalManifest = {
@@ -1576,8 +1601,21 @@ describe("T-FC13..T-FC16 ADR-228 — Return orchestration, round-trips, mode mat
 
     expect(reviewRun.status).toBe("Review");
     expect(reviewRun.currentStepId).toBeNull();
+    expect(reviewRun.reviewEnteredAt).toBeInstanceOf(Date);
+    expect(reviewRun.endedAt).toBeInstanceOf(Date);
+    const [reviewWh] = await db
+      .select()
+      .from(webhookEvents)
+      .where(
+        and(
+          eq(webhookEvents.runId, termSeed.runId),
+          eq(webhookEvents.type, "run.review"),
+        ),
+      );
+
+    expect(reviewWh).toBeDefined();
     expect(promoteNextPendingSpy).toHaveBeenCalledTimes(1);
-    await new Promise((r) => setTimeout(r, 20));
+    await Promise.resolve();
     expect(runFlowSpy).not.toHaveBeenCalled();
   });
 
@@ -2952,5 +2990,702 @@ describe("T-FC21 ADR-228 — Server read models (getRunDetail continuation, boar
 
     expect(judgeDetail!.continuation.reworkClaimAvailable).toBe(false);
     expect(judgeDetail!.continuation.disabledReason).toBeTruthy();
+  });
+});
+
+describe("T-FC22 ADR-228 — Adversarial review remediation regressions", () => {
+  it("T-FC22a: enforces authz (401 unauth, 403 viewer, authz BEFORE malformed JSON parse on /return) and 409 PRECONDITION workspace_host_owned on HTTP claim", async () => {
+    const owner = await seedUser("admin");
+    const viewer = await seedUser("viewer");
+
+    const seed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "authz-wire",
+      extraUsers: [{ id: viewer.id, role: "viewer" }],
+    });
+
+    // 1. Unauthenticated -> 401
+    sessionRef.value = null;
+    const unauthClaim = await claimPOST(
+      postReq(`/api/runs/${seed.runId}/rework-claim/claim`),
+      { params: Promise.resolve({ runId: seed.runId }) },
+    );
+
+    expect(unauthClaim.status).toBe(401);
+
+    // 2. Viewer lacking recoverRun -> 403 on claim
+    setSessionUser(viewer);
+    const viewerClaim = await claimPOST(
+      postReq(`/api/runs/${seed.runId}/rework-claim/claim`),
+      { params: Promise.resolve({ runId: seed.runId }) },
+    );
+
+    expect(viewerClaim.status).toBe(403);
+
+    // 3. Viewer sending malformed JSON to /return -> 403 UNAUTHORIZED (authz BEFORE JSON parse, never 400 CONFIG)
+    const malformedReq = new NextRequest(
+      `http://localhost/api/runs/${seed.runId}/rework-claim/return`,
+      {
+        method: "POST",
+        headers: {
+          Origin: "http://localhost",
+          "Content-Type": "application/json",
+        },
+        body: "{not-valid-json",
+      },
+    );
+    const viewerReturn = await returnPOST(malformedReq, {
+      params: Promise.resolve({ runId: seed.runId }),
+    });
+
+    expect(viewerReturn.status).toBe(403);
+    expect((await viewerReturn.json()).code).toBe("UNAUTHORIZED");
+
+    // 4. host_owned workspace on HTTP /claim -> 409 PRECONDITION workspace_host_owned (never 503/404)
+    setSessionUser(owner);
+    const prepAssignmentId = randomUUID();
+
+    await testDatabase.pool.query(
+      `INSERT INTO execution_assignments(id, run_id, execution_host_id, epoch, state, placement_reason)
+       VALUES($1, $2, $3, 1, 'active', 'launch')`,
+      [prepAssignmentId, seed.runId, runtimeHost.hostId],
+    );
+    await db
+      .update(workspaces)
+      .set({
+        ownershipKind: "host_owned",
+        worktreePath: null,
+        parentRepoPath: null,
+        executionHostId: runtimeHost.hostId,
+        preparationAssignmentId: prepAssignmentId,
+        workspaceGeneration: 1,
+        workspaceInputDigest: "a".repeat(64),
+      })
+      .where(eq(workspaces.id, seed.workspaceId));
+
+    const hostOwnedRes = await claimPOST(
+      postReq(`/api/runs/${seed.runId}/rework-claim/claim`),
+      { params: Promise.resolve({ runId: seed.runId }) },
+    );
+
+    expect(hostOwnedRes.status).toBe(409);
+    expect(await hostOwnedRes.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "workspace_host_owned" },
+    });
+  });
+
+  it("T-FC22b: Phase 2b re-verifies claim identity/owner under lock so User A cannot hijack User B's subsequent claim", async () => {
+    const userA = await seedUser("admin");
+    const userB = await seedUser("admin");
+
+    setSessionUser(userA);
+    const seed = await seedFlowRun({
+      user: userA,
+      status: "Failed",
+      slug: "phase2b-fence",
+      extraUsers: [{ id: userB.id, role: "maintainer" }],
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${seed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: seed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await writeFile(
+      path.join(seed.wt.worktreePath, "user-a.txt"),
+      "a\n",
+      "utf8",
+    );
+    await git(seed.wt.worktreePath, "add", "user-a.txt");
+    await git(seed.wt.worktreePath, "commit", "-m", "user A fix");
+
+    // Intercept right before User A's Phase 2b transaction: release A's claim and let User B claim the same run.
+    let txIndex = 0;
+
+    dbRef.value = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return async (...args: any[]) => {
+            txIndex += 1;
+            if (txIndex === 2) {
+              dbRef.value = db;
+              setSessionUser(userA);
+              const relRes = await releasePOST(
+                postReq(`/api/runs/${seed.runId}/rework-claim/release`),
+                { params: Promise.resolve({ runId: seed.runId }) },
+              );
+
+              expect(relRes.status).toBe(200);
+
+              setSessionUser(userB);
+              const bClaim = await claimPOST(
+                postReq(`/api/runs/${seed.runId}/rework-claim/claim`),
+                { params: Promise.resolve({ runId: seed.runId }) },
+              );
+
+              expect(bClaim.status).toBe(200);
+            }
+
+            return (target as any).transaction(...args);
+          };
+        }
+
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const userAReturn = await returnPOST(
+      postReq(`/api/runs/${seed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", summary: "User A return" },
+      }),
+      { params: Promise.resolve({ runId: seed.runId }) },
+    );
+
+    dbRef.value = db;
+    expect(userAReturn.status).toBe(409);
+    expect((await userAReturn.json()).code).toBe("CONFLICT");
+
+    // User B's claim remains open and intact in HumanWorking.
+    const [runAfter] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, seed.runId));
+
+    expect(runAfter.status).toBe("HumanWorking");
+    const openClaims = await db
+      .select()
+      .from(nodeAttempts)
+      .where(
+        and(
+          eq(nodeAttempts.runId, seed.runId),
+          eq(nodeAttempts.decision, FAILED_REWORK_CLAIM_DECISION),
+          isNull(nodeAttempts.endedAt),
+        ),
+      );
+
+    expect(openClaims).toHaveLength(1);
+    expect(openClaims[0].ownerUserId).toBe(userB.id);
+  });
+
+  it("T-FC22c: preserves anchorNode produced artifacts across rework cycles on complete_node AND refuses { end: 'failed' } terminal transition", async () => {
+    const owner = await seedUser("admin");
+
+    setSessionUser(owner);
+
+    // 1. Rework-cycle graph: implement (produces report.md) -> verify (rework -> implement, approve -> done).
+    const cycleManifest = {
+      schemaVersion: 1,
+      name: "Rework Cycle Artifact Fixture",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl\n\n{{ c }}" },
+          output: {
+            produces: [
+              {
+                id: "impl_report",
+                kind: "generic_file",
+                path: "reports/impl.md",
+                requiredFor: ["review"],
+              },
+            ],
+          },
+          transitions: { success: "verify" },
+        },
+        {
+          id: "verify",
+          type: "human",
+          finish: { human: { decisions: ["approve", "rework"] } },
+          rework: {
+            allowedTargets: ["implement"],
+            workspacePolicies: ["keep"],
+            maxLoops: 2,
+            commentsVar: "c",
+          },
+          transitions: { approve: "done", rework: "implement" },
+        },
+      ],
+    };
+
+    const cycleSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "rework-cycle-art",
+      manifest: cycleManifest,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${cycleSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: cycleSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await mkdir(path.join(cycleSeed.wt.worktreePath, "reports"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(cycleSeed.wt.worktreePath, "reports/impl.md"),
+      "# Report\n",
+      "utf8",
+    );
+    await git(cycleSeed.wt.worktreePath, "add", "reports/impl.md");
+    await git(cycleSeed.wt.worktreePath, "commit", "-m", "add report");
+
+    const cycleRet = await returnPOST(
+      postReq(`/api/runs/${cycleSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", summary: "produced report" },
+      }),
+      { params: Promise.resolve({ runId: cycleSeed.runId }) },
+    );
+
+    expect(cycleRet.status).toBe(200);
+
+    // The freshly captured `impl_report` on `implement` MUST stay `current` (NOT staled by the verify -> implement cycle!).
+    const capturedArtifacts = await db
+      .select()
+      .from(schema.artifactInstances)
+      .where(
+        and(
+          eq(schema.artifactInstances.runId, cycleSeed.runId),
+          eq(schema.artifactInstances.artifactDefId, "impl_report"),
+        ),
+      );
+
+    expect(capturedArtifacts).toHaveLength(1);
+    expect(capturedArtifacts[0].validity).toBe("current");
+
+    // 2. Terminal `{ end: "failed" }` transition refused on `complete_node`.
+    const termFailSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "term-fail-trans",
+      manifest: {
+        schemaVersion: 1,
+        name: "Terminal Failure Transition Fixture",
+        compat: { engine_min: "3.15.0" },
+        autonomous_completion: {
+          ci: "ci",
+          gates: [{ node: "verify", gate: "check" }],
+          review: { node: "verify", gate: "judge" },
+          failure_reasons: ["rework_exhausted"],
+        },
+        nodes: [
+          {
+            id: "implement",
+            type: "ai_coding",
+            action: { prompt: "/impl" },
+            rework: {
+              allowedTargets: ["implement"],
+              workspacePolicies: ["keep"],
+              maxLoops: 1,
+              onExhaustion: "success",
+            },
+            transitions: {
+              success: { end: "failed", reason: "rework_exhausted" },
+            },
+          },
+          {
+            type: "cli",
+            id: "verify",
+            action: { command: "true" },
+            transitions: { success: "publish" },
+            pre_finish: {
+              gates: [
+                {
+                  id: "check",
+                  kind: "command_check",
+                  mode: "blocking",
+                  command: "true",
+                },
+                {
+                  id: "judge",
+                  kind: "ai_judgment",
+                  mode: "blocking",
+                  prompt: "Review",
+                },
+              ],
+            },
+          },
+          { type: "publish", id: "publish", transitions: { success: "ci" } },
+          {
+            type: "wait",
+            id: "ci",
+            timeout: 120,
+            on: {
+              kind: "ci",
+              publication: "publish",
+              transport: "pull",
+              checks: ["build"],
+              issuer: "github-actions",
+            },
+            transitions: {
+              success: "done",
+              failure: "done",
+              cancelled: "done",
+              stale: "done",
+              timeout: "done",
+            },
+          },
+        ],
+      },
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${termFailSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: termFailSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const termFailRet = await returnPOST(
+      postReq(`/api/runs/${termFailSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: termFailSeed.runId }) },
+    );
+
+    expect(termFailRet.status).toBe(409);
+    expect(await termFailRet.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "complete_node_terminal_failure_transition" },
+    });
+  });
+
+  it("T-FC22d: reconcile sweep detects post-return crash after graph advances past returned node", async () => {
+    const owner = await seedUser("admin");
+
+    setSessionUser(owner);
+    const seed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "reconcile-post-ret",
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${seed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: seed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    await writeFile(
+      path.join(seed.wt.worktreePath, "reconcile-fix.txt"),
+      "ok\n",
+      "utf8",
+    );
+    await git(seed.wt.worktreePath, "add", "reconcile-fix.txt");
+    await git(seed.wt.worktreePath, "commit", "-m", "reconcile fix");
+
+    expect(
+      (
+        await returnPOST(
+          postReq(`/api/runs/${seed.runId}/rework-claim/return`, {
+            body: { mode: "complete_node", summary: "done" },
+          }),
+          { params: Promise.resolve({ runId: seed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    // Simulate `verify` started executing AFTER the return, then host died with no live session past grace.
+    const postReturnStart = new Date(Date.now() + 1_000);
+
+    await db.insert(nodeAttempts).values({
+      id: randomUUID(),
+      runId: seed.runId,
+      nodeId: "verify",
+      nodeType: "check",
+      attempt: 1,
+      status: "Running",
+      ownerUserId: null,
+      startedAt: postReturnStart,
+      endedAt: null,
+    });
+    await db
+      .update(runs)
+      .set({ currentStepId: "verify" })
+      .where(eq(runs.id, seed.runId));
+
+    await runReconcileSweep({
+      db,
+      executionHosts: runtimeHost.hosts,
+      listWorktrees: async () => [],
+      now: () => new Date(Date.now() + 15 * 60_000),
+    });
+
+    const [reconciledRun] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, seed.runId));
+
+    expect(reconciledRun.status).toBe("Crashed");
+  });
+
+  it("T-FC22e: abandon on HumanWorking refuses 409 workspace_busy under active lifecycle claim, then succeeds once free", async () => {
+    const owner = await seedUser("admin");
+
+    setSessionUser(owner);
+    const seed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "abandon-hw-busy",
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${seed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: seed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    // Hold a live lifecycle claim on the workspace -> abandon must refuse 409 CONFLICT workspace_busy.
+    await db
+      .update(workspaces)
+      .set({
+        lifecycleOperationState: "claiming",
+        lifecycleOperationName: "exportBranch",
+        lifecycleOperationAttemptId: randomUUID(),
+        lifecycleOperationExpectedRunStatus: "HumanWorking",
+        lifecycleOperationClaimedAt: new Date(),
+        lifecycleOperationLeaseExpiresAt: new Date(Date.now() + 60_000),
+      })
+      .where(eq(workspaces.id, seed.workspaceId));
+
+    const busyAbandon = await abandonPOST(
+      postReq(`/api/runs/${seed.runId}/abandon`),
+      { params: Promise.resolve({ runId: seed.runId }) },
+    );
+
+    expect(busyAbandon.status).toBe(409);
+    expect(await busyAbandon.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "workspace_busy" },
+    });
+
+    // Clear the lifecycle claim -> abandon succeeds and closes the claim attempt.
+    await db
+      .update(workspaces)
+      .set({
+        lifecycleOperationState: "none",
+        lifecycleOperationName: null,
+        lifecycleOperationAttemptId: null,
+        lifecycleOperationExpectedRunStatus: null,
+        lifecycleOperationClaimedAt: null,
+        lifecycleOperationLeaseExpiresAt: null,
+      })
+      .where(eq(workspaces.id, seed.workspaceId));
+
+    const okAbandon = await abandonPOST(
+      postReq(`/api/runs/${seed.runId}/abandon`),
+      { params: Promise.resolve({ runId: seed.runId }) },
+    );
+
+    expect(okAbandon.status).toBe(200);
+    const [abandonedRun] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, seed.runId));
+
+    expect(abandonedRun.status).toBe("Abandoned");
+  });
+
+  it("T-FC22f: wire-level handoff_branch_not_recorded, handoff_remote_mismatch, cli anchor node, and inline summary produces", async () => {
+    const owner = await seedUser("admin");
+
+    setSessionUser(owner);
+
+    // 1. handoff_branch_not_recorded & handoff_remote_mismatch & inline summary produces
+    const inlineManifest = {
+      schemaVersion: 1,
+      name: "Wire Errors & Inline Produces",
+      compat: { engine_min: "3.0.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "/impl" },
+          output: {
+            produces: [
+              {
+                id: "human_summary_note",
+                kind: "human_note",
+                requiredFor: ["review"],
+              },
+            ],
+          },
+          transitions: { success: "verify" },
+        },
+        {
+          id: "verify",
+          type: "check",
+          action: { command: "echo ok" },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+    const wireSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "wire-handoff-inline",
+      withBareRemote: true,
+      manifest: inlineManifest,
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${wireSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: wireSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    // Handoff source before any handoff branch recorded -> 409 PRECONDITION handoff_branch_not_recorded
+    const noHandoffRes = await returnPOST(
+      postReq(`/api/runs/${wireSeed.runId}/rework-claim/return`, {
+        body: {
+          mode: "complete_node",
+          source: { kind: "handoff" },
+          allowEmptyCommits: true,
+          summary: "note",
+        },
+      }),
+      { params: Promise.resolve({ runId: wireSeed.runId }) },
+    );
+
+    expect(noHandoffRes.status).toBe(409);
+    expect(await noHandoffRes.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "handoff_branch_not_recorded" },
+    });
+
+    // Record handoff on origin, then request mismatched remote -> 409 PRECONDITION handoff_remote_mismatch
+    await createWorkbenchHandoffBranch(wireSeed.runId, {
+      remote: "origin",
+      handoffBranch: `maister/handoff/${wireSeed.runId.slice(0, 8)}`,
+    });
+
+    const mismatchRes = await returnPOST(
+      postReq(`/api/runs/${wireSeed.runId}/rework-claim/return`, {
+        body: {
+          mode: "complete_node",
+          source: { kind: "handoff", remote: "upstream" },
+          allowEmptyCommits: true,
+          summary: "note",
+        },
+      }),
+      { params: Promise.resolve({ runId: wireSeed.runId }) },
+    );
+
+    expect(mismatchRes.status).toBe(409);
+    expect(await mismatchRes.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "handoff_remote_mismatch" },
+    });
+
+    // Valid return with inline summary produces -> 200 and artifactInstance materialized inline
+    const inlineOk = await returnPOST(
+      postReq(`/api/runs/${wireSeed.runId}/rework-claim/return`, {
+        body: {
+          mode: "complete_node",
+          allowEmptyCommits: true,
+          summary: "Hand-crafted fix note",
+        },
+      }),
+      { params: Promise.resolve({ runId: wireSeed.runId }) },
+    );
+
+    expect(inlineOk.status).toBe(200);
+    const [inlineArt] = await db
+      .select()
+      .from(schema.artifactInstances)
+      .where(
+        and(
+          eq(schema.artifactInstances.runId, wireSeed.runId),
+          eq(schema.artifactInstances.artifactDefId, "human_summary_note"),
+        ),
+      );
+
+    expect(inlineArt?.validity).toBe("current");
+    expect(inlineArt?.locator).toMatchObject({
+      kind: "inline",
+      text: "Hand-crafted fix note",
+    });
+
+    // 2. `cli` anchor node: complete_node refused 409 complete_node_unsupported_for_node_type; default restart_node succeeds.
+    const cliSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "wire-cli-anchor",
+      anchorNodeId: "build_cli",
+      anchorNodeType: "cli",
+      manifest: {
+        schemaVersion: 1,
+        name: "CLI Anchor Fixture",
+        compat: { engine_min: "3.0.0" },
+        nodes: [
+          {
+            id: "build_cli",
+            type: "cli",
+            action: { command: "echo build" },
+            transitions: { success: "done" },
+          },
+        ],
+      },
+    });
+
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${cliSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: cliSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const cliCompleteRefused = await returnPOST(
+      postReq(`/api/runs/${cliSeed.runId}/rework-claim/return`, {
+        body: { mode: "complete_node", allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: cliSeed.runId }) },
+    );
+
+    expect(cliCompleteRefused.status).toBe(409);
+    expect(await cliCompleteRefused.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "complete_node_unsupported_for_node_type" },
+    });
+
+    const cliRestartOk = await returnPOST(
+      postReq(`/api/runs/${cliSeed.runId}/rework-claim/return`, {
+        body: { allowEmptyCommits: true },
+      }),
+      { params: Promise.resolve({ runId: cliSeed.runId }) },
+    );
+
+    expect(cliRestartOk.status).toBe(200);
+    expect(await cliRestartOk.json()).toMatchObject({
+      ok: true,
+      runStatus: "Running",
+      returnMode: "restart_node",
+      reentryNodeId: "build_cli",
+    });
   });
 });

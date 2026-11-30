@@ -1,8 +1,12 @@
 import "server-only";
 
 import type { ExecutionHosts } from "@/lib/execution-host";
+import type {
+  ArtifactInstanceInsert,
+  NodeAttemptType,
+} from "@/lib/db/schema";
 import type { ReworkClaimOriginStatus } from "@/lib/flows/graph/attempt-decisions";
-import type { CompiledNode, FlowGraph } from "@/lib/flows/graph/compile";
+import type { CompiledNode } from "@/lib/flows/graph/compile";
 import type { CaptureReworkProducesResult } from "@/lib/runs/rework-claim-produces";
 import type {
   ReworkIngestSourceKind,
@@ -58,8 +62,11 @@ import {
   gcAgeDays,
   runtimeRoot as configuredRuntimeRoot,
 } from "@/lib/instance-config";
+import { projectRunEvents } from "@/lib/projector/artifact-projector";
+import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { captureClaimHead, countOperatorCommits } from "@/lib/runs/claim-head";
 import { CRASH_RECOVER_BUDGET_RESET } from "@/lib/runs/crash-recover";
+import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 import { resolveReentryNode } from "@/lib/runs/reentry";
 import {
@@ -75,6 +82,7 @@ import { captureReworkProducedFiles } from "@/lib/runs/rework-claim-produces";
 import {
   markReturnedToRunning,
   markReviewFromReworkClaim,
+  markReviewFromReworkCompleteNode,
   markReworkClaim,
   markStatusFromReworkClaim,
 } from "@/lib/runs/state-transitions";
@@ -175,6 +183,99 @@ async function loadProjectArchivedAt(
   return rows[0]?.archivedAt ?? null;
 }
 
+export async function assertReworkRouteRunAndWorkspace(
+  db: Db,
+  runId: string,
+  operation: "claim" | "return",
+): Promise<{ status: string } | null> {
+  const [runRow] = await db
+    .select({
+      id: runs.id,
+      status: runs.status,
+      runKind: runs.runKind,
+      companyId: runs.companyId,
+      agentKind: runs.agentKind,
+      parentRunId: runs.parentRunId,
+      workspaceMode: runs.workspaceMode,
+      projectId: runs.projectId,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId))
+    .limit(1);
+
+  if (!runRow) return null;
+
+  const [wsRow] = await db
+    .select({
+      removedAt: workspaces.removedAt,
+      archivedAt: workspaces.archivedAt,
+      worktreePath: workspaces.worktreePath,
+      ownershipKind: workspaces.ownershipKind,
+      lifecycleOperationState: workspaces.lifecycleOperationState,
+      lifecycleOperationLeaseExpiresAt:
+        workspaces.lifecycleOperationLeaseExpiresAt,
+      promotionState: workspaces.promotionState,
+      promotionClaimedAt: workspaces.promotionClaimedAt,
+    })
+    .from(workspaces)
+    .where(eq(workspaces.runId, runId))
+    .limit(1);
+
+  if (operation === "claim") {
+    const [launched, specialist, projectArchivedAt] = await Promise.all([
+      isLaunchedLineageRun(db, runId),
+      isSpecialistLinkedRun(db, runId),
+      loadProjectArchivedAt(db, runRow.projectId),
+    ]);
+
+    assertReworkClaimEligible(
+      {
+        status: runRow.status,
+        runKind: runRow.runKind,
+        companyId: runRow.companyId ?? null,
+        agentKind: runRow.agentKind ?? null,
+        parentRunId: runRow.parentRunId ?? null,
+        workspaceMode: runRow.workspaceMode ?? null,
+        isLaunchedLineage: launched,
+        isSpecialistLinked: specialist,
+        projectArchivedAt,
+      },
+      wsRow
+        ? {
+            removedAt: wsRow.removedAt,
+            archivedAt: wsRow.archivedAt ?? null,
+            worktreePath: wsRow.worktreePath,
+            ownershipKind: wsRow.ownershipKind ?? null,
+            claimBusy: workbenchClaimHoldsTree(wsRow),
+          }
+        : null,
+    );
+  } else {
+    if (runRow.status !== "HumanWorking") {
+      throw new MaisterError(
+        "PRECONDITION",
+        `run ${runId} is not HumanWorking (got ${runRow.status}); nothing to return`,
+      );
+    }
+    if (!wsRow || wsRow.removedAt !== null) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `run ${runId} workspace is missing or removed`,
+        { details: { reason: "workspace_removed" } },
+      );
+    }
+    if (wsRow.ownershipKind != null && wsRow.ownershipKind !== "legacy_path") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "a host-owned workspace cannot be returned through local rework claim",
+        { details: { reason: "workspace_host_owned" } },
+      );
+    }
+  }
+
+  return { status: runRow.status };
+}
+
 export async function claimRunForRework(args: {
   db: Db;
   runId: string;
@@ -248,9 +349,13 @@ export async function claimRunForRework(args: {
       await localHost({ db, transport: hosts.transport });
       inventory = await hosts.inventoryForRun(runId);
     } catch (err) {
+      log.warn(
+        { runId, err: err instanceof Error ? err.message : String(err) },
+        "[FIX:ADR-228] execution host unavailable during crashed quiescence check",
+      );
       throw new MaisterError(
         "EXECUTOR_UNAVAILABLE",
-        `execution host unavailable while checking quiescence for run ${runId}: ${err instanceof Error ? err.message : String(err)}`,
+        `execution host unavailable while checking quiescence for run ${runId} — retry once the execution host is reachable`,
         { cause: err instanceof Error ? err : undefined },
       );
     }
@@ -347,7 +452,8 @@ export async function claimRunForRework(args: {
   );
 
   const claimed = await db.transaction(async (tx: Db) => {
-    // Fixed lock order: scheduler lock -> task launch reservation -> runs FOR UPDATE -> workspaces FOR UPDATE.
+    // Canonical lock order: scheduler lock -> task launch reservation -> workspaces FOR UPDATE -> runs FOR UPDATE
+    // (matches claimLifecycleOperation and sync-target to prevent AB-BA deadlocks).
     await takeSchedulerLock(tx);
 
     let reservation: Awaited<ReturnType<typeof prepareTaskLaunchRecovery>> =
@@ -397,6 +503,12 @@ export async function claimRunForRework(args: {
       );
     }
 
+    const [freshWorkspace] = await tx
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.runId, runId))
+      .for("update");
+
     const [freshRun] = await tx
       .select()
       .from(runs)
@@ -414,11 +526,23 @@ export async function claimRunForRework(args: {
       );
     }
 
-    const [freshWorkspace] = await tx
-      .select()
-      .from(workspaces)
-      .where(eq(workspaces.runId, runId))
-      .for("update");
+    if (
+      originStatus === "Crashed" &&
+      freshRun.executionAssignmentId !== loaded.run.executionAssignmentId
+    ) {
+      log.warn(
+        {
+          runId,
+          observedAssignmentId: loaded.run.executionAssignmentId,
+          freshAssignmentId: freshRun.executionAssignmentId,
+        },
+        "[FIX:ADR-228] crashed run assignment changed after quiescence check",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        `run ${runId} changed execution assignment during quiescence check — retry the claim`,
+      );
+    }
 
     const [freshLaunched, freshSpecialist, freshProjectArchivedAt] =
       await Promise.all([
@@ -452,7 +576,7 @@ export async function claimRunForRework(args: {
 
     const freshLedger = await getNodeAttemptsForRun(runId, tx);
     let anchorNodeId = preAnchorNodeId;
-    let anchorNodeType = preAnchorNodeType;
+    let anchorNodeType = preAnchorNodeType as NodeAttemptType;
 
     if (originStatus === "Failed" || originStatus === "Crashed") {
       const freshAnchor = resolveFailedOrCrashedClaimAnchor(graph, freshLedger);
@@ -478,7 +602,7 @@ export async function claimRunForRework(args: {
           runId,
           nodeId: anchorNodeId,
           userId: user.id,
-          nodeType: anchorNodeType as any,
+          nodeType: anchorNodeType,
           decision: REVIEW_REWORK_CLAIM_DECISION,
           claimHeadSha,
           db: tx,
@@ -492,7 +616,7 @@ export async function claimRunForRework(args: {
           runId,
           nodeId: anchorNodeId,
           userId: user.id,
-          nodeType: anchorNodeType as any,
+          nodeType: anchorNodeType,
           decision: reworkClaimDecisionForStatus(originStatus),
           claimHeadSha,
           db: tx,
@@ -640,6 +764,13 @@ export async function releaseRunReworkClaim(args: {
   const { db, runId, user } = args;
 
   const releasedResult = await db.transaction(async (tx: Db) => {
+    // Canonical lock order: workspaces FOR UPDATE -> runs FOR UPDATE.
+    const [freshWorkspace] = await tx
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.runId, runId))
+      .for("update");
+
     const [fresh] = await tx
       .select()
       .from(runs)
@@ -655,12 +786,6 @@ export async function releaseRunReworkClaim(args: {
         `run ${runId} is not HumanWorking (got ${fresh.status}); nothing to release`,
       );
     }
-
-    const [freshWorkspace] = await tx
-      .select()
-      .from(workspaces)
-      .where(eq(workspaces.runId, runId))
-      .for("update");
 
     const active = await getActiveTakeover(runId, tx);
 
@@ -767,7 +892,7 @@ export async function releaseRunReworkClaim(args: {
     };
   });
 
-  await promoteNextPending();
+  await promoteNextPending({ db });
 
   log.info(
     {
@@ -782,21 +907,14 @@ export async function releaseRunReworkClaim(args: {
   return { ok: true, runStatus: releasedResult.originStatus };
 }
 
-async function applyReviewReworkReturn(
+async function transitionReturnedRunToRunning(
   tx: Db,
   args: {
     runId: string;
-    graph: FlowGraph;
-    reentryNodeId: string;
+    targetStepId: string;
     placementHost: PlacementHost;
   },
 ): Promise<{ runStatus: "Running"; reentryNodeId: string }> {
-  await markDownstreamStale(
-    args.runId,
-    [args.reentryNodeId, ...downstreamOf(args.graph, args.reentryNodeId)],
-    tx,
-  );
-
   const flipped = await markReturnedToRunning(args.runId, {
     db: tx,
     placement: { host: args.placementHost },
@@ -804,7 +922,7 @@ async function applyReviewReworkReturn(
 
   if (!flipped.ok) {
     throw new MaisterError(
-      "PRECONDITION",
+      "CONFLICT",
       `run ${args.runId} was already returned by a concurrent request`,
     );
   }
@@ -812,54 +930,14 @@ async function applyReviewReworkReturn(
   await tx
     .update(runs)
     .set({
-      currentStepId: args.reentryNodeId,
+      currentStepId: args.targetStepId,
       endedAt: null,
       resumeTargetStepId: null,
       ...CRASH_RECOVER_BUDGET_RESET,
     })
     .where(eq(runs.id, args.runId));
 
-  return { runStatus: "Running", reentryNodeId: args.reentryNodeId };
-}
-
-async function applyRestartNodeReturn(
-  tx: Db,
-  args: {
-    runId: string;
-    graph: FlowGraph;
-    anchorNodeId: string;
-    placementHost: PlacementHost;
-  },
-): Promise<{ runStatus: "Running"; reentryNodeId: string }> {
-  await markDownstreamStale(
-    args.runId,
-    [args.anchorNodeId, ...downstreamOf(args.graph, args.anchorNodeId)],
-    tx,
-  );
-
-  const flipped = await markReturnedToRunning(args.runId, {
-    db: tx,
-    placement: { host: args.placementHost },
-  });
-
-  if (!flipped.ok) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `run ${args.runId} was already returned by a concurrent request`,
-    );
-  }
-
-  await tx
-    .update(runs)
-    .set({
-      currentStepId: args.anchorNodeId,
-      endedAt: null,
-      resumeTargetStepId: null,
-      ...CRASH_RECOVER_BUDGET_RESET,
-    })
-    .where(eq(runs.id, args.runId));
-
-  return { runStatus: "Running", reentryNodeId: args.anchorNodeId };
+  return { runStatus: "Running", reentryNodeId: args.targetStepId };
 }
 
 async function applyCompleteNodeWithGatesReturn(
@@ -878,7 +956,7 @@ async function applyCompleteNodeWithGatesReturn(
 
   if (!flipped.ok || !flipped.assignment) {
     throw new MaisterError(
-      "PRECONDITION",
+      "CONFLICT",
       `run ${args.runId} was already returned by a concurrent request`,
     );
   }
@@ -909,7 +987,7 @@ async function applyCompleteNodeWithoutGatesReturn(
   tx: Db,
   args: {
     runId: string;
-    graph: FlowGraph;
+    projectId: string | null;
     anchorNode: CompiledNode;
     claimAttemptId: string;
     claimAttemptNumber: number;
@@ -930,7 +1008,7 @@ async function applyCompleteNodeWithoutGatesReturn(
           nodeId: args.anchorNode.id,
           attempt: args.claimAttemptNumber,
           artifactDefId: fileArt.artifactDefId,
-          kind: fileArt.kind as any,
+          kind: fileArt.kind as ArtifactInstanceInsert["kind"],
           producer: "takeover",
           locator: { kind: "file", path: fileArt.path },
           sizeBytes: fileArt.sizeBytes,
@@ -952,7 +1030,7 @@ async function applyCompleteNodeWithoutGatesReturn(
           nodeId: args.anchorNode.id,
           attempt: args.claimAttemptNumber,
           artifactDefId: inlineArt.artifactDefId,
-          kind: inlineArt.kind as any,
+          kind: inlineArt.kind as ArtifactInstanceInsert["kind"],
           producer: "takeover",
           locator: { kind: "inline", text: inlineArt.text },
           validity: "current",
@@ -991,7 +1069,7 @@ async function applyCompleteNodeWithoutGatesReturn(
           nodeId: args.anchorNode.id,
           attempt: args.claimAttemptNumber,
           artifactDefId: spec.id,
-          kind: spec.kind as any,
+          kind: spec.kind as ArtifactInstanceInsert["kind"],
           producer: "takeover",
           locator,
           validity: "current",
@@ -1020,56 +1098,35 @@ async function applyCompleteNodeWithoutGatesReturn(
       );
     }
 
-    const cas = await markReviewFromReworkClaim(args.runId, { db: tx });
+    const cas = await markReviewFromReworkCompleteNode(args.runId, { db: tx });
 
     if (!cas.ok) {
       throw new MaisterError(
-        "PRECONDITION",
+        "CONFLICT",
         `run ${args.runId} was already returned by a concurrent request`,
       );
     }
 
-    await tx
-      .update(runs)
-      .set({
-        currentStepId: null,
-        resumeTargetStepId: null,
-        ...CRASH_RECOVER_BUDGET_RESET,
-      })
-      .where(eq(runs.id, args.runId));
+    await closeFlowNodeQuestions(tx, args.runId, "flow completed for review");
+
+    if (args.projectId) {
+      await emitWebhookEvent({
+        db: tx,
+        type: "run.review",
+        projectId: args.projectId,
+        runId: args.runId,
+        data: { source: "rework_complete_node" },
+      });
+    }
 
     return { runStatus: "Review", reentryNodeId: null };
   }
 
-  await markDownstreamStale(
-    args.runId,
-    [args.nextNodeId, ...downstreamOf(args.graph, args.nextNodeId)],
-    tx,
-  );
-
-  const flipped = await markReturnedToRunning(args.runId, {
-    db: tx,
-    placement: { host: args.placementHost! },
+  return transitionReturnedRunToRunning(tx, {
+    runId: args.runId,
+    targetStepId: args.nextNodeId,
+    placementHost: args.placementHost!,
   });
-
-  if (!flipped.ok) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `run ${args.runId} was already returned by a concurrent request`,
-    );
-  }
-
-  await tx
-    .update(runs)
-    .set({
-      currentStepId: args.nextNodeId,
-      endedAt: null,
-      resumeTargetStepId: null,
-      ...CRASH_RECOVER_BUDGET_RESET,
-    })
-    .where(eq(runs.id, args.runId));
-
-  return { runStatus: "Running", reentryNodeId: args.nextNodeId };
 }
 
 export async function returnRunFromReworkClaim(args: {
@@ -1090,6 +1147,13 @@ export async function returnRunFromReworkClaim(args: {
 
   // ---- Phase 1: intent read (no AFTER-side marker) -------------------------
   const intent = await db.transaction(async (tx: Db) => {
+    // Canonical lock order: workspaces FOR UPDATE -> runs FOR UPDATE.
+    const [freshWorkspace] = await tx
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.runId, runId))
+      .for("update");
+
     const [fresh] = await tx
       .select()
       .from(runs)
@@ -1127,11 +1191,21 @@ export async function returnRunFromReworkClaim(args: {
       );
     }
 
-    const [freshWorkspace] = await tx
-      .select()
-      .from(workspaces)
-      .where(eq(workspaces.runId, runId))
-      .limit(1);
+    if (!freshWorkspace || freshWorkspace.removedAt !== null) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `run ${runId} workspace has been removed`,
+        { details: { reason: "workspace_removed" } },
+      );
+    }
+
+    if (workbenchClaimHoldsTree(freshWorkspace)) {
+      throw new MaisterError(
+        "CONFLICT",
+        `run ${runId} has an active workspace git or promotion operation in progress`,
+        { details: { reason: "workspace_busy" } },
+      );
+    }
 
     const originStatus = reworkClaimOriginStatus(active.decision);
 
@@ -1142,14 +1216,14 @@ export async function returnRunFromReworkClaim(args: {
       claimHeadSha: active.claimHeadSha ?? null,
       originStatus,
       published:
-        freshWorkspace?.publishedBranch && freshWorkspace?.publishedRemote
+        freshWorkspace.publishedBranch && freshWorkspace.publishedRemote
           ? {
               remote: freshWorkspace.publishedRemote as string,
               branch: freshWorkspace.publishedBranch as string,
             }
           : null,
       handoff:
-        freshWorkspace?.handoffBranch && freshWorkspace?.handoffRemote
+        freshWorkspace.handoffBranch && freshWorkspace.handoffRemote
           ? {
               remote: freshWorkspace.handoffRemote as string,
               branch: freshWorkspace.handoffBranch as string,
@@ -1220,7 +1294,10 @@ export async function returnRunFromReworkClaim(args: {
     returnMode = resolveFailedReturnMode(anchorNode.nodeType, input.mode);
 
     if (returnMode === "complete_node") {
-      const preflight = evaluateCompleteNodePreflight(anchorNode);
+      const preflight = evaluateCompleteNodePreflight(anchorNode, {
+        graph,
+        resultContract: run.resultContract ?? null,
+      });
 
       if (!preflight.ok) {
         throw new MaisterError("PRECONDITION", preflight.message, {
@@ -1383,12 +1460,84 @@ export async function returnRunFromReworkClaim(args: {
 
     if (needsRunningPlacement) {
       placementHost =
-        originStatus === "Review"
+        originStatus === "Review" && !args.executionHosts?.transport
           ? await resolveRunPlacementHost(db, runId)
           : await localHost({ db, transport: args.executionHosts?.transport });
     }
 
+    const staleTargets =
+      originStatus === "Review"
+        ? [reviewReentryNodeId!, ...downstreamOf(graph, reviewReentryNodeId!)]
+        : returnMode === "restart_node"
+          ? [anchorNode!.id, ...downstreamOf(graph, anchorNode!.id)]
+          : hasPreFinishGates
+            ? downstreamOf(graph, anchorNode!.id, anchorNode!.id)
+            : plannedNextNodeId !== null
+              ? [
+                  plannedNextNodeId,
+                  ...downstreamOf(graph, plannedNextNodeId, anchorNode!.id),
+                ]
+              : [];
+
     phase2bResult = await db.transaction(async (tx: Db) => {
+      // Canonical lock order: workspaces FOR UPDATE -> runs FOR UPDATE.
+      // Re-verify claim ownership, attempt identity, and workspace liveness
+      // inside the commit transaction to prevent cross-user claim hijack or
+      // concurrent workbench lifecycle mutation after Phase 2a git/network I/O.
+      const [freshWorkspace] = await tx
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, runId))
+        .for("update");
+
+      const [freshRun] = await tx
+        .select({ id: runs.id, status: runs.status })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("update");
+
+      const active = await getActiveTakeover(runId, tx);
+
+      if (
+        !freshRun ||
+        freshRun.status !== "HumanWorking" ||
+        !active ||
+        active.id !== nodeAttemptId ||
+        active.ownerUserId !== user.id ||
+        !isReworkClaimDecision(active.decision)
+      ) {
+        log.warn(
+          {
+            runId,
+            expectedAttemptId: nodeAttemptId,
+            activeAttemptId: active?.id ?? null,
+            freshStatus: freshRun?.status ?? null,
+            ownerMatches: active?.ownerUserId === user.id,
+          },
+          "[FIX:ADR-228] phase 2b fenced out: claim changed during phase 2a",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          `run ${runId} rework claim changed or was closed by a concurrent request`,
+        );
+      }
+
+      if (!freshWorkspace || freshWorkspace.removedAt !== null) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `run ${runId} workspace was removed before return committed`,
+          { details: { reason: "workspace_removed" } },
+        );
+      }
+
+      if (workbenchClaimHoldsTree(freshWorkspace)) {
+        throw new MaisterError(
+          "CONFLICT",
+          `run ${runId} has an active workspace git or promotion operation in progress`,
+          { details: { reason: "workspace_busy" } },
+        );
+      }
+
       // Close any open crashed non-human attempt before committing return.
       const closedCrashed = await tx
         .update(nodeAttempts)
@@ -1416,6 +1565,14 @@ export async function returnRunFromReworkClaim(args: {
             : undefined,
         db: tx,
       });
+
+      // Stale downstream nodes BEFORE recording/refreshing current artifacts so
+      // (a) downstream artifacts scheduled for rerun are excluded from the
+      // requiredFor refresh loop, and (b) anchorNode's own fresh artifacts
+      // (recorded next) are never staled even on rework-cycle graphs.
+      if (staleTargets.length > 0) {
+        await markDownstreamStale(runId, staleTargets, tx);
+      }
 
       await recordArtifact(
         {
@@ -1489,17 +1646,15 @@ export async function returnRunFromReworkClaim(args: {
       };
 
       if (originStatus === "Review") {
-        outcome = await applyReviewReworkReturn(tx, {
+        outcome = await transitionReturnedRunToRunning(tx, {
           runId,
-          graph,
-          reentryNodeId: reviewReentryNodeId!,
+          targetStepId: reviewReentryNodeId!,
           placementHost: placementHost!,
         });
       } else if (returnMode === "restart_node") {
-        outcome = await applyRestartNodeReturn(tx, {
+        outcome = await transitionReturnedRunToRunning(tx, {
           runId,
-          graph,
-          anchorNodeId: anchorNode!.id,
+          targetStepId: anchorNode!.id,
           placementHost: placementHost!,
         });
       } else if (hasPreFinishGates) {
@@ -1512,7 +1667,7 @@ export async function returnRunFromReworkClaim(args: {
       } else {
         outcome = await applyCompleteNodeWithoutGatesReturn(tx, {
           runId,
-          graph,
+          projectId: run.projectId ?? null,
           anchorNode: anchorNode!,
           claimAttemptId: nodeAttemptId,
           claimAttemptNumber: attempt,
@@ -1603,11 +1758,11 @@ export async function returnRunFromReworkClaim(args: {
     if (isMaisterError(err)) throw err;
     log.warn(
       { runId, err: err instanceof Error ? err.message : String(err) },
-      "[rework-claim.return] phase 2b transaction rolled back — run remains HumanWorking",
+      "[FIX:ADR-228] phase 2b transaction rolled back — run remains HumanWorking",
     );
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
-      `rework return ledger write failed for run ${runId}: ${(err as Error).message}`,
+      `rework return ledger write failed for run ${runId} — retry when the database is available`,
       { cause: err as Error },
     );
   }
@@ -1622,11 +1777,17 @@ export async function returnRunFromReworkClaim(args: {
     "[rework-claim.return] phase 2b committed",
   );
 
-  // ---- Phase 3: resume or promote ------------------------------------------
+  // ---- Phase 3: resume or settle/promote -----------------------------------
   if (phase2bResult.runStatus === "Running") {
     queueMicrotask(
       () =>
-        void runFlow(runId).catch((err: unknown) =>
+        void runFlow(runId, {
+          db,
+          ...(args.runtimeRoot ? { runtimeRoot: args.runtimeRoot } : {}),
+          ...(args.executionHosts
+            ? { executionHosts: args.executionHosts }
+            : {}),
+        }).catch((err: unknown) =>
           log.error(
             { runId, err: err instanceof Error ? err.message : String(err) },
             "[rework-claim.return] background runFlow failed",
@@ -1634,7 +1795,24 @@ export async function returnRunFromReworkClaim(args: {
         ),
     );
   } else {
-    await promoteNextPending();
+    await deliverRunIfAutoReady(
+      runId,
+      db,
+      undefined,
+      args.executionHosts,
+    ).catch((err: unknown) =>
+      log.warn(
+        { runId, err: err instanceof Error ? err.message : String(err) },
+        "[FIX:ADR-228] auto-delivery after direct Review settlement failed",
+      ),
+    );
+    await projectRunEvents(runId, { db }).catch((err: unknown) =>
+      log.warn(
+        { runId, err: err instanceof Error ? err.message : String(err) },
+        "[FIX:ADR-228] artifact projection after direct Review settlement failed",
+      ),
+    );
+    await promoteNextPending({ db });
   }
 
   log.info(

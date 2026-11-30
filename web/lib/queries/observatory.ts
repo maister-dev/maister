@@ -1524,6 +1524,14 @@ function buildHarness(
   };
 }
 
+function isHumanReworkOrFailedClaimAttempt(attempt: AttemptRow): boolean {
+  return (
+    attempt.isHumanReworkCompletion === true ||
+    attempt.decision === FAILED_REWORK_CLAIM_DECISION ||
+    attempt.decision === CRASHED_REWORK_CLAIM_DECISION
+  );
+}
+
 function countNodeAttempts(
   attempts: readonly AttemptRow[],
   runById: ReadonlyMap<string, RunRow>,
@@ -1531,6 +1539,7 @@ function countNodeAttempts(
   const counts = new Map<string, number>();
 
   for (const attempt of attempts) {
+    if (isHumanReworkOrFailedClaimAttempt(attempt)) continue;
     const run = runById.get(attempt.runId);
 
     if (!run) continue;
@@ -1730,6 +1739,7 @@ function buildTopSignals(rows: {
   );
   const retrySignals = clusterRetrySignals(
     rows.attempts.flatMap((attempt) => {
+      if (isHumanReworkOrFailedClaimAttempt(attempt)) return [];
       const run = runById.get(attempt.runId);
 
       if (!run) return [];

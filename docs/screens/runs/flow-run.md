@@ -312,7 +312,7 @@ screen doc describes the surface.
 
 `run`, `runContinuation`, `workbench`, `evidence`, and `readiness`.
 
-ADR-228 (Designed) adds localized copy in `runContinuation` and `run` for `Failed`/`Crashed` Claim controls, dirty-worktree Git panel guidance links, Return mode radio and disabled `complete_node` explanations, handoff branch source selection, optional `summary` input, `empty_commits_confirmation_required` inline confirmation, and `decisionLabel` arms (`review_rework_claim`, `failed_rework_claim`, `crashed_rework_claim`, `operator_interrupt`); EN + RU parity is required.
+ADR-228 (Implemented) adds localized copy in `runContinuation` and `run` for `Failed`/`Crashed` Claim controls, localized `disabledReasonCode` refusals, localized origin-status/node-type labels, dirty-worktree Git panel guidance links, Return mode radio and disabled `complete_node` explanations, handoff branch source selection (for all rework claims), optional `summary` input, confirmation dialog on Release, `empty_commits_confirmation_required` inline confirmation, toast feedback, and `decisionLabel` arms (`review_rework_claim`, `failed_rework_claim`, `crashed_rework_claim`, `operator_interrupt`); EN + RU parity is required.
 
 The consensus node adds consensus labels under the existing `run` and `evidence` namespaces:
 participant draft, verifier, target, round, agreement reached, no consensus,
@@ -443,21 +443,15 @@ freshness, threads, feedback preview, and one approve/request-changes decision.
 The final delivery `ReviewPanel` stays a promotion surface with its own
 base-to-run-to-target meaning. Both paths must state that distinction in EN/RU.
 
-## Continuation controls (Implemented — ADR-160/161; Failed/Crashed extension Designed — ADR-228)
+## Continuation controls (Implemented — ADR-160/161/228)
 
 Two operator affordances share this page and are never both actionable at once,
 because they enter from different run statuses.
 
-**Handoff panel (rework claim).** On an eligible `Review`, `Failed`, or `Crashed` run (for `discard-only` `Crashed` runs, `#run-handoff` becomes the primary next action while recoverable `Crashed` keeps `#run-recovery` primary; ineligible runs also surface `disabledReason` when non-null) the panel offers _Take for
+**Handoff panel (rework claim).** On an eligible `Review`, `Failed`, or `Crashed` run (`Review` keeps `#review-panel` and the header Promote/Review CTA primary; recoverable `Crashed` keeps `#run-recovery` primary; active `HumanWorking` claims and unclaimed eligible `Failed` / `discard-only` `Crashed` runs promote `#run-handoff`; ineligible runs surface localized `disabledReasonCode` copy without rendering raw server messages) the panel offers _Take for
 rework_; on a `HumanWorking` run held by an open rework claim it offers dirty-worktree guidance with Git panel deep links (`?git=publish` / `?git=tree`), _Return
-to flow_, and _Release_ (indicating `originStatus`). Availability, the refusal reason, the anchor node, and the allowed return modes are all server-owned — the client renders what it is given and
-never re-derives eligibility, so a disabled button always carries the server's
-own sentence for why. For `Failed` / `Crashed` claims, Return renders an `ai_coding` mode radio (`Continue after <node>` default vs `Restart <node>`, disabling `Continue` with `completeNodeDisabledReason` when required) or a `cli`/`check` restart-only notice, a handoff branch source selector when `handoffSource !== null`, an optional `summary` input, an inline zero-commit confirmation resubmitting `allowEmptyCommits: true` on `409 empty_commits_confirmation_required`, and typed `PRECONDITION`/`CONFLICT` error rendering keyed by `code` + `details.reason` (such as `missing_produced_file` naming `details.path` or `dirty_worktree`). While a claim is open the panel shows the local checkout
-context (branch + worktree path) through the same block the ADR-030 takeover
-uses; the field renders the abbreviated path while the copy button puts the real
-one on the clipboard. A non-fast-forward _Return_ renders the server's structured
-remediation — the exact command, the local/remote SHAs, and how far the branch
-has diverged — as copyable text rather than a generic error.
+to flow_, and a confirmed _Release_ dialog (indicating the localized `originStatus`). Availability, the refusal code, the anchor node, and the allowed return modes are all server-owned — the client renders what it is given and
+never re-derives eligibility. Return renders a handoff branch source selector whenever `handoffSource !== null` (for both `Review` and `Failed`/`Crashed` claims), an optional `summary` input, and — for `Failed`/`Crashed` claims — an `ai_coding` mode radio (`Continue after <node>` default vs `Restart <node>`, disabling `Continue` with localized `completeNodeDisabledReason` copy when required) or a `cli`/`check` restart-only notice, an inline zero-commit confirmation resubmitting `allowEmptyCommits: true` on `409 empty_commits_confirmation_required`, and typed `PRECONDITION`/`CONFLICT` error rendering keyed by `code` + `details.reason` (such as `missing_produced_file` naming `details.path`, `invalid_produced_path`, `evidence_not_ready`, or `dirty_worktree`). While a claim is open, the local checkout context (branch + real worktree path for clipboard copy) is serialized and rendered **only** for the claim owner with repository-file read permission (`canAct && canReadRepoFiles`). A non-fast-forward _Return_ renders only the server's structured remediation — the exact command, the local/remote SHAs, and how far the branch has diverged — as copyable text without duplicating a generic error banner.
 
 **Project Flow detail controls (Implemented).** The Run status row includes the
 execution-policy badge and the authorized **Stop run** action. A long branch

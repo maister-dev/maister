@@ -300,9 +300,9 @@ erDiagram
         text published_branch "ADR-181 (0179): public branch name on the remote, nullable"
         text published_remote "ADR-181 (0179): remote it was published to; all three published_* co-null (CHECK)"
         timestamp published_at "ADR-181 (0179): written only after a successful push"
-        text handoff_branch "ADR-228 (0419 Designed): pushed handoff branch, nullable"
-        text handoff_remote "ADR-228 (0419 Designed): remote; all three handoff_* co-null (CHECK)"
-        timestamp handoff_at "ADR-228 (0419 Designed): written atomically after push succeeds"
+        text handoff_branch "ADR-228 (0419 Implemented): pushed handoff branch, nullable"
+        text handoff_remote "ADR-228 (0419 Implemented): remote; all three handoff_* co-null (CHECK)"
+        timestamp handoff_at "ADR-228 (0419 Implemented): written atomically after push succeeds"
     }
 
     RUN_SYNC_ATTEMPTS {
@@ -621,7 +621,7 @@ erDiagram
 > [`../system-analytics/manual-takeover.md`](../system-analytics/manual-takeover.md)
 > and [ADR-030](../decisions.md#adr-030-manual-takeover-as-a-local-worktree-handoff-humanworking-status).
 
-> **(Designed — ADR-228, migration `0419`.)** `WORKSPACES` adds `handoff_branch`,
+> **(Implemented — ADR-228, migration `0419`.)** `WORKSPACES` adds `handoff_branch`,
 > `handoff_remote`, and `handoff_at` (`workspaces_handoff_shape_check`:
 > all-null or all-non-null). `public.guard_task_launch_intent()` is widened so
 > `settled → run_bound` from `Failed` also admits an open `failed_rework_claim`

@@ -60,6 +60,7 @@ export type WorkbenchGitFactsWorkspace = {
   publishedRemote?: string | null;
   handoffBranch?: string | null;
   handoffRemote?: string | null;
+  handoffAt?: Date | null;
 };
 
 export type ReattachSources = {
@@ -86,6 +87,7 @@ export type WorkbenchGitFacts = {
   degraded: Array<"remotes" | "reattachSources">;
   handoffBranch: string | null;
   handoffRemote: string | null;
+  handoffAt: string | null;
 };
 
 const NO_SOURCES: ReattachSources = {
@@ -261,6 +263,9 @@ export async function loadWorkbenchGitFacts(args: {
     degraded,
     handoffBranch: workspace?.handoffBranch ?? null,
     handoffRemote: workspace?.handoffRemote ?? null,
+    handoffAt: workspace?.handoffAt
+      ? new Date(workspace.handoffAt).toISOString()
+      : null,
   };
 
   log.debug(

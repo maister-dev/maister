@@ -590,7 +590,7 @@ components:
     DataRunReworkClaimed:
       type: object
       description: >-
-        `run.rework_claimed` (ADR-160 Implemented for Review; ADR-228 Designed
+        `run.rework_claimed` (ADR-160 Implemented for Review; ADR-228 Implemented
         for Failed and Crashed) — an operator took a `Review`, `Failed`, or
         `Crashed` run for rework. Emitted in the SAME transaction as the
         `HumanWorking` CAS and the claim `node_attempts` row (ADR-086
@@ -605,14 +605,14 @@ components:
         originStatus:
           type: string
           enum: [Review, Failed, Crashed]
-          description: (ADR-228 — Designed) Run status from which the claim was taken.
+          description: (ADR-228 — Implemented) Run status from which the claim was taken.
         anchorNodeId:
           type: string
           nullable: true
           description: Executed node the claim row was anchored at.
         anchorNodeType:
           type: string
-          description: (ADR-228 — Designed) Compiled node type of `anchorNodeId`.
+          description: (ADR-228 — Implemented) Compiled node type of `anchorNodeId`.
         reentryNodeId:
           type: string
           nullable: true
@@ -626,7 +626,7 @@ components:
     DataRunReworkReturned:
       type: object
       description: >-
-        `run.rework_returned` (ADR-160 Implemented for Review; ADR-228 Designed
+        `run.rework_returned` (ADR-160 Implemented for Review; ADR-228 Implemented
         for Failed and Crashed) — the claim owner returned the run to the graph.
         Emitted in the SAME transaction as the return's single ledger write. NOT
         run-terminal and NOT run-settled.
@@ -639,15 +639,15 @@ components:
         originStatus:
           type: string
           enum: [Review, Failed, Crashed]
-          description: (ADR-228 — Designed) Run status from which the claim originally started.
+          description: (ADR-228 — Implemented) Run status from which the claim originally started.
         returnMode:
           type: string
           enum: [reentry, complete_node, restart_node]
-          description: (ADR-228 — Designed) How the returned claim continued execution.
+          description: (ADR-228 — Implemented) How the returned claim continued execution.
         source:
           type: string
           enum: [published, handoff, local]
-          description: (ADR-228 — Designed) Remote/local ingest source used on Return.
+          description: (ADR-228 — Implemented) Remote/local ingest source used on Return.
         reentryNodeId:
           type: string
           nullable: true

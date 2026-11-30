@@ -303,24 +303,27 @@ delta, so neither file restates the other.
   transaction for `recordTakeoverReturn` + artifacts + `markDownstreamStale` +
   the `Running` CAS + the cursor park.
 - `runTakeoverReturnRecoverySweep`, which covers the crashed-before-dispatch
-  window for both provenances: its `hasPendingTakeoverResume` probe is agnostic
-  to the takeover row's own node, so it reaches a Review-claim return unchanged.
-- `abandonRun`'s `releaseHumanWorking` path.
+  window for both provenances across S1 (ADR-030), S2 (`Review` / `restart_node` /
+  no-gates `complete_node`), and S3 (gates-only `complete_node` with
+  `action_completion.source = 'human_rework'`); `reconcile.ts` excludes only
+  actively pending S1/S2/S3 windows so post-return crashes on later nodes still
+  reconcile normally.
+- `abandonRun`'s `releaseHumanWorking` path (guarded by `workbenchClaimHoldsTree` under `workspaces → runs` row locks).
 
 **Differs from the ADR-030 takeover:**
 
-| Axis | ADR-030 takeover (Implemented) | ADR-160 rework claim (Implemented) |
+| Axis | ADR-030 takeover (Implemented) | ADR-160 / ADR-228 rework claim (Implemented) |
 | --- | --- | --- |
-| Entry status | `NeedsInput` at a parked `human_review` node | `Review`, after the graph finished |
-| Concurrency | enters from an already-counted status — no cap change | `Review` is slot-free, so the claim **acquires** a slot and re-checks the cap under the run-row lock; cap-full ⇒ `CONFLICT`, never `Pending` |
-| Claim anchor | the `human_review` node the run is parked at | the **last executed node**, ledger-derived — `runs.current_step_id` is `NULL` in `Review` |
-| Provenance marker | no `decision` written on the claim row | `decision='review_rework_claim'` |
-| Re-entry node | the node's declared `transitions.takeover` | the ordered chain: manifest `reentry` → last executed `human` node's `transitions.takeover` → refuse |
-| Ingest | none — the human edits the worktree in place | `git fetch` + `merge --ff-only` before the dirty check, so work pushed from another machine is admitted; non-FF ⇒ `PRECONDITION`, no mutation |
-| Release target | `NeedsInput` — the original review HITL re-opens | `Review` — there is no review HITL to re-open |
-| Eligibility | the parked node itself is the gate | an allow-list: `run_kind='flow'`, `parent_run_id IS NULL`, `workspace_mode <> 'shared'`, not a launched evaluation lineage, workspace present with `removed_at IS NULL` |
+| Entry status | `NeedsInput` at a parked `human_review` node | `Review`, `Failed`, or `Crashed` (including `discard-only`) |
+| Concurrency | enters from an already-counted status — no cap change | `Review`/`Failed`/`Crashed` are slot-free, so the claim **acquires** a slot and re-checks the cap under `takeSchedulerLock`; cap-full ⇒ `CONFLICT`, never `Pending` |
+| Claim anchor | the `human_review` node the run is parked at | `Review`: the **last executed node**; `Failed`/`Crashed`: latest non-human `Failed` or open `Running` attempt (`ai_coding \| cli \| check`) |
+| Provenance marker | no `decision` written on the claim row | `decision ∈ {'review_rework_claim', 'failed_rework_claim', 'crashed_rework_claim'}` |
+| Re-entry node | the node's declared `transitions.takeover` | `Review`: manifest `reentry` → last executed `human` node's `transitions.takeover`; `Failed`/`Crashed`: `complete_node` (gates-only or next node / direct `Review`) or `restart_node` |
+| Ingest | none — the human edits the worktree in place | `git fetch` + `merge --ff-only` against `published` or server-recorded `workspaces.handoff_*` before the dirty check; non-FF ⇒ `PRECONDITION`, no mutation |
+| Release target | `NeedsInput` — the original review HITL re-opens | Exact provenance `originStatus` (`Review` / `Failed` / `Crashed`) |
+| Eligibility | the parked node itself is the gate | allow-list: `run_kind='flow'`, `company_id IS NULL`, `agent_kind IS NULL`, `parent_run_id IS NULL`, `workspace_mode <> 'shared'`, non-evaluation lineage, non-specialist-linked, active project, local `legacy_path` workspace with `removed_at IS NULL AND archived_at IS NULL`, `!workbenchClaimHoldsTree` |
 | Domain events | none | `run.rework_claimed` / `run.rework_returned`, in the same transaction as the domain write |
-| Lifecycle actions | all `human-owned`-disabled | `exportBranch` enabled **for the claim owner only** (which is what makes snapshot/handoff/metadata reachable) |
+| Lifecycle actions | all `human-owned`-disabled | ADR-181 owner Git panel carve-out (`exportBranch`, `snapshotCommit`, `handoffBranch`, `discardChanges`, `update`, `openPr`, `reattach`) enabled **for the claim owner only** |
 
 **One shared behaviour changed for both.** `markDownstreamStale` now picks, per
 node, the latest attempt with `owner_user_id IS NULL`, so a claim row can never

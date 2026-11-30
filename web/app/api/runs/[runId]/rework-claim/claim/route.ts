@@ -11,7 +11,10 @@ import {
   loadRunProjectId,
 } from "@/lib/flows/graph/runner-core";
 import { reworkClaimErrorResponse } from "@/lib/runs/rework-claim-http";
-import { claimRunForRework } from "@/lib/runs/rework-claim-service";
+import {
+  assertReworkRouteRunAndWorkspace,
+  claimRunForRework,
+} from "@/lib/runs/rework-claim-service";
 import { maxConcurrentRunsCap } from "@/lib/scheduler";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { interactiveTaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
@@ -52,6 +55,28 @@ export async function POST(
     // stored revision stays invisible to non-members.
     await requireProjectAction(projectId, "answerHitl");
 
+    // Pre-check run & workspace eligibility BEFORE `loadProjectRun` so
+    // `host_owned`, removed/missing workspaces, and non-flow runs surface the
+    // documented 409 PRECONDITION rather than 503 or a false 404.
+    const preCheck = await assertReworkRouteRunAndWorkspace(db, runId, "claim");
+
+    if (!preCheck) {
+      return NextResponse.json(
+        { code: "PRECONDITION", message: `run not found: ${runId}` },
+        { status: 404 },
+      );
+    }
+
+    let recoveryAuthority;
+
+    if (preCheck.status === "Failed" || preCheck.status === "Crashed") {
+      assertInteractiveLaunchOrigin(req);
+      await requireProjectAction(projectId, "recoverRun");
+      const principal = await interactiveTaskLaunchPrincipal();
+
+      recoveryAuthority = interactiveTaskLaunchRecoveryAuthority(principal);
+    }
+
     let loaded;
 
     try {
@@ -68,16 +93,6 @@ export async function POST(
         );
       }
       throw err;
-    }
-
-    let recoveryAuthority;
-
-    if (loaded.run.status === "Failed" || loaded.run.status === "Crashed") {
-      assertInteractiveLaunchOrigin(req);
-      await requireProjectAction(projectId, "recoverRun");
-      const principal = await interactiveTaskLaunchPrincipal();
-
-      recoveryAuthority = interactiveTaskLaunchRecoveryAuthority(principal);
     }
 
     // ADR-183 D9: keep the raw cap read in this route file (exempt list).

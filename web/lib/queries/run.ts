@@ -91,12 +91,14 @@ import {
   type NodeInterruptOptionMatrix,
 } from "@/lib/runs/node-interrupt";
 import { resolveReentryNode } from "@/lib/runs/reentry";
+import { isMaisterError } from "@/lib/errors";
 import {
   assertReworkClaimEligible,
   evaluateCompleteNodePreflight,
   resolveFailedOrCrashedClaimAnchor,
   type CompleteNodePreflightReason,
   type FailedReworkReturnMode,
+  type ReworkClaimDisabledReasonCode,
 } from "@/lib/runs/rework-claim";
 import { resolveNodeRecoverInfo } from "@/lib/flows/graph/current-node-kind";
 import { resolveNodeResumeSessionId } from "@/lib/runs/node-resume-session";
@@ -415,6 +417,11 @@ async function deriveRunContinuation(args: {
     lifecycleOperationName?: string | null;
     lifecycleOperationClaimedAt?: Date | null;
     lifecycleOperationLeaseExpiresAt?: Date | null;
+    resultContract?: {
+      kind: string;
+      required?: boolean;
+      producerNodeIds?: readonly string[];
+    } | null;
   };
   activeClaimRow: {
     ownerUserId: string | null;
@@ -459,11 +466,13 @@ async function deriveRunContinuation(args: {
 
   const unavailable = (
     reason: string,
+    reasonCode: ReworkClaimDisabledReasonCode,
     extra: Partial<RunContinuation> = {},
   ): RunContinuation => ({
     claim,
     reworkClaimAvailable: false,
     disabledReason: reason,
+    disabledReasonCode: reasonCode,
     originStatus: effectiveOriginStatus,
     anchorNodeId: claim?.anchorNodeId ?? null,
     anchorNodeType: claim?.anchorNodeType ?? null,
@@ -481,11 +490,13 @@ async function deriveRunContinuation(args: {
   if (row.runKind !== "flow") {
     return unavailable(
       "only flow runs can be taken for rework — use branch sync, or launch a new run from this branch",
+      "non_flow_run",
     );
   }
   if (effectiveOriginStatus === null) {
     return unavailable(
       `run must be Review, Failed, or Crashed to take for rework (is ${row.status})`,
+      "ineligible_status",
     );
   }
 
@@ -512,7 +523,10 @@ async function deriveRunContinuation(args: {
       "[continuation] eligibility probe failed — treating as ineligible",
     );
 
-    return unavailable("could not evaluate rework eligibility");
+    return unavailable(
+      "could not evaluate rework eligibility",
+      "ineligible_other",
+    );
   }
 
   const claimBusy =
@@ -544,8 +558,14 @@ async function deriveRunContinuation(args: {
         : null,
     );
   } catch (err) {
+    const reasonCode =
+      isMaisterError(err) && typeof err.details?.reason === "string"
+        ? (err.details.reason as ReworkClaimDisabledReasonCode)
+        : "ineligible_other";
+
     return unavailable(
       err instanceof Error ? err.message : "not eligible for rework",
+      reasonCode,
     );
   }
 
@@ -556,7 +576,10 @@ async function deriveRunContinuation(args: {
     const loadedManifest = await loadRunManifest(runId, client);
 
     if (!loadedManifest?.manifest) {
-      return unavailable("the run has no pinned flow manifest to re-enter");
+      return unavailable(
+        "the run has no pinned flow manifest to re-enter",
+        "manifest_unavailable",
+      );
     }
 
     graph = compileManifest(loadedManifest.manifest);
@@ -567,7 +590,10 @@ async function deriveRunContinuation(args: {
       "[continuation] manifest/ledger load failed",
     );
 
-    return unavailable("could not resolve a re-entry node for this run");
+    return unavailable(
+      "could not resolve a re-entry node for this run",
+      "manifest_unavailable",
+    );
   }
 
   if (effectiveOriginStatus === "Review") {
@@ -576,6 +602,7 @@ async function deriveRunContinuation(args: {
     if (!reentry.ok) {
       return unavailable(
         "this flow declares no re-entry node and no executed human node offers a takeover transition — launch a new run from this branch instead",
+        "no_reentry_resolved",
       );
     }
 
@@ -599,6 +626,7 @@ async function deriveRunContinuation(args: {
       claim,
       reworkClaimAvailable: claim === null,
       disabledReason: claim === null ? null : "already claimed for rework",
+      disabledReasonCode: null,
       originStatus: "Review",
       anchorNodeId: claim?.anchorNodeId ?? null,
       anchorNodeType: claim?.anchorNodeType ?? null,
@@ -621,8 +649,14 @@ async function deriveRunContinuation(args: {
 
       anchorNode = resolved.node;
     } catch (err) {
+      const reasonCode =
+        isMaisterError(err) && typeof err.details?.reason === "string"
+          ? (err.details.reason as ReworkClaimDisabledReasonCode)
+          : "no_failed_anchor_attempt";
+
       return unavailable(
         err instanceof Error ? err.message : "no eligible anchor node to claim",
+        reasonCode,
       );
     }
   }
@@ -632,7 +666,10 @@ async function deriveRunContinuation(args: {
   let completeNodeDisabledReason: CompleteNodePreflightReason | null = null;
 
   if (anchorNode.nodeType === "ai_coding") {
-    const preflight = evaluateCompleteNodePreflight(anchorNode);
+    const preflight = evaluateCompleteNodePreflight(anchorNode, {
+      graph,
+      resultContract: row.resultContract ?? null,
+    });
 
     if (preflight.ok) {
       allowedReturnModes = ["complete_node", "restart_node"];
@@ -677,6 +714,7 @@ async function deriveRunContinuation(args: {
     reworkClaimAvailable: normalizedClaim === null,
     disabledReason:
       normalizedClaim === null ? null : "already claimed for rework",
+    disabledReasonCode: null,
     originStatus: effectiveOriginStatus,
     anchorNodeId: anchorNode.id,
     anchorNodeType: anchorNode.nodeType,
@@ -709,6 +747,7 @@ export type RunContinuation = {
   claim: RunContinuationClaim | null;
   reworkClaimAvailable: boolean;
   disabledReason: string | null;
+  disabledReasonCode: ReworkClaimDisabledReasonCode | null;
   originStatus: ReworkClaimOriginStatus | null;
   anchorNodeId: string | null;
   anchorNodeType: string | null;
@@ -813,6 +852,7 @@ export const getRunDetail = cache(async function getRunDetail(
       syncRunnerId: projects.syncRunnerId,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       executionPolicy: runs.executionPolicy,
+      resultContract: runs.resultContract,
       budgetState: runs.budgetState,
       capabilityAgent: activeSessionCapabilityAgent(runs.id),
       runnerSnapshot: activeSessionRunnerSnapshot(runs.id),
@@ -1185,11 +1225,9 @@ export const getRunDetail = cache(async function getRunDetail(
     busy: gitFacts.hasLiveSharedSibling || (row.lifecycleOperationName !== "archive" && workbenchClaimHoldsTree(row)),
   } : gitFacts.policy;
 
-  // ADR-160: server-owned continuation availability. The eligibility + re-entry
-  // resolution are only meaningful for a flow run that is in Review (claimable)
-  // or already HumanWorking (claimed), so the manifest parse and the
-  // launched-lineage probe are paid ONLY on that path — every other status
-  // resolves to "unavailable" from the row alone.
+  // ADR-160 / ADR-228: server-owned continuation availability for Review,
+  // Failed, Crashed (claimable) and HumanWorking (claimed) flow runs — other
+  // statuses resolve to "unavailable" from the row alone.
   const continuation = await deriveRunContinuation({
     client,
     runId,

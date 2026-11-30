@@ -22,7 +22,8 @@ re-entry ([`run-continuation.md`](run-continuation.md)).
 
 - **Git state** — the lazy read model of one worktree, served only by
   `GET /api/runs/{runId}/git-state` and never persisted: internal branch, public
-  name + published remote + `published_at`, the configured upstream, remotes,
+  name + published remote + `published_at`, handoff branch + handoff remote +
+  `handoff_at` (ADR-228), the configured upstream, remotes,
   worktree presence, `HEAD` and the target head, dirty counts (tracked +
   untracked), unpushed commits, ahead/behind against base, target and
   `<published_remote>/<published_branch>`, the `ls-remote` head of the public

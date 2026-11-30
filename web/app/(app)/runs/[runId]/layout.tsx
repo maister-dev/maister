@@ -1148,9 +1148,7 @@ export default async function RunDetailLayout({
     empty: t("timelineEmpty"),
     // A decision this map does not know renders as its RAW snake_case token, so
     // every provenance decision needs an arm here AND a key in both catalogs.
-    // ADR-175 adds `crash_recover` and ADR-177 `turn_lost`;
-    // `operator_interrupt` and `review_rework_claim` are a pre-existing gap
-    // recorded under Follow-ups.
+    // Covers ADR-160/161/175/177/228 provenance markers.
     decisionLabel: (d) =>
       d === "approve"
         ? t("decisionApprove")
@@ -1947,6 +1945,12 @@ export default async function RunDetailLayout({
       href: "#pending-input",
       reason: t(canAct ? "outcomeDecisionRequired" : "outcomeReadOnly"),
     };
+  } else if (detail.continuation.claim || isHumanWorking) {
+    nextAction = {
+      label: t("handoff"),
+      href: "#run-handoff",
+      reason: t(canAct ? "outcomeHandoffAvailable" : "outcomeReadOnly"),
+    };
   } else if (
     detail.status === "Crashed" &&
     !isOperational &&
@@ -1958,16 +1962,6 @@ export default async function RunDetailLayout({
       reason: t(canAct ? "crashRecoverableHint" : "outcomeReadOnly"),
     };
   } else if (
-    detail.continuation.claim ||
-    detail.continuation.reworkClaimAvailable ||
-    isHumanWorking
-  ) {
-    nextAction = {
-      label: t("handoff"),
-      href: "#run-handoff",
-      reason: t(canAct ? "outcomeHandoffAvailable" : "outcomeReadOnly"),
-    };
-  } else if (
     isOperational &&
     operational?.state === "terminal" &&
     (!operational.successful || operational.cleanup?.state === "exhausted")
@@ -1976,18 +1970,6 @@ export default async function RunDetailLayout({
       label: tOperational("title"),
       href: "#operation-result",
       reason: t(canAct ? "outcomeOperationAttention" : "outcomeReadOnly"),
-    };
-  } else if (detail.status === "Crashed" && !isOperational) {
-    nextAction = {
-      label: t("crashTitle"),
-      href: "#run-recovery",
-      reason: t(
-        canAct && detail.recoverable
-          ? "crashRecoverableHint"
-          : canAct
-            ? "notRecoverable"
-            : "outcomeReadOnly",
-      ),
     };
   } else if (showReview && reviewData) {
     nextAction = {
@@ -2000,6 +1982,18 @@ export default async function RunDetailLayout({
             ? "outcomeDeliveryAvailable"
             : "outcomeReviewRequired",
       ),
+    };
+  } else if (detail.continuation.reworkClaimAvailable) {
+    nextAction = {
+      label: t("handoff"),
+      href: "#run-handoff",
+      reason: t(canAct ? "outcomeReworkClaimAvailable" : "outcomeReadOnly"),
+    };
+  } else if (detail.status === "Crashed" && !isOperational) {
+    nextAction = {
+      label: t("crashTitle"),
+      href: "#run-recovery",
+      reason: t(canAct ? "notRecoverable" : "outcomeReadOnly"),
     };
   }
 
@@ -2700,7 +2694,14 @@ export default async function RunDetailLayout({
                 }
                 defaultReturnMode={detail.continuation.defaultReturnMode}
                 disabledReason={detail.continuation.disabledReason}
-                displayWorktreePath={displayWorktreePath}
+                disabledReasonCode={detail.continuation.disabledReasonCode}
+                displayWorktreePath={
+                  canAct &&
+                  canReadRepoFiles &&
+                  detail.continuation.claim?.ownerUserId === user.id
+                    ? displayWorktreePath
+                    : undefined
+                }
                 gitPanelPublishHref={gitPanelHref({
                   runId: detail.runId,
                   runKind: detail.runKind,
@@ -2718,7 +2719,13 @@ export default async function RunDetailLayout({
                 reworkClaimAvailable={detail.continuation.reworkClaimAvailable}
                 runId={detail.runId}
                 viewerUserId={user.id}
-                worktreePath={detail.worktreePath}
+                worktreePath={
+                  canAct &&
+                  canReadRepoFiles &&
+                  detail.continuation.claim?.ownerUserId === user.id
+                    ? detail.worktreePath
+                    : ""
+                }
               />
             </section>
           ) : null}

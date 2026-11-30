@@ -44,6 +44,8 @@ export type CapturedReworkInlineArtifact = {
   retention: "run" | "ephemeral";
 };
 
+export const DEFAULT_MAX_PRODUCED_FILE_BYTES = 8 * 1024 * 1024;
+
 export type CaptureReworkProducesArgs = {
   runId: string;
   nodeId: string;
@@ -51,6 +53,7 @@ export type CaptureReworkProducesArgs = {
   runDir: string;
   summary: string | null;
   produces: readonly ReworkProducesDeclaration[];
+  maxBytes?: number;
 };
 
 export type CaptureReworkProducesResult = {
@@ -120,6 +123,7 @@ async function resolveConfinedExistingFile(
   rootDir: string,
   relPath: string,
   artifactId: string,
+  maxBytes: number,
 ): Promise<string | null> {
   const candidate = assertLexicallyConfined(rootDir, relPath, artifactId);
 
@@ -194,6 +198,24 @@ async function resolveConfinedExistingFile(
     );
   }
 
+  if (targetStats.size > maxBytes) {
+    log.warn(
+      { artifactId, relPath, sizeBytes: targetStats.size, maxBytes },
+      "[FIX:ADR-228] rejected produced file exceeding size cap",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Produced artifact "${artifactId}" path "${relPath}" exceeds the maximum allowed size (${maxBytes} bytes).`,
+      {
+        details: {
+          reason: "invalid_produced_path",
+          artifactId,
+          path: relPath,
+        },
+      },
+    );
+  }
+
   return realCandidate;
 }
 
@@ -203,57 +225,33 @@ async function assertConfinedWriteDestination(
   artifactId: string,
 ): Promise<string> {
   const dest = assertLexicallyConfined(runDir, relPath, artifactId);
-  const realRunDir = await realpath(runDir);
+  const resolvedRunDir = path.resolve(runDir);
+  let realRunDir: string | null = null;
 
-  // Walk up to the nearest existing ancestor under runDir and ensure it has
-  // not been redirected outside runDir via a symlink.
-  let probe = path.dirname(dest);
-
-  while (probe !== path.resolve(runDir) && probe.length > 0) {
-    try {
-      const realProbe = await realpath(probe);
-
-      if (realProbe !== realRunDir && !isInsideRoot(realRunDir, realProbe)) {
-        log.warn(
-          { artifactId, relPath, realRunDir, realProbe },
-          "[rework-produces] destination ancestor escapes runDir via symlink",
-        );
-        throw new MaisterError(
-          "PRECONDITION",
-          `Produced artifact "${artifactId}" destination "${relPath}" escapes the run directory.`,
-          {
-            details: {
-              reason: "invalid_produced_path",
-              artifactId,
-              path: relPath,
-            },
-          },
-        );
-      }
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-        const parent = path.dirname(probe);
-
-        if (parent === probe) break;
-        probe = parent;
-        continue;
-      }
+  try {
+    realRunDir = await realpath(resolvedRunDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
       throw err;
     }
   }
 
-  // If the destination file itself already exists, confirm it is not a symlink outside runDir.
-  try {
-    const existingStat = await lstat(dest);
+  // Walk every ancestor under runDir via lstat first (catches dangling symlinks
+  // whose realpath would throw ENOENT), then verify realpath confinement.
+  let probe = path.dirname(dest);
 
-    if (existingStat.isSymbolicLink()) {
-      const realDest = await realpath(dest);
+  while (probe !== resolvedRunDir && probe.length > 0) {
+    try {
+      const probeStat = await lstat(probe);
 
-      if (!isInsideRoot(realRunDir, realDest)) {
+      if (probeStat.isSymbolicLink()) {
+        log.warn(
+          { artifactId, relPath, probe },
+          "[FIX:ADR-228] rejected symlink ancestor under runDir",
+        );
         throw new MaisterError(
           "PRECONDITION",
-          `Produced artifact "${artifactId}" destination "${relPath}" is a symlink outside the run directory.`,
+          `Produced artifact "${artifactId}" destination "${relPath}" traverses a symlink in the run directory.`,
           {
             details: {
               reason: "invalid_produced_path",
@@ -263,6 +261,89 @@ async function assertConfinedWriteDestination(
           },
         );
       }
+
+      if (!probeStat.isDirectory()) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `Produced artifact "${artifactId}" destination "${relPath}" has a non-directory ancestor.`,
+          {
+            details: {
+              reason: "invalid_produced_path",
+              artifactId,
+              path: relPath,
+            },
+          },
+        );
+      }
+
+      if (realRunDir !== null) {
+        const realProbe = await realpath(probe);
+
+        if (realProbe !== realRunDir && !isInsideRoot(realRunDir, realProbe)) {
+          log.warn(
+            { artifactId, relPath, realRunDir, realProbe },
+            "[rework-produces] destination ancestor escapes runDir via symlink",
+          );
+          throw new MaisterError(
+            "PRECONDITION",
+            `Produced artifact "${artifactId}" destination "${relPath}" escapes the run directory.`,
+            {
+              details: {
+                reason: "invalid_produced_path",
+                artifactId,
+                path: relPath,
+              },
+            },
+          );
+        }
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw err;
+      }
+    }
+
+    const parent = path.dirname(probe);
+
+    if (parent === probe) break;
+    probe = parent;
+  }
+
+  // If destination already exists, reject any symlink (including dangling) or
+  // non-regular-file (e.g. directory) before any write occurs.
+  try {
+    const existingStat = await lstat(dest);
+
+    if (existingStat.isSymbolicLink()) {
+      log.warn(
+        { artifactId, relPath, dest },
+        "[FIX:ADR-228] rejected symlink destination in runDir",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        `Produced artifact "${artifactId}" destination "${relPath}" is a symlink in the run directory.`,
+        {
+          details: {
+            reason: "invalid_produced_path",
+            artifactId,
+            path: relPath,
+          },
+        },
+      );
+    }
+
+    if (!existingStat.isFile()) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `Produced artifact "${artifactId}" destination "${relPath}" is not a regular file.`,
+        {
+          details: {
+            reason: "invalid_produced_path",
+            artifactId,
+            path: relPath,
+          },
+        },
+      );
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -277,57 +358,43 @@ async function assertConfinedWriteDestination(
  * ADR-228 (REQ-FC12): Validate and stage `output.produces` entries for a
  * `complete_node` rework return before any DB mutation occurs.
  *
- * - File-based produces (`produces.path` defined): lexically + realpath confined
- *   inside `worktreePath` / `runDir`. Worktree file is atomically staged into
- *   `path.join(runDir, produces.path)` so `resolveArtifactContent` reads it verbatim;
- *   if absent from worktree, falls back to an existing regular file in `runDir`.
- *   Missing in both refuses `PRECONDITION { reason: "missing_produced_file", artifactId, path }`.
- * - Git-derived produces (`diff`, `commit_set` without `path`): handled in Phase 2b tx.
- * - Other non-path produces: requires non-empty trimmed `summary`, otherwise refuses
- *   `PRECONDITION { reason: "missing_produced_artifact", artifactId }`.
+ * Two-pass execution (`#validate-before-mutate`):
+ * - Pass 1 validates EVERY declared output (confinement, size cap, destination
+ *   safety, non-empty summary for non-path artifacts) and reads source bytes
+ *   without touching `runDir`.
+ * - Pass 2 atomically writes staged worktree files into `runDir` only once all
+ *   declarations have passed validation.
  */
 export async function captureReworkProducedFiles(
   args: CaptureReworkProducesArgs,
 ): Promise<CaptureReworkProducesResult> {
   const files: CapturedReworkFileArtifact[] = [];
   const inlineSummaryArtifacts: CapturedReworkInlineArtifact[] = [];
+  const pendingWrites: Array<{ dest: string; content: Buffer }> = [];
   const trimmedSummary = (args.summary ?? "").trim();
+  const maxBytes = args.maxBytes ?? DEFAULT_MAX_PRODUCED_FILE_BYTES;
 
+  // Pass 1: validate and read all produces before mutating runDir.
   for (const spec of args.produces) {
     if (spec.path !== undefined) {
-      await mkdir(args.runDir, { recursive: true });
       const wtFile = await resolveConfinedExistingFile(
         args.worktreePath,
         spec.path,
         spec.id,
+        maxBytes,
       );
 
       if (wtFile !== null) {
-        const content = await readFile(wtFile);
         const dest = await assertConfinedWriteDestination(
           args.runDir,
           spec.path,
           spec.id,
         );
-
-        await atomicWriteBuffer(dest, content);
-
+        const content = await readFile(wtFile);
         const sha256 = createHash("sha256").update(content).digest("hex");
         const sizeBytes = content.byteLength;
 
-        log.debug(
-          {
-            runId: args.runId,
-            nodeId: args.nodeId,
-            artifactId: spec.id,
-            path: spec.path,
-            origin: "worktree",
-            sha256,
-            sizeBytes,
-          },
-          "[rework-produces] staged worktree file into runDir",
-        );
-
+        pendingWrites.push({ dest, content });
         files.push({
           artifactDefId: spec.id,
           kind: spec.kind,
@@ -346,6 +413,7 @@ export async function captureReworkProducedFiles(
         args.runDir,
         spec.path,
         spec.id,
+        maxBytes,
       );
 
       if (runDirFile !== null) {
@@ -436,6 +504,32 @@ export async function captureReworkProducedFiles(
       visibility: spec.visibility ?? "internal",
       retention: spec.retention ?? "run",
     });
+  }
+
+  // Pass 2: stage all validated worktree files atomically into runDir.
+  if (pendingWrites.length > 0) {
+    await mkdir(args.runDir, { recursive: true });
+
+    for (const write of pendingWrites) {
+      await atomicWriteBuffer(write.dest, write.content);
+    }
+
+    for (const f of files) {
+      if (f.origin === "worktree") {
+        log.debug(
+          {
+            runId: args.runId,
+            nodeId: args.nodeId,
+            artifactId: f.artifactDefId,
+            path: f.path,
+            origin: f.origin,
+            sha256: f.sha256,
+            sizeBytes: f.sizeBytes,
+          },
+          "[rework-produces] staged worktree file into runDir",
+        );
+      }
+    }
   }
 
   return { files, inlineSummaryArtifacts };

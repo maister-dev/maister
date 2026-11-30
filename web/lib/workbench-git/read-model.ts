@@ -456,11 +456,11 @@ export async function loadGitState(args: {
     publishedAt: workspace?.publishedAt
       ? new Date(workspace.publishedAt).toISOString()
       : null,
-    handoffBranch: facts.handoffBranch,
-    handoffRemote: facts.handoffRemote,
+    handoffBranch: workspace?.handoffBranch ?? facts.handoffBranch,
+    handoffRemote: workspace?.handoffRemote ?? facts.handoffRemote,
     handoffAt: workspace?.handoffAt
       ? new Date(workspace.handoffAt).toISOString()
-      : null,
+      : facts.handoffAt,
     suggestedPublicBranch,
     upstream: git.upstream,
     remotes,

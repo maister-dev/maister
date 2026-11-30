@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  access,
   mkdir,
   mkdtemp,
   readFile,
@@ -151,6 +152,9 @@ describe("T-FC12 ADR-228 — captureReworkProducedFiles confinement & staging", 
     expect(isMaisterError(lexicalErr) ? lexicalErr.code : null).toBe(
       "PRECONDITION",
     );
+    expect(isMaisterError(lexicalErr) ? lexicalErr.details?.reason : null).toBe(
+      "invalid_produced_path",
+    );
 
     // Symlink escape inside worktree pointing outside
     await symlink(outsidePath, path.join(worktreePath, "link.txt"));
@@ -174,6 +178,118 @@ describe("T-FC12 ADR-228 — captureReworkProducedFiles confinement & staging", 
     expect(isMaisterError(symlinkErr) ? symlinkErr.code : null).toBe(
       "PRECONDITION",
     );
+    expect(isMaisterError(symlinkErr) ? symlinkErr.details?.reason : null).toBe(
+      "invalid_produced_path",
+    );
+  });
+
+  it("rejects runDir symlink ancestor, dangling symlink destination, existing directory destination, oversized file, and writes zero files on partial failure", async () => {
+    const { root, worktreePath, runDir, outsidePath } = await makeWorkspace();
+    const outsideDir = path.join(root, "outside-dir");
+
+    await mkdir(outsideDir, { recursive: true });
+
+    // 1. runDir symlink ancestor pointing outside runDir
+    await mkdir(path.join(worktreePath, "sub"), { recursive: true });
+    await writeFile(path.join(worktreePath, "sub/a.md"), "hello\n", "utf8");
+    await symlink(outsideDir, path.join(runDir, "sub"));
+
+    await expect(
+      captureReworkProducedFiles({
+        runId: "run-1",
+        nodeId: "implement",
+        worktreePath,
+        runDir,
+        summary: null,
+        produces: [{ id: "a", kind: "markdown_doc", path: "sub/a.md" }],
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: expect.objectContaining({ reason: "invalid_produced_path" }),
+    });
+    await expect(
+      access(path.join(outsideDir, "a.md")),
+    ).rejects.toThrow();
+
+    // 2. runDir dangling symlink destination
+    await writeFile(path.join(worktreePath, "dangle.md"), "hi\n", "utf8");
+    await symlink(
+      path.join(outsideDir, "nonexistent.md"),
+      path.join(runDir, "dangle.md"),
+    );
+
+    await expect(
+      captureReworkProducedFiles({
+        runId: "run-1",
+        nodeId: "implement",
+        worktreePath,
+        runDir,
+        summary: null,
+        produces: [{ id: "d", kind: "markdown_doc", path: "dangle.md" }],
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: expect.objectContaining({ reason: "invalid_produced_path" }),
+    });
+    await expect(
+      access(path.join(outsideDir, "nonexistent.md")),
+    ).rejects.toThrow();
+
+    // 3. runDir existing directory at target path
+    await writeFile(path.join(worktreePath, "dir-collision"), "hi\n", "utf8");
+    await mkdir(path.join(runDir, "dir-collision"), { recursive: true });
+
+    await expect(
+      captureReworkProducedFiles({
+        runId: "run-1",
+        nodeId: "implement",
+        worktreePath,
+        runDir,
+        summary: null,
+        produces: [{ id: "dir", kind: "generic_file", path: "dir-collision" }],
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: expect.objectContaining({ reason: "invalid_produced_path" }),
+    });
+
+    // 4. Oversized file rejected via stat.size before readFile
+    await writeFile(path.join(worktreePath, "big.bin"), "0123456789", "utf8");
+    await expect(
+      captureReworkProducedFiles({
+        runId: "run-1",
+        nodeId: "implement",
+        worktreePath,
+        runDir,
+        summary: null,
+        maxBytes: 4,
+        produces: [{ id: "big", kind: "generic_file", path: "big.bin" }],
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: expect.objectContaining({ reason: "invalid_produced_path" }),
+    });
+
+    // 5. Two-pass validate-before-mutate: if spec #2 fails, spec #1 is NOT written to runDir!
+    await writeFile(path.join(worktreePath, "first.md"), "first\n", "utf8");
+    await expect(
+      captureReworkProducedFiles({
+        runId: "run-1",
+        nodeId: "implement",
+        worktreePath,
+        runDir,
+        summary: null,
+        produces: [
+          { id: "first", kind: "markdown_doc", path: "first.md" },
+          { id: "second", kind: "markdown_doc", path: "missing-second.md" },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: expect.objectContaining({ reason: "missing_produced_file" }),
+    });
+    await expect(access(path.join(runDir, "first.md"))).rejects.toThrow();
+    expect(outsidePath).toBeTruthy();
   });
 
   it("T-FC12: refuses missing produced file with PRECONDITION missing_produced_file naming path, and non-path non-git required produces with empty summary as missing_produced_artifact", async () => {
