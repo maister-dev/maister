@@ -10,6 +10,7 @@ import { getTranslations } from "next-intl/server";
 import { ProjectRail } from "./project-rail";
 
 import { LeftRailNav } from "@/components/chrome/left-rail-nav";
+import { selectProductRailSections } from "@/components/chrome/left-rail-sections";
 
 export async function ProductDesktopRail({
   projects,
@@ -21,13 +22,7 @@ export async function ProductDesktopRail({
   badges: RailBadges;
 }): Promise<ReactElement> {
   const t = await getTranslations("nav");
-  const product = await getTranslations("productWorkspace");
-  const priority = sections.filter(
-    ({ id }) => id === "inbox" || id === "activity",
-  );
-  const other = sections.filter(
-    ({ id }) => id !== "inbox" && id !== "activity",
-  );
+  const priority = selectProductRailSections(sections);
 
   return (
     <aside className="hidden border-r border-line bg-paper pt-3 md:block">
@@ -39,13 +34,6 @@ export async function ProductDesktopRail({
         variant="expanded"
       />
       <ProjectRail projects={projects} />
-      <LeftRailNav
-        ariaLabel={product("otherSections")}
-        badges={badges}
-        comingSoon={t("comingSoon")}
-        sections={other}
-        variant="expanded"
-      />
     </aside>
   );
 }

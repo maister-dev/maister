@@ -53,11 +53,17 @@ test("PW-01 switches the project presentation and retains the account choice aft
     mode.getByRole("button", { name: "Product", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#product-project-rail")).toBeVisible();
+  await expect(page.getByTestId("rail-nav-inbox")).toBeVisible();
+  await expect(page.getByTestId("rail-nav-activity")).toBeVisible();
+  await expect(page.getByTestId("rail-nav-home")).toHaveCount(0);
+  await expect(page.getByTestId("rail-nav-projects")).toHaveCount(0);
+  await expect(page.getByTestId("rail-nav-studio")).toHaveCount(0);
   await page.goBack();
   await expect(
     mode.getByRole("button", { name: "Engineering", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#product-project-rail")).toHaveCount(0);
+  await expect(page.getByTestId("rail-nav-home")).toBeVisible();
   let refuse = true;
 
   await page.route(`**/projects/${projectSlug}`, async (route) => {

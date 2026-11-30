@@ -9,24 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockPathname = "/";
 const railCalls: Array<{ ariaLabel: string; sectionIds: string[] }> = [];
-const translators = new Map<string, (key: string) => string>();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
-}));
-
-// Stable translator per namespace, like next-intl itself.
-vi.mock("next-intl", () => ({
-  useTranslations: (ns: string) => {
-    let t = translators.get(ns);
-
-    if (!t) {
-      t = (key: string) => `${ns}.${key}`;
-      translators.set(ns, t);
-    }
-
-    return t;
-  },
 }));
 
 vi.mock("@/components/chrome/left-rail-nav", () => ({
@@ -151,8 +136,11 @@ describe("UIA-13 web/components/chrome/mobile-rail-drawer.tsx", () => {
     expect(drawer()).toBeNull();
   });
 
-  it("engineering mode forwards every section to one rail", () => {
-    const { host } = renderDrawer({ workspacePreference: "engineering" });
+  it("engineering mode forwards every section to one rail and renders activity", () => {
+    const { host } = renderDrawer({
+      activity: createElement("div", { "data-testid": "activity-block" }),
+      workspacePreference: "engineering",
+    });
 
     act(() => toggleOf(host).click());
 
@@ -163,11 +151,15 @@ describe("UIA-13 web/components/chrome/mobile-rail-drawer.tsx", () => {
     expect(
       document.querySelectorAll('[data-testid="stub-rail-nav"]'),
     ).toHaveLength(1);
+    expect(
+      document.querySelector('[data-testid="activity-block"]'),
+    ).not.toBeNull();
   });
 
-  it("product mode splits sections around the project navigation", () => {
+  it("product mode keeps only Inbox, Activity, and project navigation without engineering sections", () => {
     mockPathname = "/product";
     const { host } = renderDrawer({
+      activity: createElement("div", { "data-testid": "activity-block" }),
       projectNavigation: createElement("div", { "data-testid": "projects" }),
       workspacePreference: "product",
     });
@@ -175,12 +167,12 @@ describe("UIA-13 web/components/chrome/mobile-rail-drawer.tsx", () => {
     act(() => toggleOf(host).click());
 
     expect(document.querySelector('[data-testid="projects"]')).not.toBeNull();
-    expect(railCalls.slice(-2)).toEqual([
+    expect(document.querySelector('[data-testid="activity-block"]')).toBeNull();
+    expect(
+      document.querySelectorAll('[data-testid="stub-rail-nav"]'),
+    ).toHaveLength(1);
+    expect(railCalls).toEqual([
       { ariaLabel: "Navigation", sectionIds: ["inbox", "activity"] },
-      {
-        ariaLabel: "productWorkspace.otherSections",
-        sectionIds: ["flows", "settings"],
-      },
     ]);
   });
 });
