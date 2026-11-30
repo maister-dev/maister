@@ -12,22 +12,32 @@
 > **Status: beta until v1.0** — the beta ends with full multi-host support.
 > Versioning and release mechanics are described in [RELEASING.md](RELEASING.md).
 
-Engineers assemble repeatable delivery pipelines (**Flows**) and assign different
-harnesses and models per step. Product owners and PMs switch to **Product view**
-over the same projects to track progress, preview versioned artifacts, and run
-multi-project **Spaces** with a Space Librarian, initiative outcome reviews, and
-coordinated releases. Solo engineers can start in familiar chat mode via
-**Scratch Runs** (`Cmd/Ctrl+K`) and their **Personal Librarian**, then turn
-repeating tasks into pinned Flows whenever they want automated checks.
+Your team defines its own software delivery process (**Flows**), whether for a
+single repository or across several repos through initiatives in **Spaces**.
+Human tasks and agent work live in one workspace that tracks current progress,
+acceptance checks, and what is ready to ship.
+
+**Platform and project agents** keep persistent memory across runs. You can
+assign them to Flow steps, summon them with `@mentions` in task comments, hand
+them standalone assignments, or trigger them on cron schedules, platform events,
+and webhooks to triage requests, inspect logs, and diagnose stands. Changes pass
+through team review or move forward automatically under your project rules. For
+quick ad-hoc work, open a **Scratch Run** (`Cmd/Ctrl+K`) or your **Personal
+Librarian** in familiar chat mode, then pin repeating patterns into Flows later.
 
 ## The 60-second model
 
 ```text
-Space / Project → version-pinned Flow (or Scratch chat) → host-owned worktree
-                → mixed ACP agents & models → human input + evidence gates
-                → review → PR, published branch, local merge, or coordinated Space release
+Space / Project (or platform scope) → version-pinned package (Flows, agents, skills, MCPs)
+                → task, @mention, schedule, event, webhook, or Scratch chat
+                → host-owned worktree (or repo-free specialist run) → mixed ACP harnesses & models
+                → human input + checks → review or policy rules → PR, merge, or Space release
 ```
 
+- **Platform and project agents:** author named agents in packages with
+  persistent Markdown memory, explicit permissions, and budgets. Assign them to
+  Flow steps, call them from tasks via `@mentions`, or trigger them on schedules,
+  events, and webhooks (including repo-free stand diagnostics and log analysis).
 - **Two views, one source of truth:** switch between **Engineering** and
   **Product** views over the same projects, tasks, Runs, and permissions, and
   group multiple repositories into **Spaces**.
@@ -41,11 +51,13 @@ Space / Project → version-pinned Flow (or Scratch chat) → host-owned worktre
   project. Each supervisor owns its Git worktrees, MCP cache, and local
   environment, so separate hosts can run with different model API keys or agent
   subscriptions.
-- **Evidence before delivery:** validate typed artifacts, checks, human review,
-  and 2x2 Space compatibility matrices before work ships.
+- **Evidence before delivery:** validate typed artifacts, checks, human review
+  or policy-gated auto-promotion, and 2x2 Space compatibility matrices before
+  changes ship.
 
-Teams can also assign work outside a repository, for example to a
-[company specialist responding to an incoming event](site-docs/guides/company-specialist-webhooks.md).
+For work outside a code repository, see
+[stand diagnostics and restarts](site-docs/guides/stand-maintenance.md) and
+[specialist webhooks](site-docs/guides/company-specialist-webhooks.md).
 Cloud execution nodes are planned.
 
 ## What is here

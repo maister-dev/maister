@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "aspen",
   "name": "MAIster",
-  "description": "Run AI agents across private repositories on your own servers, track tasks, and review results with your team.",
+  "description": "Build delivery flows, run platform and project AI agents with persistent memory, and coordinate multi-repository work on your own servers.",
   "colors": {
     "primary": "#588157",
     "light": "#96b795",

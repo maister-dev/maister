@@ -1630,7 +1630,7 @@ h2 em {
   text-underline-offset: 3px;
 }
 
-/* ---------- Roles: three ways to work ---------- */
+/* ---------- Roles: people and agents in one workspace ---------- */
 .roles-section {
   border-top: 1px solid var(--line);
   background: var(--paper-muted);
@@ -1638,7 +1638,7 @@ h2 em {
 
 .roles-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -2214,6 +2214,14 @@ h2 em {
   .feature-grid,
   .package-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .feature-card:last-child:nth-child(3n + 1) {
+    grid-column: auto;
+  }
+
+  .feature-card:last-child:nth-child(3n + 1) p {
+    max-width: none;
   }
 
   .tour-stage,

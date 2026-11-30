@@ -1,38 +1,40 @@
 ---
 title: "MAIster documentation"
-description: "Run AI agents across private repositories on your own servers, follow each step, and review results with your team."
+description: "Build delivery flows, run platform and project AI agents with persistent memory, and coordinate multi-repository work on your own servers."
 ---
 
-MAIster is a self-hosted workspace for running AI coding agents across private
-repositories on your own servers. It serves three workflows over the same data
-and permissions:
+In MAIster, your team defines its own software delivery process (**Flows**) —
+for a single repository or across several repos through initiatives in
+**Spaces**. Human tasks and agent work live in one workspace that shows current
+progress, acceptance checks, and what is ready to ship.
 
-- **Engineers** build repeatable step-by-step delivery pipelines (**Flows**),
-  assign different harnesses and models to each step, assemble packages with
-  skills and MCP servers from public catalogs, and run tasks across one or more
-  supervisor hosts.
-- **Product owners and PMs** switch to **Product view** to follow progress,
-  preview versioned prototypes, and coordinate multi-repository work inside
-  **Spaces** with a Space Librarian, initiative outcome reviews, and
-  coordinated releases.
-- **Solo engineers** work in familiar dialogue mode through **Scratch Runs**
-  (`Cmd/Ctrl+K`) and their **Personal Librarian**, then turn repeating tasks
-  into pinned Flows whenever they want automated checks.
+**Platform and project agents** work alongside the team with persistent memory
+across runs. You can assign an agent to a Flow step, summon it with an
+`@mention` inside a task comment, give it a standalone assignment, or trigger it
+on a cron schedule, platform event, or webhook. That covers anything from
+triaging incoming requests to inspecting logs and diagnosing stands. Changes go
+through team review or move forward automatically under your project rules.
 
-Not every task needs a code repository. External tools can also send requests
-to company specialist agents through a
-[webhook](/guides/company-specialist-webhooks).
+When you want familiar chat mode without setting up a pipeline, open a
+**Scratch Run** (`Cmd/Ctrl+K`) or your **Personal Librarian** and turn repeated
+work into a pinned Flow later. Everything runs on your own servers across one or
+more supervisor hosts, with different models, harnesses, API keys, and
+subscriptions for each kind of job.
 
 ## Choose your starting path
 
+- **Building team delivery processes?** Start with the product tour below, then
+  [assemble packages with public skills and MCPs](/studio/skills-and-mcp-catalog).
+- **Setting up platform or project agents?** Read
+  [Project platform agents](/administration/project-platform-agents),
+  [Scheduler and platform agents](/administration/scheduler-and-platform-agents),
+  and [Run an operational agent](/guides/operational-agents).
+- **Coordinating product scope across repositories?** Read
+  [Work in the Product view](/guides/product-workspace) and
+  [Multi-project Spaces and coordinated release](/guides/spaces-and-coordinated-release).
 - **Working solo or trying chat first?** Read
   [Solo workflow and Scratch Runs](/guides/solo-workflow-and-scratch-runs) and
   [Personal librarian](/guides/personal-librarian).
-- **Managing product scope across repositories?** Read
-  [Work in the Product view](/guides/product-workspace) and
-  [Multi-project Spaces and coordinated release](/guides/spaces-and-coordinated-release).
-- **Building team delivery pipelines?** Start with the product tour below, then
-  [assemble packages with public skills and MCPs](/studio/skills-and-mcp-catalog).
 
 ## Start with the product tour
 
@@ -82,22 +84,37 @@ then [attach a reviewed version to your project](/guides/package-sources-and-ver
 If your team delivers through pull requests, configure your workflow to
 [wait for CI on the pushed commit](/guides/flow-waits-and-ci).
 
+## Platform and project agents
+
+Packaged agents run either inside a project (with repository and Project Brain
+access) or at the platform level without a code repository. Assign them to Flow
+steps, give them standalone tasks, summon them with `@mentions` in task
+comments, or trigger them on schedules, platform events, and webhooks:
+
+- [Project platform agents](/administration/project-platform-agents) covers
+  authoring agents in Flow Studio, attaching them to projects, editing prompts
+  and MCPs, persistent Markdown memory, and trigger bindings.
+- [Scheduler and platform agents](/administration/scheduler-and-platform-agents)
+  explains the shared cron clock, event triggers, and built-in agents such as
+  `core:triager` and `core:improver`.
+- [Run an operational agent](/guides/operational-agents) explains structured
+  results, task qualification, `@mention` summons, and failed-run retries.
+- [Diagnose and restart a configured stand](/guides/stand-maintenance) and
+  [Send a specialist request by webhook](/guides/company-specialist-webhooks)
+  cover repo-free operational work, log inspection, and approved stand restarts.
+- [Project Brain, embeddings, and platform agents](/concepts/project-brain-and-agents)
+  and [company and project knowledge](/guides/company-brain) explain repository
+  indexing, agent memory vaults, and evidence-backed knowledge review.
+
 ## Measure quality and cost
 
-- [Compare Runs](/evaluation/run-comparison) across workflows, coding agents,
+- [Compare Runs](/evaluation/run-comparison) across workflows, coding harnesses,
   models, tool sets, automated checks, AI judges, and human verdicts.
 - Open [Observatory](/operations/costs-and-budgets) to break down token spend
   and elapsed time by task, step, agent profile, and model.
 - Use [review, rework, and human takeover](/guides/review-rework-and-takeover)
   to inspect outputs, ask an agent for fixes, or edit code on your own machine
   and send it back through workflow checks.
-- Set up [Project Brain, embeddings, and platform agents](/concepts/project-brain-and-agents)
-  for repository search and governed agent memory.
-- Review [company and project knowledge](/guides/company-brain) with its source
-  evidence, edit proposals, and separate fact confirmation.
-- Assign operational work to company specialists through the
-  [stand-maintenance pilot](/guides/stand-maintenance) or an
-  [inbound webhook](/guides/company-specialist-webhooks).
 
 ## For AI agents reading these docs
 
