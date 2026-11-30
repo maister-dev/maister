@@ -8,6 +8,13 @@
   `web/components/board/launch-popover.tsx`, and
   `web/components/board/project-tabs.tsx`.
 
+## List navigation
+
+The tabs apply the group on the server. All omits `kind`. One-time
+launches, recurring schedules and agent automations use their own URL selection
+and continuation. Reload and browser history restore the selected tab.
+Load More and refresh after a mutation use the current selection.
+
 ## JTBD
 
 When I need a configured task to start later, I want to create and understand

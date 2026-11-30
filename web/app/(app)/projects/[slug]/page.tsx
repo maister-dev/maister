@@ -7,6 +7,8 @@ import { getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
 import { IncomingRequests } from "@/components/agents/incoming-requests";
+import { incomingStates, maxIncomingPages } from "@/lib/queries/incoming";
+import { parsePageParam } from "@/lib/numbered-page";
 import { ProjectWorkspaces } from "@/components/projects/project-workspaces";
 import { ProjectAgentsPanel as AgentsAttachPanelLoader } from "@/components/agents/project-agents-panel";
 import { NativeProjectBoard } from "@/components/board/native-project-board";
@@ -74,6 +76,7 @@ import {
 import { listProjectMcps } from "@/lib/mcp/project-mcp-service";
 import { listProjectMembers } from "@/lib/project-members";
 import { listProjectSchedules } from "@/lib/run-schedules/queries";
+import { automationListKindSchema } from "@/lib/scheduled-launches/automation-list-selection";
 import { listProjectAutomations } from "@/lib/scheduled-launches/queries";
 import { listTaskDTOs } from "@/lib/services/tasks";
 import { getPlatformStatus } from "@/lib/execution-host";
@@ -112,6 +115,7 @@ interface PageProps {
   params: Promise<{ slug: string }>;
   searchParams: Promise<{
     tab?: string | string[];
+    kind?: string | string[];
     registered?: string;
     file?: string | string[];
     ref?: string | string[];
@@ -199,7 +203,7 @@ export default async function ProjectBoardPage({
     actorType: one(rawActorType) as "user" | "agent" | "system" | undefined,
     eventKind: one(rawEventKind),
     task: one(rawTaskFilter),
-    page: Number.parseInt(one(rawPage) ?? "1", 10) || 1,
+    page: parsePageParam(rawPage),
   };
   const auditResult = one(rawAuditResult);
   const auditFilters = {
@@ -207,7 +211,7 @@ export default async function ProjectBoardPage({
     result: (auditResult === "ok" || auditResult === "error"
       ? auditResult
       : undefined) as "ok" | "error" | undefined,
-    page: Number.parseInt(one(rawAuditPage) ?? "1", 10) || 1,
+    page: parsePageParam(rawAuditPage),
   };
   const brainQuery = one(rawBrainQuery) ?? "";
   const sourceQuery = (one(search.sourceQuery) ?? "").trim().slice(0, 256);
@@ -407,6 +411,7 @@ export default async function ProjectBoardPage({
           pendingReviews: 0,
           selectedMemory: null,
         };
+  const automationKind = automationListKindSchema.safeParse(search.kind).data;
   const automations = await (async () => {
     if (tab !== "automations") return { page: null, unavailable: false };
     try {
@@ -415,6 +420,7 @@ export default async function ProjectBoardPage({
           recipient: { kind: "user", userId: user.id },
           projectId: project.id,
           projectSlug: slug,
+          kind: automationKind,
           limit: 50,
         }),
         unavailable: false,
@@ -581,22 +587,10 @@ export default async function ProjectBoardPage({
 
       {tab === "incoming" ? (
         <IncomingRequests
-          page={Math.min(
-            1000,
-            Math.max(1, Number.parseInt(String(rawPage ?? "1"), 10) || 1),
-          )}
+          page={Math.min(maxIncomingPages, parsePageParam(rawPage))}
           projectId={project.id}
           slug={slug}
-          state={
-            [
-              "unassessed",
-              "needs_information",
-              "needs_review",
-              "not_actionable",
-            ].includes(rawIncomingState ?? "")
-              ? (rawIncomingState as import("@/lib/queries/incoming").IncomingFilter)
-              : undefined
-          }
+          state={incomingStates.find((state) => state === rawIncomingState)}
           taskKey={project.taskKey}
         />
       ) : null}
@@ -649,7 +643,6 @@ export default async function ProjectBoardPage({
                 filterEvent: tLog("filterEvent"),
                 filterTask: tLog("filterTask"),
                 filterAny: tLog("filterAny"),
-                apply: tLog("apply"),
                 pagePrev: tLog("pagePrev"),
                 pageNext: tLog("pageNext"),
                 // RAW: `NumberedPagination` interpolates `{page}` itself.
@@ -854,9 +847,11 @@ export default async function ProjectBoardPage({
       ) : null}
       {tab === "automations" && !automations.unavailable ? (
         <AutomationsPanel
+          key={automationKind ?? "all"}
           canManage={canAct}
           initialNextCursor={automationsPage?.nextCursor ?? null}
           initialRows={automationsPage?.rows ?? []}
+          kind={automationKind}
           labels={{
             all: tAutomations("all"),
             agent: tAutomations("agent"),

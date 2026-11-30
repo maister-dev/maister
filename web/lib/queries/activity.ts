@@ -7,6 +7,7 @@ import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
+import { resolveOffsetPage } from "@/lib/numbered-page";
 import * as schema from "@/lib/db/schema";
 import { visibleFlowNodeQuestion } from "@/lib/queries/hitl";
 import {
@@ -261,7 +262,6 @@ export async function getProjectActivityLog(
   } = schema as unknown as Record<string, any>;
   const client = db() as unknown as { select: any };
 
-  const page = Math.max(filters.page ?? 1, 1);
   const conditions: unknown[] = [eq(taskActivity.projectId, projectId)];
 
   if (filters.actorType) {
@@ -288,6 +288,13 @@ export async function getProjectActivityLog(
     .from(taskActivity)
     .innerJoin(tasksTable, eq(taskActivity.taskId, tasksTable.id))
     .where(where)) as Array<{ count: number }>;
+
+  const total = Number(totalRows[0]?.count ?? 0);
+  const { page } = resolveOffsetPage(
+    filters.page ?? 1,
+    total,
+    ACTIVITY_LOG_PAGE_SIZE,
+  );
 
   const rows = (await client
     .select({
@@ -332,7 +339,7 @@ export async function getProjectActivityLog(
       payload: row.payload,
       createdAt: row.createdAt,
     })),
-    total: Number(totalRows[0]?.count ?? 0),
+    total,
     page,
   };
 }

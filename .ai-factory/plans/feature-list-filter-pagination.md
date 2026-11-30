@@ -182,6 +182,14 @@ and full phase gates remain open.
 
 ### Phase 3 — Project list tabs
 
+Phase 3 implementation checkpoint. RED captured the four Board placeholders,
+a missing Incoming count, the native audit forms and ignored Automation kinds.
+The focused unit suites passed 22 tests and the PostgreSQL suites passed 12.
+The browser run passed the owning Board, Incoming, Activity, Integrations and
+Automations scenarios. Two sibling regressions in earlier work required a
+separate Activity fixture and a cursor error that retains its type. The
+follow-up browser run, query plan evidence and full gates remain open.
+
 - [ ] **C9 — Project Board placeholder filters**
   - **Files.** `web/components/board/board-tools.tsx`, its actual wrapper `web/components/board/native-project-board.tsx`, and existing project route wiring in `web/app/(app)/projects/[slug]/page.tsx`. Specify in `docs/screens/projects/project-board.md`.
   - Proposed product choice for plan review is to remove the four Flow, Agent, Priority, and Touched placeholder chips. They only change pressed styling. Real filtering would first need product definitions for what Agent means on backlog and Run cards, which priority field is authoritative, and which timestamp defines Touched. This PR removes the affordances and their local state. Retain the already shipped shared Board/Swimlanes/List `Tabs` and the current status indicator. Preserve board visibility, task links and actions, card counts and layout behavior. Confirm the removal choice during review of this plan. If real filters are preferred, replace this PR's removal task before code with the agreed URL keys, field definitions, server read predicates, Clear behavior and count semantics.

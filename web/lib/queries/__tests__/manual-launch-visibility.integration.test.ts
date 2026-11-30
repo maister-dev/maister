@@ -225,3 +225,29 @@ it("admits only the displayed input to backlog, independently of routing and aut
     code: "CONFLICT",
   });
 });
+
+it("C10 counts and clamps the same project and qualification selection", async () => {
+  const projectId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO projects(id,slug,name,repo_path,task_key) VALUES ($1,$1,'Incoming count fixture',$1,'INC')",
+    [projectId],
+  );
+  await database.pool.query(
+    `INSERT INTO tasks(id,project_id,number,title,prompt,status,qualification_mode)
+     SELECT gen_random_uuid()::text,$1,n,'Held request '||n,'Input','Backlog','required'
+     FROM generate_series(1,26) AS n`,
+    [projectId],
+  );
+
+  const first = await getIncomingRequests(projectId, 1, "unassessed");
+  const deep = await getIncomingRequests(projectId, 1000, "unassessed");
+  const empty = await getIncomingRequests(projectId, 1000, "needs_review");
+
+  expect(first).toMatchObject({ total: 26, page: 1 });
+  expect(first.items).toHaveLength(25);
+  expect(deep).toMatchObject({ total: 26, page: 2 });
+  expect(deep.items).toHaveLength(1);
+  expect(first.items.map(({ id }) => id)).not.toContain(deep.items[0]?.id);
+  expect(empty).toMatchObject({ total: 0, page: 1, items: [] });
+});

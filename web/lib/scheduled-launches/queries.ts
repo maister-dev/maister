@@ -2,7 +2,10 @@ import "server-only";
 
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import type { OperationalOutcome } from "@/lib/run-results/operational-types";
+import type { AutomationListKind } from "@/lib/scheduled-launches/automation-list-selection";
 import type { ScheduledLaunchRequest } from "@/lib/scheduled-launches/types";
+
+import { createHash } from "node:crypto";
 
 import { and, asc, desc, eq, ne, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -22,6 +25,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 
 type DateValue = Date | string | null;
 
@@ -238,25 +242,33 @@ export type AutomationRow = {
   updatedAt: string;
 };
 
-type AutomationCursor = {
-  version: 1;
-  active: boolean;
-  nextActionAt: string | null;
-  kindRank: number;
-  id: string;
-  updatedAt: string;
-};
+type AutomationPageRow = AutomationRow & { boundaryAt: string };
 
-const automationCursorSchema = z
+const cursorFields = {
+  active: z.boolean(),
+  kindRank: z.number().int().min(0).max(3),
+  id: z.string().min(1),
+};
+const legacyCursorSchema = z
   .object({
+    ...cursorFields,
     version: z.literal(1),
-    active: z.boolean(),
     nextActionAt: z.string().datetime().nullable(),
-    kindRank: z.number().int().min(0).max(3),
-    id: z.string().min(1),
     updatedAt: z.string().datetime(),
   })
   .refine((cursor) => cursor.active === (cursor.nextActionAt !== null));
+const currentCursorSchema = z.strictObject({
+  ...cursorFields,
+  version: z.literal(2),
+  at: z.iso.datetime({ precision: 6 }),
+  scope: z.string().length(43),
+});
+const cursorNamespace = "maister.project-automations.v2";
+
+type AutomationCursor = Pick<
+  z.infer<typeof currentCursorSchema>,
+  "active" | "at" | "kindRank" | "id"
+>;
 
 function kindRank(type: AutomationKind): number {
   return {
@@ -267,54 +279,76 @@ function kindRank(type: AutomationKind): number {
   }[type];
 }
 
-function cursorFor(row: AutomationRow): AutomationCursor {
-  return {
-    version: 1,
+function encodeAutomationCursor(row: AutomationPageRow, scope: string): string {
+  return signCursorPayload(cursorNamespace, {
+    version: 2,
     active: row.nextActionAt !== null,
-    nextActionAt: row.nextActionAt,
+    at: row.boundaryAt,
     kindRank: kindRank(row.type),
     id: row.id,
-    updatedAt: row.updatedAt,
-  };
+    scope,
+  });
 }
 
-function encodeCursor(cursor: AutomationCursor): string {
-  return Buffer.from(JSON.stringify(cursor)).toString("base64url");
-}
+function decodeAutomationCursor(
+  raw: string | undefined,
+  kind: AutomationListKind | undefined,
+  scope: string,
+): AutomationCursor | null {
+  if (raw === undefined) return null;
 
-function decodeCursor(cursor: string | undefined): AutomationCursor | null {
-  if (!cursor) return null;
+  if (raw.length > 512 || raw.length === 0)
+    throw new MaisterError("CONFIG", "invalid automation cursor");
+  if (raw.includes(".")) {
+    const cursor = currentCursorSchema.safeParse(
+      parseCursorPayload(cursorNamespace, raw),
+    );
+
+    if (cursor.success && cursor.data.scope === scope) return cursor.data;
+    throw new MaisterError(
+      "CONFIG",
+      "automation cursor does not match this selection",
+    );
+  }
+  if (kind !== undefined)
+    throw new MaisterError(
+      "CONFIG",
+      "legacy automation cursor requires an unfiltered selection",
+    );
 
   try {
-    return automationCursorSchema.parse(
-      JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")),
+    const legacy = legacyCursorSchema.parse(
+      JSON.parse(Buffer.from(raw, "base64url").toString("utf8")),
     );
+
+    return {
+      active: legacy.active,
+      at: legacy.nextActionAt ?? legacy.updatedAt,
+      kindRank: legacy.kindRank,
+      id: legacy.id,
+    };
   } catch {
     throw new MaisterError("CONFIG", "invalid automation cursor");
   }
 }
 
 function compareAutomationRows(
-  left: AutomationRow,
-  right: AutomationRow,
+  left: AutomationPageRow,
+  right: AutomationPageRow,
 ): number {
   const leftActive = left.nextActionAt !== null;
   const rightActive = right.nextActionAt !== null;
 
   if (leftActive !== rightActive) return leftActive ? -1 : 1;
-  if (leftActive && rightActive) {
-    const next = left.nextActionAt!.localeCompare(right.nextActionAt!);
-
-    if (next !== 0) return next;
-  } else {
-    const updated = right.updatedAt.localeCompare(left.updatedAt);
-
-    if (updated !== 0) return updated;
-  }
-
+  if (left.boundaryAt !== right.boundaryAt)
+    return (
+      (left.boundaryAt < right.boundaryAt ? -1 : 1) * (leftActive ? 1 : -1)
+    );
   const rank = kindRank(left.type) - kindRank(right.type);
 
-  return rank !== 0 ? rank : left.id.localeCompare(right.id);
+  if (rank !== 0) return rank;
+
+  return Buffer.compare(Buffer.from(left.id), Buffer.from(right.id));
 }
 
 type AutomationSortColumns = {
@@ -334,16 +368,14 @@ function automationRowsAfterCursor(input: {
   if (!cursor) return sql`true`;
 
   if (cursor.active) {
-    const nextActionAt = new Date(cursor.nextActionAt!);
-
     return sql`
       (${sort.active} = false)
       OR (
         ${sort.active} = true
         AND (
-          ${sort.nextActionAt} > ${nextActionAt}
+          ${sort.nextActionAt} > ${cursor.at}::timestamptz
           OR (
-            ${sort.nextActionAt} = ${nextActionAt}
+            ${sort.nextActionAt} = ${cursor.at}::timestamptz
             AND (
               ${sort.kindRank} > ${cursor.kindRank}
               OR (
@@ -357,14 +389,12 @@ function automationRowsAfterCursor(input: {
     `;
   }
 
-  const updatedAt = new Date(cursor.updatedAt);
-
   return sql`
     ${sort.active} = false
     AND (
-      ${sort.updatedAt} < ${updatedAt}
+      ${sort.updatedAt} < ${cursor.at}::timestamptz
       OR (
-        ${sort.updatedAt} = ${updatedAt}
+        ${sort.updatedAt} = ${cursor.at}::timestamptz
         AND (
           ${sort.kindRank} > ${cursor.kindRank}
           OR (
@@ -381,24 +411,32 @@ function automationSourceOrder(sort: AutomationSortColumns): SQL[] {
   return [
     desc(sort.active),
     asc(sort.nextActionAt),
-    desc(sort.updatedAt),
+    desc(sql`CASE WHEN NOT (${sort.active}) THEN ${sort.updatedAt} END`),
     asc(sort.kindRank),
     asc(sort.id),
   ];
 }
 
+function automationBoundaryAt(sort: AutomationSortColumns): SQL<string> {
+  return sql<string>`to_char(
+    (CASE WHEN ${sort.active} THEN ${sort.nextActionAt} ELSE ${sort.updatedAt} END) AT TIME ZONE 'UTC',
+    'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+  )`;
+}
+
 async function listProjectAutomationRows(input: {
   cursor?: AutomationCursor | null;
+  kind?: AutomationListKind;
   limit?: number;
   projectId: string;
   projectSlug?: string;
-}): Promise<AutomationRow[]> {
+}): Promise<AutomationPageRow[]> {
   const db = getDb();
   const cursor = input.cursor ?? null;
   const sourceLimit = input.limit === undefined ? undefined : input.limit + 1;
   const oneTimeSort: AutomationSortColumns = {
     active: sql<boolean>`${scheduledTaskLaunches.nextAttemptAt} IS NOT NULL`,
-    id: sql<string>`${scheduledTaskLaunches.id}`,
+    id: sql<string>`${scheduledTaskLaunches.id}::text COLLATE "C"`,
     // `0::int`, not `0`. A BARE integer literal in ORDER BY is an ORDINAL
     // POSITION to Postgres, not a constant — `ORDER BY 0` is out of range and
     // the whole query dies with "ORDER BY position 0 is not in select list",
@@ -422,7 +460,7 @@ async function listProjectAutomationRows(input: {
   END`;
   const recurringSort: AutomationSortColumns = {
     active: sql<boolean>`${recurringNextActionAt} IS NOT NULL`,
-    id: sql<string>`${runSchedules.id}`,
+    id: sql<string>`${runSchedules.id}::text COLLATE "C"`,
     kindRank: sql<number>`1::int`,
     nextActionAt: recurringNextActionAt,
     updatedAt: sql<Date>`${runSchedules.updatedAt}`,
@@ -434,7 +472,7 @@ async function listProjectAutomationRows(input: {
   END`;
   const agentSort: AutomationSortColumns = {
     active: sql<boolean>`${agentNextActionAt} IS NOT NULL`,
-    id: sql<string>`${agentSchedules.id}`,
+    id: sql<string>`${agentSchedules.id}::text COLLATE "C"`,
     kindRank: sql<number>`CASE
       WHEN ${agentSchedules.triggerType} = 'cron' THEN 2
       ELSE 3
@@ -443,7 +481,10 @@ async function listProjectAutomationRows(input: {
     updatedAt: sql<Date>`${agentSchedules.updatedAt}`,
   };
   const launchesQuery = db
-    .select(scheduledLaunchSelection)
+    .select({
+      ...scheduledLaunchSelection,
+      boundaryAt: automationBoundaryAt(oneTimeSort),
+    })
     .from(scheduledTaskLaunches)
     .leftJoin(runs, eq(runs.scheduledLaunchId, scheduledTaskLaunches.id))
     .leftJoin(users, eq(users.id, scheduledTaskLaunches.createdByUserId))
@@ -457,6 +498,7 @@ async function listProjectAutomationRows(input: {
   const recurringQuery = db
     .select({
       id: runSchedules.id,
+      boundaryAt: automationBoundaryAt(recurringSort),
       name: runSchedules.name,
       taskTitle: tasks.title,
       cronExpr: runSchedules.cronExpr,
@@ -482,6 +524,7 @@ async function listProjectAutomationRows(input: {
   const agentQuery = db
     .select({
       id: agentSchedules.id,
+      boundaryAt: automationBoundaryAt(agentSort),
       triggerType: agentSchedules.triggerType,
       cronExpr: agentSchedules.cronExpr,
       timezone: agentSchedules.timezone,
@@ -523,21 +566,30 @@ async function listProjectAutomationRows(input: {
     )
     .orderBy(...automationSourceOrder(agentSort));
   const [launches, recurring, bindings] = await Promise.all([
-    sourceLimit === undefined
-      ? launchesQuery
-      : launchesQuery.limit(sourceLimit),
-    sourceLimit === undefined
-      ? recurringQuery
-      : recurringQuery.limit(sourceLimit),
-    sourceLimit === undefined ? agentQuery : agentQuery.limit(sourceLimit),
+    input.kind === undefined || input.kind === "one_time_task_launch"
+      ? sourceLimit === undefined
+        ? launchesQuery
+        : launchesQuery.limit(sourceLimit)
+      : [],
+    input.kind === undefined || input.kind === "recurring_task_schedule"
+      ? sourceLimit === undefined
+        ? recurringQuery
+        : recurringQuery.limit(sourceLimit)
+      : [],
+    input.kind === undefined || input.kind === "agent"
+      ? sourceLimit === undefined
+        ? agentQuery
+        : agentQuery.limit(sourceLimit)
+      : [],
   ]);
   const projectIdentifier = input.projectSlug ?? input.projectId;
-  const rows: AutomationRow[] = [
+  const rows: AutomationPageRow[] = [
     ...launches.map((row) => {
       const dto = toScheduledLaunchDto(row);
 
       return {
         id: dto.id,
+        boundaryAt: row.boundaryAt,
         type: "one_time_task_launch" as const,
         name: `Schedule ${dto.task.key}-${dto.task.number}`,
         target: dto.task.title,
@@ -556,6 +608,7 @@ async function listProjectAutomationRows(input: {
     }),
     ...recurring.map((row) => ({
       id: row.id,
+      boundaryAt: row.boundaryAt,
       type: "recurring_task_schedule" as const,
       name: row.name,
       target: row.taskTitle ?? "Deleted task",
@@ -576,6 +629,7 @@ async function listProjectAutomationRows(input: {
     })),
     ...bindings.map((row) => ({
       id: row.id,
+      boundaryAt: row.boundaryAt,
       type:
         row.triggerType === "cron"
           ? ("agent_cron" as const)
@@ -652,9 +706,13 @@ export async function listProjectAutomations(input: {
   projectId: string;
   projectSlug?: string;
   limit: number;
+  kind?: AutomationListKind;
   cursor?: string;
 }): Promise<{ rows: AutomationRow[]; nextCursor: string | null }> {
-  const cursor = decodeCursor(input.cursor);
+  const scope = createHash("sha256")
+    .update(JSON.stringify([input.projectId, input.kind ?? null]))
+    .digest("base64url");
+  const cursor = decodeAutomationCursor(input.cursor, input.kind, scope);
   const ordered = await listProjectAutomationRows({
     ...input,
     cursor,
@@ -664,10 +722,13 @@ export async function listProjectAutomations(input: {
   const finalRow = page.at(-1);
 
   return {
-    rows: await hydrateAutomationEvidence(page, input.recipient),
+    rows: await hydrateAutomationEvidence(
+      page.map(({ boundaryAt: _boundaryAt, ...row }) => row),
+      input.recipient,
+    ),
     nextCursor:
       finalRow && ordered.length > page.length
-        ? encodeCursor(cursorFor(finalRow))
+        ? encodeAutomationCursor(finalRow, scope)
         : null,
   };
 }
@@ -689,7 +750,8 @@ export async function getProjectAutomationDetail(input: {
   );
 
   if (!row) return null;
-  const [hydrated] = await hydrateAutomationEvidence([row], input.recipient);
+  const { boundaryAt: _boundaryAt, ...detail } = row;
+  const [hydrated] = await hydrateAutomationEvidence([detail], input.recipient);
 
   return hydrated ?? null;
 }

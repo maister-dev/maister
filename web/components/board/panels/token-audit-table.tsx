@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import type { TokenAuditEntry } from "@/lib/tokens/audit-list";
 
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { LocalTime } from "@/components/ui/local-time";
 import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 
@@ -16,11 +17,11 @@ export interface TokenAuditLabels {
   colResult: string;
   colStatus: string;
   filterToken: string;
+  unavailableToken: string;
   filterResult: string;
   filterAny: string;
   resultOk: string;
   resultError: string;
-  apply: string;
   pagePrev: string;
   pageNext: string;
   pageLabel: string;
@@ -73,46 +74,41 @@ export function TokenAuditTable({
         </p>
       </div>
 
-      <form
-        action={`/projects/${slug}`}
-        className="flex flex-wrap items-center gap-2 font-mono text-[11px]"
-        method="get"
-      >
-        <input name="tab" type="hidden" value="integrations" />
-        <label className="flex items-center gap-1 text-mute">
-          {labels.filterToken}
-          <select
-            className="rounded border border-line bg-paper px-1.5 py-1 text-ink"
-            defaultValue={filters.tokenId ?? ""}
-            name="audit_token"
-          >
-            <option value="">{labels.filterAny}</option>
-            {tokenOptions.map((tok) => (
-              <option key={tok.id} value={tok.id}>
-                {tok.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-1 text-mute">
-          {labels.filterResult}
-          <select
-            className="rounded border border-line bg-paper px-1.5 py-1 text-ink"
-            defaultValue={filters.result ?? ""}
-            name="audit_result"
-          >
-            <option value="">{labels.filterAny}</option>
-            <option value="ok">{labels.resultOk}</option>
-            <option value="error">{labels.resultError}</option>
-          </select>
-        </label>
-        <button
-          className="rounded border border-line bg-paper px-2 py-1 uppercase tracking-[0.06em] text-mute transition hover:border-amber hover:text-amber"
-          type="submit"
-        >
-          {labels.apply}
-        </button>
-      </form>
+      <ListFilterControls
+        applied={{
+          audit_token: filters.tokenId ?? "",
+          audit_result: filters.result ?? "",
+        }}
+        label={labels.title}
+        preserveParams={["tab"]}
+        resetParams={["audit_page"]}
+        selects={[
+          {
+            key: "audit_token",
+            label: labels.filterToken,
+            options: [
+              { value: "", label: labels.filterAny },
+              ...tokenOptions.map(({ id, name }) => ({
+                value: id,
+                label: name,
+              })),
+              ...(filters.tokenId &&
+              !tokenOptions.some(({ id }) => id === filters.tokenId)
+                ? [{ value: filters.tokenId, label: labels.unavailableToken }]
+                : []),
+            ],
+          },
+          {
+            key: "audit_result",
+            label: labels.filterResult,
+            options: [
+              { value: "", label: labels.filterAny },
+              { value: "ok", label: labels.resultOk },
+              { value: "error", label: labels.resultError },
+            ],
+          },
+        ]}
+      />
 
       {rows.length === 0 ? (
         <p className="rounded-xl border border-dashed border-line bg-paper px-4 py-6 text-center font-mono text-[12px] text-mute">

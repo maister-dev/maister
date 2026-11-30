@@ -196,7 +196,16 @@ cursor-paginated discriminated union:
 
 Rows sort active records by `nextActionAt ASC`, kind rank, then ID; rows with
 no next action or terminal one-time state sort by `updatedAt DESC`, kind rank,
-then ID. The opaque versioned cursor encodes this complete tuple. Every row has
+then ID. The opaque versioned cursor encodes this complete tuple.
+
+The list groups select one-time launches, recurring task schedules,
+or both agent trigger types before looking ahead at the source. The unfiltered
+reader includes every eligible source. The signed version 2 cursor binds project and kind, uses
+the exact database timestamp for the continuation, and retains display dates.
+An omitted-kind request can still read a version 1 continuation. Every
+selected execution is checked against the recipient’s current evidence grants.
+The versioned boundary is live across requests, so concurrent scheduling
+changes can move a row across it. Every row has
 a name, effective target, trigger/timezone when meaningful, state, safe latest
 outcome, result Run link when any, and a type-specific read-only `detailHref`.
 Recurring mutation stays in `/schedules`; agent rows only link to their

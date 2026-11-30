@@ -3,6 +3,7 @@ import type { TaskActivityLogRow } from "@/lib/queries/activity";
 
 import Link from "next/link";
 
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { LocalTime } from "@/components/ui/local-time";
 import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 
@@ -18,7 +19,6 @@ export interface TaskActivityLogLabels {
   filterEvent: string;
   filterTask: string;
   filterAny: string;
-  apply: string;
   pagePrev: string;
   pageNext: string;
   pageLabel: string;
@@ -89,58 +89,38 @@ export function TaskActivityLog({
         {labels.title}
       </h2>
 
-      <form
-        action={`/projects/${slug}`}
-        className="flex flex-wrap items-center gap-2 font-mono text-[11px]"
-        method="get"
-      >
-        <input name="tab" type="hidden" value="activity" />
-        <label className="flex items-center gap-1 text-mute">
-          {labels.filterActor}
-          <select
-            className="rounded border border-line bg-paper px-1.5 py-1 text-ink"
-            defaultValue={filters.actorType ?? ""}
-            name="actor_type"
-          >
-            <option value="">{labels.filterAny}</option>
-            {ACTOR_TYPES.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-1 text-mute">
-          {labels.filterEvent}
-          <select
-            className="rounded border border-line bg-paper px-1.5 py-1 text-ink"
-            defaultValue={filters.eventKind ?? ""}
-            name="event_kind"
-          >
-            <option value="">{labels.filterAny}</option>
-            {EVENT_KINDS.map((k) => (
-              <option key={k} value={k}>
-                {labels.eventKind[k] ?? k}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-1 text-mute">
-          {labels.filterTask}
-          <input
-            className="w-24 rounded border border-line bg-paper px-1.5 py-1 text-ink"
-            defaultValue={filters.task ?? ""}
-            name="task"
-            placeholder="KEY-N"
-          />
-        </label>
-        <button
-          className="rounded border border-line bg-paper px-2 py-1 uppercase tracking-[0.06em] text-mute transition hover:border-amber hover:text-amber"
-          type="submit"
-        >
-          {labels.apply}
-        </button>
-      </form>
+      <ListFilterControls
+        applied={{
+          actor_type: filters.actorType ?? "",
+          event_kind: filters.eventKind ?? "",
+          task: filters.task ?? "",
+        }}
+        label={labels.title}
+        preserveParams={["tab"]}
+        resetParams={["page"]}
+        search={{ key: "task", label: labels.filterTask }}
+        selects={[
+          {
+            key: "actor_type",
+            label: labels.filterActor,
+            options: [
+              { value: "", label: labels.filterAny },
+              ...ACTOR_TYPES.map((value) => ({ value, label: value })),
+            ],
+          },
+          {
+            key: "event_kind",
+            label: labels.filterEvent,
+            options: [
+              { value: "", label: labels.filterAny },
+              ...EVENT_KINDS.map((value) => ({
+                value,
+                label: labels.eventKind[value] ?? value,
+              })),
+            ],
+          },
+        ]}
+      />
 
       {rows.length === 0 ? (
         <p className="text-[12px] text-mute">{labels.empty}</p>

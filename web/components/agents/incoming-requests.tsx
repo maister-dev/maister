@@ -3,8 +3,11 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
+import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 import {
   getIncomingRequests,
+  incomingStates,
   type IncomingFilter,
 } from "@/lib/queries/incoming";
 
@@ -22,6 +25,7 @@ export async function IncomingRequests({
   state?: IncomingFilter;
 }): Promise<ReactElement> {
   const t = await getTranslations("taskQualification");
+  const common = await getTranslations("common");
   const result = await getIncomingRequests(projectId, page, state);
   const url = (number: number): string =>
     `/projects/${slug}?${new URLSearchParams({ tab: "incoming", page: String(number), ...(state ? { incoming_state: state } : {}) })}`;
@@ -30,40 +34,24 @@ export async function IncomingRequests({
     <section className="space-y-4" data-testid="incoming-requests">
       <h2 className="text-xl font-semibold">{t("incoming")}</h2>
       <p className="text-sm text-mute">{t("incomingHint")}</p>
-      <form
-        action={`/projects/${slug}`}
-        className="flex items-center gap-3"
-        method="get"
-      >
-        <input name="tab" type="hidden" value="incoming" />
-        <label className="text-sm">
-          {t("filter")}
-          <select
-            aria-label={t("filter")}
-            className="ml-2 rounded-lg border border-line bg-paper p-2"
-            defaultValue={state ?? ""}
-            name="incoming_state"
-          >
-            <option value="">{t("allIncoming")}</option>
-            {[
-              "unassessed",
-              "needs_information",
-              "needs_review",
-              "not_actionable",
-            ].map((value) => (
-              <option key={value} value={value}>
-                {t(`decision.${value}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          className="rounded-lg border border-line px-3 py-2 text-sm"
-          type="submit"
-        >
-          {t("applyFilter")}
-        </button>
-      </form>
+      <ListFilterControls
+        applied={{ incoming_state: state ?? "" }}
+        label={t("filter")}
+        preserveParams={["tab"]}
+        selects={[
+          {
+            key: "incoming_state",
+            label: t("filter"),
+            options: [
+              { value: "", label: t("allIncoming") },
+              ...incomingStates.map((value) => ({
+                value,
+                label: t(`decision.${value}`),
+              })),
+            ],
+          },
+        ]}
+      />
       {result.items.length ? (
         <ul className="divide-y divide-line rounded-xl border border-line bg-paper">
           {result.items.map((item) => (
@@ -104,10 +92,17 @@ export async function IncomingRequests({
           {t("empty")}
         </p>
       )}
-      <nav aria-label={t("pages")} className="flex gap-4 text-sm underline">
-        {page > 1 ? <Link href={url(page - 1)}>{t("newer")}</Link> : null}
-        {result.hasMore ? <Link href={url(page + 1)}>{t("older")}</Link> : null}
-      </nav>
+      <NumberedPagination
+        currentPage={result.page}
+        hrefForPage={url}
+        labels={{
+          ariaLabel: t("pages"),
+          next: common("nextPage"),
+          page: common.raw("pageNumber"),
+          previous: common("previousPage"),
+        }}
+        pageCount={result.pageCount}
+      />
     </section>
   );
 }

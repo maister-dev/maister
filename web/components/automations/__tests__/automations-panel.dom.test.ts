@@ -183,6 +183,7 @@ describe("AutomationsPanel interactions", () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/projects/demo/automations?limit=50&cursor=next-a",
+      { signal: expect.any(AbortSignal) },
     );
     expect(host.textContent).toContain("Schedule APP-1");
     expect(host.textContent).toContain("Schedule APP-2");

@@ -1,9 +1,10 @@
 "use client";
 
 import type { ReactElement, ReactNode } from "react";
+import type { AutomationListKind } from "@/lib/scheduled-launches/automation-list-selection";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
@@ -17,7 +18,13 @@ type AutomationType =
   | "agent_cron"
   | "agent_event";
 
-type AutomationFilter = AutomationType | "agent" | "all";
+function automationListHref(slug: string, kind?: AutomationListKind): string {
+  const query = new URLSearchParams({ tab: "automations" });
+
+  if (kind) query.set("kind", kind);
+
+  return `/projects/${encodeURIComponent(slug)}?${query}`;
+}
 
 export type AutomationPanelRow = {
   id: string;
@@ -119,6 +126,7 @@ export function AutomationsPanel(props: {
   children?: ReactNode;
   initialNextCursor: string | null;
   initialRows: AutomationPanelRow[];
+  kind?: AutomationListKind;
   labels: Labels;
   slug: string;
 }): ReactElement {
@@ -127,27 +135,42 @@ export function AutomationsPanel(props: {
   const [cancelling, setCancelling] = useState<AutomationPanelRow | null>(null);
   const [editing, setEditing] = useState<ScheduledLaunchEdit | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<AutomationFilter>("all");
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [nextCursor, setNextCursor] = useState(props.initialNextCursor);
-  const visibleRows = rows.filter(
-    (row) =>
-      filter === "all" ||
-      filter === row.type ||
-      (filter === "agent" &&
-        (row.type === "agent_cron" || row.type === "agent_event")),
-  );
+  const active = useRef(true);
+  const listRequest = useRef<AbortController | null>(null);
 
-  async function fetchPage(cursor?: string): Promise<{
+  useEffect(() => {
+    active.current = true;
+
+    return () => {
+      active.current = false;
+      listRequest.current?.abort();
+    };
+  }, []);
+
+  function beginListRequest(): AbortSignal {
+    listRequest.current?.abort();
+    listRequest.current = new AbortController();
+
+    return listRequest.current.signal;
+  }
+
+  async function fetchPage(
+    signal: AbortSignal,
+    cursor?: string,
+  ): Promise<{
     nextCursor: string | null;
     rows: AutomationPanelRow[];
   }> {
     const query = new URLSearchParams({ limit: "50" });
 
     if (cursor) query.set("cursor", cursor);
+    if (props.kind) query.set("kind", props.kind);
 
     const response = await fetch(
       `/api/projects/${encodeURIComponent(props.slug)}/automations?${query.toString()}`,
+      { signal },
     );
 
     if (!response.ok) throw new Error("automation refresh failed");
@@ -164,27 +187,38 @@ export function AutomationsPanel(props: {
   }
 
   async function refresh(): Promise<void> {
-    const page = await fetchPage();
+    if (!active.current) return;
+    const signal = beginListRequest();
 
-    setRows(page.rows);
-    setNextCursor(page.nextCursor);
+    setIsLoadingMore(false);
+    try {
+      const page = await fetchPage(signal);
+
+      if (signal.aborted) return;
+      setRows(page.rows);
+      setNextCursor(page.nextCursor);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
   }
 
   async function loadMore(): Promise<void> {
-    if (!nextCursor || isLoadingMore) return;
+    if (!nextCursor || isLoadingMore || busyId !== null) return;
+    const signal = beginListRequest();
 
     setError(null);
     setIsLoadingMore(true);
 
     try {
-      const page = await fetchPage(nextCursor);
+      const page = await fetchPage(signal, nextCursor);
 
+      if (signal.aborted) return;
       setRows((current) => [...current, ...page.rows]);
       setNextCursor(page.nextCursor);
     } catch {
-      setError(props.labels.error);
+      if (!signal.aborted) setError(props.labels.error);
     } finally {
-      setIsLoadingMore(false);
+      if (!signal.aborted) setIsLoadingMore(false);
     }
   }
 
@@ -312,20 +346,32 @@ export function AutomationsPanel(props: {
         </div>
         <div className="mb-4">
           <Tabs
-            activeKey={filter}
+            activeKey={props.kind ?? "all"}
             ariaLabel={props.labels.title}
             items={[
-              { key: "all", label: props.labels.all },
-              { key: "one_time_task_launch", label: props.labels.oneTime },
+              {
+                key: "all",
+                label: props.labels.all,
+                href: automationListHref(props.slug),
+              },
+              {
+                key: "one_time_task_launch",
+                label: props.labels.oneTime,
+                href: automationListHref(props.slug, "one_time_task_launch"),
+              },
               {
                 key: "recurring_task_schedule",
                 label: props.labels.recurring,
+                href: automationListHref(props.slug, "recurring_task_schedule"),
               },
-              { key: "agent", label: props.labels.agent },
+              {
+                key: "agent",
+                label: props.labels.agent,
+                href: automationListHref(props.slug, "agent"),
+              },
             ]}
-            mode="group"
+            mode="nav"
             size="sm"
-            onSelect={(key) => setFilter(key as AutomationFilter)}
           />
         </div>
         {error && !cancelling ? (
@@ -403,13 +449,13 @@ export function AutomationsPanel(props: {
             </div>
           </form>
         ) : null}
-        {visibleRows.length === 0 ? (
+        {rows.length === 0 ? (
           <p className="font-mono text-[12px] text-mute">
             {props.labels.empty}
           </p>
         ) : (
           <ul className="divide-y divide-line-soft">
-            {visibleRows.map((row) => (
+            {rows.map((row) => (
               <li
                 key={`${row.type}:${row.id}`}
                 className="flex flex-wrap items-center justify-between gap-3 py-3"
@@ -502,7 +548,7 @@ export function AutomationsPanel(props: {
         {nextCursor ? (
           <div className="mt-4 flex justify-end">
             <Button
-              disabled={isLoadingMore}
+              disabled={isLoadingMore || busyId !== null}
               size="sm"
               type="button"
               variant="secondary"

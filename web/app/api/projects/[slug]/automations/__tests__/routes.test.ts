@@ -68,6 +68,35 @@ afterEach(() => {
 });
 
 describe("GET /api/projects/[slug]/automations", () => {
+  it("C12 validates a single known kind before listing the selected rows", async () => {
+    const base = "http://x/api/projects/demo/automations";
+
+    for (const query of [
+      "kind=",
+      "kind=agent_event",
+      "kind=agent&kind=agent",
+    ]) {
+      const rejected = await collection.GET(
+        request(`${base}?${query}`),
+        params(),
+      );
+
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ code: "CONFIG" });
+    }
+    expect(mocks.listProjectAutomations).not.toHaveBeenCalled();
+
+    const response = await collection.GET(
+      request(`${base}?kind=agent`),
+      params(),
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.listProjectAutomations).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "agent", limit: 25 }),
+    );
+  });
+
   it("uses a bounded cursor page and server-derived project identity", async () => {
     const response = await collection.GET(
       request("http://x/api/projects/demo/automations?limit=2&cursor=cursor-a"),

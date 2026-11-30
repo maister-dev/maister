@@ -1,5 +1,17 @@
 # Project board
 
+## List controls
+
+The Board layout switch changes how the same authorized tasks are grouped.
+The toolbar keeps Board, Swimlanes and List plus the current status
+indicator.
+
+Activity and Integrations apply discrete filters immediately. The task
+reference accepts a task number or key and applies after a short pause.
+The last reachable page matches the filtered rows, including on a direct
+page link. Clear keeps the current tab. A token outside the selectable
+catalog stays visibly selected until cleared.
+
 ## ADR-140 target state (Designed)
 
 The board receives workspace presence alongside latest-run status. An archived

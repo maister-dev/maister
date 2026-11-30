@@ -2,9 +2,16 @@ import type { TaskActivityLogRow } from "@/lib/queries/activity";
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { TaskActivityLog } from "@/components/board/panels/task-activity-log";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/projects/demo",
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 
 const labels = {
   title: "Task log",
@@ -18,7 +25,6 @@ const labels = {
   filterEvent: "Event",
   filterTask: "Task",
   filterAny: "any",
-  apply: "Apply",
   pagePrev: "← prev",
   pageNext: "next →",
   pageLabel: "Page {page}",
@@ -71,11 +77,12 @@ describe("TaskActivityLog (read-only view-table)", () => {
     expect(html).toContain("#2");
     expect(html).toContain("Alice");
     expect(html).toContain("system");
-    // URL-synchronized filters live in a plain GET form on the activity tab.
+    // The toolbar applies URL filters without native form submission.
     expect(html).toContain('name="actor_type"');
     expect(html).toContain('name="event_kind"');
     expect(html).toContain('name="task"');
-    expect(html).toContain('value="activity"');
+    expect(html).not.toContain("<form");
+    expect(html).toContain('type="search"');
     // No mutate affordances — view-only table.
     expect(html).not.toContain("delete");
   });

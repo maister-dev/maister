@@ -1263,16 +1263,26 @@ test.describe("Agent execution visibility and retained history", () => {
     await expect(
       page.getByTestId("incoming-request").filter({ visible: true }),
     ).toHaveCount(25);
-    const older = page
-      .locator('a[href*="page=2"][href*="tab=incoming"]')
-      .filter({ visible: true });
+    const nextPage = page.getByTestId("pagination-page-2");
 
-    await expect(older).toHaveAttribute("href", /incoming_state=unassessed/);
-    await older.click();
-    await expect(page).toHaveURL(/incoming_state=unassessed/);
+    await expect(nextPage).toHaveAttribute("href", /incoming_state=unassessed/);
+    await nextPage.click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get("incoming_state") === "unassessed" &&
+        url.searchParams.get("page") === "2",
+    );
     await expect(
       page.getByTestId("incoming-request").filter({ visible: true }),
     ).toHaveCount(1);
+    await expect(
+      page.getByRole("link", { name: "Страница 2" }),
+    ).toHaveAttribute("aria-current", "page");
+    await page
+      .getByTestId("incoming-requests")
+      .getByRole("button", { name: "Сбросить фильтры" })
+      .click();
+    await expect(page).toHaveURL((url) => url.search === "?tab=incoming");
 
     await withE2EDb(async (pool) => {
       await pool.query(

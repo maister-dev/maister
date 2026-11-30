@@ -19567,9 +19567,16 @@ paths:
         task launches, recurring task schedules, agent cron bindings, and agent
         event bindings. It is an aggregate read model only: recurring mutations
         stay under `/schedules`; agent mutations stay under the project-agent
-        PATCH. The opaque versioned cursor encodes the full stable tuple:
-        active rows by `nextActionAt`, kind rank, and id; then terminal/no-next
-        rows by `updatedAt`, kind rank, and id.
+        PATCH. Omit `kind` to list all kinds. Each filtered read selects
+        its source before lookahead, merging and evidence hydration.
+        `agent` covers cron and event bindings under the existing eligibility rules.
+        An empty, repeated or unknown `kind` produces CONFIG/400.
+        Signed version 2 cursors bind the project and kind and retain database timestamp
+        precision. Checked version 1 cursors remain valid for omitted-kind reads.
+        Invalid or mismatched cursors produce CONFIG/400. Order is active
+        `nextActionAt` ascending, then terminal or no-next `updatedAt` descending,
+        with kind rank and id ascending in each partition. Concurrent changes can
+        move rows across the requested boundary.
         Governed execution evidence is authorized for the current receiving user
         before the selected page/detail is hydrated. Unavailable captured source
         closure returns PRECONDITION/409 without diagnostic prose.
@@ -19583,6 +19590,12 @@ paths:
           in: query
           required: false
           schema: { type: integer, minimum: 1, maximum: 50, default: 25 }
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [one_time_task_launch, recurring_task_schedule, agent]
         - name: cursor
           in: query
           required: false
@@ -19597,7 +19610,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Governed execution source unavailable to the current receiving user.
+          description: The project is missing or archived, or governed execution source is unavailable to the current receiving user.
 
   /api/projects/{slug}/automations/{kind}/{automationId}:
     get:

@@ -18,7 +18,6 @@ let ownerUserId: string;
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 let listTokenAudit: typeof import("@/lib/tokens/audit-list").listTokenAudit;
-let TOKEN_AUDIT_PAGE_SIZE: number;
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
@@ -38,7 +37,6 @@ beforeAll(async () => {
   const mod = await import("@/lib/tokens/audit-list");
 
   listTokenAudit = mod.listTokenAudit;
-  TOKEN_AUDIT_PAGE_SIZE = mod.TOKEN_AUDIT_PAGE_SIZE;
 }, 180_000);
 
 afterAll(async () => {
@@ -193,13 +191,12 @@ describe("listTokenAudit (M16 audit visibility)", () => {
     expect(rows.every((r) => r.tokenId === tokenA1)).toBe(true);
   });
 
-  it("paginates by offset — a page beyond the data is empty but total stands", async () => {
+  it("renders the last page when the requested page exceeds the result window", async () => {
     const { rows, total, page } = await listTokenAudit(projectA, { page: 2 });
 
     expect(total).toBe(3);
-    expect(page).toBe(2);
-    expect(rows).toHaveLength(0);
-    expect(TOKEN_AUDIT_PAGE_SIZE).toBeGreaterThan(0);
+    expect(page).toBe(1);
+    expect(rows).toHaveLength(3);
   });
 
   it("clamps a non-positive page to 1", async () => {

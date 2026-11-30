@@ -82,10 +82,12 @@ beforeAll(async () => {
     databaseName: "automations_list_test",
   });
   db = testDatabase.db;
+  vi.stubEnv("AUTH_SECRET", "project-automations-test-secret");
 }, 180_000);
 
 afterAll(async () => {
   await testDatabase?.stop();
+  vi.unstubAllEnvs();
 });
 
 describe("listProjectAutomations — the statement actually runs", () => {
@@ -148,5 +150,83 @@ describe("listProjectAutomations — the statement actually runs", () => {
       "one_time_task_launch",
       "recurring_task_schedule",
     ]);
+  });
+
+  it("C12 selects and continues the requested source across sub-millisecond ties", async () => {
+    const fixture = await seed();
+    const due = new Date("2026-03-01T00:00:00.000Z");
+    const recurringIds = ["a-recurring", "z-recurring"];
+
+    await db.insert(schema.runSchedules).values(
+      recurringIds.map((id) => ({
+        id,
+        projectId: fixture.projectId,
+        taskId: fixture.taskId,
+        name: id,
+        cronExpr: "0 3 * * *",
+        timezone: "UTC",
+        enabled: true,
+        nextFireAt: due,
+        updatedAt: due,
+      })),
+    );
+    await testDatabase.pool.query(
+      "UPDATE run_schedules SET next_fire_at = $1::timestamptz + interval '1 microsecond' WHERE id = $2",
+      [due.toISOString(), recurringIds[0]],
+    );
+    const earlier = await createScheduledLaunch({
+      projectId: fixture.projectId,
+      taskId: fixture.taskId,
+      actorUserId: fixture.userId,
+      idempotencyKey: `automations-filter-${fixture.projectId}`,
+      scheduledLocalTime: "2026-02-01T10:15",
+      timezone: "UTC",
+      launchRequest: { flowId: fixture.flowId, autoPromote: false },
+      now: new Date("2026-01-01T00:00:00.000Z"),
+      db,
+    });
+    const selection = {
+      projectId: fixture.projectId,
+      limit: 1,
+      kind: "recurring_task_schedule",
+    } as const;
+    const unfiltered = { projectId: fixture.projectId, limit: 1 };
+
+    expect((await listProjectAutomations(unfiltered)).rows[0]?.id).toBe(
+      earlier.intent.id,
+    );
+    const first = await listProjectAutomations(selection);
+
+    expect(first.rows.map(({ id }) => id)).toEqual(["z-recurring"]);
+    expect(first.nextCursor?.length).toBeLessThanOrEqual(512);
+    const cursor = first.nextCursor!;
+    const second = await listProjectAutomations({ ...selection, cursor });
+
+    expect(second.rows.map(({ id }) => id)).toEqual(["a-recurring"]);
+    expect(second.nextCursor).toBeNull();
+    await expect(
+      listProjectAutomations({ ...unfiltered, cursor }),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+    await expect(
+      listProjectAutomations({ ...selection, projectId: randomUUID(), cursor }),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+
+    const v1 = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        active: true,
+        nextActionAt: "2026-02-01T10:15:00.000Z",
+        kindRank: 0,
+        id: earlier.intent.id,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    ).toString("base64url");
+
+    expect(
+      (await listProjectAutomations({ ...unfiltered, cursor: v1 })).rows[0]?.id,
+    ).toBe("z-recurring");
+    await expect(
+      listProjectAutomations({ ...selection, cursor: v1 }),
+    ).rejects.toMatchObject({ code: "CONFIG" });
   });
 });

@@ -137,6 +137,26 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
   });
 
   await page.goto(`/projects/${fx.projectSlug}?tab=automations`);
+  const groups = page.getByRole("navigation", {
+    name: "Automations",
+    exact: true,
+  });
+  const oneTime = groups.getByRole("link", { name: "One-time launches" });
+
+  await groups.getByRole("link", { name: "Agent bindings" }).click();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("kind") === "agent",
+  );
+  await oneTime.click();
+  await expect(oneTime).toHaveAttribute("aria-current", "page");
+  await page.reload();
+  await expect(oneTime).toHaveAttribute("aria-current", "page");
+  await page.goBack();
+  await expect(
+    groups.getByRole("link", { name: "Agent bindings" }),
+  ).toHaveAttribute("aria-current", "page");
+  await page.goForward();
+  await expect(oneTime).toHaveAttribute("aria-current", "page");
   const scheduleName = `Schedule ${task.taskKey}-${task.number}`;
   const overdueRow = page
     .getByRole("listitem")

@@ -22,6 +22,7 @@ export type KeysetCursor = Readonly<z.infer<typeof cursorSchema>>;
 export class InvalidKeysetCursorError extends MaisterError {
   constructor(message: string) {
     super("CONFIG", message);
+    Object.setPrototypeOf(this, InvalidKeysetCursorError.prototype);
   }
 }
 
