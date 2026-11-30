@@ -435,7 +435,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("provides the shared batch checkbox and uses the reason field inside a focus-restoring dialog", async () => {
+it("UT-UIB-08 provides the shared batch checkbox and uses the reason field inside a focus-restoring dialog", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn().mockResolvedValue(

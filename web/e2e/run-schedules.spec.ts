@@ -10,7 +10,7 @@ import { chooseSelectOption } from "./_seed/select-field";
 // the same manageSchedules affordances). The canManage=false read-only
 // rendering is covered by the component unit test
 // (components/schedules/__tests__/schedules-table.test.ts).
-test("schedules tab: create via modal, pause/resume, trigger-now outcome", async ({
+test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outcome", async ({
   page,
 }) => {
   const fx = loadFixtures().byKey.board;

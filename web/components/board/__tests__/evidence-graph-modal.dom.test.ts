@@ -73,7 +73,7 @@ const labels: EvidenceGraphLabels = {
   artifactKindPlan: "Plan",
 };
 
-it("restores the artifact node after Escape from the shared payload dialog", async () => {
+it("UT-UIB-17 restores the artifact node after Escape from the shared payload dialog", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
 

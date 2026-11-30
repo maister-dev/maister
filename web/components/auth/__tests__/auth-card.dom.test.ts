@@ -113,7 +113,7 @@ it("keeps login form payloads and announces the localized sign-in error", async 
   );
 });
 
-it("alerts on registration failure and announces the pending account after success", async () => {
+it("UT-UIB-07 alerts on registration failure and announces the pending account after success", async () => {
   register
     .mockResolvedValueOnce({ ok: false, error: "duplicate" })
     .mockResolvedValueOnce({ ok: true });

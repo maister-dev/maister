@@ -3,7 +3,11 @@
 import type { TokenScope } from "@/types/token-scopes";
 import type { ReactElement } from "react";
 
-import { CheckIcon, PencilSquareIcon } from "@heroicons/react/24/outline";
+import {
+  CheckIcon,
+  NoSymbolIcon,
+  PencilSquareIcon,
+} from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
@@ -14,6 +18,7 @@ import {
   USER_TOKEN_SCOPE_VALUES,
 } from "@/components/board/token-actions";
 import { isManagedTokenRow } from "@/lib/tokens/managed-row";
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { ModalSurface } from "@/components/ui/modal";
@@ -135,6 +140,7 @@ export function PersonalTokensPanel({
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState<PersonalTokenDto | null>(null);
   const [editing, setEditing] = useState<PersonalTokenDto | null>(null);
   const [editName, setEditName] = useState("");
   const [editScopes, setEditScopes] = useState<TokenScope[]>([]);
@@ -267,6 +273,7 @@ export function PersonalTokensPanel({
         return;
       }
 
+      setRevoking(null);
       const revokedAt = new Date().toISOString();
 
       setItems((current) =>
@@ -411,9 +418,13 @@ export function PersonalTokensPanel({
                           disabled={busy || revoked}
                           size="sm"
                           type="button"
-                          variant="secondary"
-                          onClick={() => void revokeToken(item.id)}
+                          variant="danger-soft"
+                          onClick={() => {
+                            setError(null);
+                            setRevoking(item);
+                          }}
                         >
+                          <NoSymbolIcon aria-hidden className="h-3.5 w-3.5" />
                           {t("actions.revoke")}
                         </Button>
                       </span>
@@ -426,7 +437,7 @@ export function PersonalTokensPanel({
         </table>
       </div>
 
-      {!createOpen && editing === null && error ? (
+      {!createOpen && editing === null && revoking === null && error ? (
         <p className="mt-3 text-[12px] text-danger" role="alert">
           {error}
         </p>
@@ -624,6 +635,22 @@ export function PersonalTokensPanel({
           ) : null}
         </form>
       </ModalSurface>
+      {revoking ? (
+        <ConfirmDeleteDialog
+          body={t("revoke.body", { name: revoking.name })}
+          busy={busy}
+          cancelLabel={t("revoke.cancel")}
+          confirmLabel={t("actions.revoke")}
+          error={error}
+          testId="personal-token-revoke-confirm"
+          title={t("revoke.title")}
+          onClose={() => {
+            setError(null);
+            setRevoking(null);
+          }}
+          onConfirm={() => void revokeToken(revoking.id)}
+        />
+      ) : null}
     </section>
   );
 }

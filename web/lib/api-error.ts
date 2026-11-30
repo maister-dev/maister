@@ -1,6 +1,7 @@
 import type { MaisterErrorCode } from "@/lib/errors-core";
 
 import { adminUserErrorKey } from "@/lib/admin-user-error";
+import { schedulerJobErrorKey } from "@/lib/scheduler/job-error";
 
 // Client-safe (no server-only): error-body reader for fetch calls against
 // the web API. Translates known codes through the `apiErrors` message
@@ -48,9 +49,11 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
   if (code === "CONFLICT" && body?.details?.reason === "operation_busy")
     return t("configPublicationBusy");
 
-  const adminUserKey = adminUserErrorKey(code, body?.details?.reason);
+  const reason = body?.details?.reason;
+  const reasonKey =
+    adminUserErrorKey(code, reason) ?? schedulerJobErrorKey(code, reason);
 
-  if (adminUserKey) return t(adminUserKey);
+  if (reasonKey) return t(reasonKey);
 
   if (code && (API_ERROR_CODES as readonly string[]).includes(code)) {
     return t(code);

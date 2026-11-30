@@ -7,7 +7,7 @@ import { withE2EDb } from "./_seed/db";
 
 test.describe.configure({ timeout: 120_000 });
 
-test("W09/W10 exposes the server's wait controls in a localized run detail", async ({
+test("E2E-UIB-04 W09/W10 exposes the server's wait controls in a localized run detail", async ({
   page,
   context,
   baseURL,

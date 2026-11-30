@@ -185,7 +185,7 @@ test.describe("Manual task admission through the real browser and controlled pro
     });
   }
 
-  test("L1 keeps one-run drafts independent of project Save and Clear", async ({
+  test("E2E-UIB-14 L1 keeps one-run drafts independent of project Save and Clear", async ({
     page,
   }) => {
     const task = await createTask(

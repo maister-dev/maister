@@ -60,7 +60,7 @@ async function filter(label: string, option: string): Promise<void> {
   await act(async () => entry!.click());
 }
 
-it("retains search and existing filters when applying role, status, and project selection", async () => {
+it("UT-UIB-05 retains search and existing filters when applying role, status, and project selection", async () => {
   const text = messages.adminUsers;
 
   render(

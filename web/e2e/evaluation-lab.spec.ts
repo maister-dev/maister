@@ -54,7 +54,7 @@ const KNOWN_ITEM_STATUS = new Set([
 // strings — nothing dereferences them at batch-create time, and the launch seam
 // drives off the Study's task, not this ref.
 
-test("evaluation lab: study, observed participant, controlled batch, start affordance, verdict", async ({
+test("E2E-UIB-16 evaluation lab: study, observed participant, controlled batch, start affordance, verdict", async ({
   page,
 }) => {
   test.setTimeout(120_000);

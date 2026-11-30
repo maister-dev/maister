@@ -451,7 +451,7 @@ describe("B-scope source compliance", () => {
     ).toEqual([]);
   });
 
-  it("checks all application UI and requires every narrow exemption to match", () => {
+  it("UT-UIB-01 UT-UIB-22 checks all application UI and requires every narrow exemption to match", () => {
     const files = new Set([
       ...globSync("{app,components}/**/*.{ts,tsx}", {
         exclude: ["**/__tests__/**", "**/*.test.*"],

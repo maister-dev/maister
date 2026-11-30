@@ -34,7 +34,7 @@ const MOCK_INBOX_CONTEXT = {
   progress: { done: 1, total: 4 },
 };
 
-test("AV-04 applies a webhook run's pending note through Inbox while the amber count stays fixed", async ({
+test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while the amber count stays fixed", async ({
   browser,
   page,
 }) => {

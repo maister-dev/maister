@@ -2063,6 +2063,8 @@
       "manageTitle": "Manage remote",
       "save": "Save URL",
       "cancel": "Cancel",
+      "removeTitle": "Remove Git remote?",
+      "removeBody": "Remove {name} from this project’s repository configuration?",
       "remove": "Remove",
       "push": "Push",
       "fetch": "Fetch",
@@ -4200,6 +4202,11 @@
         "title": "Edit personal token",
         "scopesRequired": "Pick at least one scope, or revoke the token instead."
       },
+      "revoke": {
+        "title": "Revoke personal token?",
+        "body": "Revoke {name}? Requests using this token will immediately lose access.",
+        "cancel": "Cancel"
+      },
       "actions": {
         "new": "New token",
         "create": "Create token",
@@ -5918,6 +5925,12 @@
     }
   },
   "apiErrors": {
+    "schedulerJobIdInUse": "A scheduler job already uses this ID. Choose another ID.",
+    "schedulerJobMissing": "This scheduler job no longer exists. Refresh the jobs list.",
+    "schedulerJobSystemManaged": "System-managed scheduler jobs cannot be deleted.",
+    "schedulerJobKindUnknown": "The scheduler job type is unavailable. Refresh the jobs list.",
+    "schedulerJobCadenceInvalid": "Enter a positive interval in seconds.",
+    "schedulerJobTargetInvalid": "The job target is invalid for this job type. Review the target fields.",
     "adminUserEmailInUse": "This email address is already in use.",
     "adminUserSelfDisable": "Administrators cannot disable their own account.",
     "adminUserSelfDemote": "Administrators cannot change their own role.",

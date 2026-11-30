@@ -242,7 +242,7 @@ describe("UIA-01 color token scanner (mutation proofs)", () => {
 });
 
 describe("UIA-01 repository color token guard", () => {
-  it("has zero --status-red or unapproved hardcoded colour violations across web/components, web/app, web/lib, and spine-graph CSS", async () => {
+  it("UT-UIB-01 has zero --status-red or unapproved hardcoded colour violations across web/components, web/app, web/lib, and spine-graph CSS", async () => {
     const webRoot = process.cwd();
     const [componentFiles, appFiles, libFiles, globalsCss] = await Promise.all([
       collectSourceFiles(webRoot, join(webRoot, "components")),

@@ -91,7 +91,7 @@ function fill(input: HTMLInputElement, value: string): void {
   });
 }
 
-it("sends selected role and status and copies the one-time password", async () => {
+it("UT-UIB-05 sends selected role and status and copies the one-time password", async () => {
   const text = messages.adminUsers;
   const fetchMock = vi.fn<typeof fetch>(() =>
     Promise.resolve(

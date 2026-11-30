@@ -81,7 +81,7 @@ test("platform ACP runners drive admin settings, task launch, and scratch launch
   await unavailable.press("Escape");
 });
 
-test("admin can create, edit, and delete a platform ACP runner via the settings UI", async ({
+test("E2E-UIB-21 admin can create, edit, and delete a platform ACP runner via the settings UI", async ({
   page,
 }) => {
   const runnerId = "e2e-temp-runner";

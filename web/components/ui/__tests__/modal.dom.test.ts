@@ -2,10 +2,11 @@
 
 import type { Root } from "react-dom/client";
 
-import { act, createElement, useState } from "react";
+import { act, createElement, Fragment, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { useModalA11y } from "@/components/use-modal-a11y";
 import { ModalSurface } from "@/components/ui/modal";
 
 (
@@ -351,6 +352,53 @@ describe("UIA-13 web/components/ui/modal.tsx (ModalSurface)", () => {
     });
     expect(onChildClose).toHaveBeenCalledTimes(1);
     expect(onParentClose).not.toHaveBeenCalled();
+  });
+
+  it("UT-UIB-03 keeps the responsive drawer open when Escape bubbles from a busy modal", () => {
+    const closeDrawer = vi.fn();
+    const closeModal = vi.fn();
+
+    function DrawerAndModal() {
+      const drawer = useRef<HTMLDivElement>(null);
+
+      useModalA11y(drawer, closeDrawer);
+
+      return createElement(
+        Fragment,
+        null,
+        createElement(
+          "div",
+          { ref: drawer, role: "dialog" },
+          createElement("button", null, "Drawer opener"),
+        ),
+        createElement(
+          ModalSurface,
+          {
+            busy: true,
+            isOpen: true,
+            testId: "busy-over-drawer",
+            title: "Memory",
+            onClose: closeModal,
+          },
+          createElement("button", null, "Memory action"),
+        ),
+      );
+    }
+
+    mount(createElement(DrawerAndModal));
+    const target = document.querySelector(
+      '[data-testid="busy-over-drawer"] [data-slot="modal-body"] button',
+    )!;
+    const escape = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Escape",
+    });
+
+    act(() => target.dispatchEvent(escape));
+    expect(escape.defaultPrevented).toBe(true);
+    expect(closeModal).not.toHaveBeenCalled();
+    expect(closeDrawer).not.toHaveBeenCalled();
   });
 
   it("labels the dialog by its title when no titleId is supplied", () => {

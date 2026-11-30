@@ -18,7 +18,7 @@ vi.mock("next/navigation", () => ({
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-it("selects a page and clears individual failed runs through the shared checkboxes", async () => {
+it("UT-UIB-15 selects a page and clears individual failed runs through the shared checkboxes", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
 

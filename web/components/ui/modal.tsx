@@ -186,6 +186,7 @@ export function ModalSurface({
             const labelledBy = resolvedTitleId ?? props["aria-labelledby"];
 
             return (
+              // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- Escape must stay within the active dialog.
               <section
                 {...props}
                 ref={(node) => {
@@ -203,6 +204,18 @@ export function ModalSurface({
                 aria-modal="true"
                 data-testid={testId}
                 role="dialog"
+                onKeyDown={(event) => {
+                  props.onKeyDown?.(event);
+                  // React Aria lets Escape bubble when keyboard dismissal is disabled.
+                  if (
+                    event.key === "Escape" &&
+                    busy &&
+                    isTopmostModal(instanceId)
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }
+                }}
               />
             );
           }}

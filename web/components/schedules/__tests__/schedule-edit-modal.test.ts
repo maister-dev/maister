@@ -292,7 +292,7 @@ it("blocks invalid saves and submits the edited form values", async () => {
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-it("keeps the Delete trigger mounted, restores focus on cancel and confirms the mutation", async () => {
+it("UT-UIB-05 keeps the Delete trigger mounted, restores focus on cancel and confirms the mutation", async () => {
   const onClose = vi.fn();
   const onSaved = vi.fn();
   const request = vi.fn<typeof fetch>(async (_url, init) =>

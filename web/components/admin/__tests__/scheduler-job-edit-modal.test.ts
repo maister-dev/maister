@@ -11,10 +11,7 @@ vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 
-import {
-  buildUpdateSchedulerJobMutationBody,
-  SchedulerJobEditModal,
-} from "@/components/admin/scheduler-job-edit-modal";
+import { SchedulerJobEditModal } from "@/components/admin/scheduler-job-edit-modal";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -184,18 +181,20 @@ describe("SchedulerJobEditModal", () => {
     expect(markup).not.toContain("<textarea");
   });
 
-  it("omits target from no-target job updates", () => {
-    expect(
-      buildUpdateSchedulerJobMutationBody({
-        cadenceIntervalSeconds: 60,
-        enabled: true,
-        maxFailures: 3,
+  it("hides Delete for a system-managed per-project job", () => {
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({ id: "project-scan", jobKind: "repo_delivery_scan" }),
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
       }),
-    ).toEqual({
-      cadenceIntervalSeconds: 60,
-      enabled: true,
-      maxFailures: 3,
-    });
+    );
+
+    expect(
+      [...document.querySelectorAll("button")].map(
+        (button) => button.textContent,
+      ),
+    ).not.toContain("delete");
   });
 });
 
@@ -299,4 +298,36 @@ it("keeps the Delete trigger mounted, restores focus on cancel and confirms the 
   );
   expect(onSaved).toHaveBeenCalledOnce();
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("UT-UIB-05 localizes a duplicate scheduler job ID without closing the draft", async () => {
+  const onClose = vi.fn();
+  const request = vi.fn<typeof fetch>(async () =>
+    Response.json(
+      {
+        code: "CONFLICT",
+        message: "scheduler job already exists: repeated",
+        details: { reason: "scheduler_job_id_in_use" },
+      },
+      { status: 409 },
+    ),
+  );
+
+  vi.stubGlobal("fetch", request);
+  render(
+    createElement(SchedulerJobEditModal, {
+      job: null,
+      onClose,
+      onSaved: vi.fn(),
+    }),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+  await act(async () => action(dialog, "save").click());
+
+  expect(request).toHaveBeenCalledOnce();
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+    "schedulerJobIdInUse",
+  );
+  expect(onClose).not.toHaveBeenCalled();
 });

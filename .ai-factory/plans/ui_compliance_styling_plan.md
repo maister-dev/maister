@@ -605,6 +605,25 @@ production stylesheet. The documentation and API contract gates passed.
 The UIB coverage gate resolved 22 requirements, 24 owning tasks, and 55
 primary test files.
 
+## Review follow-up verification
+
+- [x] Keep a busy portaled modal and its responsive parent drawer open on Escape.
+- [x] Keep Scratch actions reachable in a short viewport.
+- [x] Localize Scheduler refusals and apply the service delete predicate.
+- [x] Reconcile public registration and Admin Users contracts, with PostgreSQL
+  coverage for overlapping administrator role and status updates.
+- [x] Confirm personal-token revocation and Git remote removal.
+- [x] Exercise the live review helper through the real local Company Brain route.
+- [x] Bind all 22 requirements to matching test-title identifiers.
+
+The full web suite passed 9,802 tests. The Users and Scheduler PostgreSQL
+suites passed 33 tests. The production Chromium run passed 10 scenarios
+plus its authentication setup across Admin Users, Scheduler, Schedules,
+Company Brain, project Git settings, and Scratch. A separate browser fixture
+verified native Escape propagation with a responsive drawer and busy modal.
+The coverage gate matched 53 test files and rejected a substituted file
+with an unrelated requirement ID.
+
 ## Re-plan Triggers
 
 Halt implementation and run `/aif-plan` or `/aif-improve` before proceeding if ANY of the following occur:

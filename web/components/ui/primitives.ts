@@ -252,8 +252,8 @@ export const modalRecipe = tv({
       },
       top: {
         backdrop: "items-start justify-center p-4 pt-16 sm:pt-20",
-        container: "items-start justify-center p-0 sm:p-0",
-        dialog: "max-h-[85vh] w-full max-w-[680px] rounded-[14px]",
+        container: "h-full min-h-0 items-start justify-center p-0 sm:p-0",
+        dialog: "max-h-full min-h-0 w-full max-w-[680px] rounded-[14px]",
       },
       "left-drawer": {
         backdrop: "items-stretch justify-start p-0",

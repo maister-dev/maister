@@ -95,7 +95,7 @@ edit use the large [shared dialog](components.md) with a scrollable body,
 fixed actions, and labeled controls. The project schedule editor uses the
 same dialog for task, cadence, timezone, runner, and overlap choices.
 
-Deleting a job or a schedule opens a shared confirmation. Cancel returns focus to the Delete button.
+Deleting a job or a schedule opens a shared confirmation. Cancel returns focus to the Delete button. System-managed jobs and seeded singleton rows have no Delete action. Duplicate job IDs and job-related refusals show localized feedback.
 
 ## States
 

@@ -37,7 +37,7 @@ const labels: WorkTableLabels = {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-it("saves the current filters and removes the saved link through the accessible controls", async () => {
+it("UT-UIB-11 saves the current filters and removes the saved link through the accessible controls", async () => {
   const host = document.createElement("div");
   const storageKey = "maister.work.savedViews";
 

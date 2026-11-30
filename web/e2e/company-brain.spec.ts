@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { expect, test, type Page } from "@playwright/test";
 
+import { prepareKnowledgeReview } from "./_seed/knowledge-review";
 import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 import { createE2EDbPool } from "./_seed/db";
@@ -544,7 +545,7 @@ async function submitKnowledgeProposal(
 }
 
 // This is the native browser/session path. Live installed-package qualification has a separate lane.
-test("E2E-CBU-01 an administrator explicitly enables company knowledge and reviews a captured assertion without implicitly confirming it", async ({
+test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledge and reviews a captured assertion without implicitly confirming it", async ({
   page,
   context,
   browser,
@@ -617,6 +618,18 @@ test("E2E-CBU-01 an administrator explicitly enables company knowledge and revie
   await expect(
     surface.getByRole("heading", { name: title, exact: true }),
   ).toBeVisible();
+  const batch = await prepareKnowledgeReview(
+    page,
+    title,
+    "Check the exact captured source before deciding.",
+    "en",
+    source,
+  );
+
+  await expect(
+    batch.getByRole("button", { name: "Accept selected" }),
+  ).toBeEnabled();
+  await page.goto(originalProposalUrl);
   // Model two independent reviewers so each has its own HTTP/1.1 connection pool.
   const competingReview = await browser.newPage({
     storageState: await context.storageState(),

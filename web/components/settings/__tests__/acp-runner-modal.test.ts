@@ -160,7 +160,7 @@ describe("AcpRunnerModal", () => {
   });
 });
 
-it("uses a scrollable modal body and restores focus after Escape inside a field", async () => {
+it("UT-UIB-21 uses a scrollable modal body and restores focus after Escape inside a field", async () => {
   const host = document.createElement("div");
   const opener = document.createElement("button");
 

@@ -78,7 +78,7 @@ describe("FlowEditorToolbar — edit affordances", () => {
     expect(render(null)).toContain('data-testid="flow-editor-toolbar"');
   });
 
-  it("renders an add-node affordance for every node type with its label", () => {
+  it("UT-UIB-20 renders an add-node affordance for every node type with its label", () => {
     const html = render(null);
 
     for (const type of NODE_TYPES) {

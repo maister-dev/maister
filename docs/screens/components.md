@@ -39,7 +39,7 @@ expressed in those tokens — never raw hex.
 | Primitive or surface | Contract |
 | --- | --- |
 | `TextField` | Accepts native `date` and `datetime-local` types, `min`/`max`/`step`, an input ref and autofocus. Optional start and end adornments share the focus-within amber or danger ring. The label and error stay linked to the input. An invalid field has a danger border at rest and a single danger ring while focused. |
-| `ModalSurface` | `size` sets the dialog width to 440 (`sm`), 560 (`md`), 680 (`lg`) or 820px (`xl`) subject to the viewport. A dialog capped at `85vh` scrolls its body while the header and footer stay visible. The close button sits beside the title. |
+| `ModalSurface` | `size` sets the dialog width to 440 (`sm`), 560 (`md`), 680 (`lg`) or 820px (`xl`) subject to the viewport. Centered dialogs cap height at `85vh`. Top-placed dialogs fit the space within the padded visual viewport. The body scrolls while the header and footer stay visible. The close button sits beside the title. |
 | `Tabs` | `disabled` makes the whole control inert during a pending action. Buttons are disabled and links have no active destination. |
 | `CheckboxField` | An uncontrolled checkbox reconciles changes in `defaultSelected` when its GET form receives new URL state. Its native input submits the configured name and value when checked. |
 | `PopoverSurface` | HeroUI popover with a labeled interactive dialog, forest tokens, and Escape/outside-pointer dismissal. Escape returns focus to the trigger. Opening a modal dismisses the popover and transfers focus into the modal. The top nav uses `z-[60]` and the rail uses `z-[130]`. Modals use `z-[200]`. |

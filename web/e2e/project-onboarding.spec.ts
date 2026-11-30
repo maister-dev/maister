@@ -120,7 +120,9 @@ test("renders a classified, collapsible error when a clone fails", async ({
   await expect(page.getByText("Show git output")).toBeVisible();
 });
 
-test("adds a git remote from Settings → Git", async ({ page }) => {
+test("adds a Git remote, cancels removal, and removes it after confirmation", async ({
+  page,
+}) => {
   const slug = await registerNewEmpty(
     page,
     path.resolve(`e2e/.runtime/remotes-${Date.now()}`),
@@ -149,9 +151,38 @@ test("adds a git remote from Settings → Git", async ({ page }) => {
   await dialog.getByRole("button", { name: "Add remote" }).click();
   expect((await added).status()).toBe(201);
 
-  await expect(
-    page.getByText("https://github.com/e2e/added.git"),
-  ).toBeVisible();
+  const remote = page.getByText("https://github.com/e2e/added.git");
+
+  await expect(remote).toBeVisible();
+  await page.getByRole("button", { name: "Manage" }).click();
+  const opener = page.getByRole("button", { name: "Remove", exact: true });
+  const confirmation = page.getByRole("dialog", { name: "Remove Git remote?" });
+
+  await opener.click();
+  await expect(confirmation).toContainText("origin");
+  await confirmation
+    .getByRole("button", { name: "Cancel" })
+    .filter({ hasText: "Cancel" })
+    .click();
+  await expect(confirmation).toBeHidden();
+  await expect(opener).toBeFocused();
+  await expect(remote).toBeVisible();
+  await opener.click();
+  const removed = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/projects/${slug}/remotes`) &&
+      response.request().method() === "DELETE",
+  );
+
+  await confirmation
+    .getByRole("button", { name: "Remove", exact: true })
+    .click();
+  const removal = await removed;
+
+  expect(removal.ok()).toBe(true);
+  expect(removal.request().postDataJSON()).toEqual({ name: "origin" });
+  await expect(confirmation).toBeHidden();
+  await expect(remote).toBeHidden();
 });
 
 async function openConfigReview(page: Page): Promise<void> {

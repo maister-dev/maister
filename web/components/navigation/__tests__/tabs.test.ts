@@ -22,7 +22,7 @@ function render(props: Parameters<typeof Tabs>[0]): string {
 }
 
 describe("Tabs", () => {
-  it("marks disabled navigation items and removes their destinations", () => {
+  it("UT-UIB-03 marks disabled navigation items and removes their destinations", () => {
     const html = render({
       activeKey: "a",
       disabled: true,

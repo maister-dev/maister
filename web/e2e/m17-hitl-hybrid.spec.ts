@@ -45,7 +45,7 @@ test.describe("M17 HITL hybrid-surface: cross-project inbox + review handoff", (
     await expect(project2Card).toHaveAttribute("data-criticality", "medium");
   });
 
-  test("review cards hand off to the code workspace without inline decisions", async ({
+  test("E2E-UIB-12 review cards hand off to the code workspace without inline decisions", async ({
     page,
   }) => {
     const fx = loadFixtures().byKey.m17;

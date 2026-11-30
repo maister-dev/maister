@@ -142,7 +142,7 @@ describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () 
   });
 });
 
-it("returns focus to each trigger when Escape originates in the expiry field", async () => {
+it("UT-UIB-10 returns focus to each trigger when Escape originates in the expiry field", async () => {
   const host = render([activeToken()]);
   const triggers = [
     [...host.querySelectorAll("button")].find(
@@ -215,4 +215,44 @@ it("submits the local expiry as an ISO timestamp and announces a failed creation
   expect(form.querySelector('[role="alert"]')?.textContent).toBe(
     "account.personalTokens.errors.generic",
   );
+});
+
+it("confirms revocation and restores the row opener when cancelled", async () => {
+  const request = vi.fn<typeof fetch>(
+    async () => new Response(null, { status: 204 }),
+  );
+
+  vi.stubGlobal("fetch", request);
+  const host = render([activeToken()]);
+  const opener = [...host.querySelectorAll("button")].find(
+    (button) => button.textContent === "account.personalTokens.actions.revoke",
+  )!;
+  const confirmation = () =>
+    document.querySelector<HTMLElement>(
+      '[data-testid="personal-token-revoke-confirm"]',
+    );
+  const action = (label: string): HTMLButtonElement =>
+    [...confirmation()!.querySelectorAll("button")].find(
+      (button) => button.textContent === label,
+    )!;
+
+  act(() => opener.focus());
+  await act(async () => opener.click());
+  expect(confirmation()).not.toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => action("account.personalTokens.revoke.cancel").click());
+  expect(confirmation()).toBeNull();
+  await act(async () =>
+    vi.waitFor(() => expect(document.activeElement).toBe(opener)),
+  );
+
+  await act(async () => opener.click());
+  await act(async () =>
+    action("account.personalTokens.actions.revoke").click(),
+  );
+  expect(request).toHaveBeenCalledExactlyOnceWith("/api/account/tokens/tok-1", {
+    method: "DELETE",
+  });
+  expect(confirmation()).toBeNull();
+  expect(opener.disabled).toBe(true);
 });

@@ -4,8 +4,10 @@ import type { ReactElement } from "react";
 
 import { useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
+import { TrashIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
 import { ModalSurface } from "@/components/ui/modal";
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
@@ -47,6 +49,7 @@ export function ProjectGitSettingsControl(
   const refresh = (): void => startTransition(() => router.refresh());
 
   const [modal, setModal] = useState<Modal>(null);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [pending, setPending] = useState(false);
@@ -158,6 +161,7 @@ export function ProjectGitSettingsControl(
 
   async function removeRemote(remote: RemoteItem): Promise<void> {
     if ((await callRemotes("DELETE", { name: remote.name })) !== null) {
+      setConfirmingRemove(false);
       setModal(null);
       refresh();
     }
@@ -387,8 +391,12 @@ export function ProjectGitSettingsControl(
                       size="sm"
                       type="button"
                       variant="danger-soft"
-                      onClick={() => void removeRemote(modal.remote)}
+                      onClick={() => {
+                        setError(null);
+                        setConfirmingRemove(true);
+                      }}
                     >
+                      <TrashIcon aria-hidden className="h-3.5 w-3.5" />
                       {t("git.remove")}
                     </Button>
                   </div>
@@ -429,12 +437,28 @@ export function ProjectGitSettingsControl(
               onChange={(nextValue) => setUrl(nextValue)}
             />
 
-            {error ? (
+            {error && !confirmingRemove ? (
               <p className="mb-3 text-[12px] text-danger" role="alert">
                 {error}
               </p>
             ) : null}
           </ModalSurface>
+        ) : null}
+        {confirmingRemove && modal?.mode === "manage" ? (
+          <ConfirmDeleteDialog
+            body={t("git.removeBody", { name: modal.remote.name })}
+            busy={pending}
+            cancelLabel={t("git.cancel")}
+            confirmLabel={t("git.remove")}
+            error={error}
+            testId="project-remote-remove-confirm"
+            title={t("git.removeTitle")}
+            onClose={() => {
+              setConfirmingRemove(false);
+              setError(null);
+            }}
+            onConfirm={() => void removeRemote(modal.remote)}
+          />
         ) : null}
       </div>
     </>

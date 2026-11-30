@@ -315,3 +315,16 @@ test("B-scope coverage rejects stale evidence paths and mismatched task ownershi
   assert.ok(report.failures.some((failure) => failure.includes("Task 0d must be completed and cite")));
   assert.ok(report.failures.some((failure) => failure.includes("Task 0e: UIB-04")));
 });
+
+test("B-scope coverage rejects an existing test for an unrelated requirement", () => {
+  const { matrixPath, planPath } = COVERAGE_GROUPS["ui-compliance"];
+  const readSource = (path) => readFileSync(join(repoRoot, path), "utf8");
+  const unrelated = "web/components/ui/__tests__/modal.dom.test.ts";
+  const matrix = readSource(matrixPath)
+    .replace("web/e2e/admin-users.spec.ts", unrelated);
+  const report = evaluateUiComplianceCoverage(matrix, readSource(planPath), readSource);
+
+  assert.deepEqual(report.failures, [
+    `UIB-04: ${unrelated} has no matching requirement ID in its test titles`,
+  ]);
+});

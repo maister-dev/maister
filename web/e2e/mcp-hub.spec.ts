@@ -15,7 +15,7 @@ import { loadFixtures } from "./_seed/fixtures";
 
 const MCP_ID = "e2e-hub-github";
 
-test("admin catalogs, trusts, connects and disconnects a platform MCP via the hub", async ({
+test("E2E-UIB-13 admin catalogs, trusts, connects and disconnects a platform MCP via the hub", async ({
   page,
 }) => {
   const board = loadFixtures().byKey.board;

@@ -59,7 +59,7 @@ another push. Fresh local configuration review remains available independently.
 
 ## Other Git settings
 
-Remotes list credential-redacted URLs. Existing add/edit/remove modals update
+Remotes list credential-redacted URLs. Removing a remote requires confirmation for the named remote. Cancel restores focus to Remove. Existing add/edit/remove modals update
 origin metadata. Generic remote push/fetch retains its contract; configuration
 publication uses the separately reviewed recorded SHA.
 

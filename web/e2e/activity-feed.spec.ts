@@ -55,7 +55,7 @@ test("the rail entry lands on /activity and marks itself active", async ({
 // One test, not two: the cursor write is irreversible and the seeded reader is
 // shared, so a second test asserting the pre-click state would depend on
 // running first. Both halves of `E2E-ATN-10` are asserted around the SAME click.
-test("E2E-ATN-10 the divider marks the last visit, and clearing it leaves the decision badge untouched", async ({
+test("E2E-UIB-11 E2E-ATN-10 the divider marks the last visit, and clearing it leaves the decision badge untouched", async ({
   browser,
 }) => {
   const fx = loadFixtures().byKey.activityFeed;

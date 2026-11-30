@@ -10,6 +10,7 @@ import { useTranslations } from "next-intl";
 import {
   CREATABLE_SCHEDULER_JOB_KINDS,
   isSeededSingletonSchedulerJob,
+  isSystemManagedSchedulerJobKind,
 } from "@/lib/scheduler/job-catalog";
 import {
   normalizeSchedulerTargetDraft,
@@ -213,7 +214,8 @@ export function SchedulerJobEditModal({
 
   const canDelete =
     job !== null &&
-    !isSeededSingletonSchedulerJob({ id: job.id, jobKind: job.jobKind });
+    !isSystemManagedSchedulerJobKind(job.jobKind) &&
+    !isSeededSingletonSchedulerJob(job);
 
   return (
     <>

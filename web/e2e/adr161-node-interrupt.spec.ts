@@ -40,7 +40,7 @@ async function reloadUntilGone(page: Page, runId: string): Promise<void> {
   }).toPass({ timeout: 30_000 });
 }
 
-test("node interrupt: parked card → four options → restart with a correction", async ({
+test("E2E-UIB-17 node interrupt: parked card → four options → restart with a correction", async ({
   page,
 }) => {
   const fx = loadFixture();

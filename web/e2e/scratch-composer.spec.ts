@@ -6,7 +6,7 @@ import { loadFixtures } from "./_seed/fixtures";
 // FR-D (T5.2): the unified token-aware composer's interactive behaviour is
 // e2e-only (the unit lane has no DOM). Exercises the `/` trigger → suggestion
 // popup (sourced from the project capability catalog) → atomic chip insert.
-test("capability composer: typing / opens the suggestion popup and inserts a chip", async ({
+test("E2E-UIB-04 capability composer: typing / opens the suggestion popup and inserts a chip", async ({
   page,
 }) => {
   const fx = loadFixtures().byKey.scratch;

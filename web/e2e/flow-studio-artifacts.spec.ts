@@ -49,7 +49,9 @@ function loadFixture(
   return all.byKey[key];
 }
 
-test("W10 edits a bounded condition on a new wait node", async ({ page }) => {
+test("E2E-UIB-20 W10 edits a bounded condition on a new wait node", async ({
+  page,
+}) => {
   const fixture = loadFixture("flowStudioWait");
   const editorUrl = await openEditor(page, fixture);
   const main = page.getByRole("main");

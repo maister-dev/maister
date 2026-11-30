@@ -40,7 +40,7 @@ async function holdBoardResponse(page: Page, pathname: string) {
   };
 }
 
-test("global header controls share a 36px row and the account popover restores focus", async ({
+test("E2E-UIB-06 global header controls share a 36px row and the account popover restores focus", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });

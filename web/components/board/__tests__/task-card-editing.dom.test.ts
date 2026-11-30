@@ -37,7 +37,7 @@ const task: TaskEditableTarget = {
   relations: [],
 };
 
-it("opens without a transformed containing block and restores the opener after Escape", async () => {
+it("UT-UIB-14 opens without a transformed containing block and restores the opener after Escape", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response(null, { status: 503 })),

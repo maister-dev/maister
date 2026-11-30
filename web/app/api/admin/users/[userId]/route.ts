@@ -5,6 +5,7 @@ import pino from "pino";
 import { z } from "zod";
 
 import { isAdminUserErrorReason } from "@/lib/admin-user-error";
+import { adminErrorResponse } from "@/lib/api/admin-error-response";
 import { requireGlobalRole } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { hardDeleteAdminUser, updateAdminUser } from "@/lib/users";
@@ -36,39 +37,9 @@ const bodySchema = z
 
 type RouteParams = { params: Promise<{ userId: string }> };
 
-function statusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "CONFIG":
-      return 422;
-    default:
-      return 500;
-  }
-}
-
 function errorResponse(err: unknown, userId: string): NextResponse {
-  if (isMaisterError(err)) {
-    const reason = err.details?.reason;
-
-    return NextResponse.json(
-      {
-        code: err.code,
-        message: err.message,
-        ...(isAdminUserErrorReason(err.code, reason)
-          ? { details: { reason } }
-          : {}),
-      },
-      { status: statusForCode(err.code) },
-    );
-  }
+  if (isMaisterError(err))
+    return adminErrorResponse(err, isAdminUserErrorReason);
 
   log.error(
     { userId, err: err instanceof Error ? err.message : String(err) },

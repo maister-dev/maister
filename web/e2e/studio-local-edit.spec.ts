@@ -663,7 +663,7 @@ test("local editor reference pickers save runner, agent, free-text agent, and sc
   ).toBeVisible();
 });
 
-test("local editor structured controls: /-autosuggest prompt, roles string-list, assistant composer", async ({
+test("E2E-UIB-19 local editor structured controls: /-autosuggest prompt, roles string-list, assistant composer", async ({
   page,
 }) => {
   test.setTimeout(180_000);

@@ -206,7 +206,7 @@ test("E2 renders typed evidence and keeps unknown payloads generic", async ({
   }
 });
 
-test("UX-03C/D evidence filters fit artifacts and the board readiness badge tracks stale/merge-blocked", async ({
+test("E2E-UIB-17 UX-03C/D evidence filters fit artifacts and the board readiness badge tracks stale/merge-blocked", async ({
   page,
 }) => {
   const fx = loadM12Fixture();

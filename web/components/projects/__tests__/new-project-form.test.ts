@@ -28,7 +28,7 @@ describe("NewProjectForm project-name field", () => {
     expect(html).toContain("namePlaceholder");
   });
 
-  it("still renders the URL and task-key fields (regression)", () => {
+  it("UT-UIB-09 still renders the URL and task-key fields (regression)", () => {
     const html = renderToStaticMarkup(createElement(NewProjectForm));
 
     // Default mode is "clone" → the URL field is shown.

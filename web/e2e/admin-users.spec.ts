@@ -6,7 +6,9 @@ import { singleValue } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
 
-test("admin can filter and edit a user account", async ({ page }) => {
+test("E2E-UIB-04 admin can filter and edit a user account", async ({
+  page,
+}) => {
   const { users } = loadFixtures();
 
   await page.goto("/admin/users");
@@ -164,7 +166,9 @@ test("admin edits a user's name and email", async ({ page, request }) => {
   expect(dbEmail).toBe(newEmail.toLowerCase());
 });
 
-test("admin hard-deletes an unused pending user", async ({ page }) => {
+test("E2E-UIB-05 admin hard-deletes an unused pending user", async ({
+  page,
+}) => {
   const { users } = loadFixtures();
 
   await page.goto("/admin/users");

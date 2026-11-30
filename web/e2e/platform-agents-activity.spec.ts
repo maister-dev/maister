@@ -731,7 +731,7 @@ test.describe("Agent execution visibility and retained history", () => {
     }
   });
 
-  test("E2E-UX-04 optional selector assessment preserves history and successful Triager automatically queues the selected Flow", async ({
+  test("E2E-UIB-15 E2E-UX-04 optional selector assessment preserves history and successful Triager automatically queues the selected Flow", async ({
     page,
     context,
     baseURL,

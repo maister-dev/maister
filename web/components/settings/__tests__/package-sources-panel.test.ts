@@ -127,7 +127,7 @@ describe("PackageSourcesPanel", () => {
   });
 });
 
-it("closes the source editor from an inner field and restores the add button", async () => {
+it("UT-UIB-19 closes the source editor from an inner field and restores the add button", async () => {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;

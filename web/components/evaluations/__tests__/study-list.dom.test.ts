@@ -41,7 +41,7 @@ async function closeWithEscape(control: HTMLElement): Promise<void> {
 
 import { StudyList } from "@/components/evaluations/study-list";
 
-it("restores the study opener and submits the selected task", async () => {
+it("UT-UIB-16 restores the study opener and submits the selected task", async () => {
   const request = vi.fn(async (_url: string, _options?: RequestInit) =>
     Response.json({ study: { id: "saved" } }, { status: 201 }),
   );

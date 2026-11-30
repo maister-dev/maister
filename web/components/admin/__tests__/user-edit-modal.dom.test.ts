@@ -158,7 +158,7 @@ it("submits changed account fields and announces a localized API error", async (
   );
 });
 
-it("confirms hard deletion and offers an exact disable patch when references block it", async () => {
+it("UT-UIB-05 confirms hard deletion and offers an exact disable patch when references block it", async () => {
   const text = messages.adminUsers;
   const request = vi.fn<typeof fetch>(async (_url, init) =>
     init?.method === "DELETE"

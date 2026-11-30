@@ -28,7 +28,7 @@ function Harness() {
   );
 }
 
-it("escapes from the focused memory editor and returns focus to its opener", async () => {
+it("UT-UIB-18 escapes from the focused memory editor and returns focus to its opener", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
   const request = vi.fn(async () =>

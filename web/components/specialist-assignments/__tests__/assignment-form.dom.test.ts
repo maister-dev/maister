@@ -134,7 +134,7 @@ it("announces both absent schedule choices and sends no action", async () => {
   );
 });
 
-it("defaults to the first schedule entries and submits a second exact inspector and component", async () => {
+it("UT-UIB-21 defaults to the first schedule entries and submits a second exact inspector and component", async () => {
   schedule.mockClear();
   const first = {
     targetId: "ae7846b9-2a8c-4a72-a55b-29456c61f174",

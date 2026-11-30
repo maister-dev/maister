@@ -86,7 +86,7 @@ describe("PopoverSurface", () => {
   );
 });
 
-it("dismisses the controlled popover when a modal opens and gives the modal focus", async () => {
+it("UT-UIB-03 dismisses the controlled popover when a modal opens and gives the modal focus", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
   const onOpenChange = vi.fn();

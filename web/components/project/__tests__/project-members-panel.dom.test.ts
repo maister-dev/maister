@@ -103,7 +103,7 @@ it.each(["addMember", "changeRole · Reader", "remove · Reader"])(
   },
 );
 
-it("submits the selected role through the existing member mutation", async () => {
+it("UT-UIB-13 submits the selected role through the existing member mutation", async () => {
   const request = vi
     .fn<(url: string, options: RequestInit) => Promise<Response>>()
     .mockResolvedValue(new Response(null, { status: 204 }));

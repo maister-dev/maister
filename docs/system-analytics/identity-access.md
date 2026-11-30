@@ -308,7 +308,8 @@ sequenceDiagram
     UI->>API: PATCH {role?, status?, password?, mustChangePassword?, name?, email?}
     API->>AZ: require active global admin
     AZ->>DB: SELECT live admin row
-    API->>DB: enforce no self-demotion/self-disable/last-active-admin
+    API->>API: refuse self-disable or self-demotion
+    API->>DB: serialize role/status edits and check the active-admin count
     alt guard fails
         API-->>UI: 409 PRECONDITION
     end
@@ -375,7 +376,10 @@ Hard-delete is permitted only for accounts that have never been used:
 `account_status='pending'`, `last_login_at IS NULL`, and no rows in
 `runs`, `scratch_runs`, `node_attempts`, `actor_identities`, `tasks`,
 `project_tokens.created_by`, `project_tokens.owner_user_id`, or `workspaces`.
-Otherwise the admin is offered disable.
+The UI confirms eligible deletions. It offers Disable instead after an
+ineligible or referenced account refusal. Missing users and self-delete get
+their own refusal messages. The 409 reason vocabulary is defined in the
+[Admin Users API contract](../api/web.openapi.yaml).
 
 ```mermaid
 flowchart TD

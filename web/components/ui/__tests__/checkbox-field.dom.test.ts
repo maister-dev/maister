@@ -36,7 +36,7 @@ function mount(element: React.ReactElement): HTMLElement {
 }
 
 describe("UIA-07 web/components/ui/checkbox-field.tsx", () => {
-  it("reconciles GET-form defaults without replacing the native input", () => {
+  it("UT-UIB-03 reconciles GET-form defaults without replacing the native input", () => {
     const host = document.createElement("div");
 
     document.body.append(host);

@@ -6,7 +6,7 @@ import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
-import { MaisterError } from "@/lib/errors";
+import { schedulerJobError } from "@/lib/scheduler/job-error";
 import {
   schedulerAgentTickMaxFailures,
   type SchedulerJobKind,
@@ -54,8 +54,8 @@ export async function createSchedulerJob(
   );
 
   if (input.cadenceIntervalSeconds <= 0) {
-    throw new MaisterError(
-      "CONFIG",
+    throw schedulerJobError(
+      "scheduler_job_cadence_invalid",
       `scheduler cadence_interval_seconds must be positive: ${input.cadenceIntervalSeconds}`,
     );
   }
@@ -91,7 +91,10 @@ export async function createSchedulerJob(
   `);
 
   if (rowsOf<{ id: string }>(result).length === 0) {
-    throw new MaisterError("CONFLICT", `scheduler job already exists: ${id}`);
+    throw schedulerJobError(
+      "scheduler_job_id_in_use",
+      `scheduler job already exists: ${id}`,
+    );
   }
 
   log.info({ id, jobKind: input.jobKind }, "scheduler job created");
@@ -111,7 +114,10 @@ export async function updateSchedulerJob(
   const row = rowsOf<{ job_kind: SchedulerJobKind }>(existing)[0];
 
   if (!row) {
-    throw new MaisterError("PRECONDITION", `scheduler job not found: ${jobId}`);
+    throw schedulerJobError(
+      "scheduler_job_missing",
+      `scheduler job not found: ${jobId}`,
+    );
   }
   const target =
     input.target === undefined
@@ -122,8 +128,8 @@ export async function updateSchedulerJob(
     input.cadenceIntervalSeconds !== undefined &&
     input.cadenceIntervalSeconds <= 0
   ) {
-    throw new MaisterError(
-      "CONFIG",
+    throw schedulerJobError(
+      "scheduler_job_cadence_invalid",
       `scheduler cadence_interval_seconds must be positive: ${input.cadenceIntervalSeconds}`,
     );
   }
@@ -158,7 +164,10 @@ export async function updateSchedulerJob(
   `);
 
   if (rowsOf<{ id: string }>(result).length === 0) {
-    throw new MaisterError("PRECONDITION", `scheduler job not found: ${jobId}`);
+    throw schedulerJobError(
+      "scheduler_job_missing",
+      `scheduler job not found: ${jobId}`,
+    );
   }
 
   log.info({ jobId }, "scheduler job updated");
@@ -175,11 +184,14 @@ export async function deleteSchedulerJob(
   const row = rowsOf<{ job_kind: SchedulerJobKind }>(existing)[0];
 
   if (!row) {
-    throw new MaisterError("PRECONDITION", `scheduler job not found: ${jobId}`);
+    throw schedulerJobError(
+      "scheduler_job_missing",
+      `scheduler job not found: ${jobId}`,
+    );
   }
   if (isSystemManagedSchedulerJobKind(row.job_kind)) {
-    throw new MaisterError(
-      "PRECONDITION",
+    throw schedulerJobError(
+      "scheduler_job_system_managed",
       `system-managed scheduler job cannot be deleted: ${jobId}`,
     );
   }
@@ -189,7 +201,10 @@ export async function deleteSchedulerJob(
   `);
 
   if (rowsOf<{ id: string }>(result).length === 0) {
-    throw new MaisterError("PRECONDITION", `scheduler job not found: ${jobId}`);
+    throw schedulerJobError(
+      "scheduler_job_missing",
+      `scheduler job not found: ${jobId}`,
+    );
   }
 
   log.info({ jobId }, "scheduler job deleted");
@@ -206,7 +221,10 @@ function normalizeAdminSchedulerTarget(
   target: Record<string, unknown>,
 ): Record<string, unknown> {
   if (jobKind === undefined) {
-    throw new MaisterError("PRECONDITION", "scheduler job kind is unknown");
+    throw schedulerJobError(
+      "scheduler_job_kind_unknown",
+      "scheduler job kind is unknown",
+    );
   }
 
   try {
@@ -221,8 +239,8 @@ function normalizeAdminSchedulerTarget(
       "[FIX:scheduler-target-validation] rejected invalid scheduler target",
     );
 
-    throw new MaisterError(
-      "CONFIG",
+    throw schedulerJobError(
+      "scheduler_job_target_invalid",
       err instanceof Error ? err.message : String(err),
     );
   }

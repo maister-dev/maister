@@ -42,7 +42,7 @@ test.describe("authentication lifecycle", () => {
     await expect(page).toHaveURL(/\/login/);
   });
 
-  test("forced-password-change user must set a new password before app access", async ({
+  test("E2E-UIB-07 forced-password-change user must set a new password before app access", async ({
     page,
   }) => {
     const { users } = loadFixtures();

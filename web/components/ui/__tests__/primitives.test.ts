@@ -76,7 +76,7 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
     expect(buttonRecipe({ fullWidth: true })).toContain("w-full");
   });
 
-  it("enforces heights, radii, paper/ivory surfaces, multiline, and invalid tone in fieldRecipe", () => {
+  it("UT-UIB-02 enforces heights, radii, paper/ivory surfaces, multiline, and invalid tone in fieldRecipe", () => {
     const sm = fieldRecipe({ size: "sm" });
     const md = fieldRecipe({ size: "md" });
     const ivory = fieldRecipe({ size: "md", surface: "ivory" });

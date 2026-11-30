@@ -140,9 +140,9 @@ export function ScratchLaunchPopover({
           disableTransform
           isOpen
           backdropClassName="z-[1000] bg-paper-warm/80 px-3 pt-[72px] backdrop-blur-[1px] sm:pt-[72px]"
-          bodyClassName="max-h-[calc(100vh-153px)] overflow-y-auto p-3"
+          bodyClassName="p-3"
           closeLabel={t("close")}
-          dialogClassName="max-h-[calc(100vh-96px)] w-full max-w-[900px] overflow-hidden rounded-[20px] bg-paper-warm"
+          dialogClassName="w-full max-w-[900px] overflow-hidden rounded-[20px] bg-paper-warm"
           headerClassName="bg-[color-mix(in_oklab,var(--paper)_82%,var(--ivory)_18%)] px-4 py-3"
           placement="top"
           subtitle={hint}

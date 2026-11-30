@@ -371,11 +371,17 @@ export function evaluateUiComplianceCoverage(matrix, plan, readEvidence) {
       const file = entry.match(/^`(web\/[\w./-]+\.(?:spec|test)\.ts)`$/)?.[1];
       const source = file && !file.split("/").includes("..") ? readEvidence(file) : undefined;
 
-      if (!source || !/\b(?:it|test)(?:\.\w+)*\s*\(/.test(source)) {
+      if (!source) {
         failures.push(`${id}: unresolved primary test evidence ${entry || "(empty)"}`);
-      } else {
-        suiteIds.add(file);
+        continue;
       }
+      const testIds = testIdsInSource(source, ["UIB"]);
+
+      if (![...testIds].some((testId) => testId.endsWith(`-${id}`))) {
+        failures.push(`${id}: ${file} has no matching requirement ID in its test titles`);
+        continue;
+      }
+      suiteIds.add(file);
     }
     if (evidence.length === 0) failures.push(`${id}: missing primary test evidence`);
     rows.set(id, new Set(owners));

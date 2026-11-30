@@ -151,7 +151,7 @@ describe("UIA-06 web/components/ui/text-field.tsx", () => {
     );
   });
 
-  it("links an adorned input to its label and error and forwards focus", () => {
+  it("UT-UIB-02 links an adorned input to its label and error and forwards focus", () => {
     const inputRef = createRef<HTMLInputElement>();
 
     function Password() {
