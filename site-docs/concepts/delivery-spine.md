@@ -10,20 +10,28 @@ decisions, and code delivery.
 
 ## Ten steps from repository to merge
 
-1. **Project**: connects one Git repository and its delivery rules.
-2. **Flow package**: supplies a versioned, tag-pinned workflow.
-3. **Task or scratch run**: defines the goal you want to reach.
+1. **Space and Project**: connects each Git repository with its delivery rules,
+   and optionally groups several repositories in a
+   [multi-project Space](/guides/spaces-and-coordinated-release) with a
+   [Product view](/guides/product-workspace).
+2. **Flow package**: supplies a versioned, tag-pinned workflow with bundled or
+   catalog-imported skills and MCP definitions.
+3. **Task or scratch run**: defines the goal you want to reach, whether created
+   on a board, confirmed from a Space initiative, or started in Scratch chat.
 4. **Run**: records one immutable attempt to complete that work.
-5. **Working copy**: isolates file changes on its own Git branch.
-6. **Agent sessions (ACP)**: run coding agents with only the tools and skills
-   declared for each step.
+5. **Working copy**: isolates file changes on its own Git branch on the assigned
+   supervisor host.
+6. **Agent sessions (ACP)**: run coding agents with the skills, MCP servers, and
+   tools scoped for that session (from the package, project bindings, and
+   agent profile).
 7. **Human checkpoints**: pause the workflow at points where your team must
-   answer a question, fill a form, or approve an action.
+   answer a mid-Flow question, fill a form, or approve an action.
 8. **Checks and evidence**: verify that required files, tests, and checks exist
    and match the latest code.
-9. **Review**: lets a person inspect the diff and checks before anything ships.
-10. **Delivery (promotion)**: opens a pull request, publishes a branch, or runs
-    a local merge.
+9. **Review**: lets a person inspect the diff, checks, or product outcome before
+   anything ships.
+10. **Delivery (promotion)**: opens a pull request, publishes a branch, runs a
+    local merge, or completes a coordinated Space release.
 
 ## What stays predictable
 

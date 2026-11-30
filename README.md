@@ -1,7 +1,7 @@
 # MAIster
 
-> A shared workspace for teams and AI agents across projects and execution hosts,
-> hosted on your own infrastructure.
+> A self-hosted workspace for product, engineering, and AI agents across private
+> repositories and multi-host supervisors, running on your own infrastructure.
 
 [Website (EN)](https://imaister.dev/en) · [Сайт (RU)](https://imaister.dev/ru) ·
 [Public documentation](https://docs.imaister.dev) · [Документация на русском](https://docs.imaister.dev/ru) ·
@@ -12,27 +12,37 @@
 > **Status: beta until v1.0** — the beta ends with full multi-host support.
 > Versioning and release mechanics are described in [RELEASING.md](RELEASING.md).
 
-Start a task on a project board and choose an execution host configured for
-that project. A teammate can follow the Run, answer an assigned question, or
-review the changes from the same task. The selected supervisor keeps the worktree
-and agent sessions while the team shares the Run history.
+Engineers assemble repeatable delivery pipelines (**Flows**) and assign different
+harnesses and models per step. Product owners and PMs switch to **Product view**
+over the same projects to track progress, preview versioned artifacts, and run
+multi-project **Spaces** with a Space Librarian, initiative outcome reviews, and
+coordinated releases. Solo engineers can start in familiar chat mode via
+**Scratch Runs** (`Cmd/Ctrl+K`) and their **Personal Librarian**, then turn
+repeating tasks into pinned Flows whenever they want automated checks.
 
 ## The 60-second model
 
 ```text
-Task → version-pinned Flow → isolated worktree → ACP coding agent
-     → human input + evidence gates → review → PR, published branch or local merge
+Space / Project → version-pinned Flow (or Scratch chat) → host-owned worktree
+                → mixed ACP agents & models → human input + evidence gates
+                → review → PR, published branch, local merge, or coordinated Space release
 ```
 
-- **One control plane:** see projects, active workspaces, tasks, and requests
-  for human input without babysitting a wall of terminals.
-- **Reproducible process:** install and pin Flow packages that compose agents,
-  CLI steps, gates, bounded rework, consensus, and orchestration.
-- **Governed execution:** materialize only the capabilities a session needs,
-  enforce guardrails at the Agent Client Protocol (ACP) boundary, and retain an
-  auditable run ledger.
-- **Evidence before delivery:** validate typed artifacts, readiness, diffs, and
-  budgets before work reaches the target branch.
+- **Two views, one source of truth:** switch between **Engineering** and
+  **Product** views over the same projects, tasks, Runs, and permissions, and
+  group multiple repositories into **Spaces**.
+- **Solo chat or full pipelines:** work in conversational **Scratch Runs** and
+  your **Personal Librarian**, or pin versioned Flow packages with gates,
+  bounded rework, consensus, and orchestration.
+- **Fast package assembly:** import skills from `skills.sh` or approved GitHub
+  repos and servers from the official MCP Registry inside **Flow Studio**,
+  review commits and SHA-256 digests, and scope capabilities per session.
+- **Distributed multi-host execution:** connect one or more supervisor hosts per
+  project. Each supervisor owns its Git worktrees, MCP cache, and local
+  environment, so separate hosts can run with different model API keys or agent
+  subscriptions.
+- **Evidence before delivery:** validate typed artifacts, checks, human review,
+  and 2x2 Space compatibility matrices before work ships.
 
 Teams can also assign work outside a repository, for example to a
 [company specialist responding to an incoming event](site-docs/guides/company-specialist-webhooks.md).
@@ -151,10 +161,13 @@ capabilities at that boundary.
 | [OpenCode](https://github.com/anomalyco/opencode)         | built in (`opencode acp`)                                                   | Gated by adapter diagnostics and smoke evidence |
 | [MiMo Code](https://github.com/XiaomiMiMo/MiMo-Code)      | built in (`mimo acp`)                                                       | Gated by adapter diagnostics and smoke evidence |
 
-Agents run with the authentication configured on the execution host, including
-subscription-backed sessions. API providers such as Anthropic, OpenAI, and
-Anthropic-compatible gateways are runner configuration, with secrets referenced
-by environment variable name only.
+Agents run with the authentication configured on each execution host, including
+subscription-backed sessions. Because every supervisor reads its own local
+environment and CLI logins, different connected hosts can use different model
+API keys or agent subscriptions. API providers such as Anthropic, OpenAI,
+Google, OpenRouter, and compatible gateways are runner configuration, with
+secrets referenced by environment variable name only, and one Flow can mix
+different harnesses and models across steps.
 
 ## Packages and the methods behind them
 

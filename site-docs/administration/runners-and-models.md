@@ -38,6 +38,14 @@ Supported routes cover Anthropic, OpenAI, Google, agent-native endpoints, and
 compatible gateways such as OpenRouter. Diagnostics track each profile's
 readiness on its own.
 
+| Adapter | Binary / install | Auth options | Read-only / Librarian | MCP transports |
+| --- | --- | --- | --- | --- |
+| `claude` | Bundled `claude-agent-acp` | Claude login (`.credentials.json`) or Anthropic / compatible API key via `env:NAME` | Yes (qualifies for Personal & Space Librarian) | Streamable HTTP, stdio, SSE |
+| `codex` | Bundled `codex-acp` | `codex-acp login` or OpenAI / compatible API key via `env:NAME` | Flows & Scratch only (not eligible for Librarian) | Streamable HTTP, stdio (no legacy `sse`) |
+| `gemini` | `gemini --acp` on host `PATH` | Gemini CLI login or Google Gemini / Vertex / gateway env credentials | Gated by read-only probe | Streamable HTTP, stdio |
+| `opencode` | `opencode acp` on host `PATH` | Agent-native config / provider env vars on host | Gated by read-only probe | Streamable HTTP, stdio |
+| `mimo` | `mimo acp` on host `PATH` | Agent-native config / provider env vars on host | Gated by read-only probe | Streamable HTTP, stdio |
+
 | Runner field | Meaning |
 | --- | --- |
 | ID and label | Stable identity for project defaults and Flow bindings. |
@@ -78,6 +86,12 @@ Standalone agents with `workspace: none` or `repo_read` need an adapter that
 supports read-only sessions and, where required, fresh read-only probe evidence.
 A runner can pass normal **Ready** checks for a delivery Flow while still
 refusing a read-only platform agent.
+
+In multi-host deployments, each supervisor checks binaries and resolves
+`env:NAME` secrets and CLI logins locally. Different supervisor hosts can
+therefore run with different model API keys or agent subscriptions—just verify
+that any runner selected for a project is **Ready** on the host chosen at
+launch. See [Execution hosts](/operations/execution-hosts).
 
 ## Configure the personal librarian
 
@@ -143,8 +157,10 @@ runner on the Run so later catalog edits never rewrite past records.
 
 Nodes can share one session or run in separate sessions. Your team can pair
 different coding agents and price-performance tiers with planning,
-implementation, verification, and judging. Set that policy once so contributors
-do not switch models by hand on each task.
+implementation, verification, and judging. For example, a single Flow can bind a
+Claude profile to the `plan` and `review` sessions, a Codex or Gemini profile to
+the `implement` session, and a fast low-cost profile to triage or summarization.
+Set that policy once so contributors do not switch models by hand on each task.
 
 Pick a stronger model for complex work or evaluation, and a faster or cheaper
 profile for routine steps. Check costs in

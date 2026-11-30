@@ -119,26 +119,36 @@ provider routes, environment references, and readiness checks.
 
 Open **Projects → Add project**, pick an existing local repository directory,
 and submit the form. If the repository has no `maister.yaml` file, MAIster
-creates a minimal one. If an existing `maister.yaml` has errors, MAIster
-rejects it without overwriting the file.
+applies safe defaults in memory without writing to your working tree. If an
+existing `maister.yaml` has errors, MAIster rejects it without overwriting the
+file.
 
-## 7. Run your first task
+## 7. Run your first session or task
 
-1. Open the project board.
-2. Create a task with a clear goal and select a workflow (Flow).
-3. Click **Launch**.
-4. Watch the Run page until the workflow finishes or pauses for your input.
-5. Inspect the diff, check results, and readiness status before delivering the
-   changes.
+You can start in familiar chat mode or run a structured workflow right away:
 
-A successful run produces an isolated Git working copy, records the exact
-workflow version, and shows a clear outcome. Merging or opening a pull request
-stays a separate step you trigger yourself.
+- **Dialogue mode (solo quickstart):** press `Cmd/Ctrl+K` (or open **Product**
+  view in the top bar and click **New conversation**) to launch a
+  [Scratch Run](/guides/solo-workflow-and-scratch-runs) in an isolated Git
+  branch with any ready model and harness.
+- **Managed Flow (team delivery):**
+  1. Open the project board.
+  2. Create a task with a clear goal and select a workflow (Flow).
+  3. Click **Launch**.
+  4. Watch the Run page until the workflow finishes or pauses for your input.
+  5. Inspect the diff, check results, and readiness status before delivering the
+     changes.
+
+Both modes create an isolated Git working copy, record the exact runner and
+workflow snapshot, and keep merging or opening a pull request as a separate
+action you trigger yourself.
 
 ## Next steps
 
-- Take the [application tour](/product-tour/application-map).
-- [Configure agent profiles and models](/administration/runners-and-models).
-- [Build or fork a workflow in Flow Studio](/studio/flow-studio-and-packages).
-- [Answer agent questions and approval prompts](/guides/human-in-the-loop).
+- Take the [application tour](/product-tour/application-map) or try
+  [Product view and Spaces](/guides/product-workspace).
+- Start solo with [Scratch Runs and your Personal Librarian](/guides/solo-workflow-and-scratch-runs).
+- [Configure agent profiles and models](/administration/runners-and-models) (and mix harnesses across steps).
+- [Assemble packages with public skills and MCPs](/studio/skills-and-mcp-catalog).
+- [Add extra supervisor hosts](/operations/execution-hosts) for distributed execution.
 - [Review changes, request rework, or take over locally](/guides/review-rework-and-takeover).

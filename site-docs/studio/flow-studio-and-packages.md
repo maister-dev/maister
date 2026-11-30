@@ -111,6 +111,10 @@ default branch.
 
 ## Import skills and MCP servers
 
+For a step-by-step walkthrough of assembling a package from scratch and running
+through the 4-step trust and supervisor approval chain, read
+[Assemble packages with public skills and MCPs](/studio/skills-and-mcp-catalog).
+
 Inside a local package, open **Skills** or **MCPs** and click **Add from
 catalog**. Search by name or paste a supported `skills.sh` or GitHub URL. Pick a
 local name and capability root, inspect the pinned source commit, companion
@@ -164,6 +168,11 @@ In the package agent editor, omitting the skill selection includes all skills
 from the providing package. An empty selection includes zero skills. Bundle the
 skills your prompts depend on inside the Flow's package. Each project controls
 MCP target bindings, credentials, and execution trust.
+
+Per-node `settings.skills` and `enforcement.skills` lists are retired for new
+Flows and new package cuts; manage skill availability through package-level
+sharing and package agent profiles instead. Existing pinned revisions that
+already declare node skill lists continue to run unchanged.
 
 ## Next steps
 

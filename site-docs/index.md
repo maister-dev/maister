@@ -3,16 +3,36 @@ title: "MAIster documentation"
 description: "Run AI agents across private repositories on your own servers, follow each step, and review results with your team."
 ---
 
-MAIster gives your team a shared web workspace for running AI coding agents on
-your own servers. Pick a task from a project board, choose a step-by-step
-workflow (a **Flow**) and a server configured for that project, and launch the
-work. Any teammate with project access can open the task, follow the run
-history, answer agent questions, and review the diff. The Git working copy
-stays on the server where the run started.
+MAIster is a self-hosted workspace for running AI coding agents across private
+repositories on your own servers. It serves three workflows over the same data
+and permissions:
+
+- **Engineers** build repeatable step-by-step delivery pipelines (**Flows**),
+  assign different harnesses and models to each step, assemble packages with
+  skills and MCP servers from public catalogs, and run tasks across one or more
+  supervisor hosts.
+- **Product owners and PMs** switch to **Product view** to follow progress,
+  preview versioned prototypes, and coordinate multi-repository work inside
+  **Spaces** with a Space Librarian, initiative outcome reviews, and
+  coordinated releases.
+- **Solo engineers** work in familiar dialogue mode through **Scratch Runs**
+  (`Cmd/Ctrl+K`) and their **Personal Librarian**, then turn repeating tasks
+  into pinned Flows whenever they want automated checks.
 
 Not every task needs a code repository. External tools can also send requests
 to company specialist agents through a
 [webhook](/guides/company-specialist-webhooks).
+
+## Choose your starting path
+
+- **Working solo or trying chat first?** Read
+  [Solo workflow and Scratch Runs](/guides/solo-workflow-and-scratch-runs) and
+  [Personal librarian](/guides/personal-librarian).
+- **Managing product scope across repositories?** Read
+  [Work in the Product view](/guides/product-workspace) and
+  [Multi-project Spaces and coordinated release](/guides/spaces-and-coordinated-release).
+- **Building team delivery pipelines?** Start with the product tour below, then
+  [assemble packages with public skills and MCPs](/studio/skills-and-mcp-catalog).
 
 ## Start with the product tour
 
@@ -56,7 +76,8 @@ assistant to draft bounded edits. Start with the
 [structured results and Run context](/studio/structured-results-and-context) to
 pass structured data between steps.
 
-Import [skills and MCP servers into a package](/studio/flow-studio-and-packages#import-skills-and-mcp-servers),
+[Assemble packages with public skills and MCPs](/studio/skills-and-mcp-catalog)
+from `skills.sh`, approved GitHub repositories, and the official MCP Registry,
 then [attach a reviewed version to your project](/guides/package-sources-and-versions).
 If your team delivers through pull requests, configure your workflow to
 [wait for CI on the pushed commit](/guides/flow-waits-and-ci).
@@ -91,6 +112,9 @@ access, check, and delivery boundary intact.
 ## Where execution runs today
 
 By default, the web app and its background execution service (the supervisor)
-run on one server. To attach extra servers so teams can choose where tasks run,
-read [Execution hosts](/operations/execution-hosts) for setup, limits, and
-recovery. Cloud execution nodes are planned.
+run on one server. You can also connect additional supervisor hosts per project:
+each host owns its Git working copies, caches, and MCP verification, and reads
+its own local environment and CLI logins—so separate hosts can run with
+different model API keys or agent subscriptions. Read
+[Execution hosts](/operations/execution-hosts) for multi-host setup, limits,
+and recovery. Cloud execution nodes are planned.

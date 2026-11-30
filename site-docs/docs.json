@@ -93,6 +93,7 @@
             "group": "Flow Studio",
             "pages": [
               "studio/flow-studio-and-packages",
+              "studio/skills-and-mcp-catalog",
               "studio/ai-assistant",
               "studio/node-types",
               "studio/structured-results-and-context"
@@ -106,7 +107,9 @@
             "group": "Guides",
             "pages": [
               "guides/register-a-project",
+              "guides/solo-workflow-and-scratch-runs",
               "guides/product-workspace",
+              "guides/spaces-and-coordinated-release",
               "guides/save-project-configuration",
               "guides/personal-librarian",
               "guides/company-brain",
@@ -186,6 +189,7 @@
             "group": "Студия процессов",
             "pages": [
               "ru/studio/flow-studio-and-packages",
+              "ru/studio/skills-and-mcp-catalog",
               "ru/studio/ai-assistant",
               "ru/studio/node-types",
               "ru/studio/structured-results-and-context"
@@ -199,7 +203,9 @@
             "group": "Руководства",
             "pages": [
               "ru/guides/register-a-project",
+              "ru/guides/solo-workflow-and-scratch-runs",
               "ru/guides/product-workspace",
+              "ru/guides/spaces-and-coordinated-release",
               "ru/guides/save-project-configuration",
               "ru/guides/personal-librarian",
               "ru/guides/company-brain",

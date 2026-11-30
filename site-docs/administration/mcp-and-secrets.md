@@ -84,6 +84,8 @@ requirements, enabled Flow node requirements, and attached platform-agent
 profiles. MAIster marks each logical reference as bound, auto-resolved,
 unbound, misconfigured, or not ready.
 
+![Project MCPs tab showing bound MCP requirements, configure controls, and Test connection](/assets/screens/en/project-mcps.png)
+
 For each unresolved required reference:
 
 1. Pick a compatible platform, project, or package target.
@@ -99,6 +101,25 @@ withheld so the Run explains the reduced toolset. A transport unsupported by
 the launching agent counts as unavailable: a required `sse` server on a Codex
 runner blocks launch before MAIster creates a workspace, and an additional
 `sse` server shows as withheld with the reason on the Run.
+
+## Catalog-imported MCPs, package scope, and host approval
+
+Flow Studio can import public Streamable HTTP and exact-version npm `stdio` MCP
+servers directly from the official MCP Registry or approved GitHub repos (see
+[Assemble packages with public skills and MCPs](/studio/skills-and-mcp-catalog)).
+
+- **Package vs. project scope** — Imported package MCPs start scoped to their
+  owning package so specialized servers do not leak into unrelated sessions.
+  Switch **Share this MCP across project sessions** on in the package, or
+  override scope per project in **Project → MCPs**.
+- **Assigned-host execution and digest approval** — Both HTTP and `stdio` MCP
+  servers run on the **assigned execution host**, not on the web server. For
+  catalog-imported npm `stdio` servers, copy the SHA-256 **Runtime approval
+  digest** shown in Studio into `MAISTER_MCP_ALLOWED_DIGESTS` on every eligible
+  supervisor host, keep `MAISTER_MCP_CACHE_DIR` on host-owned persistent
+  storage, and provide per-server secrets locally via
+  `env:MAISTER_MCP_SECRET_<NAME>`. See
+  [Prepare the selected MCP servers](/operations/execution-hosts#prepare-the-selected-mcp-servers).
 
 ## Use MCP from Flow Studio
 

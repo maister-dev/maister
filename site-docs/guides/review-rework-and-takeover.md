@@ -85,8 +85,13 @@ required checks and outputs run again.
 
 ## 5B. Take over the worktree
 
-Choose **Take over** when editing the files yourself is faster or safer than
-another agent turn.
+Choose **Take over** (at a review gate) or **Take for rework** (on a `Review`,
+`Failed`, or `Crashed` top-level project Flow Run) when editing the files
+yourself is faster or safer than another agent turn. On a `Failed` or `Crashed`
+Run, you can claim the worktree locally or push a handoff branch, fix the cause,
+and then either **Restart** the anchor node (`ai_coding`, `cli`, or `check`) or
+**Continue after** an `ai_coding` node to run only its gates and move forward.
+Human rework claims do not consume `rework.maxLoops` budget.
 
 1. Claim the Run. MAIster records you as owner and switches the status to
    **Human working**.

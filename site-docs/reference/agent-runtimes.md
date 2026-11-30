@@ -31,15 +31,21 @@ MAIster resolves the runner for a node in this order:
 MAIster captures the resolved profile at launch, so later settings changes leave
 active sessions intact.
 
-## Credentials
+## Credentials and multi-host execution
 
-Agent CLIs and tokens live on the execution host under the OS account that runs
+Agent CLIs and tokens live on each execution host under the OS account that runs
 the supervisor. Store secret references such as `env:OPENAI_API_KEY` in platform
-settings, and place the secret value in the supervisor environment.
+settings, and place the secret value in the supervisor environment. In
+multi-host setups, each supervisor resolves its own environment variables and
+CLI logins, so separate hosts can run with different API keys or agent
+subscriptions; runner readiness is verified on the selected host at launch.
 
 ## Capability scope
 
-Each launch receives the capabilities declared for the project, Flow, node, and
-agent family. MAIster freezes skills, MCP servers, tools, settings, environment
-profiles, and restrictions for that session. A database record alone does not
-copy host-local capability files onto another execution host.
+Each launch receives the capabilities resolved from attached packages (shared
+skills and package- or project-scoped MCP servers), project bindings, Flow node
+MCP settings, and the bound agent profile. MAIster freezes skills, MCP servers,
+tools, settings, environment profiles, and restrictions for that session.
+Per-node skill lists are retired for new Flows and new cuts; historical pinned
+revisions keep working unchanged. A database record alone does not copy
+host-local capability files onto another execution host.
