@@ -573,6 +573,74 @@ describe("IT-LUI-10: linked work and confirmation cards", () => {
     expect(q("librarian-action-history")?.textContent).toContain("BOARD-7");
   });
 
+  it("C21 appends an action history page once and hides Load more at the end", async () => {
+    serverTasks = [7, 8].map((number) => ({
+      taskId: `task-${number}`,
+      meaning: "created_from",
+      fromMessageId: null,
+      toMessageId: null,
+      available: true,
+      projectSlug: "board",
+      number,
+      title: `Retained task ${number}`,
+      status: "Backlog",
+    }));
+    const defaultReply = fetchMock.getMockImplementation()!;
+    const continued = Promise.withResolvers<Response>();
+    let requests = 0;
+
+    fetchMock.mockImplementation(async (input, options) => {
+      const url = new URL(String(input), "http://localhost");
+
+      if (url.pathname !== "/api/librarian/history/actions")
+        return defaultReply(input, options);
+      if (url.searchParams.has("cursor")) {
+        requests++;
+
+        return continued.promise;
+      }
+
+      return Response.json({
+        historyGeneration,
+        nextCursor: "last-page",
+        items: fixtureHistory().slice(0, 1),
+      });
+    });
+
+    try {
+      await mount();
+      await openPanel();
+      await clickHistory("title");
+      await clickHistory("tasks");
+      await clickHistory("more");
+      await clickHistory("more");
+      expect(requests).toBe(1);
+      continued.resolve(
+        Response.json({
+          historyGeneration,
+          nextCursor: null,
+          items: fixtureHistory().slice(1),
+        }),
+      );
+      await flush();
+
+      const panel = q("librarian-action-history")!;
+
+      expect(panel.textContent).toContain("BOARD-7");
+      expect(panel.textContent).toContain("BOARD-8");
+      expect(
+        [...panel.querySelectorAll("button")].some(
+          (button) => button.textContent === "more",
+        ),
+      ).toBe(false);
+    } finally {
+      fetchMock.mockImplementation(defaultReply);
+      continued.resolve(
+        Response.json({ historyGeneration, items: [], nextCursor: null }),
+      );
+    }
+  });
+
   it("IT-LMM-12: a reply exposes the memory snapshot marker as a chip", async () => {
     serverMessages = [
       {

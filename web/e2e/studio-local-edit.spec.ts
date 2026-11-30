@@ -1022,6 +1022,9 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
   const oldSearchFinished = Promise.withResolvers<void>();
   const releaseRepositories = Promise.withResolvers<void>();
   const repositoryPage = Promise.withResolvers<SearchResponse>();
+  const requestedContinuation = Promise.withResolvers<void>();
+  const releaseContinuation = Promise.withResolvers<void>();
+  let continuationRequests = 0;
   const oldPreview = Promise.withResolvers<void>();
   const oldPreviewFinished = Promise.withResolvers<void>();
 
@@ -1036,6 +1039,11 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
     if (params.get("q") === "design" && scope === "repositories") {
       repositoryPage.resolve(await response.json());
       await releaseRepositories.promise;
+    }
+    if (params.get("q") === "fixture-paging" && params.has("cursor")) {
+      continuationRequests++;
+      requestedContinuation.resolve();
+      await releaseContinuation.promise;
     }
     await route.fulfill({ response });
     if (old) oldSearchFinished.resolve();
@@ -1123,6 +1131,31 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
       await expect(panel.getByRole("alert")).toHaveText(
         "Choose a public Streamable HTTP server that works without headers or URL variables. Declared header names: Authorization. URL variables: tenant.",
       );
+    }
+    if (kind === "mcps") {
+      const more = panel.getByRole("button", { name: "More results" });
+
+      try {
+        await search.fill("fixture-paging");
+        await expect(
+          results.getByRole("option", { name: /paging-first/ }),
+        ).toBeVisible();
+        await more.click();
+        await requestedContinuation.promise;
+        await expect(more).toBeDisabled();
+        await more.evaluate((button) => (button as HTMLButtonElement).click());
+        releaseContinuation.resolve();
+        await expect(
+          results.getByRole("option", { name: /paging-second/ }),
+        ).toBeVisible();
+        await expect(
+          results.getByRole("option", { name: /paging-first/ }),
+        ).toBeVisible();
+        await expect(more).toHaveCount(0);
+        expect(continuationRequests).toBe(1);
+      } finally {
+        releaseContinuation.resolve();
+      }
     }
     await search.fill("design");
     const preview = page.getByTestId("catalog-preview");

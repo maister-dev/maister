@@ -4,7 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn() }),
+  usePathname: () => "/projects/demo",
+  useSearchParams: () => new URLSearchParams("tab=brain"),
 }));
+
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 
 import {
   ProjectBrainPanel,

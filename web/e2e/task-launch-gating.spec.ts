@@ -88,34 +88,23 @@ test.describe("Manual task admission through the real browser and controlled pro
     expect(created.status(), await created.text()).toBe(201);
     const task = (await created.json()) as Task;
     const value = qualificationFixture();
-    const assessed = await page.request.post(
-      `${path}/${task.taskId}/qualification`,
-      {
-        data: {
-          requestKey: randomUUID(),
-          expectedInputRevision: 1,
-          expectedQualificationRevision: null,
-          enqueue: false,
-          qualification: value,
-        },
-      },
-    );
 
-    expect(assessed.status(), await assessed.text()).toBe(200);
-    await withE2EDb(async (pool) => {
-      await pool.query(
-        `INSERT INTO task_qualifications
-         (project_id,task_id,revision,input_revision,input_digest,request_key,payload_digest,
-          author_kind,author_identity,author_user_id,evidence_target,evidence_sha,value,routing,
-          publication_state,published_at,created_at)
-         SELECT q.project_id,q.task_id,n,q.input_revision,q.input_digest,gen_random_uuid()::text,q.payload_digest,
-                q.author_kind,q.author_identity,q.author_user_id,q.evidence_target,q.evidence_sha,q.value,q.routing,
-                q.publication_state,q.published_at,q.created_at+n*interval '1 microsecond'
-         FROM task_qualifications q CROSS JOIN generate_series(2,26) n
-         WHERE q.task_id=$1 AND q.revision=1`,
-        [task.taskId],
+    for (let revision = 1; revision <= 26; revision++) {
+      const assessed = await page.request.post(
+        `${path}/${task.taskId}/qualification`,
+        {
+          data: {
+            requestKey: randomUUID(),
+            expectedInputRevision: 1,
+            expectedQualificationRevision: revision === 1 ? null : revision - 1,
+            enqueue: false,
+            qualification: value,
+          },
+        },
       );
-    });
+
+      expect(assessed.status(), await assessed.text()).toBe(200);
+    }
     const requested = Promise.withResolvers<void>();
     const unblock = Promise.withResolvers<void>();
     let continued = 0;

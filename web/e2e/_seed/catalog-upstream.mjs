@@ -92,6 +92,15 @@ function fixtureReply(url) {
     const identity = { name: registryName, version };
     const authRequired = { name: "com.example/needs-config", version };
 
+    if (url.pathname === root && url.searchParams.get("search") === "fixture-paging") {
+      const continued = url.searchParams.get("cursor") === "fixture-next";
+      const name = continued ? "com.example/paging-second" : "com.example/paging-first";
+
+      return undici.Response.json({
+        servers: [{ server: { name, version } }],
+        metadata: continued ? {} : { nextCursor: "fixture-next" },
+      });
+    }
     if (url.pathname === root && url.searchParams.get("search") === "design")
       return undici.Response.json({ servers: [{ server: identity }], metadata: {} });
     if (url.pathname === root && url.searchParams.get("search") === "needs-config")
