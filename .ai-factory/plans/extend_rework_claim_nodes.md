@@ -499,7 +499,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
 
 > **Phase 4 Exit Criteria**: `T-FC20` and `T-FC21` pass RED → GREEN → REFACTOR; `i18n-client-namespaces.test.ts`, `i18n-parity.test.ts`, `board-takeover.integration.test.ts`, `typecheck`, and `lint` (0 new warnings) are green.
 
-- [ ] **Task 13: Server read models (`run.ts`, `board.ts`, `work-table.ts`) & run-detail `layout.tsx` (TDD: `T-FC21`)** (depends on 7, 11)
+- [x] **Task 13: Server read models (`run.ts`, `board.ts`, `work-table.ts`) & run-detail `layout.tsx` (TDD: `T-FC21`)** (depends on 7, 11)
   - **Traces to**: `REQ-FC18` · `AC-FC21`
   - **RED (`T-FC21`, `--project integration`)**: Add `T-FC21` cases to `rework-claim-failed-crashed.integration.test.ts` asserting:
     - `getRunDetail` `continuation` reports `reworkClaimAvailable: true` on eligible `Failed` and `Crashed` (`discard-only`) runs with `originStatus`, `anchorNodeId`, `anchorNodeType`, `allowedReturnModes`, `defaultReturnMode`, `completeNodeDisabledReason`, `publishedSource`, and `handoffSource` (after `POST /handoff-branch`).
@@ -519,7 +519,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
   - **Logging requirements**:
     - `DEBUG` in `queries/run.ts` (`deriveRunContinuation`): `[queries.runContinuation]` `{ runId, status, originStatus, reworkClaimAvailable, disabledReason, anchorNodeId, anchorNodeType, defaultReturnMode, completeNodeDisabledReason, hasHandoffSource }`.
 
-- [ ] **Task 14: `RunContinuationActions` HeroUI v3 UI & EN/RU i18n catalogs (TDD: `T-FC20`)** (depends on 13)
+- [x] **Task 14: `RunContinuationActions` HeroUI v3 UI & EN/RU i18n catalogs (TDD: `T-FC20`)** (depends on 13)
   - **Traces to**: `REQ-FC18` · `AC-FC20`
   - **RED (`T-FC20`, `--project unit`)**: Update `web/components/runs/__tests__/run-continuation-actions.test.ts` with `T-FC20` tests asserting:
     - Unclaimed `Failed` / `Crashed` renders Claim button with anchor node/type context (and disabled state + reason when ineligible).

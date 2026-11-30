@@ -145,6 +145,9 @@ let resumeCrashedRun: typeof import("@/lib/runs/recover").resumeCrashedRun;
 let realRunFlow: typeof import("@/lib/flows/runner").runFlow;
 let runTakeoverReturnRecoverySweep: typeof import("@/lib/runs/resume-recovery").runTakeoverReturnRecoverySweep;
 let getProjectObservatory: typeof import("@/lib/queries/observatory").getProjectObservatory;
+let getRunDetail: typeof import("@/lib/queries/run").getRunDetail;
+let getBoardData: typeof import("@/lib/queries/board").getBoardData;
+let getWorkTable: typeof import("@/lib/queries/work-table").getWorkTable;
 let reduceLedger: typeof import("@/lib/flows/context").reduceLedger;
 let resolveArtifactContent: typeof import("@/lib/flows/graph/artifact-content").resolveArtifactContent;
 
@@ -752,6 +755,9 @@ beforeAll(async () => {
     .runTakeoverReturnRecoverySweep;
   getProjectObservatory = (await import("@/lib/queries/observatory"))
     .getProjectObservatory;
+  getRunDetail = (await import("@/lib/queries/run")).getRunDetail;
+  getBoardData = (await import("@/lib/queries/board")).getBoardData;
+  getWorkTable = (await import("@/lib/queries/work-table")).getWorkTable;
   reduceLedger = (await import("@/lib/flows/context")).reduceLedger;
   resolveArtifactContent = (await import("@/lib/flows/graph/artifact-content"))
     .resolveArtifactContent;
@@ -2798,5 +2804,153 @@ describe("T-FC17..T-FC19 ADR-228 — Gates-only complete_node, maxLoops rescue &
         (c: any) => c.kind === "session.create" || c.kind === "session.prompt",
       ),
     ).toHaveLength(0);
+  });
+});
+
+describe("T-FC21 ADR-228 — Server read models (getRunDetail continuation, board, work-table)", () => {
+  it("T-FC21: getRunDetail projects Failed/Crashed continuation DTO (eligibility, preflight, handoffSource) and board/work-table show non-human-anchored HumanWorking owner", async () => {
+    const owner = await seedUser();
+
+    setSessionUser(owner);
+
+    // 1. Eligible Failed ai_coding run -> reworkClaimAvailable = true, complete_node default.
+    const failedSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "dto-failed-ok",
+      withBareRemote: true,
+    });
+
+    const beforeClaim = await getRunDetail(failedSeed.runId);
+
+    expect(beforeClaim).not.toBeNull();
+    expect(beforeClaim!.continuation).toMatchObject({
+      claim: null,
+      reworkClaimAvailable: true,
+      disabledReason: null,
+      originStatus: "Failed",
+      anchorNodeId: "implement",
+      anchorNodeType: "ai_coding",
+      allowedReturnModes: ["complete_node", "restart_node"],
+      defaultReturnMode: "complete_node",
+      completeNodeDisabledReason: null,
+      publishedSource: null,
+      handoffSource: null,
+    });
+
+    // 2. Claim -> create handoff branch -> getRunDetail exposes claim + handoffSource;
+    // board & work-table expose the real owner for this non-human-anchored HumanWorking run!
+    expect(
+      (
+        await claimPOST(
+          postReq(`/api/runs/${failedSeed.runId}/rework-claim/claim`),
+          { params: Promise.resolve({ runId: failedSeed.runId }) },
+        )
+      ).status,
+    ).toBe(200);
+
+    const handoffBranch = `maister/handoff/${failedSeed.runId.slice(0, 8)}`;
+
+    await createWorkbenchHandoffBranch(failedSeed.runId, {
+      remote: "origin",
+      handoffBranch,
+    });
+
+    const afterHandoff = await getRunDetail(failedSeed.runId);
+
+    expect(afterHandoff!.continuation).toMatchObject({
+      claim: expect.objectContaining({
+        ownerUserId: owner.id,
+        anchorNodeId: "implement",
+        originStatus: "Failed",
+        anchorNodeType: "ai_coding",
+      }),
+      reworkClaimAvailable: false,
+      originStatus: "Failed",
+      anchorNodeId: "implement",
+      anchorNodeType: "ai_coding",
+      handoffSource: { remote: "origin", branch: handoffBranch },
+    });
+
+    const board = await getBoardData(failedSeed.projectId);
+    const boardCard = Object.values(board.columns)
+      .flatMap((c) => c.flight)
+      .find((card) => card.taskId === failedSeed.taskId);
+
+    expect(boardCard?.owner).toBe(owner.name);
+    expect(boardCard?.agent).toBe("dev");
+
+    const workTable = await getWorkTable({ id: owner.id, role: "admin" });
+    const wtRow = workTable.rows.find((r) => r.taskId === failedSeed.taskId);
+
+    expect(wtRow?.waitingOn).toMatchObject({
+      kind: "you",
+      name: owner.name,
+    });
+
+    // 3. Crashed discard-only run with output.result.required -> reworkClaimAvailable = true,
+    // completeNodeDisabledReason = "complete_node_requires_structured_output", defaultReturnMode = "restart_node".
+    const structCrashed = await seedFlowRun({
+      user: owner,
+      status: "Crashed",
+      slug: "dto-crashed-struct",
+      anchorStatus: "Running",
+      anchorEndedAt: null,
+      manifest: {
+        schemaVersion: 1,
+        name: "DTO Struct Crashed",
+        compat: { engine_min: "3.0.0" },
+        nodes: [
+          {
+            id: "implement",
+            type: "ai_coding",
+            action: { prompt: "/impl" },
+            output: {
+              result: { required: true, schema: "schemas/res.json" },
+            },
+            transitions: { success: "done" },
+          },
+        ],
+      },
+    });
+
+    const crashedDetail = await getRunDetail(structCrashed.runId);
+
+    expect(crashedDetail!.continuation).toMatchObject({
+      reworkClaimAvailable: true,
+      originStatus: "Crashed",
+      anchorNodeId: "implement",
+      anchorNodeType: "ai_coding",
+      allowedReturnModes: ["restart_node"],
+      defaultReturnMode: "restart_node",
+      completeNodeDisabledReason: "complete_node_requires_structured_output",
+    });
+
+    // 4. Ineligible Failed run (judge anchor) -> reworkClaimAvailable = false + disabledReason.
+    const judgeSeed = await seedFlowRun({
+      user: owner,
+      status: "Failed",
+      slug: "dto-judge-ineligible",
+      anchorNodeId: "review_judge",
+      anchorNodeType: "judge",
+      manifest: {
+        schemaVersion: 1,
+        name: "DTO Judge Ineligible",
+        compat: { engine_min: "3.0.0" },
+        nodes: [
+          {
+            id: "review_judge",
+            type: "judge",
+            action: { prompt: "/judge" },
+            transitions: { success: "done" },
+          },
+        ],
+      },
+    });
+
+    const judgeDetail = await getRunDetail(judgeSeed.runId);
+
+    expect(judgeDetail!.continuation.reworkClaimAvailable).toBe(false);
+    expect(judgeDetail!.continuation.disabledReason).toBeTruthy();
   });
 });

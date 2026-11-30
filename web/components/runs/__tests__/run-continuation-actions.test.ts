@@ -12,6 +12,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 import {
+  buildReworkReturnPayload,
+  classifyReworkApiError,
   RunContinuationActions,
   type RunContinuationActionsProps,
 } from "@/components/runs/run-continuation-actions";
@@ -124,5 +126,167 @@ describe("RunContinuationActions", () => {
 
     expect(html).toContain("runContinuation.returnToFlow");
     expect(html).toContain("disabled=");
+  });
+
+  it("T-FC20: renders Claim with anchor context on unclaimed Failed/Crashed runs", () => {
+    const html = render({
+      reworkClaimAvailable: true,
+      reentryNodeId: null,
+      originStatus: "Failed",
+      anchorNodeId: "implement",
+      anchorNodeType: "ai_coding",
+    });
+
+    expect(html).toContain("runContinuation.takeForRework");
+    expect(html).toContain("runContinuation.claimAnchorContext");
+    expect(html).not.toContain("disabled=");
+  });
+
+  it("T-FC20: renders Git panel deep links, ai_coding mode radio, handoff source selector, summary input, and originStatus release button for Failed/Crashed owner", () => {
+    const html = render({
+      claimOwnerUserId: "user-owner",
+      viewerUserId: "user-owner",
+      reworkClaimAvailable: false,
+      reentryNodeId: null,
+      originStatus: "Failed",
+      anchorNodeId: "implement",
+      anchorNodeType: "ai_coding",
+      allowedReturnModes: ["complete_node", "restart_node"],
+      defaultReturnMode: "complete_node",
+      completeNodeDisabledReason: null,
+      publishedSource: { remote: "origin", branch: "feature/fix" },
+      handoffSource: { remote: "origin", branch: "maister/handoff/run-1" },
+      gitPanelPublishHref: "/runs/run-1?git=publish",
+      gitPanelTreeHref: "/runs/run-1?git=tree",
+    });
+
+    expect(html).toContain('href="/runs/run-1?git=tree"');
+    expect(html).toContain('href="/runs/run-1?git=publish"');
+    expect(html).toContain("runContinuation.modeCompleteNode");
+    expect(html).toContain("runContinuation.modeRestartNode");
+    expect(html).toContain("runContinuation.sourceHandoff");
+    expect(html).toContain("runContinuation.summaryLabel");
+    expect(html).toContain("runContinuation.releaseToStatus");
+  });
+
+  it("T-FC20: disables complete_node with localized preflight reason when completeNodeDisabledReason is set, renders restart-only notice for cli/check, and omits handoff selector when handoffSource is null", () => {
+    const structuredHtml = render({
+      claimOwnerUserId: "user-owner",
+      viewerUserId: "user-owner",
+      reworkClaimAvailable: false,
+      reentryNodeId: null,
+      originStatus: "Crashed",
+      anchorNodeId: "implement",
+      anchorNodeType: "ai_coding",
+      allowedReturnModes: ["restart_node"],
+      defaultReturnMode: "restart_node",
+      completeNodeDisabledReason: "complete_node_requires_structured_output",
+      handoffSource: null,
+    });
+
+    expect(structuredHtml).toContain(
+      "runContinuation.completeNodeDisabledStructuredOutput",
+    );
+    expect(structuredHtml).not.toContain("runContinuation.sourceHandoff");
+
+    const checkHtml = render({
+      claimOwnerUserId: "user-owner",
+      viewerUserId: "user-owner",
+      reworkClaimAvailable: false,
+      reentryNodeId: null,
+      originStatus: "Failed",
+      anchorNodeId: "verify",
+      anchorNodeType: "check",
+      allowedReturnModes: ["restart_node"],
+      defaultReturnMode: "restart_node",
+      completeNodeDisabledReason: "complete_node_unsupported_for_node_type",
+      handoffSource: null,
+    });
+
+    expect(checkHtml).toContain("runContinuation.restartOnlyNotice");
+    expect(checkHtml).not.toContain("runContinuation.modeCompleteNode");
+  });
+
+  it("T-FC20: builds typed return payload (mode, handoff source, trimmed summary, allowEmptyCommits) and classifies errors strictly via code/details.reason", () => {
+    expect(
+      buildReworkReturnPayload({
+        originStatus: "Failed",
+        mode: "complete_node",
+        sourceKind: "handoff",
+        handoffRemote: "origin",
+        summary: "  Fixed bug  ",
+        allowEmptyCommits: true,
+      }),
+    ).toEqual({
+      mode: "complete_node",
+      source: { kind: "handoff", remote: "origin" },
+      summary: "Fixed bug",
+      allowEmptyCommits: true,
+    });
+
+    // Review origin never sends mode or allowEmptyCommits.
+    expect(
+      buildReworkReturnPayload({
+        originStatus: "Review",
+        mode: "complete_node",
+        sourceKind: "published",
+        handoffRemote: null,
+        summary: "",
+        allowEmptyCommits: true,
+      }),
+    ).toEqual({});
+
+    expect(
+      classifyReworkApiError({
+        code: "CONFLICT",
+        details: {
+          reason: "empty_commits_confirmation_required",
+          claimHeadSha: "abc123",
+          operatorCommitCount: 0,
+        },
+      }),
+    ).toEqual({ kind: "empty_commits_confirmation", claimHeadSha: "abc123" });
+
+    expect(
+      classifyReworkApiError({
+        code: "PRECONDITION",
+        details: {
+          reason: "missing_produced_file",
+          artifactId: "fix_report",
+          path: "reports/fix.md",
+        },
+      }),
+    ).toEqual({
+      kind: "typed_reason",
+      reason: "missing_produced_file",
+      path: "reports/fix.md",
+      artifactId: "fix_report",
+    });
+
+    expect(
+      classifyReworkApiError({
+        code: "CONFLICT",
+        details: { reason: "dirty_worktree" },
+      }),
+    ).toEqual({
+      kind: "typed_reason",
+      reason: "dirty_worktree",
+      path: undefined,
+      artifactId: undefined,
+    });
+
+    expect(
+      classifyReworkApiError({
+        code: "PRECONDITION",
+        details: {
+          command: "git merge --ff-only origin/branch",
+          localSha: "111",
+          remoteSha: "222",
+          aheadBy: 1,
+          behindBy: 2,
+          instructions: ["git rebase origin/branch"],
+        },
+      }),
+    ).toMatchObject({ kind: "non_fast_forward" });
   });
 });

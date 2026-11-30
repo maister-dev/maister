@@ -78,18 +78,26 @@ import {
   withProjectRunKind,
 } from "@/lib/runs/run-kind-invariants";
 import * as schema from "@/lib/db/schema";
-import { compileManifest } from "@/lib/flows/graph/compile";
 import {
-  getNodeAttemptsForRun,
-  REVIEW_REWORK_CLAIM_DECISION,
-} from "@/lib/flows/graph/ledger";
+  isReworkClaimDecision,
+  reworkClaimOriginStatus,
+  type ReworkClaimOriginStatus,
+} from "@/lib/flows/graph/attempt-decisions";
+import { compileManifest } from "@/lib/flows/graph/compile";
+import { getNodeAttemptsForRun } from "@/lib/flows/graph/ledger";
 import { isLaunchedLineageRun } from "@/lib/evaluations/membership";
 import {
   loadNodeInterruptMatrices,
   type NodeInterruptOptionMatrix,
 } from "@/lib/runs/node-interrupt";
 import { resolveReentryNode } from "@/lib/runs/reentry";
-import { assertReworkClaimEligible } from "@/lib/runs/rework-claim";
+import {
+  assertReworkClaimEligible,
+  evaluateCompleteNodePreflight,
+  resolveFailedOrCrashedClaimAnchor,
+  type CompleteNodePreflightReason,
+  type FailedReworkReturnMode,
+} from "@/lib/runs/rework-claim";
 import { resolveNodeRecoverInfo } from "@/lib/flows/graph/current-node-kind";
 import { resolveNodeResumeSessionId } from "@/lib/runs/node-resume-session";
 import {
@@ -144,6 +152,7 @@ const {
   projects,
   runCostRollups,
   runs,
+  specialistRunLinks,
   taskRelations,
   tasks,
   users,
@@ -385,79 +394,154 @@ async function deriveRunContinuation(args: {
   row: {
     status: string;
     runKind: string;
+    companyId?: string | null;
+    agentKind?: string | null;
     parentRunId?: string | null;
     workspaceMode?: string | null;
     workspaceId?: string | null;
     removedAt?: Date | null;
+    workspaceArchivedAt?: Date | null;
+    workspaceOwnership?: string | null;
+    worktreePath?: string | null;
     projectId?: string | null;
+    projectArchivedAt?: Date | null;
+    publishedBranch?: string | null;
+    publishedRemote?: string | null;
+    handoffBranch?: string | null;
+    handoffRemote?: string | null;
+    promotionState?: string | null;
+    promotionClaimedAt?: Date | null;
+    lifecycleOperationState?: string | null;
+    lifecycleOperationName?: string | null;
+    lifecycleOperationClaimedAt?: Date | null;
+    lifecycleOperationLeaseExpiresAt?: Date | null;
   };
   activeClaimRow: {
     ownerUserId: string | null;
     nodeId: string;
+    nodeType?: string | null;
     startedAt: Date | null;
     decision?: string | null;
   } | null;
 }): Promise<RunContinuation> {
   const { client, runId, row, activeClaimRow } = args;
 
-  const claim =
+  const claim: RunContinuationClaim | null =
     activeClaimRow &&
     activeClaimRow.ownerUserId !== null &&
-    activeClaimRow.decision === REVIEW_REWORK_CLAIM_DECISION
+    isReworkClaimDecision(activeClaimRow.decision)
       ? {
           ownerUserId: activeClaimRow.ownerUserId,
           anchorNodeId: activeClaimRow.nodeId,
           claimedAt: activeClaimRow.startedAt ?? null,
+          originStatus: reworkClaimOriginStatus(activeClaimRow.decision),
+          anchorNodeType: activeClaimRow.nodeType ?? null,
         }
       : null;
 
-  const unavailable = (reason: string): RunContinuation => ({
+  const publishedSource: RunContinuationGitSource | null =
+    row.publishedBranch && row.publishedRemote
+      ? { remote: row.publishedRemote, branch: row.publishedBranch }
+      : null;
+  const handoffSource: RunContinuationGitSource | null =
+    row.handoffBranch && row.handoffRemote
+      ? { remote: row.handoffRemote, branch: row.handoffBranch }
+      : null;
+
+  const effectiveOriginStatus: ReworkClaimOriginStatus | null =
+    claim !== null
+      ? claim.originStatus
+      : row.status === "Review" ||
+          row.status === "Failed" ||
+          row.status === "Crashed"
+        ? row.status
+        : null;
+
+  const unavailable = (
+    reason: string,
+    extra: Partial<RunContinuation> = {},
+  ): RunContinuation => ({
     claim,
     reworkClaimAvailable: false,
     disabledReason: reason,
+    originStatus: effectiveOriginStatus,
+    anchorNodeId: claim?.anchorNodeId ?? null,
+    anchorNodeType: claim?.anchorNodeType ?? null,
+    allowedReturnModes: [],
+    defaultReturnMode: null,
+    completeNodeDisabledReason: null,
+    publishedSource,
+    handoffSource,
     reentryNodeId: null,
     reentrySource: null,
+    ...extra,
   });
 
-  // Cheap gates first: everything below needs a manifest parse and a DB probe.
+  // Cheap gates first: everything below needs a manifest parse and DB probes.
   if (row.runKind !== "flow") {
     return unavailable(
       "only flow runs can be taken for rework — use branch sync, or launch a new run from this branch",
     );
   }
-  if (row.status !== "Review" && row.status !== "HumanWorking") {
+  if (effectiveOriginStatus === null) {
     return unavailable(
-      `run must be Review to take for rework (is ${row.status})`,
+      `run must be Review, Failed, or Crashed to take for rework (is ${row.status})`,
     );
   }
 
   let isLaunchedLineage = false;
+  let isSpecialistLinked = false;
 
   try {
-    isLaunchedLineage = await isLaunchedLineageRun(client, runId);
+    const [launched, specialistRows] = await Promise.all([
+      isLaunchedLineageRun(client, runId),
+      client
+        .select({ runId: specialistRunLinks.runId })
+        .from(specialistRunLinks)
+        .where(eq(specialistRunLinks.runId, runId))
+        .limit(1),
+    ]);
+
+    isLaunchedLineage = launched;
+    isSpecialistLinked = specialistRows.length > 0;
   } catch (err) {
     // Degrade loudly rather than crashing the whole run-detail render: an
     // unreadable probe must not be indistinguishable from a healthy `false`.
     log.warn(
       { runId, err: err instanceof Error ? err.message : String(err) },
-      "[continuation] launched-lineage probe failed — treating as ineligible",
+      "[continuation] eligibility probe failed — treating as ineligible",
     );
 
     return unavailable("could not evaluate rework eligibility");
   }
 
+  const claimBusy =
+    row.workspaceId !== null &&
+    row.workspaceId !== undefined &&
+    workbenchClaimHoldsTree(row);
+
   try {
     assertReworkClaimEligible(
       {
-        // A claimed run is already HumanWorking; report availability against
-        // the status it was claimed FROM so the panel reads consistently.
-        status: claim !== null ? "Review" : row.status,
+        status: effectiveOriginStatus,
         runKind: row.runKind,
+        companyId: row.companyId ?? null,
+        agentKind: row.agentKind ?? null,
         parentRunId: row.parentRunId ?? null,
         workspaceMode: row.workspaceMode ?? null,
         isLaunchedLineage,
+        isSpecialistLinked,
+        projectArchivedAt: row.projectArchivedAt ?? null,
       },
-      row.workspaceId ? { removedAt: row.removedAt ?? null } : null,
+      row.workspaceId
+        ? {
+            removedAt: row.removedAt ?? null,
+            archivedAt: row.workspaceArchivedAt ?? null,
+            worktreePath: row.worktreePath ?? null,
+            ownershipKind: row.workspaceOwnership ?? null,
+            claimBusy: claim === null ? claimBusy : false,
+          }
+        : null,
     );
   } catch (err) {
     return unavailable(
@@ -465,7 +549,8 @@ async function deriveRunContinuation(args: {
     );
   }
 
-  let reentry;
+  let graph;
+  let ledger;
 
   try {
     const loadedManifest = await loadRunManifest(runId, client);
@@ -474,42 +559,134 @@ async function deriveRunContinuation(args: {
       return unavailable("the run has no pinned flow manifest to re-enter");
     }
 
-    reentry = resolveReentryNode(
-      compileManifest(loadedManifest.manifest),
-      await getNodeAttemptsForRun(runId, client),
-    );
+    graph = compileManifest(loadedManifest.manifest);
+    ledger = await getNodeAttemptsForRun(runId, client);
   } catch (err) {
     log.warn(
       { runId, err: err instanceof Error ? err.message : String(err) },
-      "[continuation] manifest/re-entry resolution failed",
+      "[continuation] manifest/ledger load failed",
     );
 
     return unavailable("could not resolve a re-entry node for this run");
   }
 
-  if (!reentry.ok) {
-    return unavailable(
-      "this flow declares no re-entry node and no executed human node offers a takeover transition — launch a new run from this branch instead",
+  if (effectiveOriginStatus === "Review") {
+    const reentry = resolveReentryNode(graph, ledger);
+
+    if (!reentry.ok) {
+      return unavailable(
+        "this flow declares no re-entry node and no executed human node offers a takeover transition — launch a new run from this branch instead",
+      );
+    }
+
+    log.debug(
+      {
+        runId,
+        status: row.status,
+        originStatus: effectiveOriginStatus,
+        reworkClaimAvailable: claim === null,
+        disabledReason: claim === null ? null : "already claimed for rework",
+        anchorNodeId: claim?.anchorNodeId ?? null,
+        anchorNodeType: claim?.anchorNodeType ?? null,
+        defaultReturnMode: null,
+        completeNodeDisabledReason: null,
+        hasHandoffSource: handoffSource !== null,
+      },
+      "[queries.runContinuation]",
     );
+
+    return {
+      claim,
+      reworkClaimAvailable: claim === null,
+      disabledReason: claim === null ? null : "already claimed for rework",
+      originStatus: "Review",
+      anchorNodeId: claim?.anchorNodeId ?? null,
+      anchorNodeType: claim?.anchorNodeType ?? null,
+      allowedReturnModes: [],
+      defaultReturnMode: null,
+      completeNodeDisabledReason: null,
+      publishedSource,
+      handoffSource,
+      reentryNodeId: reentry.nodeId,
+      reentrySource: reentry.source,
+    };
   }
+
+  // Failed / Crashed branch (ADR-228): resolve anchor & return-mode preflight.
+  let anchorNode = claim ? (graph.nodes.get(claim.anchorNodeId) ?? null) : null;
+
+  if (!anchorNode) {
+    try {
+      const resolved = resolveFailedOrCrashedClaimAnchor(graph, ledger);
+
+      anchorNode = resolved.node;
+    } catch (err) {
+      return unavailable(
+        err instanceof Error ? err.message : "no eligible anchor node to claim",
+      );
+    }
+  }
+
+  let allowedReturnModes: FailedReworkReturnMode[];
+  let defaultReturnMode: FailedReworkReturnMode;
+  let completeNodeDisabledReason: CompleteNodePreflightReason | null = null;
+
+  if (anchorNode.nodeType === "ai_coding") {
+    const preflight = evaluateCompleteNodePreflight(anchorNode);
+
+    if (preflight.ok) {
+      allowedReturnModes = ["complete_node", "restart_node"];
+      defaultReturnMode = "complete_node";
+    } else {
+      allowedReturnModes = ["restart_node"];
+      defaultReturnMode = "restart_node";
+      completeNodeDisabledReason = preflight.reason;
+    }
+  } else {
+    allowedReturnModes = ["restart_node"];
+    defaultReturnMode = "restart_node";
+    completeNodeDisabledReason = "complete_node_unsupported_for_node_type";
+  }
+
+  const normalizedClaim: RunContinuationClaim | null = claim
+    ? {
+        ...claim,
+        anchorNodeType: anchorNode.nodeType,
+      }
+    : null;
 
   log.debug(
     {
       runId,
       status: row.status,
-      claimed: claim !== null,
-      reentryNodeId: reentry.nodeId,
-      reentrySource: reentry.source,
+      originStatus: effectiveOriginStatus,
+      reworkClaimAvailable: normalizedClaim === null,
+      disabledReason:
+        normalizedClaim === null ? null : "already claimed for rework",
+      anchorNodeId: anchorNode.id,
+      anchorNodeType: anchorNode.nodeType,
+      defaultReturnMode,
+      completeNodeDisabledReason,
+      hasHandoffSource: handoffSource !== null,
     },
-    "[continuation] derived",
+    "[queries.runContinuation]",
   );
 
   return {
-    claim,
-    reworkClaimAvailable: claim === null,
-    disabledReason: claim === null ? null : "already claimed for rework",
-    reentryNodeId: reentry.nodeId,
-    reentrySource: reentry.source,
+    claim: normalizedClaim,
+    reworkClaimAvailable: normalizedClaim === null,
+    disabledReason:
+      normalizedClaim === null ? null : "already claimed for rework",
+    originStatus: effectiveOriginStatus,
+    anchorNodeId: anchorNode.id,
+    anchorNodeType: anchorNode.nodeType,
+    allowedReturnModes,
+    defaultReturnMode,
+    completeNodeDisabledReason,
+    publishedSource,
+    handoffSource,
+    reentryNodeId: null,
+    reentrySource: null,
   };
 }
 
@@ -517,14 +694,29 @@ export type RunContinuationClaim = {
   ownerUserId: string;
   anchorNodeId: string;
   claimedAt: Date | null;
+  originStatus: ReworkClaimOriginStatus;
+  anchorNodeType: string | null;
+};
+
+export type RunContinuationGitSource = {
+  remote: string;
+  branch: string;
 };
 
 export type RunContinuation = {
-  // Non-null only while an ADR-160 rework claim is open (an ADR-030 takeover
-  // leaves it null — the two are told apart by `node_attempts.decision`).
+  // Non-null only while an ADR-160 / ADR-228 rework claim is open (an ADR-030
+  // takeover leaves it null — the two are told apart by `node_attempts.decision`).
   claim: RunContinuationClaim | null;
   reworkClaimAvailable: boolean;
   disabledReason: string | null;
+  originStatus: ReworkClaimOriginStatus | null;
+  anchorNodeId: string | null;
+  anchorNodeType: string | null;
+  allowedReturnModes: FailedReworkReturnMode[];
+  defaultReturnMode: FailedReworkReturnMode | null;
+  completeNodeDisabledReason: CompleteNodePreflightReason | null;
+  publishedSource: RunContinuationGitSource | null;
+  handoffSource: RunContinuationGitSource | null;
   reentryNodeId: string | null;
   reentrySource: "manifest" | "takeover_transition" | null;
 };
@@ -628,6 +820,9 @@ export const getRunDetail = cache(async function getRunDetail(
       scheduledRemovalAt: workspaces.scheduledRemovalAt,
       archivedBranch: workspaces.archivedBranch,
       removedAt: workspaces.removedAt,
+      workspaceArchivedAt: workspaces.archivedAt,
+      companyId: runs.companyId,
+      projectArchivedAt: projects.archivedAt,
       // ADR-181 D1a: the git fact loader's workspace inputs.
       agentWorkspace: runs.agentWorkspace,
       sourceAgentId: runs.sourceAgentId,
@@ -639,6 +834,8 @@ export const getRunDetail = cache(async function getRunDetail(
       rootRunId: runs.rootRunId,
       publishedBranch: workspaces.publishedBranch,
       publishedRemote: workspaces.publishedRemote,
+      handoffBranch: workspaces.handoffBranch,
+      handoffRemote: workspaces.handoffRemote,
       branchDelivery: workspaces.branchDelivery,
       promotionState: workspaces.promotionState,
       promotionClaimedAt: workspaces.promotionClaimedAt,
@@ -728,6 +925,7 @@ export const getRunDetail = cache(async function getRunDetail(
     .select({
       ownerUserId: nodeAttempts.ownerUserId,
       nodeId: nodeAttempts.nodeId,
+      nodeType: nodeAttempts.nodeType,
       startedAt: nodeAttempts.startedAt,
       decision: nodeAttempts.decision,
     })

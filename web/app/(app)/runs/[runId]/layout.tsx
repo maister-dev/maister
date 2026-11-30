@@ -31,6 +31,10 @@ import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-
 import { OperationalRunResult } from "@/components/runs/operational-run-result";
 import {
   CRASH_RECOVER_DECISION,
+  CRASHED_REWORK_CLAIM_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+  OPERATOR_INTERRUPT_DECISION,
+  REVIEW_REWORK_CLAIM_DECISION,
   TURN_LOST_DECISION,
 } from "@/lib/flows/graph/attempt-decisions";
 import { readServerClockMs } from "@/lib/server-clock";
@@ -1158,7 +1162,15 @@ export default async function RunDetailLayout({
               ? t("decisionCrashRecover")
               : d === TURN_LOST_DECISION
                 ? t("decisionTurnLost")
-                : d,
+                : d === REVIEW_REWORK_CLAIM_DECISION
+                  ? t("decisionReviewReworkClaim")
+                  : d === FAILED_REWORK_CLAIM_DECISION
+                    ? t("decisionFailedReworkClaim")
+                    : d === CRASHED_REWORK_CLAIM_DECISION
+                      ? t("decisionCrashedReworkClaim")
+                      : d === OPERATOR_INTERRUPT_DECISION
+                        ? t("decisionOperatorInterrupt")
+                        : d,
   };
   const agentRunCenterLabels: AgentRunCenterLabels = {
     failure: t.raw("failure"),
@@ -1936,6 +1948,16 @@ export default async function RunDetailLayout({
       reason: t(canAct ? "outcomeDecisionRequired" : "outcomeReadOnly"),
     };
   } else if (
+    detail.status === "Crashed" &&
+    !isOperational &&
+    detail.recoverable
+  ) {
+    nextAction = {
+      label: t("crashTitle"),
+      href: "#run-recovery",
+      reason: t(canAct ? "crashRecoverableHint" : "outcomeReadOnly"),
+    };
+  } else if (
     detail.continuation.claim ||
     detail.continuation.reworkClaimAvailable ||
     isHumanWorking
@@ -2652,7 +2674,9 @@ export default async function RunDetailLayout({
 
           {detail.continuation.claim !== null ||
           detail.continuation.reworkClaimAvailable ||
-          (detail.status === "Review" &&
+          ((detail.status === "Review" ||
+            detail.status === "Failed" ||
+            detail.status === "Crashed") &&
             detail.continuation.disabledReason !== null) ? (
             <section
               className="mt-6 rounded-[14px] border border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))] bg-accent-4-soft/30 p-5"
@@ -2663,13 +2687,33 @@ export default async function RunDetailLayout({
                 {t("handoff")}
               </h2>
               <RunContinuationActions
+                allowedReturnModes={detail.continuation.allowedReturnModes}
+                anchorNodeId={detail.continuation.anchorNodeId}
+                anchorNodeType={detail.continuation.anchorNodeType}
                 branch={detail.branch}
                 canAct={canAct}
                 claimOwnerUserId={
                   detail.continuation.claim?.ownerUserId ?? null
                 }
+                completeNodeDisabledReason={
+                  detail.continuation.completeNodeDisabledReason
+                }
+                defaultReturnMode={detail.continuation.defaultReturnMode}
                 disabledReason={detail.continuation.disabledReason}
                 displayWorktreePath={displayWorktreePath}
+                gitPanelPublishHref={gitPanelHref({
+                  runId: detail.runId,
+                  runKind: detail.runKind,
+                  actionId: "exportBranch",
+                })}
+                gitPanelTreeHref={gitPanelHref({
+                  runId: detail.runId,
+                  runKind: detail.runKind,
+                  actionId: "snapshotCommit",
+                })}
+                handoffSource={detail.continuation.handoffSource}
+                originStatus={detail.continuation.originStatus}
+                publishedSource={detail.continuation.publishedSource}
                 reentryNodeId={detail.continuation.reentryNodeId}
                 reworkClaimAvailable={detail.continuation.reworkClaimAvailable}
                 runId={detail.runId}
