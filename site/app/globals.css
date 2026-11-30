@@ -1630,6 +1630,43 @@ h2 em {
   text-underline-offset: 3px;
 }
 
+/* ---------- Roles: three ways to work ---------- */
+.roles-section {
+  border-top: 1px solid var(--line);
+  background: var(--paper-muted);
+}
+
+.roles-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(24px, 3vw, 34px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow-sm);
+}
+
+.role-card h3 {
+  margin: 14px 0 12px;
+  font-size: clamp(21px, 2vw, 26px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+}
+
+.role-card p {
+  margin: 0;
+  color: var(--body);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
 /* ---------- Why: tighter change cards ---------- */
 .hero + .section-block {
   padding-top: clamp(56px, 6vw, 80px);
@@ -2200,7 +2237,8 @@ h2 em {
     display: none;
   }
 
-  .offer-grid {
+  .offer-grid,
+  .roles-grid {
     grid-template-columns: 1fr;
   }
 

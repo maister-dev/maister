@@ -10,9 +10,12 @@ type TourVariant = `${Locale}-${TourTheme}`;
 // through the order in `tourImageSrc`, so a locale or theme without its own
 // capture still shows a real screen.
 const AVAILABLE_VARIANTS: Record<TourShotId, ReadonlyArray<TourVariant>> = {
+  product: ["en-light", "en-dark", "ru-light", "ru-dark"],
   portfolio: ["en-light", "en-dark", "ru-light", "ru-dark"],
   board: ["en-light", "en-dark", "ru-light", "ru-dark"],
   run: ["en-light", "en-dark", "ru-light", "ru-dark"],
+  scratch: ["en-light", "en-dark", "ru-light", "ru-dark"],
+  studio: ["en-light", "en-dark", "ru-light", "ru-dark"],
   inbox: ["en-light", "en-dark", "ru-light", "ru-dark"],
   review: ["en-light", "en-dark", "ru-light", "ru-dark"],
   knowledge: ["en-light", "en-dark", "ru-light", "ru-dark"],

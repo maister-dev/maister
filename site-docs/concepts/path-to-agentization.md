@@ -39,3 +39,21 @@ Advance once the previous level runs with predictable results:
 Even at full autonomy, nothing disappears into a black box. Platform-agent
 Runs, child Runs, check results, budgets, human interventions, and outcomes all
 stay visible and inspectable in the same control plane.
+
+## Solo engineers and growing teams
+
+- **Solo engineer:** stay at Level 1 ([Scratch Runs](/guides/solo-workflow-and-scratch-runs),
+  [Personal Librarian](/guides/personal-librarian), and [Product view](/guides/product-workspace))
+  when you want fast conversational work in isolated branches, and move repeated
+  routines to Level 2 Flows whenever you want automated checks or mixed models.
+- **Product and engineering teams:** pair these four levels with
+  [Multi-project Spaces](/guides/spaces-and-coordinated-release) so product
+  owners track outcomes across repositories while engineers govern pipelines and
+  coordinated releases.
+
+## Related guides
+
+- [Solo workflow and Scratch Runs](/guides/solo-workflow-and-scratch-runs)
+- [Work in the Product view](/guides/product-workspace)
+- [Flow Studio and packages](/studio/flow-studio-and-packages)
+- [Operational agents](/guides/operational-agents)

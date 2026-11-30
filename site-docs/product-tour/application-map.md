@@ -21,6 +21,9 @@ and project permissions.
 
 | Area | What you do there |
 | --- | --- |
+| Engineering / Product switch (top bar) | Toggle between full engineering screens (`Alt+2`) and the conversation-first [Product view](/guides/product-workspace) (`Alt+1`) over the same projects and permissions. |
+| Spaces (Product view & Engineering links) | Coordinate [multi-project Spaces](/guides/spaces-and-coordinated-release): shared discussions, Space Librarian, cross-repo initiatives, outcome review, and coordinated release. |
+| Launch run (`Cmd/Ctrl+K`) | Open a [Scratch Run](/guides/solo-workflow-and-scratch-runs) in dialogue mode or resume an idle session from anywhere. |
 | Desk / Work / Activity | Track active runs, find tasks across projects, and catch up on recent events. |
 | Librarian (top bar) | Open a private chat to find, create, clarify, launch, and track work. |
 | Projects | Open the portfolio, connect repositories, and enter a project workspace. |
@@ -84,11 +87,18 @@ Each main screen answers one practical question:
 
 Jump straight to the surface that fits what you have in front of you:
 
+- A quick solo task or investigation: press `Cmd/Ctrl+K` for a
+  [Scratch Run](/guides/solo-workflow-and-scratch-runs).
+- Product scope, prototype previews, or multi-repo initiatives: switch to
+  **Product** view ([guide](/guides/product-workspace)) or open a
+  [Space](/guides/spaces-and-coordinated-release).
 - A repository: [connect a project](/guides/register-a-project), then open its
   [project workspace](/product-tour/project-workspace).
 - A feature request or bug report: add a task on the
   [project board](/product-tour/tasks-and-runs).
-- A workflow to change: open [Flow Studio](/studio/flow-studio-and-packages).
+- A workflow, skill, or MCP package: open
+  [Flow Studio](/studio/flow-studio-and-packages) or the
+  [public catalog import guide](/studio/skills-and-mcp-catalog).
 - Competing approaches to test: create a
   [comparison Study](/evaluation/run-comparison).
 - A question or alert from an agent: open **Inbox** and follow the link to its

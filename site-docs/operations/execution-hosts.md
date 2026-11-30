@@ -60,6 +60,8 @@ limits, unacknowledged backlog limits, retained backlog limits, and control
 reserve limits. Check web ingestion, Postgres availability, supervisor logs, and
 free disk space before raising capacity limits.
 
+![Execution host diagnostics screen showing registered hosts, event streams, and projection consumers](/assets/screens/en/execution-hosts.png)
+
 - A Flow node paused for host pressure shows the reason and defaults to
   **Resume as-is**. MAIster attempts automatic resume once the host admits work
   again and capacity allows. Stop and restart controls remain available.
@@ -112,13 +114,56 @@ in packages and configure execution credentials on every eligible host.
 
 To restrict host selection to specific projects, set
 `MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS` to a JSON array of project IDs on
-the web service. One deployment supports one primary supervisor plus at most one
-additional supervisor. Give the additional supervisor its own URL and key. Its
-optional `projectIds` list narrows eligible projects further. Set `draining` to
-`true` in that descriptor and reload the web service to stop assigning new work
-there. Keep the endpoint configured while it still owns existing Runs. After an
-outage, restore network access, the original supervisor state, and its worktrees
-so the web service can reconcile pending operations.
+the web service. You can also control the primary supervisor's capacity and
+draining state on the web service with
+`MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS` and
+`MAISTER_SELECTED_EXECUTION_HOST_DRAIN=true`.
+
+One deployment supports one primary supervisor plus at most one additional
+supervisor. Give each supervisor its own `MAISTER_WORKSPACE_REPOSITORIES` map
+(on the supervisor host) and register the additional host via
+`MAISTER_ADDITIONAL_EXECUTION_HOSTS` (on the web service):
+
+```json
+// Supervisor environment: MAISTER_WORKSPACE_REPOSITORIES
+{
+  "proj_payments": {
+    "remoteUrl": "git@github.com:org/payments.git",
+    "defaultBranch": "main"
+  }
+}
+```
+
+```json
+// Web service environment: MAISTER_ADDITIONAL_EXECUTION_HOSTS
+[
+  {
+    "url": "https://supervisor-eu.internal:7777",
+    "hostKey": "eh_eu_worker_01",
+    "displayName": "EU build host",
+    "projectIds": ["proj_payments"],
+    "maxConcurrentRuns": 4,
+    "draining": false
+  }
+]
+```
+
+Set `draining` to `true` and reload the web service to stop assigning new work
+to that host while existing Runs finish. Keep the endpoint configured while it
+still owns existing Runs. After an outage, restore network access, the original
+supervisor state, and its worktrees so the web service can reconcile pending
+operations.
+
+### Separate model keys and agent subscriptions per host
+
+Each execution host spawns its own coding-agent adapters and resolves
+`env:NAME` references and CLI logins locally. As a result, separate connected
+supervisors can run with different model API keys, different agent
+subscriptions, different outbound network access, or separate hardware pools—for
+example, one supervisor bound to a team's Claude/Codex account for internal
+repositories and a second supervisor with isolated API keys for another project
+perimeter. Ensure every runner profile you expect to launch on a host has its
+binary and credentials present on that host.
 
 ## Prepare the selected MCP servers
 

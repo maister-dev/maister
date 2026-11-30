@@ -1,39 +1,66 @@
 ---
 title: "Work in the Product view"
-description: "Start project conversations, track work that needs your input, and review pinned agent results."
+description: "Switch between Engineering and Product views, run project conversations, preview versioned prototypes, and follow progress across projects and Spaces."
 ---
 
-Choose **Product** in the header to run project conversations and check items waiting for your input. Switch back to **Engineering** to open the full engineering screens. MAIster saves that choice on your account.
+MAIster offers two workspace views over the exact same projects, tasks, Runs, Inbox, and permissions:
 
-## Start a conversation
+- **Engineering view** (`Alt+2`) — built for developers and operators managing Flow pipelines, diffs, Git branches, MCPs, runners, and coordinated releases.
+- **Product view** (`Alt+1`) — built for product owners, PMs, stakeholders, and solo builders who want a conversation-first rail, clear execution progress, versioned artifact previews, and multi-project Spaces without navigating engineering boards.
 
-1. Pick a project in the left rail and choose **New conversation**.
-2. Type a message, or pick a prompt suggestion and edit it.
-3. Send the message to start work. Opening a draft or choosing a suggestion leaves execution capacity free.
+Switch between **Engineering** and **Product** at any time in the top header. MAIster saves the active view on your account and preserves your current project, Run, and permissions.
 
-Open earlier conversations from the project list. Click a task badge to jump to the linked task. Choose **Archive** to remove a conversation from your rail, and restore it from **Archived conversations**. Your archive applies to your account alone.
+![Product view showing the Engineering/Product header switcher, Conversations rail, Create space button, and Project work overview](/assets/screens/en/product-workspace.png)
 
-## See what needs attention
+## Prerequisites
 
-Click the project name to open its overview: pending questions, tasks in progress, requests waiting to start, and active agents. Select any item to inspect its Run or launch request. Expand **Task board** to work with the project's board.
+- An active MAIster account with read access to at least one project (starting conversations or sending items to tasks requires project write permissions).
+- At least one enabled **Ready** ACP runner on the installation.
 
-## Review an agent result
+## Start and organize conversations
 
-Click a named result in the conversation, or open **Preview** and pick a version. Choose **Back to conversation** to close the preview. A link to a specific version opens that exact version.
+1. Pick a project in the left **Conversations** rail and choose **New conversation** (or start a private thread under **Unbound** before assigning it to a project or Space).
+2. Type a message or pick a prompt suggestion and edit it.
+3. Send the message to start work. Opening a draft or choosing a suggestion uses no execution capacity.
 
-Select an element inside the preview or from the **Element** list:
+Earlier conversations stay listed under each project. Click a task badge to jump to the linked task. Choose **Archive** to hide a conversation from your rail without stopping any active Run, and restore it from **Archive** at any time. Your archive belongs only to your account.
 
-- In a writable scratch conversation, write a comment and choose **Send feedback**.
-- In a task Run or an ended conversation, select an element and choose **Start a follow-up conversation**. MAIster gives the agent that version as a reference and links the new conversation back to it.
+## Track progress without board clutter
 
-Choose **Share** inside the conversation or beside the preview to copy a link. Recipients need current access to the project and the Run's source.
+Click a project name in the left rail to open **Project work**:
 
-Choose **Send to task** to send discussion messages, a pinned artifact, or both. Create a new task or find an existing one by name or number. If the selected messages change while you edit, choose **Refresh discussion selection** and submit again; MAIster keeps your target task and draft fields in the form.
+- **Tasks in progress** — active work with step progress indicators.
+- **Waiting to start** — queued launches or requests awaiting admission.
+- **Working agents** — running Scratch and Flow sessions.
+- **Pending decisions** — questions and approvals waiting for your input.
 
-## Work across projects
+Select any row to inspect its Run or launch request. Expand **Task board** at the bottom when you want to view or work with the native project board directly.
 
-Open a Space in **Conversations** to see work across its projects. The project name opens its usual work view. In a shared conversation, ask the Librarian a question about the relevant projects. To change its proposal, reply in that conversation. Confirm the proposal to create the listed tasks and dependencies. Each task links back to the initiative and its original conversation.
+## Preview versioned artifacts and send to a task
 
-Open the initiative to review each agreed criterion and its pinned sample. Choose **Accept outcome** when it is ready. **Return for changes** adds your comment to the same conversation. For an outcome that needs a release, open **Engineering details** to see where compatibility or installation still needs confirmation.
+When an agent publishes an immutable artifact revision (such as an interactive HTML prototype preview):
 
-From the Engineering desk or a project, open its Space and select the initiative under **Coordinated delivery**. Review the final combination and the intermediate steps before applying a change. **Check installed state** compares the enrolled target with the pinned revision. If a step needs recovery, the operator can choose **Restore the previous installation**. Platform deployment and rollback are performed in the external deployment system and confirmed by its enrolled observer.
+1. Click the named artifact in the conversation, or open **Preview** and pick a revision (`v1`, `v2`, …). Choose **Back to conversation** to close the side preview.
+2. Select an element directly inside the preview or from the **Element** list:
+   - In an open scratch conversation, write a comment and choose **Send feedback** to generate the next pinned revision.
+   - In a task Run or finished conversation, select an element and choose **Start a follow-up conversation**. MAIster passes that exact revision as reference context and links the new conversation back to it.
+3. Choose **Share** inside the conversation or beside the preview to copy an authenticated link to that exact revision. Recipients must hold current access to the project and the Run's source.
+4. Choose **Send to task** to attach discussion excerpts, a pinned artifact revision, or both to a new or existing task. If the selected messages change while you edit the form, choose **Refresh discussion selection** and submit again without losing your draft fields.
+
+## Coordinate across multiple repositories with Spaces
+
+When a product initiative spans more than one repository, group those projects into a **Space** from the **Conversations** rail (**Create space**). Inside a Space, your team shares discussions with the **Space Librarian**, confirms multi-repo proposals atomically into linked project tasks, reviews outcomes against pinned artifact samples, and hands release-coupled changes to Engineering's 2x2 compatibility release view.
+
+Read the full [Multi-project Spaces and coordinated release guide](/guides/spaces-and-coordinated-release).
+
+## Failure signals
+
+- **Cannot start a conversation or Send to task** — Check that your account has contributor/write permissions on that project and that at least one runner is **Ready**.
+- **Shared artifact link shows access denied** — Share links enforce live project and source permissions; ask a project owner to grant access.
+- **Task board looks empty** — Expand **Task board** to load board cards on demand, and check project filters.
+
+## Related guides
+
+- [Multi-project Spaces and coordinated release](/guides/spaces-and-coordinated-release)
+- [Solo workflow and Scratch Runs](/guides/solo-workflow-and-scratch-runs)
+- [Application map](/product-tour/application-map)

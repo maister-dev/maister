@@ -119,6 +119,8 @@ To trust a revision, open **Trust review**, inspect its full inventory (Flows, a
 
 Trust applies to one revision at a time. Every new version needs its own review, even from the same source. Reserve `MAISTER_TRUSTED_FLOW_SOURCE_PREFIXES` for repositories you control.
 
+For public npm `stdio` MCP servers imported through Flow Studio, package trust and supervisor execution approval are separate decisions: operators also approve the SHA-256 `artifactDigest` in `MAISTER_MCP_ALLOWED_DIGESTS` on every eligible execution host. See [Assemble packages with public skills and MCPs](/studio/skills-and-mcp-catalog) and [Prepare the selected MCP servers](/operations/execution-hosts#prepare-the-selected-mcp-servers).
+
 ## Attach to a project and pin
 
 1. Open **Project → Packages** and choose **Attach**.
