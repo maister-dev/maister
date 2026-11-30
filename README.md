@@ -12,10 +12,11 @@
 > **Status: beta until v1.0** — the beta ends with full multi-host support.
 > Versioning and release mechanics are described in [RELEASING.md](RELEASING.md).
 
-Your team defines its own software delivery process (**Flows**), whether for a
-single repository or across several repos through initiatives in **Spaces**.
-Human tasks and agent work live in one workspace that tracks current progress,
-acceptance checks, and what is ready to ship.
+Your team can start from ready-made delivery packages (**Flows**) or define its
+own rules, then share and reuse them across projects — for a single repository
+or across several repos through initiatives in **Spaces**. Human tasks and agent
+work live in one workspace that tracks progress, acceptance checks, and what is
+ready to ship.
 
 **Platform and project agents** keep persistent memory across runs. You can
 assign them to Flow steps, summon them with `@mentions` in task comments, hand

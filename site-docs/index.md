@@ -3,23 +3,23 @@ title: "MAIster documentation"
 description: "Build delivery flows, run platform and project AI agents with persistent memory, and coordinate multi-repository work on your own servers."
 ---
 
-In MAIster, your team defines its own software delivery process (**Flows**) —
-for a single repository or across several repos through initiatives in
-**Spaces**. Human tasks and agent work live in one workspace that shows current
-progress, acceptance checks, and what is ready to ship.
+In MAIster, your team can start with ready-made delivery packages (**Flows**) or
+build its own rules, then share and reuse them across projects — for a single
+repository or across several repos through initiatives in **Spaces**. Human
+tasks and agent work live on one board showing progress, acceptance checks, and
+what is ready to ship.
 
-**Platform and project agents** work alongside the team with persistent memory
-across runs. You can assign an agent to a Flow step, summon it with an
-`@mention` inside a task comment, give it a standalone assignment, or trigger it
-on a cron schedule, platform event, or webhook. That covers anything from
-triaging incoming requests to inspecting logs and diagnosing stands. Changes go
-through team review or move forward automatically under your project rules.
+**Platform and project agents** keep persistent memory across runs. Assign them
+to Flow steps, call them with `@mentions` in task comments, hand them standalone
+assignments, or run them on schedules, platform events, and webhooks to triage
+requests, inspect logs, and diagnose stands. Changes pass through team review or
+move forward automatically under your project rules.
 
-When you want familiar chat mode without setting up a pipeline, open a
-**Scratch Run** (`Cmd/Ctrl+K`) or your **Personal Librarian** and turn repeated
-work into a pinned Flow later. Everything runs on your own servers across one or
-more supervisor hosts, with different models, harnesses, API keys, and
-subscriptions for each kind of job.
+When you want quick chat mode without setting up a pipeline, open a **Scratch
+Run** (`Cmd/Ctrl+K`) or your **Personal Librarian** and turn repeated work into
+a reusable Flow later. Everything runs on your own servers across one or more
+supervisor hosts, with different models, harnesses, API keys, and subscriptions
+for each job.
 
 ## Choose your starting path
 

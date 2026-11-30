@@ -217,6 +217,14 @@ export default async function LandingPage({
               {content.hero.title} <em>{content.hero.accent}</em>
             </h1>
             <p className="hero-body">{content.hero.body}</p>
+            <ul className="hero-pillars">
+              {content.hero.pillars.map((pillar) => (
+                <li key={pillar.title}>
+                  <strong>{pillar.title}</strong>
+                  <p>{pillar.body}</p>
+                </li>
+              ))}
+            </ul>
             <div className="cta-row">
               <a className="button button-primary" href={quickstart}>
                 {content.hero.primary} <span aria-hidden="true">→</span>

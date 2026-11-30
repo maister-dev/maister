@@ -57,6 +57,7 @@ type LandingContent = {
     title: string;
     accent: string;
     body: string;
+    pillars: ReadonlyArray<{ title: string; body: string }>;
     primary: string;
     secondary: string;
     install: {
@@ -266,7 +267,21 @@ const CONTENT = {
       eyebrow: "Open source · self-hosted · MIT license · beta",
       title: "One workspace for",
       accent: "product, engineering, and AI agents.",
-      body: "Your team defines its own delivery process (Flow), whether for a single repository or across several repos through initiatives. Tasks for teammates and agents live in one workspace that shows current progress, acceptance checks, and what is ready to ship. Platform and project agents build memory across runs: assign them to Flow steps, call them straight from a task comment, hand them standalone assignments, or trigger them on schedules, events, and webhooks to triage requests, inspect logs, and diagnose stands. Changes go through team review or move forward automatically under your rules. Everything runs on your own servers across multiple hosts with different models, harnesses, API keys, and subscriptions for each kind of work.",
+      body: "Delivery flows, team tasks, and persistent AI agents in one workspace, running on your own servers with different hosts, models, harnesses, and subscriptions.",
+      pillars: [
+        {
+          title: "Ready-made or custom Flows",
+          body: "Start from ready-made Flow packages, skills, and MCP servers or define your own rules, then share and reuse them across projects.",
+        },
+        {
+          title: "Shared human and agent work",
+          body: "Track progress, acceptance checks, and feature readiness on one board, including across multiple repositories via initiatives.",
+        },
+        {
+          title: "Agents with memory and triggers",
+          body: "Assign agents to Flow steps, call them with @mentions in tasks, or trigger them on schedules, events, and webhooks.",
+        },
+      ],
       primary: "Get started",
       secondary: "Read the docs",
       install: {
@@ -305,9 +320,9 @@ const CONTENT = {
       items: [
         {
           role: "01 · Engineering teams",
-          title: "Define delivery processes on your terms",
-          body: "Build versioned Flow graphs in Flow Studio, assign different agents, harnesses, and models to each step, import skills from skills.sh and servers from the official MCP Registry, and route runs across your supervisor hosts.",
-          meta: "Engineering view · Flow Studio · multi-host",
+          title: "Run ready-made Flows or build your own",
+          body: "Adopt off-the-shelf Flow packages, share them across teams, and reuse them on different projects, or design your own graphs in Flow Studio. Assign different agents, harnesses, and models per step, import skills from skills.sh and servers from the MCP Registry, and ship through human review or project rules.",
+          meta: "Flow packages · Flow Studio · multi-host",
         },
         {
           role: "02 · Product owners & PMs",
@@ -482,30 +497,24 @@ const CONTENT = {
         },
         {
           number: "06",
-          title: "Solo chat mode to managed pipelines",
-          body: "Work solo in a Scratch Run (Cmd/Ctrl+K) or with your Personal Librarian inside an isolated worktree. Keep conversational speed for exploration, then turn repeated steps into a versioned Flow.",
-          meta: "Scratch Runs · Personal Librarian · Flows",
-        },
-        {
-          number: "07",
           title: "Checks, CI waits, and ruled delivery",
           body: "Run integration and end-to-end checks inside the workflow, push a branch, and wait for external CI without tying up an agent slot. Deliver via human review and PR, local merge, or policy-gated auto-promotion.",
           meta: "in-run checks · CI waits · safe delivery",
         },
         {
-          number: "08",
+          number: "07",
           title: "Human checkpoints and fast rework",
           body: "Agents pause mid-Flow or mid-assignment to ask structured questions in Inbox and resume from their checkpoint on your answer. Claim Review, Failed, or Crashed runs locally, fix the worktree, and restart or continue past the node.",
           meta: "node questions · local rework · inbox",
         },
         {
-          number: "09",
+          number: "08",
           title: "Compare workflows, agents, and models",
           body: "Run the same task across workflow versions, harnesses, and models in Evaluation Lab. Compare check verdicts and AI-judge scores beside elapsed time and token usage.",
           meta: "Evaluation Lab · quality · tokens",
         },
         {
-          number: "10",
+          number: "09",
           title: "Knowledge backed by sources",
           body: "Project Brain indexes repository docs and lessons from past tasks. Company Brain tracks shared company and project records linked to source evidence, with separate publication and fact confirmation.",
           meta: "Project Brain · Company Brain · sources",
@@ -526,8 +535,8 @@ const CONTENT = {
     },
     packages: {
       eyebrow: "Workflow packages",
-      title: "Package your workflows, agents, skills, and MCPs in Git.",
-      body: "Flows, platform agents, skills, and MCP templates live in tag-pinned Git packages. Start from the public catalog or assemble your own package in Flow Studio by pulling skills from skills.sh and servers from the official MCP Registry.",
+      title: "Use ready-made packages, build your own, and reuse across projects.",
+      body: "Flows, platform agents, skills, and MCP templates live in tag-pinned Git packages. Pick a proven package from the catalog, share your team's setup across repositories, or assemble a custom package in Flow Studio from skills.sh and the official MCP Registry.",
       items: [
         {
           id: "aif",
@@ -834,7 +843,21 @@ const CONTENT = {
       eyebrow: "Открытый код · на ваших серверах · лицензия MIT · бета",
       title: "Общее пространство",
       accent: "для продукта, инженеров и ИИ-агентов.",
-      body: "Команда собирает процесс разработки (Flow) по своим правилам, в том числе поверх нескольких репозиториев через инициативы. Задачи людей и агентов живут в одном месте, где сразу видны прогресс, критерии приёмки и готовность фичи. Платформенные и проектные агенты копят память между запусками: их можно назначить на шаги Flow, позвать по @упоминанию из задачи, выдать отдельное поручение или запускать по расписанию, событиям и вебхукам. Так агенты разбирают входящие запросы, читают логи и диагностируют стенды. Изменения проходят ревью команды или выходят автоматически по правилам проекта. Всё работает на ваших серверах с разными хостами, моделями, харнессами, ключами и подписками под каждую задачу.",
+      body: "Процессы разработки (Flow), задачи команды и постоянные ИИ-агенты в одном месте, на ваших серверах с разными хостами, моделями, харнессами и подписками.",
+      pillars: [
+        {
+          title: "Готовые и свои процессы",
+          body: "Берите готовые пакеты Flow, навыки и MCP-сервера или собирайте свои правила, делитесь ими и переиспользуйте на разных проектах.",
+        },
+        {
+          title: "Общая работа людей и агентов",
+          body: "Прогресс, критерии приёмки и готовность фичи видны на одной доске, в том числе поверх нескольких репозиториев через инициативы.",
+        },
+        {
+          title: "Агенты с памятью и триггерами",
+          body: "Назначайте агентов на шаги Flow, зовите по @упоминанию из задач или запускайте по расписанию, событиям и вебхукам.",
+        },
+      ],
       primary: "Начать",
       secondary: "Документация",
       install: {
@@ -873,9 +896,9 @@ const CONTENT = {
       items: [
         {
           role: "01 · Инженерная команда",
-          title: "Стройте процессы доставки под себя",
-          body: "Собирайте версионированные графы Flow во Флоу-студии, назначайте разных агентов, харнессы и модели на конкретные шаги, подключайте скиллы из skills.sh и серверы из официального реестра MCP, распределяйте запуски между супервизорами.",
-          meta: "Инженерный вид · Флоу-студия · мультихост",
+          title: "Готовые пакеты или свой процесс доставки",
+          body: "Подключайте готовые пакеты Flow, делитесь ими и переиспользуйте между проектами или собирайте свои графы во Флоу-студии. Назначайте разных агентов, харнессы и модели на конкретные шаги, импортируйте скиллы из skills.sh и серверы из реестра MCP, выпускайте код через ревью команды или по правилам проекта.",
+          meta: "пакеты Flow · Флоу-студия · мультихост",
         },
         {
           role: "02 · Продукт и управление",
@@ -1050,30 +1073,24 @@ const CONTENT = {
         },
         {
           number: "06",
-          title: "От solo-диалога к полноценным пайплайнам",
-          body: "Работайте в одиночку в Черновом запуске (Cmd/Ctrl+K) или с Личным библиотекарем в управляемой рабочей копии. Оставляйте чат для быстрых экспериментов, а повторяющиеся шаги оформляйте в версионированный Flow.",
-          meta: "Черновой запуск · Личный библиотекарь · Flow",
-        },
-        {
-          number: "07",
           title: "Проверки, ожидание CI и выпуск по правилам",
           body: "Запускайте интеграционные и сквозные тесты внутри сценария, публикуйте ветку и ждите внешний CI без удержания слота агента. Выпускайте изменения через ревью команды и PR, локальное слияние или автослияние по правилам проекта.",
           meta: "проверки в запуске · ожидание CI · безопасный выпуск",
         },
         {
-          number: "08",
+          number: "07",
           title: "Вопросы по ходу работы и быстрая доработка",
           body: "Шаг Flow или агент-специалист может поставить себя на паузу, задать вопрос в «Входящих» и продолжить с сохранённой точки после вашего ответа. Заберите Review, Failed или Crashed запуск на локальную правку и продолжите после исправленного узла.",
           meta: "вопросы из узла · локальная доработка · входящие",
         },
         {
-          number: "09",
+          number: "08",
           title: "Сравнение сценариев, агентов и моделей",
           body: "Прогоняйте одну задачу на разных версиях сценария, харнессах и моделях в Лаборатории сравнений. Сопоставляйте вердикты проверок и оценки ИИ-судей со временем работы и расходом токенов.",
           meta: "Лаборатория сравнений · качество · токены",
         },
         {
-          number: "10",
+          number: "09",
           title: "Знания с привязкой к источникам",
           body: "Мозг проекта индексирует документы репозитория и уроки из прошлых задач. База знаний компании хранит общие записи со ссылками на источники, разделяя публикацию и подтверждение фактов.",
           meta: "Мозг проекта · База знаний компании · источники",
@@ -1094,8 +1111,8 @@ const CONTENT = {
     },
     packages: {
       eyebrow: "Пакеты процессов",
-      title: "Процессы, агенты, скиллы и MCP в версионированном пакете.",
-      body: "Flow, платформенные агенты, скиллы и шаблоны MCP живут в Git-репозиториях с закреплением по тегу. Берите готовые методики из каталога или собирайте свой пакет во Флоу-студии с импортом скиллов из skills.sh и серверов из официального реестра MCP.",
+      title: "Берите готовые пакеты, собирайте свои и переиспользуйте между проектами.",
+      body: "Flow, платформенные агенты, скиллы и шаблоны MCP живут в Git-репозиториях с закреплением по тегу. Подключайте готовые методики из каталога, делитесь рабочим пакетом между проектами и командами или собирайте свой во Флоу-студии с импортом из skills.sh и реестра MCP.",
       items: [
         {
           id: "aif",
