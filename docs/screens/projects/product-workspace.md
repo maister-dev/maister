@@ -12,7 +12,7 @@ Use the same project, Run and source grants as the native screens. Action contro
 
 ## Navigation
 
-The header and mobile menu switch views. The rail starts with Inbox and Activity. Projects open their work overview or a scoped conversation draft. Run links use their native path. A task Run can start a separate project conversation with a link to the originating task.
+The header and mobile menu switch views. Both the desktop rail and the mobile drawer show only Inbox, Activity, and the project/conversation tree in Product view; engineering and admin sections stay hidden until the user switches back to Engineering (direct authorized URLs remain valid). Projects open their work overview or a scoped conversation draft. Run links use their native path. A task Run can start a separate project conversation with a link to the originating task.
 
 ## Layout & regions
 

@@ -8,11 +8,11 @@ import type { ProductWorkspaceMode } from "@/lib/product-workspace/preferences";
 import type { ReactElement, ReactNode } from "react";
 
 import { Bars3Icon } from "@heroicons/react/24/outline";
-import { useTranslations } from "next-intl";
 import { usePathname } from "next/navigation";
 import { useId, useState } from "react";
 
 import { LeftRailNav } from "@/components/chrome/left-rail-nav";
+import { selectProductRailSections } from "@/components/chrome/left-rail-sections";
 import { Button } from "@/components/ui/button";
 import { ModalSurface } from "@/components/ui/modal";
 import { workspacePresentation } from "@/lib/product-workspace/navigation";
@@ -40,7 +40,6 @@ export function MobileRailDrawer({
   workspaceMode?: ReactNode;
   workspacePreference?: ProductWorkspaceMode;
 }): ReactElement {
-  const t = useTranslations("productWorkspace");
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
   const titleId = useId();
@@ -96,28 +95,12 @@ export function MobileRailDrawer({
             badges={badges}
             comingSoon={comingSoon}
             sections={
-              showProjects
-                ? sections.filter(
-                    ({ id }) => id === "inbox" || id === "activity",
-                  )
-                : sections
+              showProjects ? selectProductRailSections(sections) : sections
             }
             variant="expanded"
           />
           <div className="mt-4 min-h-0 flex-1 overflow-y-auto border-t border-line pt-4">
-            {showProjects}
-            {showProjects ? (
-              <LeftRailNav
-                ariaLabel={t("otherSections")}
-                badges={badges}
-                comingSoon={comingSoon}
-                sections={sections.filter(
-                  ({ id }) => id !== "inbox" && id !== "activity",
-                )}
-                variant="expanded"
-              />
-            ) : null}
-            {activity}
+            {showProjects ? showProjects : activity}
           </div>
         </ModalSurface>
       ) : null}

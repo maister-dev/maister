@@ -17,6 +17,20 @@ type RailNavigationLabelKey =
   | "users"
   | "work";
 
+export const PRODUCT_RAIL_SECTION_IDS = ["inbox", "activity"] as const;
+
+export function selectProductRailSections(
+  sections: readonly LeftRailNavSection[],
+): LeftRailNavSection[] {
+  const byId = new Map(sections.map((section) => [section.id, section]));
+
+  return PRODUCT_RAIL_SECTION_IDS.flatMap((id) => {
+    const section = byId.get(id);
+
+    return section ? [section] : [];
+  });
+}
+
 export function buildLeftRailSections(
   label: (key: RailNavigationLabelKey) => string,
   userRole: GlobalRole | undefined,

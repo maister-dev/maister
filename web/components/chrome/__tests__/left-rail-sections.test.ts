@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { buildLeftRailSections } from "@/components/chrome/left-rail-sections";
+import {
+  buildLeftRailSections,
+  selectProductRailSections,
+} from "@/components/chrome/left-rail-sections";
 
 const label = (key: string): string => key;
 
@@ -52,5 +55,15 @@ describe("buildLeftRailSections", () => {
       "scheduler",
       "settings",
     ]);
+  });
+});
+
+describe("selectProductRailSections", () => {
+  it("keeps only Inbox and Activity in that order and hides all engineering and admin sections", () => {
+    const adminSections = buildLeftRailSections(label, "admin");
+
+    expect(
+      selectProductRailSections(adminSections).map((section) => section.id),
+    ).toEqual(["inbox", "activity"]);
   });
 });
