@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CRASHED_REWORK_CLAIM_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+  HUMAN_REWORK_ACTION_SOURCE,
+  isReworkClaimDecision,
+  REWORK_CLAIM_DECISIONS,
+  REVIEW_REWORK_CLAIM_DECISION,
+  reworkClaimDecisionForStatus,
+  reworkClaimOriginStatus,
+} from "@/lib/flows/graph/attempt-decisions";
+import { claimTakeover } from "@/lib/flows/graph/ledger";
+import {
   effectiveAttempts,
   nonCorrectionAttemptCount,
 } from "@/lib/flows/graph/rework-baseline";
@@ -11,7 +22,11 @@ import {
 // a failed iteration. The bound is moved, not removed — a separate
 // MAISTER_MAX_OPERATOR_RESTARTS cap bounds them per run.
 
-type Attempt = { nodeId: string; decision: string | null };
+type Attempt = {
+  nodeId: string;
+  decision: string | null;
+  actionCompletion?: { source?: string | null } | null;
+};
 
 function ledger(...decisions: Array<string | null>): Attempt[] {
   return decisions.map((decision) => ({ nodeId: "implement", decision }));
@@ -144,5 +159,159 @@ describe("T-CR8 ADR-175 — crash recovers are outside the rework epoch too", ()
       ),
     ).toBe(3);
     expect(3 > maxLoops).toBe(true);
+  });
+});
+
+describe("T-FC2 ADR-228 — failed/crashed rework claim & human_rework provenance", () => {
+  it("T-FC2: round-trips rework claim decision helpers and rejects unknown/null values", () => {
+    expect(REWORK_CLAIM_DECISIONS).toEqual([
+      REVIEW_REWORK_CLAIM_DECISION,
+      FAILED_REWORK_CLAIM_DECISION,
+      CRASHED_REWORK_CLAIM_DECISION,
+    ]);
+    expect(isReworkClaimDecision(REVIEW_REWORK_CLAIM_DECISION)).toBe(true);
+    expect(isReworkClaimDecision(FAILED_REWORK_CLAIM_DECISION)).toBe(true);
+    expect(isReworkClaimDecision(CRASHED_REWORK_CLAIM_DECISION)).toBe(true);
+    expect(isReworkClaimDecision("operator_interrupt")).toBe(false);
+    expect(isReworkClaimDecision("rework")).toBe(false);
+    expect(isReworkClaimDecision(null)).toBe(false);
+    expect(isReworkClaimDecision(undefined)).toBe(false);
+    expect(isReworkClaimDecision("")).toBe(false);
+
+    expect(reworkClaimOriginStatus(REVIEW_REWORK_CLAIM_DECISION)).toBe(
+      "Review",
+    );
+    expect(reworkClaimOriginStatus(FAILED_REWORK_CLAIM_DECISION)).toBe(
+      "Failed",
+    );
+    expect(reworkClaimOriginStatus(CRASHED_REWORK_CLAIM_DECISION)).toBe(
+      "Crashed",
+    );
+    expect(reworkClaimOriginStatus("operator_interrupt")).toBeNull();
+    expect(reworkClaimOriginStatus("unknown")).toBeNull();
+    expect(reworkClaimOriginStatus(null)).toBeNull();
+    expect(reworkClaimOriginStatus(undefined)).toBeNull();
+
+    expect(reworkClaimDecisionForStatus("Review")).toBe(
+      REVIEW_REWORK_CLAIM_DECISION,
+    );
+    expect(reworkClaimDecisionForStatus("Failed")).toBe(
+      FAILED_REWORK_CLAIM_DECISION,
+    );
+    expect(reworkClaimDecisionForStatus("Crashed")).toBe(
+      CRASHED_REWORK_CLAIM_DECISION,
+    );
+    expect(reworkClaimDecisionForStatus("Running")).toBeNull();
+    expect(reworkClaimDecisionForStatus("HumanWorking")).toBeNull();
+    expect(reworkClaimDecisionForStatus("Done")).toBeNull();
+    expect(reworkClaimDecisionForStatus(null)).toBeNull();
+    expect(reworkClaimDecisionForStatus(undefined)).toBeNull();
+  });
+
+  it("T-FC2: excludes failed/crashed rework claims and human_rework attempts without double-counting, while preserving review_rework_claim", () => {
+    const attempts: Attempt[] = [
+      { nodeId: "implement", decision: FAILED_REWORK_CLAIM_DECISION },
+      { nodeId: "implement", decision: CRASHED_REWORK_CLAIM_DECISION },
+      {
+        nodeId: "implement",
+        decision: "pass",
+        actionCompletion: { source: HUMAN_REWORK_ACTION_SOURCE },
+      },
+      {
+        nodeId: "implement",
+        decision: "rework",
+        actionCompletion: { source: HUMAN_REWORK_ACTION_SOURCE },
+      },
+      {
+        nodeId: "implement",
+        decision: null,
+        actionCompletion: { source: HUMAN_REWORK_ACTION_SOURCE },
+      },
+      {
+        nodeId: "implement",
+        decision: FAILED_REWORK_CLAIM_DECISION,
+        actionCompletion: { source: HUMAN_REWORK_ACTION_SOURCE },
+      },
+      { nodeId: "implement", decision: REVIEW_REWORK_CLAIM_DECISION },
+      { nodeId: "implement", decision: "rework" },
+      {
+        nodeId: "checks",
+        decision: "rework",
+        actionCompletion: { source: HUMAN_REWORK_ACTION_SOURCE },
+      },
+    ];
+
+    expect(nonCorrectionAttemptCount(attempts, "implement")).toBe(6);
+    expect(nonCorrectionAttemptCount(attempts, "checks")).toBe(1);
+    expect(effectiveAttempts(8, 0, 6)).toBe(2);
+  });
+
+  it("T-FC2: claimTakeover inherits prior reworkBaseline instead of resetting to null", async () => {
+    const makeFakeDb = (
+      latestRow: {
+        id: string;
+        attempt: number;
+        checkpointRef: string | null;
+        acpSessionId: string | null;
+        errorReason: string | null;
+        reworkBaseline: number | null;
+      } | null,
+    ) => {
+      let insertedRow: Record<string, unknown> | null = null;
+      const db = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              orderBy: () => ({
+                limit: async () => (latestRow ? [latestRow] : []),
+              }),
+            }),
+          }),
+        }),
+        insert: () => ({
+          values: async (row: Record<string, unknown>) => {
+            insertedRow = row;
+          },
+        }),
+      };
+
+      return { db, getInserted: () => insertedRow };
+    };
+
+    const withBaseline = makeFakeDb({
+      id: "att-3",
+      attempt: 3,
+      checkpointRef: null,
+      acpSessionId: null,
+      errorReason: null,
+      reworkBaseline: 2,
+    });
+    const res1 = await claimTakeover({
+      runId: "run-1",
+      nodeId: "implement",
+      userId: "user-1",
+      nodeType: "ai_coding",
+      decision: FAILED_REWORK_CLAIM_DECISION,
+      claimHeadSha: "a".repeat(40),
+      db: withBaseline.db,
+    });
+
+    expect(res1.attempt).toBe(4);
+    expect(withBaseline.getInserted()?.attempt).toBe(4);
+    expect(withBaseline.getInserted()?.reworkBaseline).toBe(2);
+
+    const withoutPrior = makeFakeDb(null);
+    const res2 = await claimTakeover({
+      runId: "run-1",
+      nodeId: "implement",
+      userId: "user-1",
+      nodeType: "ai_coding",
+      decision: CRASHED_REWORK_CLAIM_DECISION,
+      db: withoutPrior.db,
+    });
+
+    expect(res2.attempt).toBe(1);
+    expect(withoutPrior.getInserted()?.attempt).toBe(1);
+    expect(withoutPrior.getInserted()?.reworkBaseline).toBeNull();
   });
 });

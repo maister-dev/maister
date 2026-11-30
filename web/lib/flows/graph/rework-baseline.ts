@@ -1,4 +1,4 @@
-import { NON_CORRECTION_DECISIONS } from "@/lib/flows/graph/attempt-decisions";
+import { isNonCorrectionAttempt } from "@/lib/flows/graph/attempt-decisions";
 
 // ADR-118: effective attempt count for a rework-loop node.
 //
@@ -41,13 +41,14 @@ export function effectiveAttempts(
 // A SET, not a single value: the two share every accounting rule, and a filter
 // that names one member is how the next provenance decision gets missed.
 export function nonCorrectionAttemptCount(
-  attempts: ReadonlyArray<{ nodeId: string; decision: string | null }>,
+  attempts: ReadonlyArray<{
+    nodeId: string;
+    decision: string | null;
+    actionCompletion?: { source?: string | null } | null;
+  }>,
   nodeId: string,
 ): number {
   return attempts.filter(
-    (a) =>
-      a.nodeId === nodeId &&
-      a.decision !== null &&
-      NON_CORRECTION_DECISIONS.includes(a.decision),
+    (a) => a.nodeId === nodeId && isNonCorrectionAttempt(a),
   ).length;
 }

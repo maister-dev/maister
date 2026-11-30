@@ -213,6 +213,8 @@ card. This feedback survives card removal (Implemented).
 The replaceable budget-breach `stage: "failed"` is the exception: it retains
 the server-approved recovery controls instead of showing a delivery retry.
 
+Run lifecycle state transitions for Flow runs:
+
 ```mermaid
 stateDiagram-v2
     [*] --> Pending
@@ -223,8 +225,17 @@ stateDiagram-v2
     Running --> Review: Flow gates complete
     Review --> Done: promote succeeds
     Running --> Crashed
+    Running --> Failed
     NeedsInput --> Crashed
     Review --> Crashed
+    Review --> HumanWorking: rework claim (ADR-160)
+    Failed --> HumanWorking: rework claim (ADR-228)
+    Crashed --> HumanWorking: rework claim (ADR-228)
+    HumanWorking --> Running: rework return
+    HumanWorking --> Review: release from Review / terminal complete_node
+    HumanWorking --> Failed: release from failed_rework_claim
+    HumanWorking --> Crashed: release from crashed_rework_claim
+    HumanWorking --> Abandoned: abandon
     Crashed --> Running: recover succeeds
     Crashed --> Abandoned: discard or archive
     Review --> Abandoned: abandon
@@ -238,8 +249,9 @@ The landing focus follows state:
 | `WaitingOnChildren`             | Flow result with the parked orchestrator or consensus node selected; consensus shows draft child status and round progress |
 | `NeedsInput` / `NeedsInputIdle` | Flow result with the blocked HITL node selected; consensus no-agreement HITL shows the four resolution decisions           |
 | `Review`                        | Review-producing node or agent result with a prominent review action                                                       |
-| `Crashed`                       | Flow or agent result plus crash/recover panel; the panel carries a cause line from the run's terminal cause               |
-| `Done` / `Failed` / `Abandoned` | Frozen result with Timeline and Evidence close at hand; `Failed` / `Abandoned` add a `TerminalCauseNotice` (icon + title + cause) |
+| `Crashed`                       | Flow or agent result plus crash/recover panel; the panel carries a cause line from the run's terminal cause; `discard-only` eligible runs surface rework-claim handoff as primary when recoverable actions do not apply |
+| `HumanWorking`                  | Owner checkout context (branch + worktree path), dirty-worktree Git panel link, Return mode/source/summary controls, and Release control |
+| `Done` / `Failed` / `Abandoned` | Frozen result with Timeline and Evidence close at hand; `Failed` / `Abandoned` add a `TerminalCauseNotice` (icon + title + cause); eligible `Failed` Flow runs surface the rework-claim handoff panel |
 
 **Terminal cause (Implemented).** The page reads `getRunDetail`'s
 `terminalCause` (the
@@ -266,7 +278,7 @@ The live session view and selected node transcript show context for their own se
   so the run page still shows soft model/provider fallback advisories even if
   the post-commit event-log append failed. For `budget_breach` HITL rows it also
   supplies the server-computed option list, `claimStage`, and the budget
-  progress DTO used by the run-detail decision panel.
+  progress DTO used by the run-detail decision panel. Its `continuation` block (`deriveRunContinuation`) exposes `reworkClaimAvailable`, `disabledReason`, `originStatus`, `anchorNodeId`, `anchorNodeType`, `allowedReturnModes`, `defaultReturnMode`, `completeNodeDisabledReason`, `publishedSource`, and `handoffSource` (read from `workspaces.handoff_*`, zero SSR git shell-out).
 - `loadRunManifest(runId)`, `compileManifest`, `buildGraphTopology`, and
   `presentationLayout` build the Flow topology when a pinned manifest exists.
   Agent runs without a manifest use an agent result DTO instead of Flow
@@ -298,7 +310,9 @@ screen doc describes the surface.
 
 ## i18n
 
-`run`, `workbench`, `evidence`, and `readiness`.
+`run`, `runContinuation`, `workbench`, `evidence`, and `readiness`.
+
+ADR-228 (Implemented) adds localized copy in `runContinuation` and `run` for `Failed`/`Crashed` Claim controls, localized `disabledReasonCode` refusals, localized origin-status/node-type labels, dirty-worktree Git panel guidance links, Return mode radio and disabled `complete_node` explanations, handoff branch source selection (for all rework claims), optional `summary` input, confirmation dialog on Release, `empty_commits_confirmation_required` inline confirmation, toast feedback, and `decisionLabel` arms (`review_rework_claim`, `failed_rework_claim`, `crashed_rework_claim`, `operator_interrupt`); EN + RU parity is required.
 
 The consensus node adds consensus labels under the existing `run` and `evidence` namespaces:
 participant draft, verifier, target, round, agreement reached, no consensus,
@@ -429,22 +443,15 @@ freshness, threads, feedback preview, and one approve/request-changes decision.
 The final delivery `ReviewPanel` stays a promotion surface with its own
 base-to-run-to-target meaning. Both paths must state that distinction in EN/RU.
 
-## Continuation controls (Implemented — ADR-160/161)
+## Continuation controls (Implemented — ADR-160/161/228)
 
 Two operator affordances share this page and are never both actionable at once,
 because they enter from different run statuses.
 
-**Handoff panel (rework claim).** On a `Review` run the panel offers _Take for
-rework_; on a `HumanWorking` run held by an open rework claim it offers _Return
-to flow_ and _Release_. Availability, the refusal reason, and the resolved
-re-entry node are all server-owned — the client renders what it is given and
-never re-derives eligibility, so a disabled button always carries the server's
-own sentence for why. While a claim is open the panel shows the local checkout
-context (branch + worktree path) through the same block the ADR-030 takeover
-uses; the field renders the abbreviated path while the copy button puts the real
-one on the clipboard. A non-fast-forward _Return_ renders the server's structured
-remediation — the exact command, the local/remote SHAs, and how far the branch
-has diverged — as copyable text rather than a generic error.
+**Handoff panel (rework claim).** On an eligible `Review`, `Failed`, or `Crashed` run (`Review` keeps `#review-panel` and the header Promote/Review CTA primary; recoverable `Crashed` keeps `#run-recovery` primary; active `HumanWorking` claims and unclaimed eligible `Failed` / `discard-only` `Crashed` runs promote `#run-handoff`; ineligible runs surface localized `disabledReasonCode` copy without rendering raw server messages) the panel offers _Take for
+rework_; on a `HumanWorking` run held by an open rework claim it offers dirty-worktree guidance with Git panel deep links (`?git=publish` / `?git=tree`), _Return
+to flow_, and a confirmed _Release_ dialog (indicating the localized `originStatus`). Availability, the refusal code, the anchor node, and the allowed return modes are all server-owned — the client renders what it is given and
+never re-derives eligibility. Return renders a handoff branch source selector whenever `handoffSource !== null` (for both `Review` and `Failed`/`Crashed` claims), an optional `summary` input, and — for `Failed`/`Crashed` claims — an `ai_coding` mode radio (`Continue after <node>` default vs `Restart <node>`, disabling `Continue` with localized `completeNodeDisabledReason` copy when required) or a `cli`/`check` restart-only notice, an inline zero-commit confirmation resubmitting `allowEmptyCommits: true` on `409 empty_commits_confirmation_required`, and typed `PRECONDITION`/`CONFLICT` error rendering keyed by `code` + `details.reason` (such as `missing_produced_file` naming `details.path`, `invalid_produced_path`, `evidence_not_ready`, or `dirty_worktree`). While a claim is open, the local checkout context (branch + real worktree path for clipboard copy) is serialized and rendered **only** for the claim owner with repository-file read permission (`canAct && canReadRepoFiles`). A non-fast-forward _Return_ renders only the server's structured remediation — the exact command, the local/remote SHAs, and how far the branch has diverged — as copyable text without duplicating a generic error banner.
 
 **Project Flow detail controls (Implemented).** The Run status row includes the
 execution-policy badge and the authorized **Stop run** action. A long branch
@@ -555,7 +562,8 @@ popover (admission, human input, idle/checkpoint, child Runs, other). See
   [ADR-140](../../decisions.md#adr-140-pr-lifecycle-tracking),
   [ADR-141](../../decisions.md#adr-141-branch-sync-with-ai-conflict-resolver-and-reopen),
   [ADR-160](../../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
-  [ADR-161](../../decisions.md#adr-161-operator-node-interrupt-with-corrective-restart).
+  [ADR-161](../../decisions.md#adr-161-operator-node-interrupt-with-corrective-restart),
+  [ADR-228](../../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim).
 - Source: `web/app/(app)/runs/[runId]/layout.tsx`,
   `web/components/board/flow-graph-view-section.tsx`,
   `web/components/board/run-timeline.tsx`,

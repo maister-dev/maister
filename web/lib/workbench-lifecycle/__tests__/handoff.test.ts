@@ -7,6 +7,7 @@ import {
 } from "@/test-support/fake-execution-host";
 import {
   createWorkbenchHandoffBranch,
+  finalizeLifecycleOperation,
   getWorkbenchHandoffMetadata,
   snapshotWorkbenchCommit,
   type LifecycleContext,
@@ -411,5 +412,92 @@ describe("workbench lifecycle handoff services", () => {
         "git -C /tmp/repo switch --track origin/maister/handoff/run-1",
       ],
     });
+  });
+
+  it("T-FC3: persists durable handoff metadata atomically with done finalization on push success and omits it on permanent push failure", async () => {
+    const okDeps = deps();
+
+    await createWorkbenchHandoffBranch("run-1", {
+      remote: "origin",
+      handoffBranch: "maister/handoff/run-1",
+      deps: okDeps,
+    });
+
+    expect(okDeps.finalizeLifecycleOperation).toHaveBeenCalledWith({
+      workspaceId: "workspace-1",
+      attemptId: "lifecycle-attempt-1",
+      state: "done",
+      handoff: {
+        branch: "maister/handoff/run-1",
+        remote: "origin",
+        at: expect.any(Date),
+      },
+    });
+
+    const failDeps = deps();
+
+    vi.mocked(failDeps.pushBranch).mockRejectedValueOnce(
+      new MaisterError("CONFLICT", "remote rejected push"),
+    );
+
+    await expect(
+      createWorkbenchHandoffBranch("run-1", {
+        remote: "origin",
+        handoffBranch: "maister/handoff/run-1",
+        deps: failDeps,
+      }),
+    ).rejects.toThrow(/remote rejected push/);
+
+    expect(failDeps.finalizeLifecycleOperation).toHaveBeenCalledWith({
+      workspaceId: "workspace-1",
+      attemptId: "lifecycle-attempt-1",
+      state: "failed",
+    });
+
+    const recordedUpdates: Array<Record<string, unknown>> = [];
+    const fakeDb = {
+      update: () => ({
+        set: (values: Record<string, unknown>) => {
+          recordedUpdates.push(values);
+
+          return {
+            where: () => ({
+              returning: async () => [{ id: "workspace-1" }],
+            }),
+          };
+        },
+      }),
+    };
+    const handoffAt = new Date("2026-11-29T18:00:00.000Z");
+
+    await finalizeLifecycleOperation({
+      database: fakeDb as never,
+      workspaceId: "workspace-1",
+      attemptId: "lifecycle-attempt-1",
+      state: "done",
+      handoff: {
+        branch: "maister/handoff/run-1",
+        remote: "origin",
+        at: handoffAt,
+      },
+    });
+
+    expect(recordedUpdates[0]).toMatchObject({
+      lifecycleOperationState: "none",
+      handoffBranch: "maister/handoff/run-1",
+      handoffRemote: "origin",
+      handoffAt,
+    });
+
+    await finalizeLifecycleOperation({
+      database: fakeDb as never,
+      workspaceId: "workspace-1",
+      attemptId: "lifecycle-attempt-1",
+      state: "failed",
+    });
+
+    expect(recordedUpdates[1]).not.toHaveProperty("handoffBranch");
+    expect(recordedUpdates[1]).not.toHaveProperty("handoffRemote");
+    expect(recordedUpdates[1]).not.toHaveProperty("handoffAt");
   });
 });

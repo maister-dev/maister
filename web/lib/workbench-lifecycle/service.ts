@@ -206,6 +206,9 @@ export type LifecycleWorkspace = {
   publishedBranch?: string | null;
   publishedRemote?: string | null;
   publishedAt?: Date | null;
+  handoffBranch?: string | null;
+  handoffRemote?: string | null;
+  handoffAt?: Date | null;
   prUrl?: string | null;
   prNumber?: number | null;
   prState?: string | null;
@@ -221,9 +224,9 @@ export type LifecycleContext = {
   project: LifecycleProject;
   run: LifecycleRun;
   workspace: LifecycleWorkspace | null;
-  // ADR-160: `owner_user_id` of an OPEN rework claim on this run
-  // (`node_attempts.decision = 'review_rework_claim'`, `ended_at IS NULL`),
-  // else null. An M11b takeover leaves it null and opens no carve-out.
+  // ADR-160 / ADR-228: `owner_user_id` of an OPEN rework claim on this run
+  // (`node_attempts.decision IN ('review_rework_claim', 'failed_rework_claim', 'crashed_rework_claim')`,
+  // `ended_at IS NULL`), else null. An M11b takeover leaves it null and opens no carve-out.
   reworkClaimOwnerUserId?: string | null;
   // The acting user, for the owner comparison in the policy.
   viewerUserId?: string | null;
@@ -345,6 +348,11 @@ export type WorkbenchLifecycleDeps = {
     workspaceId: string;
     attemptId: string;
     state: LifecycleOperationState;
+    handoff?: {
+      branch: string;
+      remote: string;
+      at: Date;
+    };
   }) => Promise<void>;
   listRemotes: (args: { projectRepoPath: string }) => Promise<string[]>;
   headCommit: (args: { worktreePath: string }) => Promise<string>;
@@ -1711,6 +1719,16 @@ export async function createWorkbenchHandoffBranch(
     );
   }
 
+  log.debug(
+    {
+      runId,
+      workspaceId: workspace.id,
+      remote,
+      handoffBranch,
+    },
+    "[workbench-lifecycle.handoff] claiming lifecycle slot",
+  );
+
   const claim = await deps.claimLifecycleOperation({
     runId,
     workspaceId: workspace.id,
@@ -1736,6 +1754,18 @@ export async function createWorkbenchHandoffBranch(
       });
     }
 
+    const handoffAt = new Date();
+
+    log.debug(
+      {
+        runId,
+        workspaceId: workspace.id,
+        remote,
+        handoffBranch,
+      },
+      "[workbench-lifecycle.handoff] finalizing with durable handoff metadata",
+    );
+
     await deps.renewLifecycleOperationLease({
       workspaceId: workspace.id,
       attemptId: claim.attemptId,
@@ -1744,18 +1774,25 @@ export async function createWorkbenchHandoffBranch(
       workspaceId: workspace.id,
       attemptId: claim.attemptId,
       state: "done",
+      handoff: {
+        branch: handoffBranch,
+        remote,
+        at: handoffAt,
+      },
     });
 
     log.info(
       {
         runId,
         projectId: ctx.run.projectId,
+        workspaceId: workspace.id,
         branch: workspace.branch,
+        handoffRemote: remote,
         handoffBranch,
         remote,
         headCommit: head,
       },
-      "workbench handoff branch ready",
+      "[workbench-lifecycle.handoff] durable metadata persisted; workbench handoff branch ready",
     );
 
     return {
@@ -1788,10 +1825,11 @@ export async function createWorkbenchHandoffBranch(
       throw err;
     }
 
-    await deps.finalizeLifecycleOperation({
+    await markLifecycleClaimFailed({
+      deps,
       workspaceId: workspace.id,
       attemptId: claim.attemptId,
-      state: "failed",
+      err,
     });
 
     throw err;
@@ -2855,6 +2893,9 @@ async function loadLifecycleContext(runId: string): Promise<LifecycleContext> {
         publishedBranch: workspaces.publishedBranch,
         publishedRemote: workspaces.publishedRemote,
         publishedAt: workspaces.publishedAt,
+        handoffBranch: workspaces.handoffBranch,
+        handoffRemote: workspaces.handoffRemote,
+        handoffAt: workspaces.handoffAt,
         prUrl: workspaces.prUrl,
         prNumber: workspaces.prNumber,
         prState: workspaces.prState,
@@ -3233,6 +3274,7 @@ export async function claimLifecycleOperation(args: {
     const rows = await tx
       .select({
         id: workspaces.id,
+        removedAt: workspaces.removedAt,
         lifecycleOperationAttemptId: workspaces.lifecycleOperationAttemptId,
         lifecycleOperationName: workspaces.lifecycleOperationName,
         lifecycleOperationState: workspaces.lifecycleOperationState,
@@ -3250,6 +3292,31 @@ export async function claimLifecycleOperation(args: {
       throw new MaisterError(
         "PRECONDITION",
         `workspace not found for lifecycle operation: ${args.workspaceId}`,
+      );
+    }
+
+    const requiresLiveTree =
+      args.operation === "exportBranch" ||
+      args.operation === "snapshotCommit" ||
+      args.operation === "handoffBranch" ||
+      args.operation === "sync" ||
+      args.operation === "discardChanges" ||
+      args.operation === "prOpen";
+
+    if (requiresLiveTree && workspace.removedAt !== null) {
+      log.warn(
+        {
+          runId: args.runId,
+          workspaceId: args.workspaceId,
+          operation: args.operation,
+        },
+        "[FIX:ADR-228] workbench lifecycle claim refused: workspace removed",
+      );
+
+      throw new MaisterError(
+        "PRECONDITION",
+        `workspace for run ${args.runId} has already been removed`,
+        { details: { reason: "workspace_removed" } },
       );
     }
 
@@ -3392,12 +3459,24 @@ export async function finalizeLifecycleOperation(args: {
   workspaceId: string;
   attemptId: string;
   state: LifecycleOperationState;
+  handoff?: {
+    branch: string;
+    remote: string;
+    at: Date;
+  };
 }): Promise<void> {
   const client = args.database ?? db();
   const update =
     args.state === "done"
       ? {
           ...RELEASED_LIFECYCLE_CLAIM,
+          ...(args.handoff
+            ? {
+                handoffBranch: args.handoff.branch,
+                handoffRemote: args.handoff.remote,
+                handoffAt: args.handoff.at,
+              }
+            : {}),
         }
       : {
           lifecycleOperationState: "failed",

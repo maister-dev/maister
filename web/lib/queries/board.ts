@@ -700,7 +700,6 @@ export async function getBoardData(projectId: string): Promise<BoardData> {
       .where(
         and(
           inArray(nodeAttempts.runId, latestRunIds),
-          eq(nodeAttempts.nodeType, "human"),
           isNull(nodeAttempts.endedAt),
         ),
       )

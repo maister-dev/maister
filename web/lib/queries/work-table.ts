@@ -292,7 +292,6 @@ export async function getWorkTable(
       .where(
         and(
           inArray(nodeAttempts.runId, latestRunIds),
-          eq(nodeAttempts.nodeType, "human"),
           isNull(nodeAttempts.endedAt),
         ),
       )

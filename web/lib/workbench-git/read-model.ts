@@ -75,6 +75,9 @@ export type GitStateResponse = {
   publicBranch: string | null;
   publishedRemote: string | null;
   publishedAt: string | null;
+  handoffBranch?: string | null;
+  handoffRemote?: string | null;
+  handoffAt?: string | null;
   suggestedPublicBranch: string | null;
   upstream: BranchUpstream | null;
   remotes: string[];
@@ -453,6 +456,11 @@ export async function loadGitState(args: {
     publishedAt: workspace?.publishedAt
       ? new Date(workspace.publishedAt).toISOString()
       : null,
+    handoffBranch: workspace?.handoffBranch ?? facts.handoffBranch,
+    handoffRemote: workspace?.handoffRemote ?? facts.handoffRemote,
+    handoffAt: workspace?.handoffAt
+      ? new Date(workspace.handoffAt).toISOString()
+      : facts.handoffAt,
     suggestedPublicBranch,
     upstream: git.upstream,
     remotes,

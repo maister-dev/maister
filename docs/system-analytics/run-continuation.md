@@ -1,21 +1,20 @@
 # Run continuation domain
 
-> **Status: Implemented (ADR-160 / ADR-161).** Both halves are shipped — the
+> **Status: Implemented (ADR-160 / ADR-161 / ADR-228).** All three halves are shipped — the
 > `Review` rework claim (eligibility, claim/return/release, fast-forward-only
 > ingest, re-entry resolution, the owner carve-out, and the claim/return domain
-> events behind migration `0125`) and the operator node interrupt (the
+> events behind migration `0125`), the operator node interrupt (the
 > `node_interrupt` HITL, the server-owned option matrix, the corrective
 > restart, and the accounting rules that keep it out of the rework budget and
-> both correction counters).
+> both correction counters), and the `Failed` / `Crashed` flow-node rework claim
+> extension (**Implemented — ADR-228**, migration `0419`).
 
 ## Purpose
 
 **Run continuation** covers the two operator-initiated ways to put an already-
 launched flow run back under the graph's control after it has left the agent's
-hands. **(A) Rework claim** (Implemented — [ADR-160](../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip))
-takes a run that reached `Review`, hands its existing worktree to a human, ingests
-whatever they push back by fast-forward only, and re-enters the graph at a
-server-resolved node so the flow's own gates re-validate the new commits.
+hands. **(A) Rework claim** (Implemented — [ADR-160](../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip) for `Review`; [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim) for `Failed` and `Crashed`)
+takes a run in `Review`, `Failed`, or `Crashed` (anchored on `ai_coding | cli | check`, including `discard-only` crashes), hands its existing local worktree to a human, ingests `published` or server-recorded `handoff` commits by fast-forward only, and either re-enters from `Review`, restarts the anchor node (`restart_node`), or continues past an `ai_coding` anchor (`complete_node`, running `pre_finish.gates` without spawning an ACP agent or advancing directly).
 **(B) Node interrupt** (Implemented — [ADR-161](../decisions.md#adr-161-operator-node-interrupt-with-corrective-restart))
 pauses one live agent node mid-turn and offers a corrective restart. The domain
 boundary is the operator's re-entry into a run's own graph: eligibility, the claim
@@ -29,17 +28,18 @@ Implemented), promotion ([`readiness.md`](readiness.md)), or workspace removal
 
 ## Domain entities
 
-- **Rework claim** (Implemented) — a run transition `Review → HumanWorking`
+- **Rework claim** (Implemented — ADR-160 / ADR-228) — a run transition `Review | Failed | Crashed → HumanWorking`
   (`runs.status`). Session-less; **acquires** a concurrency slot, because
-  `countLiveRuns` counts `Running|NeedsInput|HumanWorking` and `Review` is
-  slot-free.
-- **Claim attempt row** (Implemented) — a takeover-shaped `node_attempts` row
-  appended at the **last executed node**, carrying `owner_user_id` and
-  `decision='review_rework_claim'`. That `decision` value is the only thing
-  distinguishing it from an ADR-030 takeover row. Persisted in
+  `countLiveRuns` counts `Running|NeedsInput|HumanWorking` and `Review`, `Failed`, and `Crashed` are
+  slot-free. `Failed`/`Crashed` entry requires `prepareTaskLaunchRecovery` (`task_launch_intents` `settled → run_bound`) and host quiescence for `Crashed`.
+- **Claim attempt row** (Implemented — ADR-160 / ADR-228) — a takeover-shaped `node_attempts` row
+  appended at the **last executed node** (`Review`) or the latest non-human `ai_coding | cli | check` attempt (`Failed` / `Crashed`), carrying `owner_user_id`,
+  `decision ∈ {'review_rework_claim', 'failed_rework_claim', 'crashed_rework_claim'}` (`REWORK_CLAIM_DECISIONS`), preserved `rework_baseline`, and `claim_head_sha`. That `decision` value distinguishes rework-claim provenance from an ADR-030 takeover row. Persisted in
   [`db/runs-domain.md`](../db/runs-domain.md).
+- **Handoff branch metadata** *(Implemented — ADR-228)* — `workspaces.handoff_branch`, `handoff_remote`, and `handoff_at` (all-null or all-non-null via `workspaces_handoff_shape_check`, migration `0419`), persisted atomically by `POST /api/runs/{runId}/handoff-branch` upon push success and validated on Return when `source.kind = "handoff"`.
 - **Re-entry node** (Implemented) — the graph node the run resumes at, resolved
   server-side by the ordered chain in *Process flows*. Never operator-chosen.
+- **Human-rework gates attempt** *(Implemented — ADR-228)* — for `ai_coding` `complete_node` with `pre_finish.gates`, an execution attempt (`owner_user_id = NULL`, `placement_reason = 'rework_return'`) carrying `action_completion.source = "human_rework"`, skipping agent spawn and worktree capability materialization, and excluded (alongside `failed_rework_claim` and `crashed_rework_claim`) from `rework.maxLoops` and both Observatory auto-correction counters.
 - **Flow-level `reentry` field** (Implemented) — an optional manifest key beside
   `nodes`, engine floor `3.5.0`, compile-validated against the graph. Compile-time
   only; never persisted to a DB column. See [`flow-dsl.md`](../flow-dsl.md).
@@ -69,18 +69,24 @@ Implemented), promotion ([`readiness.md`](readiness.md)), or workspace removal
 
 ## State machine
 
-Feature A — the rework claim round-trip (Implemented):
+Feature A — the rework claim round-trip (Implemented — ADR-160 / ADR-228):
 
 ```mermaid
 stateDiagram-v2
     [*] --> Review: graph reached terminal review
-    Review --> HumanWorking: rework claim (ADR-160)<br/>allow-list + cap re-check under lock
-    Review --> Review: claim refused<br/>PRECONDITION / CONFLICT
-    HumanWorking --> Running: return<br/>FF ingest + stale + re-entry cursor
-    HumanWorking --> Review: release (no changes)<br/>slot freed, claim row closed
-    HumanWorking --> HumanWorking: return refused<br/>non-FF / dirty / empty
+    [*] --> Failed: node or gate failed
+    [*] --> Crashed: execution crashed (incl. discard-only)
+    Review --> HumanWorking: rework claim (ADR-160)<br/>allow-list + cap re-check
+    Failed --> HumanWorking: rework claim (ADR-228)<br/>anchor + launch recovery + cap re-check
+    Crashed --> HumanWorking: rework claim (ADR-228)<br/>quiescence + anchor + launch recovery
+    HumanWorking --> Running: return (Review / restart_node / complete_node with gates / non-terminal)
+    HumanWorking --> Review: release from Review OR terminal no-gates complete_node
+    HumanWorking --> Failed: release from failed_rework_claim
+    HumanWorking --> Crashed: release from crashed_rework_claim
+    HumanWorking --> HumanWorking: return or claim refused
     HumanWorking --> Abandoned: abandonRun
-    Running --> Review: gates re-run, fresh review
+    Running --> Review: gates pass / terminal review
+    Running --> Failed: blocking gate fails on complete_node
     Review --> [*]: promote
 ```
 
@@ -104,8 +110,8 @@ stateDiagram-v2
 
 ## Process flows
 
-Re-entry resolution — ordered, server-state only (Implemented). It is ledger-derived
-because `runGraph` writes `current_step_id: null` on reaching `Review`:
+Review-origin re-entry resolution — ordered, server-state only (Implemented, ADR-160). It is ledger-derived
+because `runGraph` writes `current_step_id: null` on reaching `Review` (`Failed`/`Crashed` claims use anchor resolution below and emit `reentryNodeId: null`):
 
 ```mermaid
 flowchart TD
@@ -119,8 +125,8 @@ flowchart TD
     F --> H
 ```
 
-Return — two-phase commit, all git reads and refusals before any ledger write
-(Implemented):
+Review-origin return — two-phase commit, all git reads and refusals before any ledger write
+(Implemented, ADR-160; see the ADR-228 diagram below for `Failed`/`Crashed` modes and handoff ingest):
 
 ```mermaid
 sequenceDiagram
@@ -128,16 +134,16 @@ sequenceDiagram
     participant R as return route
     participant G as git (worktree)
     participant D as Postgres
-    U->>R: POST rework-claim/return {remote?}
-    R->>D: FOR UPDATE runs, assert HumanWorking + owner + review_rework_claim
+    U->>R: POST rework-claim/return {remote?, source?, summary?}
+    R->>D: FOR UPDATE workspaces + runs, assert HumanWorking + owner + REWORK_CLAIM_DECISIONS + !busy
     Note over R,D: Phase 1 — intent only, no AFTER-side marker
     R->>G: fetch remote (no refspec)
     R->>G: merge --ff-only remote/branch
     G-->>R: non-FF ⇒ PRECONDITION {command, SHAs, aheadBy, behindBy}
     R->>G: status --porcelain (dirty ⇒ CONFLICT)
-    R->>G: logRange / diffRange (zero commits ⇒ CONFLICT)
+    R->>G: countOperatorCommits past claim_head_sha (Review zero commits ⇒ CONFLICT)
     Note over R,G: Phase 2a — every refusal leaves state unchanged
-    R->>D: ONE tx: record return + artifacts + markDownstreamStale +<br/>CAS Running + cursor=reentry + complete assignment + domain event
+    R->>D: ONE tx (FOR UPDATE workspaces + runs): verify claim id/owner + markDownstreamStale +<br/>record return + artifacts + CAS Running + cursor=reentry + complete assignment + domain event
     Note over R,D: Phase 2b — rollback ⇒ 503, run stays HumanWorking
     R->>R: queueMicrotask(runFlow)
 ```
@@ -246,111 +252,96 @@ Recovery windows (normative — the implementation must satisfy each):
 
 (W8 is the agent park — [agents](agents.md).)
 
+## Failed and Crashed node rework claim (Implemented — ADR-228)
+
+Anchor selection and Return mode resolution determine which failed or crashed nodes can enter `HumanWorking` and whether Return restarts the anchor node or completes it directly:
+
+```mermaid
+flowchart TD
+    A[Failed or Crashed flow run] --> B{Latest non-human attempt<br/>Failed or open Running?}
+    B -- no --> R1[Refuse: no_failed_anchor_attempt]
+    B -- yes --> C{node_type in<br/>ai_coding, cli, check?}
+    C -- no --> R2[Refuse: unsupported_anchor_node_type]
+    C -- yes --> D[Claim admits worktree<br/>including discard-only crashes]
+    D --> E{Return anchor node_type}
+    E -- cli or check --> F[restart_node only<br/>complete_node refused]
+    E -- ai_coding --> G{output.result.required or<br/>decide.from starts with output.?}
+    G -- yes --> H[complete_node disabled<br/>restart_node allowed]
+    G -- no --> I[Default complete_node<br/>opt-in restart_node]
+```
+
+Handoff-branch ingest, worktree `output.produces` capture, single-transaction ledger commit, and gates-only continuation execute as a strict two-phase commit:
+
+```mermaid
+sequenceDiagram
+    participant U as Owner
+    participant R as Return service
+    participant G as Git / Worktree
+    participant D as Postgres
+    participant F as runner-graph
+    U->>R: POST rework-claim/return {mode?, source?, summary?, allowEmptyCommits?}
+    R->>D: Phase 1: FOR UPDATE workspaces + runs, verify owner & !busy
+    R->>R: Resolve mode & evaluateCompleteNodePreflight
+    R->>G: Phase 2a: ingestForReworkReturn (published or workspaces.handoff_*)
+    R->>G: Phase 2a: clean tree + commit count past claim_head_sha + two-pass produces staging
+    R->>D: Phase 2b ONE tx (FOR UPDATE workspaces + runs): re-verify claim id/owner/!busy, close crashed attempt, markDownstreamStale, record summary/artifacts, assertEvidenceReady (if terminal), CAS Running or Review (endedAt+reviewEnteredAt+run.review), run.rework_returned
+    alt restart_node or no-gates non-terminal complete_node
+        R->>F: dispatch runFlow (next node or anchor restart)
+    else complete_node with pre_finish.gates
+        R->>F: dispatch runFlow with action_completion.source = human_rework
+        F->>F: skip executeNodeAction & materializeNodeCapabilities, run runNodeGates
+    else terminal no-gates complete_node
+        R->>R: deliverRunIfAutoReady + projectRunEvents + promoteNextPending()
+    end
+```
+
+- **Output-contract preflight**: `evaluateCompleteNodePreflight` refuses `complete_node` before any DB write when `output.result.required === true` (`complete_node_requires_structured_output`), `decide.from` starts with `"output."` (`complete_node_requires_decide_output`), `transitions.success` ends in a classified failure (`complete_node_terminal_failure_transition`), the node is a `plan_review` producer (`complete_node_requires_plan_review_artifacts`), a terminal no-gates node belongs to a flow with a required/result-only `resultContract` (`complete_node_requires_result_contract`), a required file-based `output.produces` entry is missing (`missing_produced_file`) or fails path confinement/symlink/size checks (`invalid_produced_path`), or a non-path, non-`diff`/non-`commit_set` required `output.produces` entry has empty `summary` (`missing_produced_artifact`).
+- **Budget & Observatory accounting**: `failed_rework_claim`, `crashed_rework_claim`, and `action_completion.source === "human_rework"` join `NON_CORRECTION_DECISIONS`, excluding them from `rework.maxLoops` and both Observatory counters (`retryCount`, `reworkCount`) while `claimTakeover` preserves `rework_baseline`.
+
 ## Expectations
 
-- A rework claim MUST be admitted only when `runs.status='Review'`,
-  `run_kind='flow'`, `parent_run_id IS NULL`, `workspace_mode <> 'shared'`, the
-  run is not a launched evaluation participant, and the workspace exists with
-  `removed_at IS NULL`; any status not named here is refused by default. *(Implemented)*
-- The claim MUST re-check the global concurrency cap inside the claim transaction
-  under the run-row lock and return `MaisterError("CONFLICT")` when full; it MUST
-  NEVER queue the run as `Pending`. *(Implemented)*
-- The `Review → HumanWorking` CAS MUST commit before the claim row insert, so a
-  concurrent loser is refused at the CAS and never reaches the
-  `UNIQUE(run_id, node_id, attempt)` violation. *(Implemented)*
-- The re-entry node MUST be resolved from server state only — manifest `reentry`,
-  else the last executed `human` node's compiled `transitions.takeover`, else
-  refuse — and MUST NEVER be accepted from the request body. *(Implemented)*
-- While `runs.status='HumanWorking'`, `exportBranch` MUST be available to the
-  actor matching `owner_user_id` and to no one else; every other lifecycle action
-  MUST stay refused with `human-owned`. *(Implemented)*
-- Return ingest MUST be fetch plus `merge --ff-only`; divergence MUST refuse
-  `MaisterError("PRECONDITION")` and leave branch, ledger, and `runs.status`
-  unchanged, and a missing remote or absent upstream MUST be a no-op success. *(Implemented)*
-- Return MUST write no AFTER-side marker until `recordTakeoverReturn`, the
-  artifacts, `markDownstreamStale`, the `Running` CAS, and the re-entry cursor all
-  commit in one transaction; a rollback MUST surface
-  `MaisterError("EXECUTOR_UNAVAILABLE")` with the run still `HumanWorking`. *(Implemented)*
-- `markDownstreamStale` MUST select, per node, the latest `node_attempts` row with
-  `owner_user_id IS NULL`, so a claim row NEVER shields a node's real last
-  execution from gate staling — for every caller, unconditionally. *(Implemented)*
-- Release without changes MUST return the run to `Review` (never `NeedsInput`),
-  close the claim row, and free the slot via `promoteNextPending`. *(Implemented)*
-- "Did the operator commit anything" MUST be measured from
-  `node_attempts.claim_head_sha` — the branch HEAD recorded when the claim row
-  was appended (migration `0126`) — NOT from the project merge-base. A run that
-  reached `Review` already carries every commit its flow made, so the merge-base
-  count is positive for a claim where nothing changed, which made the
-  "no commits to return — release instead" refusal unreachable in production.
-  The merge-base range stays the REVIEW evidence (the reviewer wants the whole
-  branch); only the decision and the reported `returnedCommitCount` move.
-  A null `claim_head_sha` — a row claimed before the column existed, or one
-  whose SHA git could not resolve — MUST fall back to the merge-base count: a
-  wrong zero would refuse a return that really did carry work. The ADR-030
-  takeover return shares this rule, because `claimTakeover` is the single writer
-  of both claim shapes. *(Implemented)*
-- A node interrupt MUST be admitted only on a `Running` flow run whose current node
-  has a `status='Running'` attempt and is `ai_coding | judge | orchestrator`;
-  `cli` and `check` MUST refuse `MaisterError("PRECONDITION")`. *(Implemented)*
-- The admission CAS MUST re-assert BOTH `runs.current_step_id` and the observed
-  attempt's `Running` status inside the transaction, because the checkpoint call
-  is a cross-process await during which the observed node can finish while the
-  run stays `Running`. A lost race MUST roll the whole transaction back with
-  `CONFLICT` — never rewind the cursor onto a finished node, and never overwrite
-  a `Succeeded` attempt with `NeedsInput`. *(Implemented)*
-- The interrupt response MUST commit the HITL marker BEFORE applying any
-  workspace policy, and only the request that WON the row may apply it. A
-  request that arrives after the row was answered MUST re-drive the policy only
-  when its payload is byte-identical to the stored decision; a conflicting
-  payload MUST mutate nothing. `reset --hard` + `git clean -fd` on a request that
-  turned out to be a replay is unrecoverable data loss. *(Implemented)*
-- Answering an interrupt MUST wake the run through a cap-safe claim, not a
-  bare `runFlow` dispatch — `restart_*` through `claimGraphResumeSlot`,
-  `resume` (the operator's or the host-pressure sweep's) through
-  `claimNodeInterruptResume` (`NeedsInput` → `runFlow`; `NeedsInputIdle` →
-  `markResumed` under the fenced cap, deferred otherwise, never
-  `resume_requested_at`): the keep-alive sweeper can idle the run to
-  `NeedsInputIdle` while the answer is pending, and `runFlow` claims only
-  `NeedsInput`. *(Implemented — `resume` widened by ADR-183)*
-- A `restart_from` MUST stale the target AND everything reachable from it in the
-  pinned graph. `markDownstreamStale` stales exactly the ids it is given and
-  derives nothing, so passing the target alone leaves the nodes between the
-  target and the interrupt `Succeeded` with `passed` gates. *(Implemented)*
-- The claim's cap gate MUST take `takeSchedulerLock` BEFORE `countLiveRuns`. The
-  invariant spans rows, so a transaction alone does not serialize it: two claims
-  on different runs never conflict and would both take the same free slot.
-  *(Implemented)*
-- The two irreversible interrupt options MUST be confirmed before they fire:
-  `stop` (terminalizes the run) and a restart under a non-`keep` workspace
-  policy (`reset --hard` + `git clean -fd`). `resume` and a `keep` restart stay
-  one-click, so the default action keeps its low friction. *(Implemented)*
-- `restart_from` targets MUST be ledger-derived — nodes with at least one prior
-  attempt in this run — and a target with no prior attempt MUST be refused; the
-  operator correction MUST reach the agent as a fenced prompt append, never through
-  `commentsVar` and never through Mustache. *(Implemented)*
-- `node_attempts` rows closed with `decision='operator_interrupt'` MUST be excluded
-  from the `rework.maxLoops` effective count and from **both** Observatory
-  counters, and MUST be bounded per run by `MAISTER_MAX_OPERATOR_RESTARTS`. *(Implemented)*
+- A rework claim MUST be admitted only by the strict allow-list (`runs.status ∈ {'Review','Failed','Crashed'}`, `run_kind='flow'`, `company_id IS NULL`, `parent_run_id IS NULL`, `agent_kind IS NULL`, `workspace_mode <> 'shared'`, non-evaluation lineage, not in `specialist_run_links`, active project, local `legacy_path` workspace with `removed_at IS NULL AND archived_at IS NULL`, and `!workbenchClaimHoldsTree`) re-verified inside the claim transaction (`rework-claim.ts`, `rework-claim-service.ts`). *(Implemented)*
+- A `Failed` or `Crashed` claim MUST enforce `assertInteractiveLaunchOrigin` and `recoverRun` in the route handler, verify host quiescence pre-tx for `Crashed`, enforce `prepareTaskLaunchRecovery` (`guard_task_launch_intent()` `0419`) under `takeSchedulerLock(tx)` with `workspaces → runs` lock order, refuse a full flow cap with `MaisterError("CONFLICT")` (never `Pending`), preserve `claim_head_sha` and `rework_baseline`, clear `workspaces.scheduled_removal_at`, and leave any open crashed `Running` attempt untouched until Return (`claim/route.ts`, `claimRunForRework`, `claimTakeover`). *(Implemented)*
+- On `Failed` and `Crashed` claims, `resolveFailedOrCrashedClaimAnchor` MUST select the latest `owner_user_id IS NULL` attempt (`Failed` or open `Running`, including `discard-only`) whose `node_type ∈ {'ai_coding','cli','check'}` matches the compiled graph, and the `workspaces → runs FOR UPDATE` transaction MUST atomically commit both the `HumanWorking` CAS and the claim row (`review_rework_claim` / `failed_rework_claim` / `crashed_rework_claim`). *(Implemented)*
+- While `runs.status='HumanWorking'`, the owner matching `openReworkClaimOwnerUserId` (covering all three `REWORK_CLAIM_DECISIONS`) MUST receive the ADR-181 owner Git panel carve-out, non-owners MUST see `human-owned`, and `POST /takeover/return` MUST refuse any rework claim with `MaisterError("PRECONDITION")` (`policy.ts`, `takeover/return/route.ts`). *(Implemented)*
+- `POST /rework-claim/release` MUST be owner-only, refuse if `workbenchClaimHoldsTree`, return the run exclusively to its provenance `originStatus` (`Review | Failed | Crashed`), close only the claim row (restoring `workspaces.scheduled_removal_at` when returning to `Failed` and settling `task_launch_intents` via `runs_settle_task_launch`), and call `promoteNextPending({ db })` after commit (`releaseRunReworkClaim`). *(Implemented)*
+- Return ingest MUST execute `git fetch` plus `merge --ff-only` against `published` or server-recorded `workspaces.handoff_*` (persisted atomically on `POST /handoff-branch` push success under `workspaces_handoff_shape_check`), refusing divergence or unrecorded/mismatched handoff targets with `MaisterError("PRECONDITION")` and zero mutation while treating missing remote/upstream as a local-only no-op (`rework-claim-ingest.ts`, `createWorkbenchHandoffBranch`). *(Implemented)*
+- Return MUST enforce a clean worktree (`CONFLICT dirty_worktree`), measure operator commits from `node_attempts.claim_head_sha` (`>= 1` on `Review`; `0` on `Failed`/`Crashed` requires `allowEmptyCommits: true` or refuses `CONFLICT empty_commits_confirmation_required`), and enforce the server mode/preflight matrix (`cli`/`check` → `restart_node`; `ai_coding` → `complete_node` unless blocked by `evaluateCompleteNodePreflight`, with two-pass size-capped `realpath`-confined `output.produces` capture) before any DB write (`rework-claim-service.ts`, `rework-claim-produces.ts`). *(Implemented)*
+- Return MUST re-lock `workspaces → runs FOR UPDATE` in Phase 2b to verify the exact claim id, owner, and `!workbenchClaimHoldsTree`, then commit in ONE Postgres transaction: closing open crashed attempts `Failed`, `markDownstreamStale` (excluding `anchorNode` on `complete_node` and skipping `owner_user_id IS NOT NULL`), recording `summary`/artifacts, CAS to `Running` (clearing `ended_at`/`resume_target_step_id`) or terminal `Review` (after `assertEvidenceReady("review")`, stamping `ended_at` + `review_entered_at`, `graph_completed` cause, and `run.review` webhook), assignment completion, and enriched `run.rework_returned`, surfacing rollback as `MaisterError("EXECUTOR_UNAVAILABLE")` (`rework-claim-service.ts`, `state-transitions.ts`, `ledger.ts`). *(Implemented)*
+- A `complete_node` return with `pre_finish.gates` MUST append a `Running` attempt with `action_completion.source='human_rework'`, and `runner-graph.ts` MUST skip `executeNodeAction` (zero ACP spawn) and `materializeNodeCapabilities` (computing in-memory package-aware `restrictionPaths`), executing `runNodeGates` and routing or failing back to `Failed`; `runTakeoverReturnRecoverySweep` MUST recover stranded S1, S2, and S3 returns while `reconcile.ts` excludes only actively pending S1/S2/S3 windows (`runner-graph.ts`, `resume-recovery.ts`, `reconcile.ts`). *(Implemented)*
+- A node interrupt MUST be admitted only on a `Running` flow run whose current node has a `Running` attempt of type `ai_coding | judge | orchestrator` (refusing `cli`/`check` with `MaisterError("PRECONDITION")`), re-asserting BOTH `runs.current_step_id` and the attempt's `Running` status inside the park transaction (`CONFLICT` on lost race) (`node-interrupt`). *(Implemented)*
+- Answering a `node_interrupt` MUST commit the HITL response before applying any workspace policy (only the CAS-winning request or a byte-identical replay may apply it), confirm irreversible `stop` or non-`keep` restarts, restrict `restart_from` to ledger-derived nodes (staling `[target, ...downstreamOf(target)]`), inject operator text as a fenced prompt append, and wake via cap-safe `claimGraphResumeSlot` or `claimNodeInterruptResume` (`hitl/respond`, `applyNodeInterruptResume`). *(Implemented)*
+- Accounting MUST exclude `operator_interrupt` (bounded by `MAISTER_MAX_OPERATOR_RESTARTS`), `failed_rework_claim`, `crashed_rework_claim`, and `action_completion.source='human_rework'` from `rework.maxLoops` effective-attempt counts and from BOTH Observatory auto-correction counters (`retryCount`, `reworkCount`) (`rework-baseline.ts`, `observatory-core.ts`). *(Implemented)*
 
 ## Edge cases
 
-Refusal matrix — each row is phrased as the allow-list the code uses (Implemented):
+Refusal matrix — each row is phrased as the allow-list the code uses (Implemented — ADR-160 / ADR-161 / ADR-228):
 
 | Condition | Code | HTTP | Surface |
 | --- | --- | --- | --- |
-| `runs.status` not in `{Review}` at claim | `PRECONDITION` | 409 | claim |
+| `runs.status` not in `{Review, Failed, Crashed}` at claim | `PRECONDITION` | 409 | claim |
 | `run_kind` not in `{flow}` | `PRECONDITION` | 409 | claim — message names branch sync / relaunch |
-| `parent_run_id` set (orchestrator child) | `PRECONDITION` | 409 | claim — protects `SETTLED_RUN_STATUSES` |
-| `workspace_mode='shared'` / launched evaluation lineage | `PRECONDITION` | 409 | claim |
+| `company_id`, `agent_kind`, `parent_run_id`, `specialist_run_links`, `projects.archived_at`, or `workspaces.archived_at` set | `PRECONDITION` | 409 | claim |
+| `workspace_mode='shared'` / launched evaluation lineage / `host_owned` workspace | `PRECONDITION` | 409 | claim |
 | workspace absent or `removed_at` set | `PRECONDITION` | 409 | claim |
-| re-entry unresolved | `PRECONDITION` | 409 | claim — message names relaunch |
+| `workbenchClaimHoldsTree(workspace)` active (`workspace_busy`) | `CONFLICT` | 409 | claim / return / release / abandon |
+| `Crashed` local execution host unreachable | `EXECUTOR_UNAVAILABLE` | 503 | claim |
+| `Crashed` live supervisor session (`execution_host_not_quiescent`) | `CONFLICT` | 409 | claim |
+| stale `Failed`/`Crashed` vs newer `task_launch_intents` (`launch_recovery_conflict` / `launch_recovery_unresumable`) | `CONFLICT` / `PRECONDITION` | 409 | claim |
+| no `ai_coding \| cli \| check` anchor (`unsupported_anchor_node_type` / `no_failed_anchor_attempt`) | `PRECONDITION` | 409 | claim |
+| missing/wrong `Origin` (`launch_interactive_origin_required`) or missing `recoverRun` on `Failed`/`Crashed` claim | `UNAUTHORIZED` | 403 | claim |
+| invalid server origin configuration (`launch_origin_configuration_invalid`) on `Failed`/`Crashed` claim | `CONFIG` | 400 | claim |
+| re-entry unresolved (`Review` claim) | `PRECONDITION` | 409 | claim — message names relaunch |
 | concurrency cap full | `CONFLICT` | 409 | claim — never `Pending` |
-| `Review → HumanWorking` CAS lost | `CONFLICT` | 409 | claim |
+| `Review \| Failed \| Crashed → HumanWorking` CAS lost | `CONFLICT` | 409 | claim |
 | actor is not `owner_user_id` | `UNAUTHORIZED` | 403 | return / release |
-| claim is an ADR-030 takeover, not `review_rework_claim` | `PRECONDITION` | 409 | return — use the ADR-030 takeover route |
-| `remote` not in the `listRemotes()` allow-list | `PRECONDITION` | 409 | return |
+| claim is an ADR-030 takeover, not in `REWORK_CLAIM_DECISIONS` | `PRECONDITION` | 409 | return — use `/takeover/return` (and `/takeover/return` refuses rework claims) |
+| `remote` not in `listRemotes()`, unrecorded `handoff` (`handoff_branch_not_recorded`), or remote mismatch (`handoff_remote_mismatch`) | `PRECONDITION` | 409 | return |
 | branch not fast-forwardable | `PRECONDITION` | 409 | return — carries `{command, localSha, remoteSha, aheadBy, behindBy, instructions[]}` |
-| worktree dirty / zero-commit return | `CONFLICT` | 409 | return — no ledger write |
+| `complete_node` unsupported (`complete_node_unsupported_for_node_type`, `complete_node_requires_structured_output`, `complete_node_requires_decide_output`, `complete_node_terminal_failure_transition`, `complete_node_requires_plan_review_artifacts`, `complete_node_requires_result_contract`) or invalid/missing produce (`invalid_produced_path`, `missing_produced_file`, `missing_produced_artifact`) | `PRECONDITION` | 409 | return |
+| worktree dirty (`dirty_worktree`), 0-commit `Review` return, 0-commit `Failed`/`Crashed` return without `allowEmptyCommits: true` (`empty_commits_confirmation_required`), or Phase 2b CAS/claim-owner fence lost | `CONFLICT` | 409 | return — no ledger write |
+| conflicting `remote` and `source.remote` or unknown JSON keys | `CONFIG` | 400 | return |
+| terminal `complete_node` readiness unsatisfied (`assertEvidenceReady("review")`, `evidence_not_ready`) | `PRECONDITION` | 409 | return |
 | return ledger tx failed | `EXECUTOR_UNAVAILABLE` | 503 | return — retryable, still `HumanWorking` |
 | `reentry` below engine floor `3.5.0` or naming an unknown node | `CONFIG` | 400 | manifest compile |
 | interrupt admission term unmet (`cli`/`check` names the deferral) | `PRECONDITION` | 409 | node-interrupt |
@@ -365,14 +356,17 @@ auto-resume never goes through `respondToHitl` — the `system_sweep` calls
 `applyNodeInterruptResume` directly — so no token, route or body field can
 answer a `node_interrupt` as `system`.
 
-Crash windows — accepted residuals, each recovered rather than prevented (Implemented):
+Crash windows — accepted residuals, each recovered rather than prevented (Implemented — ADR-160 / ADR-161 / ADR-183 / ADR-228):
 
 | Window | Durable state | Recovery |
 | --- | --- | --- |
-| **CA1** claim tx committed, response lost | `HumanWorking`, open claim row | None needed — the claim is the durable intent; a retry loses the CAS → `CONFLICT`. |
-| **CA2** fetch/FF done, ledger tx not started | `HumanWorking`, worktree advanced | Idempotent — the FF is a no-op on retry; the operator re-clicks Return. |
-| **CA3** return committed, `runFlow` never dispatched | `Running`, cursor at re-entry, gates `stale` | The existing `runTakeoverReturnRecoverySweep` covers it unchanged; its predicate is agnostic to the takeover row's own node. |
-| **CA4** partial ledger write | impossible | All return writes are ONE transaction; rollback ⇒ `EXECUTOR_UNAVAILABLE` 503. |
+| **CA1** claim tx committed, response lost | `HumanWorking`, open claim row, `scheduled_removal_at=NULL` | None needed — the claim is the durable intent; a retry loses the CAS → `CONFLICT`. |
+| **CA2** fetch/FF + `output.produces` staged into `nodeRunDir`, Phase 2b tx not committed | `HumanWorking`, worktree/staging advanced | Idempotent — FF and staging are no-ops on retry; the operator re-clicks Return. |
+| **CA3** return committed (`Review`, `restart_node`, or no-gates non-terminal `complete_node`), `runFlow` never dispatched | `Running`, cursor at target node | `runTakeoverReturnRecoverySweep` S1/S2 re-dispatches (scoped to latest returned claim row + `NOT EXISTS` post-return non-takeover attempt). |
+| **CA4** return committed for gates-only `complete_node`, `runFlow` never dispatched | `Running`, cursor at anchor, open `human_rework` attempt (`finish_continuation IS NULL`) | `runTakeoverReturnRecoverySweep` S3 re-dispatches `runFlow` executing gates with 0 ACP spawns. |
+| **CA5** partial Phase 2b ledger write | impossible | All Phase 2b return writes are ONE transaction; rollback ⇒ `EXECUTOR_UNAVAILABLE` 503 with run still `HumanWorking`. |
+| **CA6** release committed (`Review \| Failed \| Crashed`), `promoteNextPending` killed | Run settled; `task_launch_intents` settled via trigger | Next scheduler tick drains `Pending`. |
+| **CA7** terminal no-gates `complete_node` settled `Review`, `promoteNextPending` killed | Run settled in `Review` | Next scheduler tick drains `Pending`. |
 | **CB1** checkpoint delivered, park tx not committed | `Running`, agent SIGTERMed | `needs-input.json` unlinked in the catch; the runner's `STEP_CHECKPOINTED` path parks on the same state. |
 | **CB2** checkpoint `EXECUTOR_UNAVAILABLE` | no mutation | Re-thrown 503; run stays `Running`. No split-brain. |
 | **CB3** restart recorded, `runFlow` not dispatched | `NeedsInput`, attempt `Reworked` | The HITL already-delivered self-heal branch re-drives `scheduleResume`. |
@@ -395,11 +389,12 @@ See [the governing contract](waits.md).
 ## Linked artifacts
 
 - **ADRs** — [ADR-160](../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
-  [ADR-161](../decisions.md#adr-161-operator-node-interrupt-with-corrective-restart);
+  [ADR-161](../decisions.md#adr-161-operator-node-interrupt-with-corrective-restart),
+  [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim);
   precedents [ADR-030](../decisions.md#adr-030-manual-takeover-as-a-local-worktree-handoff-humanworking-status)
   manual takeover, [ADR-141](../decisions.md#adr-141-branch-sync-with-ai-conflict-resolver-and-reopen) branch sync,
   [ADR-086](../decisions.md#adr-086-domain-event-outbox-as-the-shared-trigger-bus) domain events.
-- **Spec** — `.ai-factory/specs/run-continuation-controls.spec.md` (REQ / AC / test-id matrix).
+- **Spec** — `.ai-factory/specs/run-continuation-controls.spec.md` and `.ai-factory/specs/failed-crashed-rework-claim.spec.md` (REQ / AC / test-id matrices).
 - **Analytics** — [`runs.md`](runs.md), [`manual-takeover.md`](manual-takeover.md),
   [`hitl.md`](hitl.md), [`workbench-lifecycle.md`](workbench-lifecycle.md),
   [`flow-graph.md`](flow-graph.md), [`domain-events.md`](domain-events.md),
@@ -408,7 +403,7 @@ See [the governing contract](waits.md).
   [`api/async/web-runs.asyncapi.yaml`](../api/async/web-runs.asyncapi.yaml),
   [`api/async/outbound-webhooks.asyncapi.yaml`](../api/async/outbound-webhooks.asyncapi.yaml).
 - **DB** — [`database-schema.md`](../database-schema.md), [`db/domain-events.md`](../db/domain-events.md),
-  [`db/runs-domain.md`](../db/runs-domain.md); migration `0125`.
+  [`db/runs-domain.md`](../db/runs-domain.md); migrations `0125`, `0419` (`0419_rework_claim_failed_crashed`).
 - **DSL** — [`flow-dsl.md`](../flow-dsl.md), `web/lib/config.schema.ts`,
   `web/lib/flows/flow-dsl-grammar.ts`.
 - **Errors** — [`error-taxonomy.md`](../error-taxonomy.md) (no new code; cell entries only).

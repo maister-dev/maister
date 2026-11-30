@@ -43,6 +43,7 @@ import {
 } from "@/lib/orchestrator/child-obligations";
 import { cleanupRunMaterializations } from "@/lib/capabilities/cleanup";
 import { getDb } from "@/lib/db/client";
+import { hasPendingTakeoverResume } from "@/lib/flows/graph/ledger";
 import * as schemaModule from "@/lib/db/schema";
 import {
   executionAssignments as executionAssignmentRows,
@@ -1279,27 +1280,44 @@ async function hasPendingChildren(
   );
 }
 
-// A run is the takeover-return sweep's candidate (NOT reconcile's) if it has a
-// node_attempts row with ownerUserId + returnedDiff + endedAt all set. We keep
-// the two sweeps disjoint by EXCLUDING any such run from reconcile.
+// A run belongs to the takeover-return sweep (NOT reconcile) ONLY while a
+// takeover/rework return is actively pending resume (S1/S2: latest returned
+// takeover row has no newer non-human attempt) OR an ADR-228 gates-only
+// `human_rework` attempt is currently open on `runs.current_step_id` (S3).
+// Once the run advances onto a subsequent normal node, reconcile resumes full
+// crash protection so the run can never wedge in `Running`.
 async function isTakeoverReturnCandidate(
   db: Db,
   runId: string,
 ): Promise<boolean> {
-  const rows = await db
+  if (await hasPendingTakeoverResume(runId, "", db)) {
+    return true;
+  }
+
+  const [runRow] = await db
+    .select({ currentStepId: runs.currentStepId })
+    .from(runs)
+    .where(eq(runs.id, runId))
+    .limit(1);
+
+  if (!runRow?.currentStepId) return false;
+
+  const openHumanRework = await db
     .select({ id: nodeAttempts.id })
     .from(nodeAttempts)
     .where(
       and(
         eq(nodeAttempts.runId, runId),
-        isNotNull(nodeAttempts.ownerUserId),
-        isNotNull(nodeAttempts.returnedDiff),
-        isNotNull(nodeAttempts.endedAt),
+        eq(nodeAttempts.nodeId, runRow.currentStepId),
+        isNull(nodeAttempts.ownerUserId),
+        eq(nodeAttempts.status, "Running"),
+        isNull(nodeAttempts.endedAt),
+        sql`${nodeAttempts.actionCompletion}->>'source' = 'human_rework'`,
       ),
     )
     .limit(1);
 
-  return rows.length > 0;
+  return openHumanRework.length > 0;
 }
 
 type CliDriverObservation = {

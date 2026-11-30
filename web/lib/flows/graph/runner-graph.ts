@@ -2032,13 +2032,15 @@ async function executeNodeAction(
 
 // Forward-reachable node ids from `startNodeId` in the graph, excluding the
 // start node itself. Used to compute which downstream nodes go stale on rework.
-// M11b (ADR-030): exported so the takeover return route can stale
-// `[reentryNode, ...downstreamOf(graph, reentryNode)]` — the re-entry node is a
-// gate-bearing validation node and is added back explicitly because this helper
-// excludes its start node by design.
+// M11b (ADR-030) / ADR-228: exported so takeover/rework return can stale
+// `[reentryNode, ...downstreamOf(graph, reentryNode)]` — the start node is
+// excluded by design. When `excludeNodeId` is provided (ADR-228 `complete_node`),
+// traversal stops at `excludeNodeId` so rework/failure edges back to the
+// completed anchor node never stale its freshly captured artifacts.
 export function downstreamOf(
   graph: ReturnType<typeof compileManifest>,
   startNodeId: string,
+  excludeNodeId?: string,
 ): string[] {
   const visited = new Set<string>();
   const queue: string[] = [startNodeId];
@@ -2056,12 +2058,15 @@ export function downstreamOf(
     for (const target of Object.values(node.transitions)) {
       const next = transitionNodeId(target);
 
-      if (next && !visited.has(next)) queue.push(next);
+      if (next && next !== excludeNodeId && !visited.has(next)) {
+        queue.push(next);
+      }
     }
   }
 
   // Exclude the start node itself — it is the rework target, not downstream.
   visited.delete(startNodeId);
+  if (excludeNodeId) visited.delete(excludeNodeId);
 
   return [...visited];
 }
@@ -2227,6 +2232,65 @@ function productArtifactsEnabled(node: CompiledNode, loaded: LoadedRun): boolean
     definition.type === "ai_coding" &&
     definition.settings?.productArtifacts === true
   );
+}
+
+/**
+ * ADR-228: in-memory resolution of restriction path sets for `must_not_touch`
+ * gates on `human_rework` gates-only completions — avoids worktree file writes
+ * (`.claude/settings.local.json`) and host diagnostics probes when no agent
+ * session will be spawned, while honoring package-scoped capability catalogs.
+ */
+async function resolveNodeRestrictionPaths(
+  node: CompiledNode,
+  loaded: LoadedRun,
+  agent: LoadedRun["executor"]["agent"],
+  catalog: CapabilityCatalogRecord[],
+  db: Db,
+): Promise<RestrictionPathSet[]> {
+  const projectId = loaded.run.projectId ?? null;
+  const settings = capabilityBearingSettings(node.nodeType, node.settings);
+
+  if (!settings?.restrictions?.length || !projectId) return [];
+
+  let effectiveCatalog = catalog;
+  const delivery = loaded.run.resolvedCapabilitySet?.delivery;
+
+  if (delivery && loaded.run.resolvedCapabilitySet) {
+    const scoped = resolvePackageSession(
+      delivery,
+      node.id,
+      settings.mcps === undefined ? undefined : allNodeMcpRefs(settings.mcps),
+    );
+
+    if (scoped) {
+      const mcpBindings = await loadProjectMcpBindings(projectId, db as never);
+      const current = await resolveCurrentPackageSessionCatalog(db, {
+        projectId,
+        delivery,
+        snapshot: loaded.run.resolvedCapabilitySet,
+        skills: scoped.skills,
+        selected: scoped.mcps,
+        required: normalizeNodeMcps(settings.mcps).required,
+        bindings: mcpBindings,
+      });
+
+      effectiveCatalog = current.catalog;
+    }
+  }
+
+  const profile = resolveCapabilityProfile({
+    projectId,
+    executorAgent: agent,
+    selectedMcpIds: [],
+    selectedSkillIds: [],
+    selectedRuleIds: [],
+    selectedAgentDefinitionIds: [],
+    selectedRestrictionIds: settings.restrictions,
+    planMode: "off",
+    catalog: effectiveCatalog,
+  });
+
+  return restrictionPathSets([...profile.enforced, ...profile.instructed]);
 }
 
 async function materializeNodeCapabilities(
@@ -2865,11 +2929,15 @@ export async function runGraph(
         runId,
         nodeId: resumeNodeId as string,
         nodeType: reentryNode.nodeType,
-        // Stamped here only when this generation is already bound; the create
-        // ack stamps it otherwise (a failed binding still leaves the attempt).
-        executionAssignmentId: isAgentNodeType(reentryNode.nodeType)
-          ? (execution?.client.assignment.id ?? null)
-          : null,
+        // ADR-228 (REQ-FC14): stamp the active execution assignment across all
+        // node types (ai_coding, cli, check) so durable continuations and
+        // restart_node claims remain pinned to the active generation.
+        executionAssignmentId:
+          opts.driver?.claim.scope === "assignment"
+            ? opts.driver.claim.assignmentId
+            : (execution?.client.assignment.id ??
+              loaded.run.executionAssignmentId ??
+              null),
         db: tx,
       });
 
@@ -3805,9 +3873,33 @@ export async function runGraph(
         }
       }
 
+      const isHumanReworkGatesResume =
+        completedAction?.source === "human_rework";
+
+      // ADR-228: when resuming a gates-only `human_rework` completion, inherit
+      // the prior non-human attempt's pre-node checkpoint (if any) instead of
+      // capturing a new checkpoint or start-head at the post-human-commit HEAD
+      // (which would make `must_touch` see an empty node diff).
+      if (isHumanReworkGatesResume && !attemptCheckpointRef) {
+        const priorWithCheckpoint = [...attempts]
+          .reverse()
+          .find(
+            (row) =>
+              row.nodeId === node.id &&
+              row.ownerUserId === null &&
+              row.id !== nodeAttemptId &&
+              row.checkpointRef != null,
+          );
+
+        if (priorWithCheckpoint?.checkpointRef) {
+          attemptCheckpointRef = priorWithCheckpoint.checkpointRef;
+        }
+      }
+
       const retryWorkspace = (node.source.node as { retry_policy?: RetryPolicy }).retry_policy?.workspace;
       const needsMutationCheckpoint = node.gates.some((gate) => gate.must_touch !== undefined || gate.must_not_touch !== undefined);
       if (
+        !isHumanReworkGatesResume &&
         addressedProject &&
         (retryWorkspace === "rewind-to-node-checkpoint" ||
           needsMutationCheckpoint ||
@@ -3829,8 +3921,14 @@ export async function runGraph(
       // M29 (ADR-074, D-C3): capture HEAD at this node's FIRST attempt start
       // — write-if-absent, so attempt 2+/resume keep the true start. Best
       // effort: git unavailable at start → skip; the must_touch range falls
-      // back to the cumulative branch range at gate time.
-      if (worktreePath && !isCompanyFlowRun(loaded))
+      // back to the cumulative branch range at gate time. Skip on
+      // `human_rework` gates-only resume so an absent start file falls back to
+      // the cumulative range instead of pinning post-human HEAD.
+      if (
+        worktreePath &&
+        !isCompanyFlowRun(loaded) &&
+        !isHumanReworkGatesResume
+      )
         try {
           const startHead = await resolveRefSha(worktreePath, "HEAD");
 
@@ -3980,9 +4078,10 @@ export async function runGraph(
       // deferred can leak (3.6). The snapshot is written on BOTH paths (2.2).
       // M37 (ADR-098): orchestrator inherits the ai_coding enforcement contract.
       if (
-        node.nodeType === "ai_coding" ||
-        node.nodeType === "judge" ||
-        node.nodeType === "orchestrator"
+        completedAction?.source !== "human_rework" &&
+        (node.nodeType === "ai_coding" ||
+          node.nodeType === "judge" ||
+          node.nodeType === "orchestrator")
       ) {
         const settings = capabilityBearingSettings(
           node.nodeType,
@@ -4162,8 +4261,49 @@ export async function runGraph(
       let prepareSessionCapabilities:
         (() => Promise<AgentSessionCapabilities>) | undefined;
       let materialized: MaterializedNodeCapabilities | undefined;
+      let humanReworkRestrictionPaths: RestrictionPathSet[] | undefined;
 
-      if (
+      if (completedAction?.source === "human_rework") {
+        // ADR-228 (REQ-FC15): gates-only human rework completion spawns no ACP
+        // session and must not dirty the worktree with .claude/settings.local.json
+        // or probe host diagnostics. Resolve restriction path sets in memory.
+        try {
+          humanReworkRestrictionPaths = await resolveNodeRestrictionPaths(
+            node,
+            loaded,
+            nodeExecutor.agent,
+            catalog,
+            db,
+          );
+          log2.debug(
+            {
+              runId,
+              nodeId: node.id,
+              nodeAttemptId,
+              gateCount: node.gates.length,
+              hasRestrictionPaths: humanReworkRestrictionPaths.length > 0,
+            },
+            "[runner-graph.humanReworkGates] bypassing agent action and worktree capability materialization",
+          );
+        } catch (err) {
+          if (isProjectionTransactionUnavailable(err)) throw err;
+          const e = isMaisterError(err)
+            ? err
+            : new MaisterError("CRASH", asError(err).message, {
+                cause: asError(err),
+              });
+
+          log2.warn(
+            { nodeId: node.id, code: e.code },
+            "[FIX:ADR-228] human_rework restriction resolution failed — Failed",
+          );
+          await markNodeFailed(nodeAttemptId, { errorCode: e.code }, db);
+          failed = true;
+          runErrorCode = e.code;
+          runErrorReason = refusalReason(e);
+          break;
+        }
+      } else if (
         node.nodeType === "ai_coding" ||
         node.nodeType === "judge" ||
         node.nodeType === "orchestrator"
@@ -5047,7 +5187,8 @@ export async function runGraph(
             rootDb,
             // M29 (ADR-074): the node's resolved restriction path sets for
             // must_not_touch — undefined for capability-less nodes.
-            restrictionPaths: materialized?.restrictionPaths,
+            restrictionPaths:
+              materialized?.restrictionPaths ?? humanReworkRestrictionPaths,
             workspaceCheckpointRef: attemptCheckpointRef,
             db,
           },

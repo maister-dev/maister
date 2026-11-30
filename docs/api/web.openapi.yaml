@@ -146,7 +146,7 @@ tags:
   - name: takeover
     description: Manual takeover — local worktree handoff (M11b, ADR-030).
   - name: run-continuation
-    description: Run continuation — Review rework claim with fast-forward-only handoff round-trip, and the operator node interrupt (ADR-160/160).
+    description: Run continuation — Review, Failed, and Crashed Flow-node rework claim with fast-forward-only published/handoff round-trip, and the operator node interrupt (ADR-160/161/228).
   - name: review-comments
     description: Line-anchored review-comment threads on the review-gate diff (Implemented, ADR-072).
   - name: flow-packages
@@ -11954,6 +11954,10 @@ paths:
             One of (`MaisterErrorBody`):
             - run is not `HumanWorking` (already returned / wrong state)
               (`PRECONDITION`);
+            - run holds a rework claim (`review_rework_claim`,
+              `failed_rework_claim`, or `crashed_rework_claim`) rather than an
+              ADR-030 manual takeover (`PRECONDITION` — return through
+              `POST /api/runs/{runId}/rework-claim/return`);
             - the worktree has uncommitted tracked edits or untracked files
               (`git status --porcelain` non-empty) (`CONFLICT`) — no ledger write,
               no status flip; retryable after the operator commits or discards;
@@ -11977,62 +11981,63 @@ paths:
   /api/runs/{runId}/rework-claim/claim:
     post:
       tags: [run-continuation]
-      summary: (ADR-160) Claim a finished Review run for rework
+      summary: (ADR-160 / ADR-228) Claim a Review, Failed, or Crashed flow run for rework
       description: |
-        (ADR-160 — Implemented.)
+        (ADR-160 — Implemented for Review; ADR-228 — Implemented for Failed and Crashed.)
 
-        Takes a run that has reached `Review` back into human hands so the
-        operator can correct it and re-enter the graph. The run transitions
-        `Review → HumanWorking`; the EXISTING worktree path + run branch are
-        exposed. No new branch, target, PR, remote, or supervisor session is
-        created.
+        Takes a run in `Review`, `Failed`, or `Crashed` (anchored on `ai_coding | cli | check`,
+        including `discard-only` crashes) into human hands so the operator can fix it and
+        return or continue in the graph. The run transitions
+        `Review | Failed | Crashed → HumanWorking`; the existing local worktree path and run
+        branch are exposed and `workspaces.scheduled_removal_at` is cleared (`NULL`).
+        No new branch, target, PR, remote, or supervisor session is created.
 
         This is NOT the ADR-030 takeover (`/takeover/claim`), which enters from
         `NeedsInput` at a parked `human_review` node. Both produce
         `HumanWorking`; they are told apart by `node_attempts.decision`, which is
-        `review_rework_claim` here and unwritten there.
+        `review_rework_claim`, `failed_rework_claim`, or `crashed_rework_claim` here
+        and unwritten there.
 
         Requires project membership at `member` or above
         (`requireProjectAction("answerHitl")`), checked AFTER
         `requireActiveSession()` and the run→project lookup, so a malformed flow
-        revision stays invisible to non-members.
+        revision stays invisible to non-members. `Failed` and `Crashed` claims
+        additionally enforce `assertInteractiveLaunchOrigin(req)`,
+        `requireProjectAction(projectId, "recoverRun")`, and
+        `prepareTaskLaunchRecovery(tx, runId, authority, originStatus)` inside the
+        Claim transaction under `takeSchedulerLock(tx)` (`guard_task_launch_intent()`
+        migration `0419`). `Crashed` claims verify pre-tx execution-host quiescence
+        (`localHost` reachable with zero `live` sessions in `hosts.inventoryForRun(runId)`).
 
         **Eligibility is an allow-list** — a status not named is refused by
-        default: `runs.status='Review'`, `run_kind='flow'`,
-        `parent_run_id IS NULL`, `workspace_mode <> 'shared'`, the run is not a
-        launched evaluation participant, and the workspace exists with
-        `removed_at IS NULL`. `run_kind='agent'` is refused **explicitly and
-        early** — an agent run carries no `node_attempts` rows, so there is no
-        node to anchor the claim on and no graph to re-enter; the message names
-        branch sync and relaunch instead.
+        default: `runs.status ∈ {Review, Failed, Crashed}`, `run_kind='flow'`,
+        `company_id IS NULL`, `parent_run_id IS NULL`, `agent_kind IS NULL`,
+        `workspace_mode <> 'shared'`, not launched evaluation lineage, not in
+        `specialist_run_links`, `projects.archived_at IS NULL`, local
+        `legacy_path` workspace present with `removed_at IS NULL AND archived_at IS NULL`,
+        and `!workbenchClaimHoldsTree(workspace)`. `Failed` and `Crashed` claims allow a
+        dirty worktree at Claim time (capturing `claim_head_sha`), preserve
+        `rework_baseline`, and leave any open crashed `Running` attempt untouched until Return.
 
         The global concurrency cap is re-checked **inside** the claim
-        transaction under the run row lock, because `Review` is slot-free and
-        `HumanWorking` is not — the claim ACQUIRES a slot. A cap-full claim
-        returns 409 `CONFLICT` and is **never** queued as `Pending`.
-
-        The status CAS (`UPDATE runs SET status='HumanWorking' WHERE id=:id AND
-        status='Review'`) commits BEFORE the claim-row insert, so a concurrent
-        loser is refused at the CAS and never reaches the
-        `UNIQUE(run_id, node_id, attempt)` violation.
+        transaction under `takeSchedulerLock(tx)`, because `Review`, `Failed`, and
+        `Crashed` are slot-free and `HumanWorking` is not — the claim ACQUIRES a
+        slot. A cap-full claim returns 409 `CONFLICT` and is **never** queued as
+        `Pending`.
 
         **Identifier trust (per-route).** No body-controlled field — the body is
         empty:
 
-        | Identifier | Source | Trust |
-        | ---------- | ------ | ----- |
-        | `runId` | path parameter, route-shape validated | `url-param` |
-        | `userId` (claim owner) | Auth.js session | `auth-context` |
-        | `projectId` | DB join from the run row | `server-state` |
-        | `worktreePath`, `branch` | `workspaces` row | `server-state` |
-        | re-entry node id | compiled manifest `reentry`, else the ledger's last executed `human` node `transitions.takeover` | `server-state` |
+        | Identifier / Field | Source | Trust |
+        | ------------------ | ------ | ----- |
+        | `runId` | path parameter, access-controlled via `loadRunProjectId` + `requireProjectAction(projectId, "answerHitl")` (+ `"recoverRun"` & `assertInteractiveLaunchOrigin(req)` for `Failed`/`Crashed`) | `url-param` |
+        | `user.id` | DB-authoritative `requireActiveSession()` / `interactiveTaskLaunchPrincipal()` | `auth-context` |
+        | `projectId`, `originStatus`, `anchorNodeId`, `anchorNodeType`, `reentryNodeId`, `worktreePath`, `branch`, `claimHeadSha` | locked DB rows + pinned manifest + local git HEAD | `server-state` |
 
-        The re-entry node is resolved from server state only; an operator can
-        NEVER choose it.
-
-        No new `MaisterError` code (ADR-008 closed union): each eligibility term
-        and an unresolved re-entry → `PRECONDITION`; a lost CAS or a full cap →
-        `CONFLICT`.
+        No new `MaisterError` code (ADR-008 closed union): eligibility/anchor/re-entry
+        refusals → `PRECONDITION`; host not quiescent, launch recovery conflict,
+        workspace busy, lost CAS, or full cap → `CONFLICT`; unreachable local host on
+        `Crashed` → `EXECUTOR_UNAVAILABLE` (503).
       operationId: claimReworkClaim
       parameters:
         - name: runId
@@ -12045,7 +12050,8 @@ paths:
         "200":
           description: |
             Claim recorded. The run is now `HumanWorking`; the response carries
-            the checkout context and the resolved re-entry node.
+            the checkout context, provenance origin status, anchor node, and
+            (for `Review` claims) the resolved re-entry node.
           content:
             application/json:
               schema:
@@ -12056,6 +12062,9 @@ paths:
                     worktreePath,
                     branch,
                     ownerUserId,
+                    originStatus,
+                    anchorNodeId,
+                    anchorNodeType,
                     reentryNodeId,
                     reentrySource,
                   ]
@@ -12069,34 +12078,71 @@ paths:
                   ownerUserId:
                     type: string
                     description: The claiming user (`users.id` from the Auth.js session).
+                  originStatus:
+                    type: string
+                    enum: [Review, Failed, Crashed]
+                    description: Terminal or parked status from which the run was claimed.
+                  anchorNodeId:
+                    type: string
+                    description: Compiled graph node ID the claim attempt row is anchored on.
+                  anchorNodeType:
+                    type: string
+                    description: Compiled node type of `anchorNodeId` (`ai_coding`, `cli`, `check`, etc.).
                   reentryNodeId:
                     type: string
-                    description: Graph node the run will resume at on return (server-resolved).
+                    nullable: true
+                    description: Graph node the run will resume at on return (`null` for `Failed`/`Crashed`).
                   reentrySource:
                     type: string
-                    enum: [manifest, takeover_transition]
-                    description: Which link of the resolution chain produced `reentryNodeId`.
+                    nullable: true
+                    enum: [manifest, takeover_transition, null]
+                    description: Which link of the resolution chain produced `reentryNodeId` (`null` for `Failed`/`Crashed`).
               examples:
                 claimedViaManifest:
-                  summary: Claim succeeded, re-entry from the flow-level `reentry` key
+                  summary: Claim succeeded from Review, re-entry from the flow-level `reentry` key
                   value:
                     worktreePath: /repos/my-app/.maister/my-app/runs/abc/worktree
                     branch: maister/task-42-attempt-1
                     ownerUserId: 8f1c2e34-0000-4000-8000-000000000000
+                    originStatus: Review
+                    anchorNodeId: human_gate
+                    anchorNodeType: human
                     reentryNodeId: verify
                     reentrySource: manifest
                 claimedViaTakeover:
-                  summary: Claim succeeded, re-entry derived from the ledger
+                  summary: Claim succeeded from Review, re-entry derived from the ledger
                   value:
                     worktreePath: /repos/my-app/.maister/my-app/runs/abc/worktree
                     branch: maister/task-42-attempt-1
                     ownerUserId: 8f1c2e34-0000-4000-8000-000000000000
+                    originStatus: Review
+                    anchorNodeId: human_gate
+                    anchorNodeType: human
                     reentryNodeId: checks
                     reentrySource: takeover_transition
+                claimedFromFailed:
+                  summary: Claim succeeded from a Failed ai_coding node (ADR-228)
+                  value:
+                    worktreePath: /repos/my-app/.maister/my-app/runs/abc/worktree
+                    branch: maister/task-42-attempt-1
+                    ownerUserId: 8f1c2e34-0000-4000-8000-000000000000
+                    originStatus: Failed
+                    anchorNodeId: implement
+                    anchorNodeType: ai_coding
+                    reentryNodeId: null
+                    reentrySource: null
+        "400":
+          description: Invalid server interactive origin configuration (`CONFIG`, `details.reason = "launch_origin_configuration_invalid"`) on `Failed`/`Crashed` claim.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: Forbidden — missing `answerHitl` / `recoverRun` project permission, password-change gate, inactive account, or missing/invalid interactive `Origin` header (`launch_interactive_origin_required`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
           description: Run not found, or not visible to the caller's projects.
           content:
@@ -12105,36 +12151,40 @@ paths:
         "409":
           description: |
             One of (`MaisterErrorBody`):
-            - the run is not `Review` (`PRECONDITION`);
-            - `run_kind` is not `flow` — an agent run has no `node_attempts` to
-              anchor a claim on; use branch sync or relaunch (`PRECONDITION`);
-            - the run is an orchestrator child (`parent_run_id` set), which would
-              un-settle a parked parent (`PRECONDITION`);
-            - `workspace_mode='shared'`, or the run is a launched evaluation
-              participant (`PRECONDITION`);
-            - the workspace is absent or `removed_at` is set (`PRECONDITION`);
-            - no re-entry node could be resolved — the message names the
-              "launch a new run from this branch" escape hatch (`PRECONDITION`);
-            - the global concurrency cap is full; the claim is refused, never
-              queued as `Pending` (`CONFLICT`);
-            - a concurrent claim won the `Review → HumanWorking` CAS first
-              (`CONFLICT`).
+            - run status is not in `{Review, Failed, Crashed}` or another allow-list term failed (`PRECONDITION`);
+            - `Failed`/`Crashed` run lacks a supported `ai_coding | cli | check` anchor (`no_failed_anchor_attempt` / `unsupported_anchor_node_type`, `PRECONDITION`);
+            - `launch_recovery_unresumable` (`PRECONDITION`);
+            - no re-entry node could be resolved on `Review` (`PRECONDITION`);
+            - `Crashed` run still has a live supervisor session (`execution_host_not_quiescent`, `CONFLICT`);
+            - newer `task_launch_intents` reservation owns the task (`launch_recovery_conflict`, `CONFLICT`);
+            - active workbench lifecycle or promotion claim (`workspace_busy`, `CONFLICT`);
+            - the global concurrency cap is full; the claim is refused, never queued as `Pending` (`CONFLICT`);
+            - a concurrent claim won the `HumanWorking` CAS first (`CONFLICT`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
               examples:
-                notReview:
-                  summary: PRECONDITION — wrong status
+                notEligible:
+                  summary: PRECONDITION — disallowed status or allow-list refusal
                   value:
                     code: PRECONDITION
-                    message: "run is not in Review (status: Running)"
-                agentRunKind:
-                  summary: PRECONDITION — agent runs are structurally excluded
+                    message: "run is not eligible for rework claim (status: Running)"
+                execution_host_not_quiescent:
+                  summary: CONFLICT — Crashed run still has a live execution-host session
                   value:
-                    code: PRECONDITION
-                    message: "only flow runs can be taken for rework — an agent run has no graph to re-enter; use branch sync or launch a new run from this branch"
+                    code: CONFLICT
+                    message: "execution host still reports a live session for this run"
+                    details:
+                      reason: execution_host_not_quiescent
+                launch_recovery_conflict:
+                  summary: CONFLICT — newer task launch reservation owns the task
+                  value:
+                    code: CONFLICT
+                    message: "a newer launch owns this task reservation"
+                    details:
+                      reason: launch_recovery_conflict
                 noReentry:
-                  summary: PRECONDITION — re-entry unresolved
+                  summary: PRECONDITION — Review re-entry unresolved
                   value:
                     code: PRECONDITION
                     message: "this flow declares no re-entry node and no takeover transition — launch a new run from this branch instead"
@@ -12148,54 +12198,65 @@ paths:
                   value:
                     code: CONFLICT
                     message: "run was claimed concurrently"
+        "503":
+          description: Local execution host unreachable during `Crashed` quiescence preflight (`EXECUTOR_UNAVAILABLE`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/runs/{runId}/rework-claim/return:
     post:
       tags: [run-continuation]
-      summary: (ADR-160) Return a rework-claimed run to the graph
+      summary: (ADR-160 / ADR-228) Return a rework-claimed run to the graph
       description: |
-        (ADR-160 — Implemented.)
+        (ADR-160 — Implemented for Review; ADR-228 — Implemented for Failed and Crashed.)
 
-        Returns a `HumanWorking` run held under a rework claim. The route
-        fast-forwards the worktree from the remote, records the returned commit
-        set and diff, stales the re-entry node and everything downstream so the
-        flow's own gates re-validate the human's commits, flips the run
-        `HumanWorking → Running`, parks the cursor at the re-entry node, and
-        resumes the graph runner there.
+        Returns a `HumanWorking` run held under a rework claim (`review_rework_claim`,
+        `failed_rework_claim`, or `crashed_rework_claim`). The route fast-forwards the
+        worktree from the selected `published` or server-recorded `handoff` source,
+        verifies clean tree, commit counts past `claim_head_sha` (enforcing optional
+        `allowEmptyCommits: true` confirmation on zero-commit `Failed`/`Crashed`
+        returns), enforces the server mode matrix (`cli`/`check` → `restart_node` only;
+        `ai_coding` → `complete_node` default unless `output.result.required` or
+        `decide.from` starts with `output.`, or explicit `restart_node`), stages any
+        required file-based `output.produces` within the confined worktree, records
+        optional `summary` as `stdout` (`steps.<nodeId>.output`), executes gates-only
+        `complete_node` via `pre_finish.gates` with zero ACP agent spawn (or settles
+        directly to `Review` when terminal with no gates), and commits all ledger
+        writes in ONE Postgres transaction.
 
         **Two-phase commit.** Every git read and every refusal precedes any
         ledger write; no AFTER-side marker is written until one transaction
-        commits `recordTakeoverReturn` + artifacts + `markDownstreamStale` + the
-        `Running` CAS + the cursor. A rollback therefore leaves the run
-        `HumanWorking` with the claim open, and the whole operation is
-        retryable.
+        commits the ledger update + artifacts + `markDownstreamStale` + the
+        `Running` (or terminal `Review`) CAS + cursor + enriched `run.rework_returned`.
+        A rollback leaves the run `HumanWorking` with the claim open (`503
+        EXECUTOR_UNAVAILABLE`).
 
         **Ingest is fast-forward only** (`git fetch <remote>` with no refspec,
         then `git merge --ff-only <remote>/<branch>`). Divergence refuses with
         the failing command, both SHAs, ahead/behind counts, and copyable git
         instructions, and mutates nothing. A missing remote or a branch with no
-        upstream is a **no-op success**, so a purely local edit loop still
-        returns. Merge, rebase, and AI conflict resolution are out of scope; the
-        escape hatch is export → resolve elsewhere → push → return.
+        upstream is a **no-op success**.
 
         Requires the session user to equal the claim's recorded `owner_user_id`.
-        A claim that is an ADR-030 takeover rather than a `review_rework_claim` is
-        refused — it must use `/takeover/return`.
+        An ADR-030 takeover claim is refused (`PRECONDITION`) — it must use `/takeover/return`.
 
         **Identifier trust (per-route).**
 
-        | Identifier | Source | Trust |
-        | ---------- | ------ | ----- |
-        | `runId` | path parameter, route-shape validated | `url-param` |
-        | owner identity | Auth.js session, compared against `node_attempts.owner_user_id` | `auth-context` + `server-state` |
-        | `remote` | request body | `body-controlled` → validated against the `listRemotes()` **allow-list**; unknown → `PRECONDITION` |
-        | `baseRef`, `branch`, `worktreePath`, `parentRepoPath` | `workspaces` / `runs` rows | `server-state` |
-        | re-entry node id | compiled manifest / ledger | `server-state` |
+        | Identifier / Field | Source | Trust |
+        | ------------------ | ------ | ----- |
+        | `runId` | path parameter, access-controlled via `loadRunProjectId` + `requireProjectAction(projectId, "answerHitl")` | `url-param` |
+        | `user.id` | Auth.js session, matched against `node_attempts.owner_user_id` (`403 UNAUTHORIZED` otherwise) | `auth-context` + `server-state` |
+        | `originStatus`, `anchorNodeId`, `anchorNodeType`, `reentryNode`, `worktreePath`, `branch`, `parentRepoPath`, `published*`, `handoff*`, `claimHeadSha` | locked DB rows + pinned manifest | `server-state` |
+        | `mode` | request body (`complete_node \| restart_node`); server-enforced against `originStatus` & `anchorNodeType` | `body-controlled` |
+        | `source` (`{ kind, remote? }`) & `remote` | request body (`kind ∈ {published, handoff}`, `remote` allow-listed against `listRemotes()`, `handoff` matched against `workspaces.handoff_*`) | `body-controlled` |
+        | `summary` | request body (optional trimmed plain string `<= 16384` chars; persisted as `stdout` only) | `body-controlled` |
+        | `allowEmptyCommits` | request body (optional boolean; permitted only on `Failed`/`Crashed` claims) | `body-controlled` |
 
-        No new `MaisterError` code (ADR-008 closed union): not `HumanWorking`,
-        wrong claim provenance, unknown remote, or non-fast-forward →
-        `PRECONDITION`; dirty worktree, zero-commit return, or a lost CAS →
-        `CONFLICT`; a failed ledger transaction → `EXECUTOR_UNAVAILABLE` (503,
-        retryable).
+        No new `MaisterError` code (ADR-008 closed union): malformed body or
+        conflicting `remote`/`source.remote` → `CONFIG` (400); non-owner →
+        `UNAUTHORIZED` (403); eligibility/handoff/mode/produces/non-FF refusals →
+        `PRECONDITION` (409); dirty worktree, zero-commit confirmation, or lost CAS →
+        `CONFLICT` (409); failed ledger transaction → `EXECUTOR_UNAVAILABLE` (503).
       operationId: returnReworkClaim
       parameters:
         - name: runId
@@ -12214,81 +12275,157 @@ paths:
               properties:
                 remote:
                   type: string
+                  minLength: 1
+                  maxLength: 255
                   description: |
                     Git remote to fetch before the fast-forward. Validated against
-                    the worktree's actual remotes (`listRemotes()`); an unknown
-                    name is refused `PRECONDITION`. Omitted ⇒ the configured
-                    default; absent remote ⇒ no-op success.
+                    the worktree's actual remotes (`listRemotes()`). Must not
+                    conflict with `source.remote`.
+                mode:
+                  type: string
+                  enum: [complete_node, restart_node]
+                  description: |
+                    (ADR-228) Return mode for `Failed`/`Crashed` claims (forbidden
+                    on `Review`). `cli`/`check` admit only `restart_node`;
+                    `ai_coding` defaults to `complete_node`.
+                source:
+                  type: object
+                  additionalProperties: false
+                  required: [kind]
+                  description: |
+                    (ADR-228) Remote branch source to ingest by fast-forward.
+                    `"handoff"` validates against server-recorded `workspaces.handoff_*`.
+                  properties:
+                    kind:
+                      type: string
+                      enum: [published, handoff]
+                    remote:
+                      type: string
+                      minLength: 1
+                      maxLength: 255
+                summary:
+                  type: string
+                  maxLength: 16384
+                  description: |
+                    (ADR-228) Optional trimmed operator summary persisted as
+                    `stdout` (exposed as `steps.<nodeId>.output`).
+                allowEmptyCommits:
+                  type: boolean
+                  description: |
+                    (ADR-228) Explicit zero-commit confirmation for `Failed`/`Crashed`
+                    claims when `operatorCommitCount === 0` past `claim_head_sha`
+                    (forbidden on `Review`).
             examples:
               default:
-                summary: Use the default remote
+                summary: Use the default remote and mode
                 value: {}
               explicitRemote:
                 summary: Fetch from a named remote
                 value: { remote: origin }
+              completeNodeWithHandoff:
+                summary: Complete an ai_coding node from a recorded handoff branch with summary
+                value:
+                  mode: complete_node
+                  source: { kind: handoff }
+                  summary: Fixed failing edge case locally
       responses:
         "200":
           description: |
-            Return recorded. The run is `Running` with its cursor at the re-entry
-            node; the staled gates rerun over the returned commits.
+            Return recorded. The run is `Running` (or `Review` on terminal no-gates
+            `complete_node`), with `run.rework_returned` emitted in the same tx.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                required: [ok, runStatus, returnedCommitCount, fastForwarded]
+                required:
+                  [
+                    ok,
+                    runStatus,
+                    returnedCommitCount,
+                    fastForwarded,
+                    originStatus,
+                    returnMode,
+                    source,
+                    reentryNodeId,
+                  ]
                 properties:
                   ok: { type: boolean }
                   runStatus:
                     type: string
-                    enum: [Running]
+                    enum: [Running, Review]
                   returnedCommitCount:
                     type: integer
+                    minimum: 0
                     description: |
-                      Commits the OPERATOR added while holding the claim —
-                      `claim_head_sha..branch`, where `claim_head_sha` is the
-                      branch HEAD recorded when the claim row was appended
-                      (migration `0126`). NOT the merge-base range: a run that
-                      reached `Review` already carries every commit its flow
-                      made, so that count is positive even when the operator
-                      changed nothing, which is what made the zero-commit
-                      refusal below unreachable. Falls back to the merge-base
-                      count for a claim row with no recorded head (claimed
-                      before the column existed, or an unresolvable SHA).
+                      Commits the operator added while holding the claim —
+                      `claim_head_sha..branch`, falling back to merge-base when
+                      `claim_head_sha` is null.
                   fastForwarded:
                     type: boolean
                     description: |
-                      Whether the ingest actually advanced the branch. `false` is
-                      a success — the branch was already up to date, or the
+                      Whether the ingest actually advanced the branch. `false` is a
+                      success — the branch was already up to date, or the
                       remote/upstream was absent.
+                  originStatus:
+                    type: string
+                    enum: [Review, Failed, Crashed]
+                  returnMode:
+                    type: string
+                    enum: [reentry, complete_node, restart_node]
+                  source:
+                    type: string
+                    enum: [published, handoff, local]
+                  reentryNodeId:
+                    type: string
+                    nullable: true
+                    description: Target node ID, or `null` on terminal `complete_node`.
               examples:
                 returnedAfterPush:
-                  summary: Fixes pushed from another machine were fast-forwarded in
+                  summary: Review claim — fixes pushed from another machine were fast-forwarded in
                   value:
-                    {
-                      ok: true,
-                      runStatus: Running,
-                      returnedCommitCount: 3,
-                      fastForwarded: true,
-                    }
+                    ok: true
+                    runStatus: Running
+                    returnedCommitCount: 3
+                    fastForwarded: true
+                    originStatus: Review
+                    returnMode: reentry
+                    source: published
+                    reentryNodeId: verify
                 returnedLocalOnly:
-                  summary: Purely local edits, nothing to fetch
+                  summary: Review claim — purely local edits, nothing to fetch
                   value:
-                    {
-                      ok: true,
-                      runStatus: Running,
-                      returnedCommitCount: 1,
-                      fastForwarded: false,
-                    }
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
+                    ok: true
+                    runStatus: Running
+                    returnedCommitCount: 1
+                    fastForwarded: false
+                    originStatus: Review
+                    returnMode: reentry
+                    source: local
+                    reentryNodeId: checks
+                returnedCompleteNodeTerminal:
+                  summary: Failed ai_coding claim completed directly into terminal Review
+                  value:
+                    ok: true
+                    runStatus: Review
+                    returnedCommitCount: 1
+                    fastForwarded: true
+                    originStatus: Failed
+                    returnMode: complete_node
+                    source: handoff
+                    reentryNodeId: null
+        "400":
           description: |
-            The caller is not the claim owner (`UNAUTHORIZED`). Owner-only, like
-            the ADR-030 takeover return.
+            Invalid body — malformed JSON, unknown keys, `summary > 16384` chars,
+            conflicting `remote` and `source.remote`, or `mode`/`allowEmptyCommits`
+            passed on a `Review` claim (`CONFIG`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: Run not found, or not visible to the caller's projects.
           content:
@@ -12297,18 +12434,14 @@ paths:
         "409":
           description: |
             One of (`MaisterErrorBody`):
-            - the run is not `HumanWorking`, or holds no open claim
-              (`PRECONDITION`);
-            - the open claim is an ADR-030 takeover, not a `review_rework_claim` —
-              use `/takeover/return` (`PRECONDITION`);
-            - `remote` is not in the worktree's remote allow-list
-              (`PRECONDITION`);
-            - the branch is not fast-forwardable from the remote; `details`
-              carries `{command, localSha, remoteSha, aheadBy, behindBy,
-              instructions[]}` and nothing was mutated (`PRECONDITION`);
-            - the worktree is dirty, or the return carries zero commits — no
-              ledger write happened (`CONFLICT`);
-            - the `HumanWorking → Running` CAS lost (`CONFLICT`).
+            - run is not `HumanWorking`, holds an ADR-030 takeover instead of a rework claim, or unknown remote (`PRECONDITION`);
+            - `handoff_branch_not_recorded` / `handoff_remote_mismatch` (`PRECONDITION`);
+            - `complete_node_unsupported_for_node_type` / `complete_node_requires_structured_output` / `complete_node_requires_decide_output` / `complete_node_terminal_failure_transition` / `complete_node_requires_plan_review_artifacts` / `complete_node_requires_result_contract` (`PRECONDITION`);
+            - `missing_produced_file` / `invalid_produced_path` / `missing_produced_artifact` (`PRECONDITION`);
+            - terminal `complete_node` readiness unsatisfied (`evidence_not_ready`, `PRECONDITION`);
+            - branch not fast-forwardable (`PRECONDITION` carrying `{command, localSha, remoteSha, aheadBy, behindBy, instructions[]}`);
+            - dirty worktree (`dirty_worktree`, `CONFLICT`), 0-commit `Review` return (`CONFLICT`), or 0-commit `Failed`/`Crashed` without `allowEmptyCommits: true` (`empty_commits_confirmation_required`, `CONFLICT`);
+            - `HumanWorking` CAS / claim-owner fence lost or `workspace_busy` (`CONFLICT`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12328,16 +12461,53 @@ paths:
                         - "git -C <worktree> fetch origin"
                         - "git -C <worktree> rebase origin/maister/task-42-attempt-1"
                         - "git -C <worktree> push --force-with-lease"
-                dirtyWorktree:
+                dirty_worktree:
                   summary: CONFLICT — uncommitted work
                   value:
                     code: CONFLICT
-                    message: "worktree has uncommitted changes — commit or stash before returning"
-                emptyReturn:
-                  summary: CONFLICT — the operator committed nothing
+                    message: "worktree has uncommitted changes — commit or discard before returning"
+                    details:
+                      reason: dirty_worktree
+                empty_commits_confirmation_required:
+                  summary: CONFLICT — Failed/Crashed return with zero commits needs confirmation
                   value:
                     code: CONFLICT
-                    message: "no commits to return — release the claim instead"
+                    message: "no new commits since claim — confirm empty return or release"
+                    details:
+                      reason: empty_commits_confirmation_required
+                      claimHeadSha: "0123456789abcdef0123456789abcdef01234567"
+                      operatorCommitCount: 0
+                handoff_branch_not_recorded:
+                  summary: PRECONDITION — handoff source requested with no recorded handoff branch
+                  value:
+                    code: PRECONDITION
+                    message: "no handoff branch is recorded on this workspace"
+                    details:
+                      reason: handoff_branch_not_recorded
+                complete_node_unsupported_for_node_type:
+                  summary: PRECONDITION — complete_node requested on cli or check anchor
+                  value:
+                    code: PRECONDITION
+                    message: "complete_node is supported only for ai_coding nodes"
+                    details:
+                      reason: complete_node_unsupported_for_node_type
+                missing_produced_file:
+                  summary: PRECONDITION — required file-based output.produces missing
+                  value:
+                    code: PRECONDITION
+                    message: "required produced file is missing from worktree"
+                    details:
+                      reason: missing_produced_file
+                      artifactId: report_md
+                      path: docs/report.md
+                missing_produced_artifact:
+                  summary: PRECONDITION — non-file required output.produces needs non-empty summary
+                  value:
+                    code: PRECONDITION
+                    message: "required produced artifact needs a non-empty summary"
+                    details:
+                      reason: missing_produced_artifact
+                      artifactId: audit_note
         "503":
           description: |
             The single ledger transaction failed (`EXECUTOR_UNAVAILABLE`). The run
@@ -12349,15 +12519,20 @@ paths:
   /api/runs/{runId}/rework-claim/release:
     post:
       tags: [run-continuation]
-      summary: (ADR-160) Release a rework claim without changes
+      summary: (ADR-160 / ADR-228) Release a rework claim without changes
       description: |
-        (ADR-160 — Implemented.)
+        (ADR-160 — Implemented for Review; ADR-228 — Implemented for Failed and Crashed.)
 
         Releases a rework claim the operator decided not to act on. The run
-        returns to **`Review`** — not `NeedsInput`, because in this provenance
-        there is no review HITL to re-open — the claim row is closed via
-        `endActiveTakeover`, the assignment is completed, and the freed
-        concurrency slot is handed to `promoteNextPending`.
+        returns solely to its provenance `originStatus` (`Review | Failed | Crashed`)
+        derived from `active.decision` (`review_rework_claim`, `failed_rework_claim`,
+        or `crashed_rework_claim`), closes only the claim row via `endActiveTakeover`
+        (leaving any open crashed `Running` attempt untouched so `Recover` remains
+        eligible), restores `workspaces.scheduled_removal_at = now + gcAgeDays()`
+        when returning to `Failed`, settles `task_launch_intents` via
+        `runs_settle_task_launch`, completes the assignment, and calls
+        `promoteNextPending()`. Refuses `409 CONFLICT workspace_busy` when
+        `workbenchClaimHoldsTree(workspace)` is active.
 
         Owner-only, like the return. A second release after the first won is
         refused at the CAS.
@@ -12365,13 +12540,14 @@ paths:
         **Identifier trust (per-route).** No body-controlled field — the body is
         empty:
 
-        | Identifier | Source | Trust |
-        | ---------- | ------ | ----- |
-        | `runId` | path parameter, route-shape validated | `url-param` |
-        | owner identity | Auth.js session, compared against `node_attempts.owner_user_id` | `auth-context` + `server-state` |
+        | Identifier / Field | Source | Trust |
+        | ------------------ | ------ | ----- |
+        | `runId` | path parameter, access-controlled via `loadRunProjectId` + `requireProjectAction(projectId, "answerHitl")` | `url-param` |
+        | `user.id` | Auth.js session, matched against `node_attempts.owner_user_id` (`403 UNAUTHORIZED` otherwise) | `auth-context` + `server-state` |
+        | `originStatus`, `active.nodeId`, `scheduledRemovalAt` | derived from `active.decision` provenance and `gcAgeDays()` | `server-state` |
 
         No new `MaisterError` code (ADR-008 closed union): not `HumanWorking` or
-        wrong claim provenance → `PRECONDITION`; a lost CAS → `CONFLICT`.
+        wrong claim provenance → `PRECONDITION`; `workspace_busy` or a lost CAS → `CONFLICT`.
       operationId: releaseReworkClaim
       parameters:
         - name: runId
@@ -12382,7 +12558,7 @@ paths:
             format: uuid
       responses:
         "200":
-          description: Claim released; the run is back in `Review` and the slot is free.
+          description: Claim released; the run returned to its provenance `originStatus` and the slot is free.
           content:
             application/json:
               schema:
@@ -12393,18 +12569,21 @@ paths:
                   ok: { type: boolean }
                   runStatus:
                     type: string
-                    enum: [Review]
+                    enum: [Review, Failed, Crashed]
               examples:
                 released:
                   summary: Released back to Review
                   value: { ok: true, runStatus: Review }
+                releasedFailed:
+                  summary: Released back to Failed
+                  value: { ok: true, runStatus: Failed }
+                releasedCrashed:
+                  summary: Released back to Crashed
+                  value: { ok: true, runStatus: Crashed }
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
-          description: The caller is not the claim owner (`UNAUTHORIZED`).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: Run not found, or not visible to the caller's projects.
           content:
@@ -12413,13 +12592,20 @@ paths:
         "409":
           description: |
             One of (`MaisterErrorBody`):
-            - the run is not `HumanWorking`, or the open claim is not a
-              `review_rework_claim` (`PRECONDITION`);
-            - the `HumanWorking → Review` CAS lost to a concurrent
-              release/return/abandon (`CONFLICT`).
+            - the run is not `HumanWorking`, or the open claim is not in `REWORK_CLAIM_DECISIONS` (`PRECONDITION`);
+            - an active workbench lifecycle or promotion claim holds the workspace (`workspace_busy`, `CONFLICT`);
+            - the `HumanWorking → originStatus` CAS lost to a concurrent release/return/abandon (`CONFLICT`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              examples:
+                workspace_busy:
+                  summary: CONFLICT — workspace holds an active lifecycle or promotion claim
+                  value:
+                    code: CONFLICT
+                    message: "workspace has an active git or promotion operation"
+                    details:
+                      reason: workspace_busy
   /api/runs/{runId}/node-interrupt:
     post:
       tags: [run-continuation]
@@ -13573,7 +13759,7 @@ paths:
   /api/runs/{runId}/handoff-branch:
     post:
       tags: [runs]
-      summary: Implemented — create and push a continuation branch
+      summary: Implemented — create and push a continuation branch (handoff persistence Implemented — ADR-228)
       description: |
         Creates a handoff branch at the workbench HEAD without switching the
         server-owned run worktree, pushes that handoff branch to a selected
@@ -13581,10 +13767,22 @@ paths:
         or remote refs are reused only when they already point at the same
         workbench HEAD, so retries after lost push acknowledgements are
         idempotent. The route refuses dirty worktrees; operators must
-        snapshot-commit first. Body-controlled fields are limited to `remote`
-        and `handoffBranch`.
-        Project, workspace path, current run branch, and HEAD commit are
-        server-derived. Unknown body fields are rejected.
+        snapshot-commit first.
+
+        (ADR-228 — Implemented) Upon push success, `createWorkbenchHandoffBranch`
+        atomically persists `{ handoff_branch, handoff_remote, handoff_at }` onto
+        `workspaces` (guarded by `workspaces_handoff_shape_check`, migration
+        `0419`) in the same finalization transaction that releases the
+        `"handoffBranch"` lifecycle claim; failed pushes leave those columns
+        untouched.
+
+        **Identifier trust (per-route).**
+
+        | Identifier / Field | Source | Trust |
+        | ------------------ | ------ | ----- |
+        | `runId` | path parameter (`requireActiveSession` + `promoteRun` + `requireReworkClaimOwner` under lock when `HumanWorking`) | `url-param` |
+        | `remote`, `handoffBranch` | request body (`remoteNameSchema` allow-list + `branchNameSchema` collision check) | `body-controlled` |
+        | `projectId`, `worktreePath`, `branch`, `headCommit` | locked DB rows + local worktree HEAD | `server-state` |
       operationId: createRunWorkbenchHandoffBranch
       parameters:
         - name: runId
@@ -13642,6 +13840,11 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: Run not found, or not visible to the caller's projects.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "409":
           description: Dirty worktree, missing/removed workspace, lifecycle claim race, missing remote, different-head branch collision, or local git conflict.
           content:
@@ -36426,6 +36629,9 @@ components:
         - publicBranch
         - publishedRemote
         - publishedAt
+        - handoffBranch
+        - handoffRemote
+        - handoffAt
         - suggestedPublicBranch
         - upstream
         - remotes
@@ -36485,6 +36691,19 @@ components:
           type: string
           format: date-time
           nullable: true
+        handoffBranch:
+          type: string
+          nullable: true
+          description: "(ADR-228 — Implemented) `workspaces.handoff_branch` pushed via `POST /api/runs/{runId}/handoff-branch`; null until pushed."
+        handoffRemote:
+          type: string
+          nullable: true
+          description: "(ADR-228 — Implemented) `workspaces.handoff_remote`; co-null with `handoffBranch` and `handoffAt`."
+        handoffAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: "(ADR-228 — Implemented) Timestamp when the handoff branch push was committed."
         suggestedPublicBranch:
           type: string
           nullable: true

@@ -11,9 +11,10 @@ import {
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { cleanupRunMaterializations } from "@/lib/capabilities/cleanup";
 import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { finalizeAgentRun } from "@/lib/agents/launch";
 import { runFlow } from "@/lib/flows/runner";
+import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 import { promoteNextPending } from "@/lib/scheduler";
 import {
   ABANDONABLE_STATUSES,
@@ -58,8 +59,15 @@ function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
       "abandon error",
     );
 
+    const safeReason =
+      typeof err.details?.reason === "string" ? err.details.reason : null;
+
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...(safeReason ? { details: { reason: safeReason } } : {}),
+      },
       { status },
     );
   }
@@ -192,11 +200,48 @@ export async function POST(
             },
           }).then((result) => ({ ok: result.finalized }))
         : await db.transaction(async (tx: Db) => {
+            // Canonical lock order: workspaces FOR UPDATE -> runs FOR UPDATE.
+            // Re-read status and workspace lifecycle claim inside the lock so a
+            // concurrent claim or in-flight Git panel op cannot race abandon.
+            const [freshWorkspace] = await tx
+              .select({
+                lifecycleOperationState: workspaces.lifecycleOperationState,
+                lifecycleOperationLeaseExpiresAt:
+                  workspaces.lifecycleOperationLeaseExpiresAt,
+                promotionState: workspaces.promotionState,
+                promotionClaimedAt: workspaces.promotionClaimedAt,
+              })
+              .from(workspaces)
+              .where(eq(workspaces.runId, runId))
+              .for("update");
+
+            const [freshRun] = await tx
+              .select({ status: runs.status })
+              .from(runs)
+              .where(eq(runs.id, runId))
+              .for("update");
+
+            if (!freshRun) {
+              return { ok: false as const, reason: "not-found" as const };
+            }
+
+            if (
+              freshRun.status === "HumanWorking" &&
+              freshWorkspace &&
+              workbenchClaimHoldsTree(freshWorkspace)
+            ) {
+              throw new MaisterError(
+                "CONFLICT",
+                `run ${runId} has an active workspace git or promotion operation in progress`,
+                { details: { reason: "workspace_busy" } },
+              );
+            }
+
             // A HumanWorking run releases its takeover claim first (HumanWorking →
             // NeedsInput) so the standard abandon transition fires from a known
             // non-terminal status; the original review HITL re-opening is moot once
             // the run is abandoned.
-            if (run.status === "HumanWorking") {
+            if (freshRun.status === "HumanWorking") {
               await releaseHumanWorking(runId, { db: tx });
             }
 

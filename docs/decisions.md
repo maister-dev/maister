@@ -201,7 +201,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-157](#adr-157-read-only-sibling-repo-context-mounts)                                                                                                    | Read-only sibling-repo context mounts                                                                                                          | Implemented                                                          | 2026-08-05 |
 | [ADR-158](#adr-158-russian-user-manual-with-screenshots-under-docsrumanual)                                                                                  | Russian user manual with screenshots under `docs/ru/manual/`                                                                                   | Implemented                                                          | 2026-08-12 |
 | [ADR-159](#adr-159-dbml-as-the-format-of-the-generated-consolidated-erd)                                                                                     | DBML as the format of the generated consolidated ERD                                                                                           | Implemented                                                          | 2026-08-31 |
-| [ADR-160](#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip)                                                                        | Review-run rework claim with fast-forward-only handoff round-trip                                                                              | Accepted                                                             | 2026-08-31 |
+| [ADR-160](#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip)                                                                        | Review-run rework claim with fast-forward-only handoff round-trip                                                                              | Accepted; amended by ADR-228                                         | 2026-08-31 |
 | [ADR-161](#adr-161-operator-node-interrupt-with-corrective-restart)                                                                                          | Operator node interrupt with corrective restart                                                                                                | Accepted; amended 2026-09-26                                         | 2026-08-31 |
 | [ADR-162](#adr-162-universal-structured-node-result--transport-matrix-open-json-grammar-schema-identity)                                                     | Universal structured node result — transport matrix, open JSON grammar, schema identity                                                        | Implemented                                                          | 2026-09-01 |
 | [ADR-163](#adr-163-flow-target-delegation--carrier-task-shared-admission-canonical-flow-launcher)                                                            | Flow-target delegation — carrier task, shared admission, canonical Flow launcher                                                               | Implemented                                                          | 2026-09-01 |
@@ -267,6 +267,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-225](#adr-225-root-client-message-pruning) | Root client-message pruning | Implemented | 2026-11-25 |
 | [ADR-226](#adr-226-account-scoped-product-workspace) | Account-scoped Product workspace | Implemented | 2026-11-28 |
 | [ADR-227](#adr-227-immutable-product-artifact-revisions-and-handoff) | Immutable Product artifact revisions and handoff | Implemented | 2026-11-28 |
+| [ADR-228](#adr-228-failed-and-crashed-flow-node-rework-claim) | Failed and Crashed flow node rework claim | Accepted (Implemented) | 2026-11-29 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -1696,7 +1697,7 @@ Full record: [`decisions/adr-159.md`](decisions/adr-159.md)
 
 ### ADR-160: Review-run rework claim with fast-forward-only handoff round-trip
 
-**Status:** Accepted
+**Status:** Accepted; amended by [ADR-228](#adr-228-failed-and-crashed-flow-node-rework-claim)
 **Date:** 2026-08-31
 
 Full record: [`decisions/adr-160.md`](decisions/adr-160.md)
@@ -2593,5 +2594,14 @@ Full record: [`decisions/adr-226.md`](decisions/adr-226.md)
 **Date:** 2026-11-28
 
 Full record: [`decisions/adr-227.md`](decisions/adr-227.md)
+
+---
+
+### ADR-228: Failed and Crashed flow node rework claim
+
+**Status:** Accepted (Implemented)
+**Date:** 2026-11-29
+
+Full record: [`decisions/adr-228.md`](decisions/adr-228.md)
 
 ---

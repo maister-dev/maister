@@ -266,13 +266,18 @@ linear run renders an empty-but-valid timeline (no crash).
 - **Process dies AFTER the return flip but BEFORE the runner attaches** — the
   return route flips `HumanWorking → Running` (the AFTER-side marker) and then
   `queueMicrotask(runFlow)`; a crash in that window strands the run in `Running`
-  holding a cap slot, with no live runner. A startup **takeover-return recovery
-  candidate** is a run in `Running` whose most-recent ledger activity is a
-  RECORDED TAKEOVER RETURN (the takeover `node_attempts` row has `returned_diff`
-  set / `ended_at` set, and the re-entry node's `gate_results` are still `stale`)
-  AND that has NO subsequent re-entry (`checks`) `node_attempts` row — i.e. the
-  post-return resume never progressed. **Action: RE-DISPATCH the graph runner**
-  (resume at `runs.current_step_id` = the `transitions.takeover` re-entry). This
+  holding a cap slot, with no live runner. `runTakeoverReturnRecoverySweep`
+  covers three recovery windows (S1, S2, S3 — Implemented, ADR-030 / ADR-160 / ADR-228):
+  **S1** (`Review` rework claims and ADR-030 takeovers whose re-entry node's
+  `gate_results` are still `stale` with no post-takeover non-takeover attempt),
+  **S2** (`Failed`/`Crashed` `restart_node` and no-gates `complete_node` returns
+  with zero stale gates, scoped to the **latest** returned claim row per run and
+  `NOT EXISTS` any post-return non-takeover attempt on the run so multi-hop
+  progress never false-positives), and **S3** (`complete_node` with
+  `pre_finish.gates` open `human_rework` attempt with `finish_continuation IS
+  NULL` and no unexpired `flow_driver_token` lease, executing gates with zero
+  ACP spawns). **Action: RE-DISPATCH the graph runner**
+  (resume at `runs.current_step_id`). This
   is SAFE because the graph runner's resume is CAS-guarded and idempotent: if a
   runner is already live the re-dispatch loses the claim and no-ops; if the resume
   pointer is genuinely stale the existing fail-closed path
@@ -298,24 +303,27 @@ delta, so neither file restates the other.
   transaction for `recordTakeoverReturn` + artifacts + `markDownstreamStale` +
   the `Running` CAS + the cursor park.
 - `runTakeoverReturnRecoverySweep`, which covers the crashed-before-dispatch
-  window for both provenances: its `hasPendingTakeoverResume` probe is agnostic
-  to the takeover row's own node, so it reaches a Review-claim return unchanged.
-- `abandonRun`'s `releaseHumanWorking` path.
+  window for both provenances across S1 (ADR-030), S2 (`Review` / `restart_node` /
+  no-gates `complete_node`), and S3 (gates-only `complete_node` with
+  `action_completion.source = 'human_rework'`); `reconcile.ts` excludes only
+  actively pending S1/S2/S3 windows so post-return crashes on later nodes still
+  reconcile normally.
+- `abandonRun`'s `releaseHumanWorking` path (guarded by `workbenchClaimHoldsTree` under `workspaces → runs` row locks).
 
 **Differs from the ADR-030 takeover:**
 
-| Axis | ADR-030 takeover (Implemented) | ADR-160 rework claim (Implemented) |
+| Axis | ADR-030 takeover (Implemented) | ADR-160 / ADR-228 rework claim (Implemented) |
 | --- | --- | --- |
-| Entry status | `NeedsInput` at a parked `human_review` node | `Review`, after the graph finished |
-| Concurrency | enters from an already-counted status — no cap change | `Review` is slot-free, so the claim **acquires** a slot and re-checks the cap under the run-row lock; cap-full ⇒ `CONFLICT`, never `Pending` |
-| Claim anchor | the `human_review` node the run is parked at | the **last executed node**, ledger-derived — `runs.current_step_id` is `NULL` in `Review` |
-| Provenance marker | no `decision` written on the claim row | `decision='review_rework_claim'` |
-| Re-entry node | the node's declared `transitions.takeover` | the ordered chain: manifest `reentry` → last executed `human` node's `transitions.takeover` → refuse |
-| Ingest | none — the human edits the worktree in place | `git fetch` + `merge --ff-only` before the dirty check, so work pushed from another machine is admitted; non-FF ⇒ `PRECONDITION`, no mutation |
-| Release target | `NeedsInput` — the original review HITL re-opens | `Review` — there is no review HITL to re-open |
-| Eligibility | the parked node itself is the gate | an allow-list: `run_kind='flow'`, `parent_run_id IS NULL`, `workspace_mode <> 'shared'`, not a launched evaluation lineage, workspace present with `removed_at IS NULL` |
+| Entry status | `NeedsInput` at a parked `human_review` node | `Review`, `Failed`, or `Crashed` (including `discard-only`) |
+| Concurrency | enters from an already-counted status — no cap change | `Review`/`Failed`/`Crashed` are slot-free, so the claim **acquires** a slot and re-checks the cap under `takeSchedulerLock`; cap-full ⇒ `CONFLICT`, never `Pending` |
+| Claim anchor | the `human_review` node the run is parked at | `Review`: the **last executed node**; `Failed`/`Crashed`: latest non-human `Failed` or open `Running` attempt (`ai_coding \| cli \| check`) |
+| Provenance marker | no `decision` written on the claim row | `decision ∈ {'review_rework_claim', 'failed_rework_claim', 'crashed_rework_claim'}` |
+| Re-entry node | the node's declared `transitions.takeover` | `Review`: manifest `reentry` → last executed `human` node's `transitions.takeover`; `Failed`/`Crashed`: `complete_node` (gates-only or next node / direct `Review`) or `restart_node` |
+| Ingest | none — the human edits the worktree in place | `git fetch` + `merge --ff-only` against `published` or server-recorded `workspaces.handoff_*` before the dirty check; non-FF ⇒ `PRECONDITION`, no mutation |
+| Release target | `NeedsInput` — the original review HITL re-opens | Exact provenance `originStatus` (`Review` / `Failed` / `Crashed`) |
+| Eligibility | the parked node itself is the gate | allow-list: `run_kind='flow'`, `company_id IS NULL`, `agent_kind IS NULL`, `parent_run_id IS NULL`, `workspace_mode <> 'shared'`, non-evaluation lineage, non-specialist-linked, active project, local `legacy_path` workspace with `removed_at IS NULL AND archived_at IS NULL`, `!workbenchClaimHoldsTree` |
 | Domain events | none | `run.rework_claimed` / `run.rework_returned`, in the same transaction as the domain write |
-| Lifecycle actions | all `human-owned`-disabled | `exportBranch` enabled **for the claim owner only** (which is what makes snapshot/handoff/metadata reachable) |
+| Lifecycle actions | all `human-owned`-disabled | ADR-181 owner Git panel carve-out (`exportBranch`, `snapshotCommit`, `handoffBranch`, `discardChanges`, `update`, `openPr`, `reattach`) enabled **for the claim owner only** |
 
 **One shared behaviour changed for both.** `markDownstreamStale` now picks, per
 node, the latest attempt with `owner_user_id IS NULL`, so a claim row can never
@@ -325,10 +333,19 @@ it is applied unconditionally, so it governs ADR-030 takeovers too. Whether it
 changed observable ADR-030 behaviour was settled by test rather than by argument;
 see ADR-160's consequences.
 
+**ADR-228 extension (Implemented):** [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim)
+extends rework claims to top-level `Failed` and `Crashed` (including `discard-only`)
+Flow runs anchored on `ai_coding | cli | check` (`decision ∈ {'review_rework_claim',
+'failed_rework_claim', 'crashed_rework_claim'}`), returning on Release exclusively to
+their provenance `originStatus`. Cross-route guard: `POST /api/runs/{runId}/takeover/return`
+explicitly refuses any `isReworkClaimDecision(active.decision)` claim with `409 PRECONDITION`
+(operators must use `/rework-claim/return`).
+
 ## Linked artifacts
 
 - ADRs: [ADR-030 Manual takeover](../decisions.md#adr-030-manual-takeover-as-a-local-worktree-handoff-humanworking-status),
   [ADR-160 Review-run rework claim](../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
+  [ADR-228 Failed and Crashed rework claim](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim),
   [ADR-011 Workspace lifecycle](../decisions.md#adr-011-workspace-lifecycle-via-git-worktree),
   [ADR-009 Global concurrency cap](../decisions.md#adr-009-global-concurrency-cap--3),
   [ADR-008 Typed error taxonomy](../decisions.md#adr-008-typed-error-taxonomy-maistererror),
@@ -340,7 +357,7 @@ see ADR-160's consequences.
   `/api/runs/{runId}/abandon`).
 - ERD: [`../db/runs-domain.md`](../db/runs-domain.md) (`node_attempts` takeover
   columns), [`../database-schema.md`](../database-schema.md).
-- Related: [`runs.md`](runs.md), [`hitl.md`](hitl.md),
+- Related: [`runs.md`](runs.md), [`hitl.md`](hitl.md), [`run-continuation.md`](run-continuation.md),
   [`flow-graph.md`](flow-graph.md) (ledger/staleness/rework),
   [`workspaces.md`](workspaces.md) (worktree + read-only git ops),
   [`../flow-dsl.md`](../flow-dsl.md) (`transitions.takeover` wiring).

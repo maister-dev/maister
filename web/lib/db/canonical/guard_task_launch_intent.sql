@@ -55,12 +55,23 @@ BEGIN
         AND NEW.preparation_identity IS NOT NULL AND EXISTS(SELECT 1 FROM runs WHERE id=NEW.run_id AND status='Pending')
         AND NOT EXISTS(SELECT 1 FROM execution_commands WHERE run_id=NEW.run_id AND kind IN ('session.create','session.prompt'))) OR
       OLD.state='settled' AND NEW.state='run_bound' AND NEW.run_id=OLD.run_id AND (
-        OLD.terminal_outcome='Crashed' OR OLD.terminal_outcome='Failed' AND EXISTS(
-          SELECT 1 FROM runs execution
-          JOIN execution_assignments placement ON placement.id=execution.execution_assignment_id
-          WHERE execution.id=NEW.run_id AND execution.status='Failed' AND execution.run_kind='flow'
-            AND execution.company_id IS NULL AND execution.parent_run_id IS NULL
-            AND placement.run_id=execution.id AND placement.state='active' AND placement.placement_reason='node_restart'
+        OLD.terminal_outcome='Crashed'
+        OR OLD.terminal_outcome='Failed' AND (
+          EXISTS(
+            SELECT 1 FROM runs execution
+            JOIN execution_assignments placement ON placement.id=execution.execution_assignment_id
+            WHERE execution.id=NEW.run_id AND execution.status='Failed' AND execution.run_kind='flow'
+              AND execution.company_id IS NULL AND execution.parent_run_id IS NULL
+              AND placement.run_id=execution.id AND placement.state='active' AND placement.placement_reason='node_restart'
+          )
+          OR EXISTS(
+            SELECT 1 FROM runs execution
+            JOIN node_attempts claim_row ON claim_row.run_id=execution.id
+            WHERE execution.id=NEW.run_id AND execution.status='Failed' AND execution.run_kind='flow'
+              AND execution.company_id IS NULL AND execution.parent_run_id IS NULL
+              AND claim_row.owner_user_id IS NOT NULL AND claim_row.ended_at IS NULL
+              AND claim_row.decision='failed_rework_claim'
+          )
         )
       )
     ) THEN

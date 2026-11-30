@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CRASHED_REWORK_CLAIM_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+  REVIEW_REWORK_CLAIM_DECISION,
+} from "@/lib/flows/graph/attempt-decisions";
+import { openReworkClaimOwnerUserId } from "@/lib/runs/rework-claim";
+import {
   deriveWorkbenchLifecycleActions,
   type WorkbenchLifecycleAction,
   type WorkbenchLifecyclePolicyInput,
@@ -142,4 +148,89 @@ describe("T-A8 ADR-160 — HumanWorking lifecycle owner carve-out", () => {
       expect(withMatchingClaim).toEqual(withoutClaim);
     },
   );
+});
+
+describe("T-FC6 ADR-228 — openReworkClaimOwnerUserId recognizes all rework-claim decisions", () => {
+  function fakeDbWithActiveClaim(decision: string | null, ownerUserId = OWNER) {
+    return {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: async () => [
+              {
+                id: "att-1",
+                runId: "run-1",
+                nodeId: "impl",
+                nodeType: "ai_coding",
+                attempt: 2,
+                status: "NeedsInput",
+                ownerUserId,
+                decision,
+                endedAt: null,
+              },
+            ],
+          }),
+        }),
+      }),
+    };
+  }
+
+  it.each([
+    REVIEW_REWORK_CLAIM_DECISION,
+    FAILED_REWORK_CLAIM_DECISION,
+    CRASHED_REWORK_CLAIM_DECISION,
+  ])(
+    "T-FC6: returns ownerUserId for %s and grants owner Git carve-out while denying non-owners and destructive actions",
+    async (decision) => {
+      const owner = await openReworkClaimOwnerUserId(
+        "run-1",
+        fakeDbWithActiveClaim(decision) as never,
+      );
+
+      expect(owner).toBe(OWNER);
+
+      const ownerActions = byId(
+        deriveWorkbenchLifecycleActions(
+          input({ claimOwnerUserId: owner, viewerUserId: OWNER }),
+        ),
+      );
+
+      for (const id of [
+        "snapshotCommit",
+        "discardChanges",
+        "exportBranch",
+        "update",
+      ]) {
+        expect(ownerActions[id].enabled).toBe(true);
+      }
+      for (const id of ["stop", "archive", "drop", "finalizePr"]) {
+        expect(ownerActions[id].enabled).toBe(false);
+        expect(ownerActions[id].disabledReason).toBe("human-owned");
+      }
+
+      const otherActions = deriveWorkbenchLifecycleActions(
+        input({ claimOwnerUserId: owner, viewerUserId: OTHER }),
+      );
+
+      expect(otherActions.every((a) => !a.enabled)).toBe(true);
+      expect(
+        otherActions.every((a) => a.disabledReason === "human-owned"),
+      ).toBe(true);
+    },
+  );
+
+  it("T-FC6: returns null for ADR-030 manual takeover (null decision) and unrelated decisions", async () => {
+    expect(
+      await openReworkClaimOwnerUserId(
+        "run-1",
+        fakeDbWithActiveClaim(null) as never,
+      ),
+    ).toBeNull();
+    expect(
+      await openReworkClaimOwnerUserId(
+        "run-1",
+        fakeDbWithActiveClaim("operator_interrupt") as never,
+      ),
+    ).toBeNull();
+  });
 });

@@ -9,6 +9,74 @@
 // constants replace.
 export const REVIEW_REWORK_CLAIM_DECISION = "review_rework_claim";
 
+export const FAILED_REWORK_CLAIM_DECISION = "failed_rework_claim";
+
+export const CRASHED_REWORK_CLAIM_DECISION = "crashed_rework_claim";
+
+export const REWORK_CLAIM_DECISIONS = [
+  REVIEW_REWORK_CLAIM_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+  CRASHED_REWORK_CLAIM_DECISION,
+] as const;
+
+export type ReworkClaimDecision = (typeof REWORK_CLAIM_DECISIONS)[number];
+
+export type ReworkClaimOriginStatus = "Review" | "Failed" | "Crashed";
+
+export const HUMAN_REWORK_ACTION_SOURCE = "human_rework" as const;
+
+export function isReworkClaimDecision(
+  decision: string | null | undefined,
+): decision is ReworkClaimDecision {
+  return (
+    decision === REVIEW_REWORK_CLAIM_DECISION ||
+    decision === FAILED_REWORK_CLAIM_DECISION ||
+    decision === CRASHED_REWORK_CLAIM_DECISION
+  );
+}
+
+export function reworkClaimOriginStatus(
+  decision: ReworkClaimDecision,
+): ReworkClaimOriginStatus;
+export function reworkClaimOriginStatus(
+  decision: string | null | undefined,
+): ReworkClaimOriginStatus | null;
+export function reworkClaimOriginStatus(
+  decision: string | null | undefined,
+): ReworkClaimOriginStatus | null {
+  switch (decision) {
+    case REVIEW_REWORK_CLAIM_DECISION:
+      return "Review";
+    case FAILED_REWORK_CLAIM_DECISION:
+      return "Failed";
+    case CRASHED_REWORK_CLAIM_DECISION:
+      return "Crashed";
+    default:
+      return null;
+  }
+}
+
+export function reworkClaimDecisionForStatus(
+  status: ReworkClaimOriginStatus,
+): ReworkClaimDecision;
+export function reworkClaimDecisionForStatus(
+  status: string | null | undefined,
+): ReworkClaimDecision | null;
+export function reworkClaimDecisionForStatus(
+  status: string | null | undefined,
+): ReworkClaimDecision | null {
+  switch (status) {
+    case "Review":
+      return REVIEW_REWORK_CLAIM_DECISION;
+    case "Failed":
+      return FAILED_REWORK_CLAIM_DECISION;
+    case "Crashed":
+      return CRASHED_REWORK_CLAIM_DECISION;
+    default:
+      return null;
+  }
+}
+
 export const OPERATOR_INTERRUPT_DECISION = "operator_interrupt";
 
 // ADR-175: marks the attempt an operator Recover closed so a crashed agent node
@@ -49,4 +117,22 @@ export const NON_CORRECTION_DECISIONS: readonly string[] = [
   // quality. The `CRASH` error-code normalization is what keeps that signal in
   // its own cluster instead of contaminating genuine failures.
   TURN_LOST_DECISION,
+  // ADR-228: reclaiming a Failed or Crashed run into HumanWorking is human
+  // intervention, not an automated agent iteration; review_rework_claim stays
+  // outside this set to preserve ADR-160 accounting unchanged.
+  FAILED_REWORK_CLAIM_DECISION,
+  CRASHED_REWORK_CLAIM_DECISION,
 ];
+
+export function isNonCorrectionAttempt(attempt: {
+  decision?: string | null;
+  isHumanReworkCompletion?: boolean;
+  actionCompletion?: { source?: string | null } | null;
+}): boolean {
+  return (
+    (attempt.decision != null &&
+      NON_CORRECTION_DECISIONS.includes(attempt.decision)) ||
+    attempt.isHumanReworkCompletion === true ||
+    attempt.actionCompletion?.source === HUMAN_REWORK_ACTION_SOURCE
+  );
+}

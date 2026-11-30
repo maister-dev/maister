@@ -11,8 +11,13 @@ import type {
   ObservatoryRunKind,
 } from "@/lib/observatory/run-kind";
 
-import { and, eq, gte, inArray, isNull, lt, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lt, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
+
+import {
+  CRASHED_REWORK_CLAIM_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+} from "@/lib/flows/graph/attempt-decisions";
 
 import { getDb } from "@/lib/db/client";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
@@ -1166,9 +1171,27 @@ async function loadObservatoryRows(
       // ADR-161: threaded so rollupCorrectionMetrics can exclude operator
       // restarts from BOTH correction counters.
       decision: nodeAttempts.decision,
+      isHumanReworkCompletion: sql<boolean>`coalesce(${nodeAttempts.actionCompletion}->>'source' = 'human_rework', false)`,
     })
     .from(nodeAttempts)
     .where(and(...attemptPredicates));
+
+  const humanReworkExcludedCount = attemptRows.filter(
+    (row) =>
+      row.isHumanReworkCompletion === true ||
+      row.decision === FAILED_REWORK_CLAIM_DECISION ||
+      row.decision === CRASHED_REWORK_CLAIM_DECISION,
+  ).length;
+
+  if (humanReworkExcludedCount > 0) {
+    log.debug(
+      {
+        humanReworkExcludedCount,
+        projectCount: projectScope.length,
+      },
+      "observatory excluded failed/crashed rework claim and human_rework attempts",
+    );
+  }
 
   if (!filters.nodeId) {
     const attemptRunIds = new Set(attemptRows.map((attempt) => attempt.runId));
@@ -1501,6 +1524,14 @@ function buildHarness(
   };
 }
 
+function isHumanReworkOrFailedClaimAttempt(attempt: AttemptRow): boolean {
+  return (
+    attempt.isHumanReworkCompletion === true ||
+    attempt.decision === FAILED_REWORK_CLAIM_DECISION ||
+    attempt.decision === CRASHED_REWORK_CLAIM_DECISION
+  );
+}
+
 function countNodeAttempts(
   attempts: readonly AttemptRow[],
   runById: ReadonlyMap<string, RunRow>,
@@ -1508,6 +1539,7 @@ function countNodeAttempts(
   const counts = new Map<string, number>();
 
   for (const attempt of attempts) {
+    if (isHumanReworkOrFailedClaimAttempt(attempt)) continue;
     const run = runById.get(attempt.runId);
 
     if (!run) continue;
@@ -1707,6 +1739,7 @@ function buildTopSignals(rows: {
   );
   const retrySignals = clusterRetrySignals(
     rows.attempts.flatMap((attempt) => {
+      if (isHumanReworkOrFailedClaimAttempt(attempt)) return [];
       const run = runById.get(attempt.runId);
 
       if (!run) return [];

@@ -300,6 +300,9 @@ erDiagram
         text published_branch "ADR-181 (0179): public branch name on the remote, nullable"
         text published_remote "ADR-181 (0179): remote it was published to; all three published_* co-null (CHECK)"
         timestamp published_at "ADR-181 (0179): written only after a successful push"
+        text handoff_branch "ADR-228 (0419 Implemented): pushed handoff branch, nullable"
+        text handoff_remote "ADR-228 (0419 Implemented): remote; all three handoff_* co-null (CHECK)"
+        timestamp handoff_at "ADR-228 (0419 Implemented): written atomically after push succeeds"
     }
 
     RUN_SYNC_ATTEMPTS {
@@ -617,6 +620,17 @@ erDiagram
 > `diff` artifact instances belong to the **typed artifact model (ADR-037)**. See
 > [`../system-analytics/manual-takeover.md`](../system-analytics/manual-takeover.md)
 > and [ADR-030](../decisions.md#adr-030-manual-takeover-as-a-local-worktree-handoff-humanworking-status).
+
+> **(Implemented — ADR-228, migration `0419`.)** `WORKSPACES` adds `handoff_branch`,
+> `handoff_remote`, and `handoff_at` (`workspaces_handoff_shape_check`:
+> all-null or all-non-null). `public.guard_task_launch_intent()` is widened so
+> `settled → run_bound` from `Failed` also admits an open `failed_rework_claim`
+> row on a top-level project Flow (mirroring `Crashed` and `node_restart`), and
+> `runs_settle_task_launch` settles `task_launch_intents` on release back to
+> `Failed` or `Crashed`. `NODE_ATTEMPTS.decision` admits `failed_rework_claim`
+> and `crashed_rework_claim` alongside `review_rework_claim` (plain `text`, no
+> DB CHECK), and `action_completion` admits `source: "human_rework"` for
+> gates-only `complete_node` continuation.
 
 > **(Implemented — ADR-165, migration `0129`, additive.)** New table `RUN_RESULTS`
 > — one row per public result REVISION of a run, any run kind. Four CHECK
@@ -945,9 +959,11 @@ Pending -> Running -> Review -> Done (promotion succeeds)
                                                 \-> NeedsInput (release)
                                                 \-> Abandoned (abandon)
                   \-> WaitingOnChildren -> Running (child runs settled)
+                  \-> Review -> HumanWorking -> Running (return) / Review (release or terminal complete_node)
                   \-> Crashed -> Running (Recover)
+                              \-> HumanWorking -> Running (return) / Crashed (release) / Review (terminal complete_node)
                               \-> Abandoned (Discard)
-                  \-> Failed
+                  \-> Failed -> HumanWorking -> Running (return) / Failed (release) / Review (terminal complete_node)
 ```
 
 Runs also reach `Done` directly from `Running` by **result-only completion**
@@ -1076,7 +1092,9 @@ only after confirmed termination. A later task-bound standalone launch may set
 ## Linked artifacts
 
 - Process flows: [`../system-analytics/tasks.md`](../system-analytics/tasks.md),
-  [`../system-analytics/runs.md`](../system-analytics/runs.md).
+  [`../system-analytics/runs.md`](../system-analytics/runs.md),
+  [`../system-analytics/run-continuation.md`](../system-analytics/run-continuation.md).
+- ADRs: [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim).
 - Capabilities: [`capabilities-domain.md`](capabilities-domain.md).
 - Source: `web/lib/db/schema.ts`.
 

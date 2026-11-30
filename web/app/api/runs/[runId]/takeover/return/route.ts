@@ -16,6 +16,7 @@ import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { transitionNodeId } from "@/lib/flows/graph/transition-target";
+import { isReworkClaimDecision } from "@/lib/flows/graph/attempt-decisions";
 import {
   getActiveTakeover,
   markDownstreamStale,
@@ -259,6 +260,12 @@ export async function POST(
         throw new MaisterError(
           "UNAUTHORIZED",
           `run ${runId} takeover is owned by another user; return is owner-only`,
+        );
+      }
+      if (isReworkClaimDecision(active.decision)) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `run ${runId} holds a rework claim (${active.decision}), not a manual takeover — return it through /rework-claim/return`,
         );
       }
 

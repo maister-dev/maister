@@ -42,6 +42,7 @@ vi.mock("@/lib/db/schema", () => ({
   // module-level destructure errors if the mock omits them.
   nodeAttempts: { _t: "node_attempts" },
   gateResults: { _t: "gate_results" },
+  executionAssignments: { _t: "execution_assignments" },
 }));
 
 vi.mock("@/lib/db/client", () => ({

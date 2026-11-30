@@ -22,7 +22,8 @@ re-entry ([`run-continuation.md`](run-continuation.md)).
 
 - **Git state** — the lazy read model of one worktree, served only by
   `GET /api/runs/{runId}/git-state` and never persisted: internal branch, public
-  name + published remote + `published_at`, the configured upstream, remotes,
+  name + published remote + `published_at`, handoff branch + handoff remote +
+  `handoff_at` (ADR-228), the configured upstream, remotes,
   worktree presence, `HEAD` and the target head, dirty counts (tracked +
   untracked), unpushed commits, ahead/behind against base, target and
   `<published_remote>/<published_branch>`, the `ls-remote` head of the public
@@ -39,6 +40,12 @@ re-entry ([`run-continuation.md`](run-continuation.md)).
   else the recorded `published_*` on it, else a pre-ADR-181 PR's head (the
   internal name on `origin`) — then the request `branchName`, then the project
   template; written only after a successful push.
+- **Handoff branch** *(Implemented — ADR-228, migration `0419`)* —
+  `workspaces.handoff_branch` + `handoff_remote` + `handoff_at` (all-null or
+  all-non-null by `workspaces_handoff_shape_check`), persisted atomically by
+  `POST /api/runs/{runId}/handoff-branch` in the same finalization transaction
+  after push succeeds (never written on failed push) and projected on
+  `loadWorkbenchGitFacts`.
 - **Public branch template** — `projects.public_branch_template`, default
   `feature/{task_key}-{slug}`, mirrored as `project.public_branch_template` in
   `maister.yaml`. `{task_key}` is `<projects.task_key>-<tasks.number>` (or
@@ -84,6 +91,7 @@ the run side. Two orthogonal workspace axes carry the git-level state.
 | unknown | no | no | no | no |
 
 "Usable" = `workspaces.removed_at IS NULL` AND the worktree path exists on disk.
+For `HumanWorking`, `openReworkClaimOwnerUserId` recognizes all three `REWORK_CLAIM_DECISIONS` (`review_rework_claim`, `failed_rework_claim`, and `crashed_rework_claim` — Implemented, ADR-160 / ADR-228), granting the owner `Commit`, `Discard`, `Publish`, `Handoff`, `Sync`, `Open PR`, and `Reattach` while keeping `stop`/`archive`/`drop`/`finalizePr` disabled (`human-owned` for non-owners).
 `busy` (a live lifecycle claim, a live promotion claim, or a shared-tree child
 still writing the allocator's tree) disables every action. `update` is also
 refused for a scratch run, an orchestrator child, a shared tree and a launched
@@ -305,17 +313,19 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
   admission condition; unknown statuses admit nothing (enforced by
   `deriveWorkbenchGitActions`, gated by `requireActionAllowed` on every mutating
   route).
-- `HumanWorking` MUST admit the git set except `archive | drop | stop |
-  finalizePr` only when `viewerUserId` equals the open `review_rework_claim`
-  row's `owner_user_id`; every other viewer sees `human-owned`, and cards/rail
-  never expose `HumanWorking` git actions (enforced by the policy's owner arm
-  and `lifecycleActionsForWorkspace`'s null viewer). Under the run's row lock
-  the lifecycle claim and the sync claim MUST re-check that the actor still
-  owns the open claim: a return and a re-claim between admission and claim
-  keep the status `HumanWorking` but change the owner, and the former owner
-  gets `PRECONDITION` `details.reason:"human_owned"` with nothing written
-  (enforced by `requireReworkClaimOwner`); a system caller — the reconciler
-  recording a vanished tree — names no actor and is not owner-gated.
+- `HumanWorking` MUST admit the git set (`Commit`, `Discard`, `Publish`, `Handoff`,
+  `Sync`, `Open PR`, `Reattach`) except `archive | drop | stop | finalizePr` only
+  when `viewerUserId` equals the open rework-claim row's `owner_user_id`
+  (`decision ∈ {'review_rework_claim', 'failed_rework_claim', 'crashed_rework_claim'}`
+  via `openReworkClaimOwnerUserId` — Implemented, ADR-160 / ADR-228); every other viewer sees
+  `human-owned`, and cards/rail never expose `HumanWorking` git actions (enforced
+  by the policy's owner arm and `lifecycleActionsForWorkspace`'s null viewer).
+  Under the run's row lock the lifecycle claim and the sync claim MUST re-check
+  that the actor still owns the open claim: a return and a re-claim between
+  admission and claim keep the status `HumanWorking` but change the owner, and
+  the former owner gets `PRECONDITION` `details.reason:"human_owned"` with
+  nothing written (enforced by `requireReworkClaimOwner`); a system caller — the
+  reconciler recording a vanished tree — names no actor and is not owner-gated.
 - Every mutating action MUST run under the `workspaces.lifecycle_operation_*`
   claim, which MUST refuse a live promotion claim and decide on the admitted
   `runs.status` under the run's row lock, while `promoteRun` refuses any live
@@ -343,8 +353,14 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
   `workspaces_published_shape_check`).
 - `isBranchPublished` and the rework-claim return ingest MUST read
   `published_branch`/`published_remote` before probing upstream, so a published
-  branch without a PR counts as published (enforced by
-  `web/lib/runs/branch-published.ts` and `rework-claim-ingest.ts`).
+  branch without a PR counts as published; `createWorkbenchHandoffBranch` MUST
+  persist `{ handoff_branch, handoff_remote, handoff_at }` (all-set or all-null
+  via `workspaces_handoff_shape_check`) in the same finalization transaction
+  after push succeeds and leave them untouched on failed push, and
+  `rework-claim-ingest.ts` validates `source.kind = "handoff"` against those
+  recorded columns *(Implemented — ADR-228)* (enforced by
+  `web/lib/runs/branch-published.ts`, `createWorkbenchHandoffBranch`, and
+  `rework-claim-ingest.ts`).
 - Update MUST abort and restore the pre-operation SHA on any conflict unless
   `agent:true` AND `runs.status='Review'`; `agent:true` in any other status MUST
   refuse `MaisterError("PRECONDITION")`, and `agent` MUST default to `true` only
@@ -534,12 +550,14 @@ result. Source worktree paths are resolved only on the host.
   [ADR-141](../decisions.md#adr-141-branch-sync-with-ai-conflict-resolver-and-reopen),
   [ADR-148](../decisions.md#adr-148-run-workspace-lifecycle-cleanup-and-reconciliation),
   [ADR-160](../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
-  [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces).
+  [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces),
+  [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim).
 - API: [`../api/web.openapi.yaml`](../api/web.openapi.yaml) (routes
   `git-state`, `discard-changes`, `pr`, `pr/finalize`, `reattach`; extended
   `export-branch` and `sync`); webhook `run.promoted.source` in
   [`../api/async/outbound-webhooks.asyncapi.yaml`](../api/async/outbound-webhooks.asyncapi.yaml).
 - ERD: [`../db/runs-domain.md`](../db/runs-domain.md) (`workspaces.published_*`,
+  `workspaces.handoff_*` — migration `0419` Implemented,
   `projects.public_branch_template` — migration `0179`).
 - Error taxonomy: [`../error-taxonomy.md`](../error-taxonomy.md).
 - Screens: [`../screens/runs/git-panel.md`](../screens/runs/git-panel.md).

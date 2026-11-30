@@ -13,10 +13,11 @@ import type { WorkspacePolicy } from "@/lib/config.schema";
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pino from "pino";
 
+import { buildHumanReworkActionCompletion } from "./action-completion";
 import { markArtifactsStale } from "./artifact-store";
 
 import { markRunResultStale } from "@/lib/run-results/ledger";
@@ -560,8 +561,9 @@ export async function claimTakeover(args: {
   // rarely a `human` node — so the type is explicit rather than assumed.
   // Defaults preserve the ADR-030 takeover shape byte-for-byte.
   nodeType?: NodeAttemptType;
-  // ADR-160: `review_rework_claim` marks the Review provenance. An ADR-030
-  // takeover leaves this unset, which is what every consumer branches on.
+  // ADR-160 / ADR-228: `review_rework_claim`, `failed_rework_claim`, or
+  // `crashed_rework_claim` marks rework-claim provenance. An ADR-030 takeover
+  // leaves this unset, which is what every consumer branches on.
   decision?: string;
   // The branch HEAD at the instant of the claim. The return compares it against
   // the live tip to tell whether the operator committed anything; the
@@ -573,7 +575,9 @@ export async function claimTakeover(args: {
 }): Promise<{ id: string; attempt: number }> {
   const db = args.db ?? getDb();
   const id = randomUUID();
-  const attempt = await nextAttemptFor(args.runId, args.nodeId, db);
+  const latest = await latestAttemptForNode(args.runId, args.nodeId, db);
+  const attempt = (latest?.attempt ?? 0) + 1;
+  const reworkBaseline = latest?.reworkBaseline ?? null;
 
   await db.insert(nodeAttempts).values({
     id,
@@ -584,6 +588,7 @@ export async function claimTakeover(args: {
     status: "NeedsInput" as NodeAttemptStatus,
     ownerUserId: args.userId,
     claimHeadSha: args.claimHeadSha ?? null,
+    reworkBaseline,
     ...(args.decision !== undefined ? { decision: args.decision } : {}),
   });
 
@@ -596,8 +601,9 @@ export async function claimTakeover(args: {
       ownerUserId: args.userId,
       decision: args.decision ?? null,
       claimHeadSha: args.claimHeadSha ?? null,
+      inheritedReworkBaseline: reworkBaseline,
     },
-    "takeover claimed — node-attempt appended",
+    "[ledger.claimTakeover] takeover claimed — node-attempt appended",
   );
 
   return { id, attempt };
@@ -612,6 +618,8 @@ export async function recordTakeoverReturn(args: {
   baseRef: string;
   returnedCommits: string;
   returnedDiff: string;
+  stdout?: string | null;
+  status?: NodeAttemptStatus;
   db?: Db;
 }): Promise<void> {
   const db = args.db ?? getDb();
@@ -631,6 +639,8 @@ export async function recordTakeoverReturn(args: {
       returnedCommits: truncate(args.returnedCommits),
       returnedDiff: truncate(args.returnedDiff),
       endedAt: new Date(),
+      ...(args.stdout !== undefined ? { stdout: truncate(args.stdout) } : {}),
+      ...(args.status !== undefined ? { status: args.status } : {}),
     })
     .where(eq(nodeAttempts.id, active.id));
 
@@ -642,9 +652,58 @@ export async function recordTakeoverReturn(args: {
       attempt: active.attempt,
       ownerUserId: active.ownerUserId,
       baseRef: args.baseRef,
+      hasStdout:
+        args.stdout !== undefined &&
+        args.stdout !== null &&
+        args.stdout.length > 0,
+      status: args.status ?? active.status,
     },
-    "takeover returned — git log/diff recorded on node-attempt",
+    "[ledger.recordTakeoverReturn] takeover returned — git log/diff recorded on node-attempt",
   );
+}
+
+export async function appendHumanReworkGatesAttempt(args: {
+  runId: string;
+  nodeId: string;
+  nodeType?: NodeAttemptType;
+  executionAssignmentId: string;
+  summary?: string | null;
+  db?: Db;
+}): Promise<{ id: string; attempt: number }> {
+  const db = args.db ?? getDb();
+  const id = randomUUID();
+  const latest = await latestAttemptForNode(args.runId, args.nodeId, db);
+  const attempt = (latest?.attempt ?? 0) + 1;
+  const reworkBaseline = latest?.reworkBaseline ?? null;
+
+  await db.insert(nodeAttempts).values({
+    id,
+    runId: args.runId,
+    nodeId: args.nodeId,
+    nodeType: (args.nodeType ?? "ai_coding") as NodeAttemptType,
+    attempt,
+    status: "Running" as NodeAttemptStatus,
+    ownerUserId: null,
+    reworkBaseline,
+    executionAssignmentId: args.executionAssignmentId,
+    actionPromptOrdinal: 0,
+    actionCompletion: buildHumanReworkActionCompletion(args.summary ?? null),
+    ...(args.summary !== undefined ? { stdout: truncate(args.summary) } : {}),
+  });
+
+  log.debug(
+    {
+      nodeAttemptId: id,
+      runId: args.runId,
+      nodeId: args.nodeId,
+      attempt,
+      assignmentId: args.executionAssignmentId,
+      inheritedReworkBaseline: reworkBaseline,
+    },
+    "[ledger.appendHumanReworkGatesAttempt] human-rework gates attempt appended",
+  );
+
+  return { id, attempt };
 }
 
 // Close the active (un-returned) takeover row for a run WITHOUT recording a
@@ -678,9 +737,9 @@ export async function endActiveTakeover(runId: string, db?: Db): Promise<void> {
 
 // The active (un-returned) takeover for a run: the latest node_attempts row
 // with owner_user_id set and ended_at still null. Returns null when none.
-// ADR-160 (`review_rework_claim`): the ONLY thing distinguishing a Review
-// rework claim from an ADR-030 manual takeover on the ledger — an M11b claim
-// row writes no `decision`.
+// ADR-160 / ADR-228 (`review_rework_claim` | `failed_rework_claim` |
+// `crashed_rework_claim`): distinguishes rework claims from an ADR-030 manual
+// takeover on the ledger — an M11b claim row writes no `decision`.
 // ADR-161 (`operator_interrupt`): marks an attempt closed by an OPERATOR node
 // interrupt rather than a flow-declared rework. Excluded from `rework.maxLoops`
 // accounting and from both Observatory correction counters.
@@ -693,11 +752,21 @@ export async function endActiveTakeover(runId: string, db?: Db): Promise<void> {
 // because the HOST reported the turn lost — written at crash time by whichever
 // writer got there first, not by an operator.
 export {
+  CRASHED_REWORK_CLAIM_DECISION,
   CRASH_RECOVER_DECISION,
+  FAILED_REWORK_CLAIM_DECISION,
+  HUMAN_REWORK_ACTION_SOURCE,
   NON_CORRECTION_DECISIONS,
   OPERATOR_INTERRUPT_DECISION,
   REVIEW_REWORK_CLAIM_DECISION,
+  REWORK_CLAIM_DECISIONS,
   TURN_LOST_DECISION,
+  isNonCorrectionAttempt,
+  isReworkClaimDecision,
+  reworkClaimDecisionForStatus,
+  reworkClaimOriginStatus,
+  type ReworkClaimDecision,
+  type ReworkClaimOriginStatus,
 } from "@/lib/flows/graph/attempt-decisions";
 
 export async function getActiveTakeover(
@@ -729,35 +798,36 @@ export async function getActiveTakeover(
 // the live return-route resume and the recovery re-dispatch agree.
 export async function hasPendingTakeoverResume(
   runId: string,
-  reentryNodeId: string,
+  _reentryNodeId: string,
   db?: Db,
 ): Promise<boolean> {
   const d = db ?? getDb();
 
-  const takeoverRows: NodeAttempt[] = await d
+  // ADR-228 (REQ-FC16): pick the latest returned takeover row across all nodes
+  // by (started_at DESC, attempt DESC, id DESC) and verify NO non-takeover
+  // attempt on the run has started after it (multi-hop safe).
+  const [takeover]: NodeAttempt[] = await d
     .select()
     .from(nodeAttempts)
     .where(
-      and(eq(nodeAttempts.runId, runId), isNotNull(nodeAttempts.ownerUserId)),
+      and(
+        eq(nodeAttempts.runId, runId),
+        isNotNull(nodeAttempts.ownerUserId),
+        isNotNull(nodeAttempts.returnedDiff),
+        isNotNull(nodeAttempts.endedAt),
+      ),
     )
-    .orderBy(asc(nodeAttempts.attempt));
+    .orderBy(
+      desc(nodeAttempts.startedAt),
+      desc(nodeAttempts.attempt),
+      desc(nodeAttempts.id),
+    )
+    .limit(1);
 
-  const returned = takeoverRows.filter(
-    (r) => r.returnedDiff !== null && r.endedAt !== null,
-  );
-
-  if (returned.length === 0) return false;
-
-  const takeover = returned[returned.length - 1];
-
-  if (!takeover.startedAt) return false;
+  if (!takeover || !takeover.startedAt) return false;
 
   // Compare started_at column-to-column in SQL so the takeover boundary keeps
-  // its full Postgres microsecond precision. Reading takeover.startedAt into a
-  // JS Date (schema mode:"date") truncates to milliseconds; when a pre-takeover
-  // re-entry attempt shares the takeover row's millisecond, that truncated
-  // bound spuriously matches it as "fresh", falsely reporting the resume
-  // already progressed — which strands the returned run (no dispatch claims it).
+  // its full Postgres microsecond precision.
   const takeoverRow = alias(nodeAttempts, "takeover_row");
   const freshReentry: Array<{ id: string }> = await d
     .select({ id: nodeAttempts.id })
@@ -766,7 +836,6 @@ export async function hasPendingTakeoverResume(
     .where(
       and(
         eq(nodeAttempts.runId, runId),
-        eq(nodeAttempts.nodeId, reentryNodeId),
         isNull(nodeAttempts.ownerUserId),
         gt(nodeAttempts.startedAt, takeoverRow.startedAt),
       ),
