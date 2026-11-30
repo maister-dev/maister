@@ -2,6 +2,10 @@
 
 Cut, sync and publish dialogs keep their settings and error messages inside the shared modal. File import retains the operating system’s directory and archive pickers.
 
+## List filters
+
+Show archived uses `archived=1` to include archived packages alongside active packages. Reload restores the selection. Clear returns to the active package list.
+
 ## Cut-over compatibility state (ADR-131 — Implemented)
 
 The workspace keeps local packages with a legacy, malformed, or

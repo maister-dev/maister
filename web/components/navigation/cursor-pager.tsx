@@ -8,6 +8,7 @@ import {
 import clsx from "clsx";
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
 import { buttonRecipe } from "@/components/ui/primitives";
 
 export interface CursorPagerLabels {
@@ -26,6 +27,10 @@ export interface CursorPagerProps {
   onPrev?: () => void;
   onNext?: () => void;
   disabled?: boolean;
+  firstDisabled?: boolean;
+  prevDisabled?: boolean;
+  nextDisabled?: boolean;
+  compact?: boolean;
   pageExpired?: boolean;
   labels: CursorPagerLabels;
   surface?: "inline" | "panel";
@@ -39,12 +44,14 @@ const CONTROL_CLASS = buttonRecipe({
 });
 
 function PagerAction({
+  compact,
   disabled = false,
   href,
   iconPosition,
   label,
   onClick,
 }: {
+  compact: boolean;
   disabled?: boolean;
   href?: string;
   iconPosition?: "first" | "left" | "right";
@@ -56,15 +63,21 @@ function PagerAction({
       {iconPosition === "first" ? (
         <ChevronDoubleLeftIcon
           aria-hidden="true"
-          className="h-3.5 w-3.5 shrink-0"
+          className={compact ? "h-4 w-4" : "h-3.5 w-3.5 shrink-0"}
         />
       ) : null}
       {iconPosition === "left" ? (
-        <ChevronLeftIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+        <ChevronLeftIcon
+          aria-hidden="true"
+          className={compact ? "h-4 w-4" : "h-3.5 w-3.5 shrink-0"}
+        />
       ) : null}
-      {label}
+      {compact ? null : label}
       {iconPosition === "right" ? (
-        <ChevronRightIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+        <ChevronRightIcon
+          aria-hidden="true"
+          className={compact ? "h-4 w-4" : "h-3.5 w-3.5 shrink-0"}
+        />
       ) : null}
     </>
   );
@@ -74,6 +87,7 @@ function PagerAction({
       return (
         <span
           aria-disabled="true"
+          aria-label={compact ? label : undefined}
           className={clsx(CONTROL_CLASS, "pointer-events-none opacity-50")}
         >
           {content}
@@ -82,9 +96,30 @@ function PagerAction({
     }
 
     return (
-      <Link className={CONTROL_CLASS} href={href}>
+      <Link
+        aria-label={compact ? label : undefined}
+        className={CONTROL_CLASS}
+        href={href}
+      >
         {content}
       </Link>
+    );
+  }
+
+  if (compact) {
+    return (
+      <span title={label}>
+        <Button
+          isIconOnly
+          aria-label={label}
+          isDisabled={disabled}
+          size="sm"
+          variant="ghost"
+          onClick={onClick}
+        >
+          {content}
+        </Button>
+      </span>
     );
   }
 
@@ -102,15 +137,19 @@ function PagerAction({
 
 export function CursorPager({
   className,
+  compact = false,
   disabled = false,
   firstHref,
+  firstDisabled = false,
   labels,
   nextHref,
+  nextDisabled = false,
   onFirst,
   onNext,
   onPrev,
   pageExpired = false,
   prevHref,
+  prevDisabled = false,
   surface = "inline",
 }: CursorPagerProps): ReactElement | null {
   const hasFirst = Boolean(
@@ -137,7 +176,8 @@ export function CursorPager({
         ) : null}
         {hasFirst ? (
           <PagerAction
-            disabled={disabled}
+            compact={compact}
+            disabled={disabled || firstDisabled}
             href={firstHref}
             iconPosition="first"
             label={labels.first!}
@@ -154,15 +194,22 @@ export function CursorPager({
     <nav
       aria-label={labels.ariaLabel}
       className={clsx(
-        "flex flex-wrap items-center justify-between gap-3",
+        "flex flex-wrap items-center",
+        compact ? "justify-end gap-1" : "justify-between gap-3",
         surface === "panel" && "border-t border-line px-5 py-3",
         className,
       )}
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div
+        className={clsx(
+          "flex flex-wrap items-center",
+          compact ? "gap-1" : "gap-2",
+        )}
+      >
         {hasFirst ? (
           <PagerAction
-            disabled={disabled}
+            compact={compact}
+            disabled={disabled || firstDisabled}
             href={firstHref}
             iconPosition="first"
             label={labels.first!}
@@ -171,7 +218,8 @@ export function CursorPager({
         ) : null}
         {hasPrev ? (
           <PagerAction
-            disabled={disabled}
+            compact={compact}
+            disabled={disabled || prevDisabled}
             href={prevHref}
             iconPosition="left"
             label={labels.previous!}
@@ -182,7 +230,8 @@ export function CursorPager({
       <div className="flex items-center gap-2">
         {hasNext ? (
           <PagerAction
-            disabled={disabled}
+            compact={compact}
+            disabled={disabled || nextDisabled}
             href={nextHref}
             iconPosition="right"
             label={labels.next!}

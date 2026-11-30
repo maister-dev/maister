@@ -320,6 +320,87 @@ async function saveViaTopBar(page: Page, packageId: string): Promise<void> {
   }
 }
 
+test("C19 keeps Studio search across reload and leaves a dismissed wizard closed", async ({
+  page,
+}) => {
+  await page.goto("/studio/packages?create=flow");
+  const dialog = page.getByTestId("create-flow-dialog");
+
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  const search = page.getByRole("searchbox", {
+    name: "Filter by name or source",
+  });
+
+  await search.fill("c19-no-matching-package");
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("q") === "c19-no-matching-package" &&
+      url.searchParams.get("create") === "flow",
+  );
+  await expect(dialog).toBeHidden();
+  await page.goto("/studio/packages?trust=trusted&q=c19-no-matching-package");
+  await page.reload();
+  await expect(search).toHaveValue("c19-no-matching-package");
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(page).toHaveURL("/studio/packages?trust=trusted");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL("/studio/packages");
+});
+
+test("C19 restores an archived-only Local Packages view from its URL", async ({
+  page,
+}) => {
+  const name = `archive-${RUN_TAG}`;
+  const created = await page.request.post("/api/studio/local-packages", {
+    data: {
+      name,
+      flow: {
+        id: name,
+        metadata: {
+          title: "Archive filter",
+          summary: "Archive fixture",
+          route_when: "Archive test",
+        },
+      },
+    },
+  });
+
+  expect(created.status(), await created.text()).toBe(201);
+  const {
+    localPackage: { id },
+  } = (await created.json()) as { localPackage: { id: string } };
+  const endpoint = `/api/studio/local-packages/${id}`;
+
+  try {
+    await page.goto("/studio/local");
+    const row = page
+      .getByTestId("local-list")
+      .getByRole("listitem")
+      .filter({ hasText: name });
+
+    await expect(row).toBeVisible();
+    await row.getByTestId("local-archive").click();
+    await expect(row).toHaveCount(0);
+    const archived = page
+      .getByTestId("local-show-archived")
+      .getByRole("checkbox");
+
+    await archived.press("Space");
+    await expect(page).toHaveURL("/studio/local?archived=1");
+    await page.reload();
+    await expect(row).toHaveAttribute("data-archived", "true");
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(page).toHaveURL("/studio/local");
+    await expect(row).toHaveCount(0);
+  } finally {
+    const removed = await page.request.delete(endpoint);
+
+    expect(removed.ok(), await removed.text()).toBe(true);
+  }
+});
+
 test("canonical Studio wizard creates a package Flow and adds another Flow in the same editor", async ({
   page,
 }) => {

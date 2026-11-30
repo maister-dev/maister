@@ -10,6 +10,7 @@ import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { Button } from "@/components/ui/button";
 import { TextareaField } from "@/components/ui/text-field";
 import {
@@ -209,29 +210,24 @@ export function AssignmentWork({
           </table>
         </div>
       )}
-      {paged || nextCursor ? (
-        <nav
-          aria-label={t("workPages")}
-          className="mt-3 flex justify-end gap-4"
-        >
-          {paged ? (
-            <Link
-              className="underline"
-              href={`/specialist-assignments/${encodeURIComponent(assignmentId)}#assignment-work`}
-            >
-              {t("firstWorkPage")}
-            </Link>
-          ) : null}
-          {nextCursor ? (
-            <Link
-              className="underline"
-              href={`?workCursor=${encodeURIComponent(nextCursor)}#assignment-work`}
-            >
-              {t("nextWorkPage")}
-            </Link>
-          ) : null}
-        </nav>
-      ) : null}
+      <CursorPager
+        className="mt-3"
+        firstHref={
+          paged
+            ? `/specialist-assignments/${encodeURIComponent(assignmentId)}#assignment-work`
+            : undefined
+        }
+        labels={{
+          ariaLabel: t("workPages"),
+          first: t("firstWorkPage"),
+          next: t("nextWorkPage"),
+        }}
+        nextHref={
+          nextCursor
+            ? `?workCursor=${encodeURIComponent(nextCursor)}#assignment-work`
+            : undefined
+        }
+      />
       {deciding ? (
         <ConfirmDialog
           body={t(`workDecisionBody.${deciding.decision}`)}

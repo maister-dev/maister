@@ -23,6 +23,8 @@ current choices before submission.
   Pending or History view and restart the scoped result. The review list uses
   First and Next while preview navigation remains independent.
 
+In Knowledge record detail, revision and conflict pagination keep the exact revision and each other’s cursor. Revision paging keeps the disclosure open. Company Grants paging keeps its selected page size.
+
 ## Knowledge workspace
 
 [Linked mockups](../../.ai-factory/designs/knowledge-management.html) cover Records, the selected review, decision outcomes, the owner-aware vault catalog, note comparison and promotion. Use the scope and example-state controls to exercise accessible and unavailable selections. The production screen uses the existing HeroUI controls and i18n catalogs.

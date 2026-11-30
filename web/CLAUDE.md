@@ -1135,7 +1135,15 @@ Reach for it before hand-rolling another `Record<string, string>` editor.
   app-wide via the `@layer base` rule in `styles/globals.css` — don't add
   per-button `cursor-pointer`.
 
-### UI affordance conventions
+#### Panel continuation
+
+Use a compact secondary `Button` for bounded, in-place exploration inside a
+panel, drawer, or popover. Set `isPending` and guard repeat activation while
+a continuation is in flight. Hide the action on the last page. Preserve each
+surface's established replacement or append behavior and its focus and retry
+handling. Use the shared numbered or cursor pager for full-page lists.
+
+## UI affordance conventions
 
 A visual affordance is read faster than a word — favour glyphs.
 

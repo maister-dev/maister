@@ -4,7 +4,7 @@ import type { LocalPackageCutCompatibility } from "@/lib/local-packages/cut-comp
 import type { ReactElement } from "react";
 
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
@@ -15,6 +15,8 @@ import {
   TrashIcon,
 } from "@heroicons/react/24/outline";
 
+import { FilterBar } from "@/components/filters/filter-bar";
+import { useUrlFilters } from "@/components/filters/use-url-filters";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { TextField } from "@/components/ui/text-field";
@@ -53,6 +55,8 @@ export type LocalPackageOrigin =
   | { kind: "forked"; packageName: string; versionLabel: string }
   | { kind: "local" };
 
+const defaults = { archived: "" };
+
 export function LocalPackagesList({
   packages,
   canManage = true,
@@ -69,7 +73,12 @@ export function LocalPackagesList({
     useNewLocalPackage();
   const [notice, setNotice] = useState<string | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
-  const [showArchived, setShowArchived] = useState(false);
+  const showArchived = useSearchParams().get("archived") === "1";
+  const archiveFilters = useUrlFilters({
+    appliedValues: { archived: showArchived ? "1" : "" },
+    defaults,
+    preserveParams: ["create", "recovery"],
+  });
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -206,42 +215,51 @@ export function LocalPackagesList({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        {canManage && creating ? (
-          <CreateFlowDialog
-            busy={busy}
-            mode="new-package"
-            requestError={error}
-            onClose={() => {
-              setCreating(false);
-              setError(null);
-            }}
-            onSubmit={async (value) => {
-              if (value.mode !== "new-package") return;
-              await create({ name: value.name, flow: value.flow });
-            }}
-          />
-        ) : canManage ? (
-          <Button
-            data-testid="local-new"
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() => setCreating(true)}
-          >
-            {t("local.newPackage")}
-          </Button>
-        ) : null}
-        {archivedCount > 0 ? (
+      <FilterBar
+        ariaLabel={t("localTitle")}
+        hasActiveFilters={archiveFilters.hasActiveFilters}
+        isPending={archiveFilters.isPending}
+        trailing={
+          canManage && creating ? (
+            <CreateFlowDialog
+              busy={busy}
+              mode="new-package"
+              requestError={error}
+              onClose={() => {
+                setCreating(false);
+                setError(null);
+              }}
+              onSubmit={async (value) => {
+                if (value.mode !== "new-package") return;
+                await create({ name: value.name, flow: value.flow });
+              }}
+            />
+          ) : canManage ? (
+            <Button
+              data-testid="local-new"
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => setCreating(true)}
+            >
+              {t("local.newPackage")}
+            </Button>
+          ) : null
+        }
+        onClear={archiveFilters.clearFilters}
+      >
+        {archivedCount > 0 || showArchived ? (
           <CheckboxField
-            isSelected={showArchived}
+            isSelected={archiveFilters.values.archived === "1"}
             testId="local-show-archived"
-            onChange={(nextValue) => setShowArchived(nextValue)}
+            onChange={(value) =>
+              archiveFilters.setFilter("archived", value ? "1" : "")
+            }
           >
             {t("local.showArchived").replace("$count", String(archivedCount))}
           </CheckboxField>
         ) : null}
-      </div>
+      </FilterBar>
 
       {error ? (
         <p

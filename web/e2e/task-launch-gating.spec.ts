@@ -74,6 +74,87 @@ test.describe("Manual task admission through the real browser and controlled pro
     }
   });
 
+  test("C21 replaces qualification evidence in place and guards a pending Older request", async ({
+    page,
+  }) => {
+    const path = `/api/projects/${fixture.slug}/tasks`;
+    const created = await page.request.post(path, {
+      data: {
+        title: "Paged qualification evidence",
+        prompt: "Review retained evidence",
+      },
+    });
+
+    expect(created.status(), await created.text()).toBe(201);
+    const task = (await created.json()) as Task;
+    const value = qualificationFixture();
+    const assessed = await page.request.post(
+      `${path}/${task.taskId}/qualification`,
+      {
+        data: {
+          requestKey: randomUUID(),
+          expectedInputRevision: 1,
+          expectedQualificationRevision: null,
+          enqueue: false,
+          qualification: value,
+        },
+      },
+    );
+
+    expect(assessed.status(), await assessed.text()).toBe(200);
+    await withE2EDb(async (pool) => {
+      await pool.query(
+        `INSERT INTO task_qualifications
+         (project_id,task_id,revision,input_revision,input_digest,request_key,payload_digest,
+          author_kind,author_identity,author_user_id,evidence_target,evidence_sha,value,routing,
+          publication_state,published_at,created_at)
+         SELECT q.project_id,q.task_id,n,q.input_revision,q.input_digest,gen_random_uuid()::text,q.payload_digest,
+                q.author_kind,q.author_identity,q.author_user_id,q.evidence_target,q.evidence_sha,q.value,q.routing,
+                q.publication_state,q.published_at,q.created_at+n*interval '1 microsecond'
+         FROM task_qualifications q CROSS JOIN generate_series(2,26) n
+         WHERE q.task_id=$1 AND q.revision=1`,
+        [task.taskId],
+      );
+    });
+    const requested = Promise.withResolvers<void>();
+    const unblock = Promise.withResolvers<void>();
+    let continued = 0;
+
+    await page.route("**/qualifications?cursor=*", async (route) => {
+      continued++;
+      const response = await route.fetch();
+
+      requested.resolve();
+      await unblock.promise;
+      await route.fulfill({ response });
+    });
+
+    try {
+      const detail = `/projects/${fixture.slug}/tasks/${task.number}`;
+
+      await page.goto(detail);
+      const panel = page.getByTestId("task-qualification");
+      const older = panel.getByRole("button", { name: "Older assessments" });
+      const rows = panel.locator(":scope > ul.space-y-3 > li");
+
+      await panel
+        .getByRole("button", { name: "View assessment evidence" })
+        .click();
+      await expect(rows).toHaveCount(25);
+      await older.click();
+      await requested.promise;
+      await expect(older).toBeDisabled();
+      await older.evaluate((button) => (button as HTMLButtonElement).click());
+      unblock.resolve();
+      await expect(rows).toHaveCount(1);
+      await expect(older).toHaveCount(0);
+      await expect(page).toHaveURL(detail);
+      expect(continued).toBe(1);
+    } finally {
+      unblock.resolve();
+    }
+  });
+
   for (const [decision, label] of [
     ["needs_review", "Evidence review needed"],
     ["needs_information", "Requester information needed"],

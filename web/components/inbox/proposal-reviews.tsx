@@ -297,44 +297,43 @@ function ReviewPreview({
         <ProposalReviewDetails key={cursor} proposal={detail} />
       ) : null}
       {nextCursor || cursor ? (
-        <nav
-          aria-label={t("previewPages")}
-          className="flex flex-wrap items-center gap-2"
-        >
+        <div className="flex flex-wrap items-center gap-2">
           <span aria-live="polite" className="text-sm text-mute">
             {t(detail && !nextCursor ? "previewLastPage" : "previewPage", {
               page: request.cursors.length + 1,
             })}
           </span>
-          {cursor ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() =>
-                setRequest({
-                  ...request,
-                  cursors: request.cursors.slice(0, -1),
-                })
-              }
-            >
-              {t("previewPrevious")}
-            </Button>
-          ) : null}
-          {nextCursor ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() =>
-                setRequest({
-                  ...request,
-                  cursors: [...request.cursors, nextCursor],
-                })
-              }
-            >
-              {t("previewNext")}
-            </Button>
-          ) : null}
-        </nav>
+          <CursorPager
+            disabled={preview === null}
+            labels={{
+              ariaLabel: t("previewPages"),
+              first: common("firstPage"),
+              previous: t("previewPrevious"),
+              next: t("previewNext"),
+            }}
+            onFirst={
+              cursor ? () => setRequest({ ...request, cursors: [] }) : undefined
+            }
+            onNext={
+              nextCursor
+                ? () =>
+                    setRequest({
+                      ...request,
+                      cursors: [...request.cursors, nextCursor],
+                    })
+                : undefined
+            }
+            onPrev={
+              cursor
+                ? () =>
+                    setRequest({
+                      ...request,
+                      cursors: request.cursors.slice(0, -1),
+                    })
+                : undefined
+            }
+          />
+        </div>
       ) : null}
       {pending && detail && detail.allowed.length ? (
         <div className="space-y-2">
@@ -408,7 +407,9 @@ function ReviewPreview({
             )}
           </p>
           {outcome.type === "applied_vault_operation" &&
-          outcome.revisions?.length ? (
+          (outcome.revisions?.length ||
+            outcomeCursor ||
+            outcome.revisionsNextCursor) ? (
             <details
               open={showRevisions}
               onToggle={(event) => setShowRevisions(event.currentTarget.open)}
@@ -417,7 +418,7 @@ function ReviewPreview({
                 {t("appliedRevisions", { count: outcome.revisionCount })}
               </summary>
               <ul className="list-inside list-disc break-all text-sm">
-                {outcome.revisions.map((revision) => (
+                {(outcome.revisions ?? []).map((revision) => (
                   <li key={revision.revisionId}>
                     {revision.href ? (
                       <Link className="underline" href={revision.href}>
@@ -429,47 +430,41 @@ function ReviewPreview({
                   </li>
                 ))}
               </ul>
-              {outcomeCursor || outcome.revisionsNextCursor ? (
-                <nav
-                  aria-label={t("resultPages")}
-                  className="mt-2 flex flex-wrap items-center gap-2"
-                >
-                  {outcomeCursor ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onPress={() =>
+              <CursorPager
+                className="mt-2"
+                labels={{
+                  ariaLabel: t("resultPages"),
+                  first: common("firstPage"),
+                  previous: t("resultPrevious"),
+                  next: t("resultNext"),
+                }}
+                onFirst={
+                  outcomeCursor
+                    ? () => setRequest({ ...request, outcomeCursors: [] })
+                    : undefined
+                }
+                onNext={
+                  outcome.revisionsNextCursor
+                    ? () =>
+                        setRequest({
+                          ...request,
+                          outcomeCursors: [
+                            ...request.outcomeCursors,
+                            outcome.revisionsNextCursor!,
+                          ],
+                        })
+                    : undefined
+                }
+                onPrev={
+                  outcomeCursor
+                    ? () =>
                         setRequest({
                           ...request,
                           outcomeCursors: request.outcomeCursors.slice(0, -1),
                         })
-                      }
-                    >
-                      {t("resultPrevious")}
-                    </Button>
-                  ) : null}
-                  {outcome.revisionsNextCursor ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onPress={() => {
-                        const nextCursor = outcome.revisionsNextCursor;
-
-                        if (nextCursor)
-                          setRequest({
-                            ...request,
-                            outcomeCursors: [
-                              ...request.outcomeCursors,
-                              nextCursor,
-                            ],
-                          });
-                      }}
-                    >
-                      {t("resultNext")}
-                    </Button>
-                  ) : null}
-                </nav>
-              ) : null}
+                    : undefined
+                }
+              />
             </details>
           ) : null}
           {receiptId ? (

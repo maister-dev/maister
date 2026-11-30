@@ -1,5 +1,9 @@
 # Child Run peek navigation (Implemented)
 
+## Child-list continuation
+
+The child list uses the compact CursorPager with localized icon controls and the bounded Previous stack. The current child selection persists across list pages. New children have a separate reset action.
+
 ## Purpose
 
 Inspect persisted MAIster descendant Runs while preserving the original main Run. This contract governs navigation, panel ownership and accessibility. Native runtime subagents without Run records are excluded.

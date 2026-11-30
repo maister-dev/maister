@@ -325,6 +325,7 @@ export function CatalogImportPanel({
   const alive = useRef(true);
   const searchEpoch = useRef(0);
   const searchRequest = useRef<AbortController | null>(null);
+  const continuationRead = useRef<AbortController | null>(null);
   const previewRequest = useRef<AbortController | null>(null);
   const manifest = parsePackageManifest(
     files.find((f) => f.path === PACKAGE_MANIFEST_FILENAME)?.content ?? "",
@@ -638,7 +639,7 @@ export function CatalogImportPanel({
       ) : null}
       {data?.nextCursor ? (
         <Button
-          isDisabled={applying}
+          isDisabled={applying || searching}
           isPending={loadingMore}
           size="sm"
           variant="secondary"
@@ -647,7 +648,14 @@ export function CatalogImportPanel({
             const epoch = searchEpoch.current;
             const controller = searchRequest.current;
 
-            if (!cursor || loadingMore || !controller) return;
+            if (
+              !cursor ||
+              searching ||
+              !controller ||
+              continuationRead.current === controller
+            )
+              return;
+            continuationRead.current = controller;
             setLoadingMore(true);
             try {
               const next = await response<SearchResponse>(
@@ -666,6 +674,8 @@ export function CatalogImportPanel({
               if (alive.current && epoch === searchEpoch.current)
                 setError(failureText(e, t));
             } finally {
+              if (continuationRead.current === controller)
+                continuationRead.current = null;
               if (alive.current && epoch === searchEpoch.current)
                 setLoadingMore(false);
             }

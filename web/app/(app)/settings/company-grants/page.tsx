@@ -5,6 +5,7 @@ import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { PageHeader } from "@/components/ui/page-header";
 import {
   KnowledgeDate,
@@ -35,6 +36,7 @@ export default async function CompanyGrantsPage({
 }): Promise<ReactElement> {
   const user = await requireGlobalRole("admin");
   const t = await getTranslations("knowledge");
+  const common = await getTranslations("common");
   const params = knowledgePageParams(await searchParams);
 
   requireKnowledgeQueryKeys(params, ["limit", "cursor"]);
@@ -154,18 +156,28 @@ export default async function CompanyGrantsPage({
           </table>
         </div>
       )}
-      {page.nextCursor ? (
-        <Link
-          className="mt-5 inline-block text-sm underline"
-          href={knowledgeContinuationHref(
-            "/settings/company-grants",
-            params,
-            page.nextCursor,
-          )}
-        >
-          {t("next")}
-        </Link>
-      ) : null}
+      <CursorPager
+        className="mt-5"
+        firstHref={
+          parsed.data.cursor
+            ? knowledgeContinuationHref("/settings/company-grants", params)
+            : undefined
+        }
+        labels={{
+          ariaLabel: t("companyAccess"),
+          first: common("firstPage"),
+          next: common("nextPage"),
+        }}
+        nextHref={
+          page.nextCursor
+            ? knowledgeContinuationHref(
+                "/settings/company-grants",
+                params,
+                page.nextCursor,
+              )
+            : undefined
+        }
+      />
     </>
   );
 }

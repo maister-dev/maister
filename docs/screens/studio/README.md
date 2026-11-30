@@ -28,6 +28,10 @@ relocated), **Planned** (new in this redesign), or **Phase 2**.
 
 Studio uses the shared page headings, package controls, and source dialogs.
 
+## List filters
+
+Packages search uses the bookmarked `q` value. Type to search the name or source URL, or switch the trust filter. Clear restores all accessible packages.
+
 ## Why — what's wrong today
 
 The live `/flows` page and the surrounding surfaces have four concrete problems:

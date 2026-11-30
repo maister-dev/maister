@@ -60,6 +60,31 @@ describe("CursorPager callback mode", () => {
     expect(first!.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
   });
 
+  it("gives compact icons their action names and blocks unavailable actions", () => {
+    const onFirst = vi.fn();
+    const onPrev = vi.fn();
+    const onNext = vi.fn();
+    const buttons = mount({
+      compact: true,
+      firstDisabled: true,
+      prevDisabled: true,
+      labels: LABELS,
+      onFirst,
+      onPrev,
+      onNext,
+    });
+
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "First page",
+      "Previous",
+      "Next",
+    ]);
+    act(() => buttons.forEach((button) => button.click()));
+    expect(onFirst).not.toHaveBeenCalled();
+    expect(onPrev).not.toHaveBeenCalled();
+    expect(onNext).toHaveBeenCalledTimes(1);
+  });
+
   it("disabled blocks every callback while a page loads", () => {
     const onNext = vi.fn();
     const buttons = mount({

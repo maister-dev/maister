@@ -7,7 +7,9 @@ vi.mock("next-intl", () => ({
     values ? `${key}:${Object.values(values).join(":")}` : key,
 }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: () => {}, refresh: () => {} }),
+  useRouter: () => ({ push: () => {}, refresh: () => {}, replace: () => {} }),
+  usePathname: () => "/studio/local",
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 import {

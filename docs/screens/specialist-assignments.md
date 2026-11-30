@@ -5,6 +5,8 @@ Status: Implemented.
 Source: `web/app/(app)/specialist-assignments/`,
 `web/components/specialist-assignments/`.
 
+The work list links to the assignment’s work section on First and Next. Navigation remains available when a continued page has no visible items.
+
 ## JTBD
 
 When I hand durable work to a company or project specialist, I want to find it

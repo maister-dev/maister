@@ -4,13 +4,15 @@ import type { PackageGroup } from "@/lib/studio/group-packages";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
-import { TextField } from "@/components/ui/text-field";
+import { SearchField } from "@/components/ui/text-field";
+import { FilterBar } from "@/components/filters/filter-bar";
+import { useUrlFilters } from "@/components/filters/use-url-filters";
 import {
   studioPackagePath,
   withPackageInstall,
@@ -18,7 +20,8 @@ import {
 import { useNewLocalPackage } from "@/components/studio/use-new-local-package";
 import { CreateFlowDialog } from "@/components/studio/create-flow-dialog";
 
-type TrustFilter = "all" | "trusted" | "untrusted";
+const defaults = { q: "", trust: "" };
+const preserveParams = ["create", "recovery"] as const;
 
 const KIND_LABEL_KEYS: { key: keyof PackageGroup["counts"]; label: string }[] =
   [
@@ -38,20 +41,31 @@ export function PackagesList({
   canManage?: boolean;
 }): ReactElement {
   const t = useTranslations("studio");
+  const common = useTranslations("common");
   const searchParams = useSearchParams();
   const recoveryRolledBack = searchParams.get("recovery") === "rolled-back";
-  const [query, setQuery] = useState("");
-  const [trust, setTrust] = useState<TrustFilter>("all");
+  const createFlowIntent = searchParams.get("create") === "flow";
+  const query = searchParams.get("q") ?? "";
+  const requestedTrust = searchParams.get("trust");
+  const trust =
+    requestedTrust === "trusted" || requestedTrust === "untrusted"
+      ? requestedTrust
+      : "";
+  const filters = useUrlFilters({
+    appliedValues: { q: query, trust },
+    defaults,
+    preserveParams,
+  });
   // Create a fresh local package (same flow as /studio/local) and open the
   // editor — a create affordance directly on the central packages view.
   const { creating, setCreating, busy, error, setError, create } =
     useNewLocalPackage();
 
   useEffect(() => {
-    if (canManage && searchParams.get("create") === "flow") {
+    if (canManage && createFlowIntent) {
       setCreating(true);
     }
-  }, [canManage, searchParams, setCreating]);
+  }, [canManage, createFlowIntent, setCreating]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -62,7 +76,7 @@ export function PackagesList({
         group.name.toLowerCase().includes(q) ||
         group.sourceUrl.toLowerCase().includes(q);
       const matchesTrust =
-        trust === "all" ||
+        trust === "" ||
         (trust === "untrusted" ? group.needsTrust : !group.needsTrust);
 
       return matchesQuery && matchesTrust;
@@ -71,52 +85,61 @@ export function PackagesList({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <TextField
+      <FilterBar
+        ariaLabel={t("packagesTitle")}
+        hasActiveFilters={filters.hasActiveFilters}
+        isPending={filters.isPending}
+        trailing={
+          canManage && creating ? (
+            <CreateFlowDialog
+              busy={busy}
+              mode="new-package"
+              requestError={error}
+              onClose={() => {
+                setCreating(false);
+                setError(null);
+              }}
+              onSubmit={async (value) => {
+                if (value.mode !== "new-package") return;
+                await create({ name: value.name, flow: value.flow });
+              }}
+            />
+          ) : canManage ? (
+            <Button
+              data-testid="studio-new-package"
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => setCreating(true)}
+            >
+              {t("local.newPackage")}
+            </Button>
+          ) : null
+        }
+        onClear={filters.clearFilters}
+      >
+        <SearchField
           aria-label={t("filterName")}
+          clearLabel={common("clearSearch")}
+          name="q"
           placeholder={t("filterName")}
           size="sm"
-          type="search"
-          value={query}
-          onChange={(nextValue) => setQuery(nextValue)}
+          value={filters.values.q}
+          onChange={(value) => filters.setTextFilter("q", value)}
+          onClear={() => filters.setFilter("q", "")}
         />
         <SelectField
           aria-label={t("filterTrust")}
           options={[
-            { value: "all", label: t("trustAll") },
+            { value: "", label: t("trustAll") },
             { value: "trusted", label: t("trustTrusted") },
             { value: "untrusted", label: t("trustUntrusted") },
           ]}
           size="sm"
-          value={trust}
-          onChange={(nextValue) => setTrust(nextValue as TrustFilter)}
+          value={filters.values.trust}
+          onChange={(value) => filters.setFilter("trust", value)}
         />
-        {canManage && creating ? (
-          <CreateFlowDialog
-            busy={busy}
-            mode="new-package"
-            requestError={error}
-            onClose={() => {
-              setCreating(false);
-              setError(null);
-            }}
-            onSubmit={async (value) => {
-              if (value.mode !== "new-package") return;
-              await create({ name: value.name, flow: value.flow });
-            }}
-          />
-        ) : canManage ? (
-          <Button
-            data-testid="studio-new-package"
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() => setCreating(true)}
-          >
-            {t("local.newPackage")}
-          </Button>
-        ) : null}
-      </div>
+      </FilterBar>
 
       {error ? (
         <p

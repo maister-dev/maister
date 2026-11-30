@@ -62,8 +62,11 @@ function render(
   });
 }
 
-async function click(label: string): Promise<void> {
-  const button = [...container.querySelectorAll("button")].find(
+async function click(
+  label: string,
+  scope: ParentNode = container,
+): Promise<void> {
+  const button = [...scope.querySelectorAll("button")].find(
     (element) => element.textContent === label,
   );
 
@@ -275,6 +278,22 @@ it("K10 keeps the current proposal preview page when paging applied revisions", 
     expect.objectContaining({ cache: "no-store" }),
   );
   expect(container.textContent).toContain("/memories/last.md");
+  const previewPager = container.querySelector('[aria-label="previewPages"]')!;
+
+  await click("firstPage", previewPager);
+  expect(fetcher).toHaveBeenLastCalledWith(
+    "/api/inbox/reviews/vault/proposal-1?outcomeCursor=outcome-next",
+    expect.objectContaining({ cache: "no-store" }),
+  );
+  expect(container.textContent).toContain("/memories/last.md");
+  const outcomePager = container.querySelector('[aria-label="resultPages"]')!;
+
+  await click("firstPage", outcomePager);
+  expect(fetcher).toHaveBeenLastCalledWith(
+    "/api/inbox/reviews/vault/proposal-1",
+    expect.objectContaining({ cache: "no-store" }),
+  );
+  expect(container.textContent).toContain("/memories/first.md");
 });
 
 function InvalidateReview() {

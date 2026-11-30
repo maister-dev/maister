@@ -281,6 +281,7 @@ export function LibrarianWork({
   const opener = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLElement>(null);
   const activeRead = useRef<AbortController | null>(null);
+  const continuationRead = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!collection) return;
@@ -335,13 +336,19 @@ export function LibrarianWork({
   }
 
   async function more(): Promise<void> {
-    if (!collection || !page?.nextCursor || loadingMore) return;
+    if (
+      !collection ||
+      !page?.nextCursor ||
+      (continuationRead.current && !continuationRead.current.signal.aborted)
+    )
+      return;
     const request = new AbortController();
     const previous = page;
     const cursor = page.nextCursor;
 
     activeRead.current?.abort();
     activeRead.current = request;
+    continuationRead.current = request;
     setLoadingMore(true);
     try {
       const response = await fetch(
@@ -363,6 +370,7 @@ export function LibrarianWork({
     } catch {
       if (!request.signal.aborted) setFailed(true);
     } finally {
+      if (continuationRead.current === request) continuationRead.current = null;
       if (!request.signal.aborted) setLoadingMore(false);
     }
   }
@@ -497,7 +505,7 @@ export function LibrarianWork({
             {page?.nextCursor ? (
               <Button
                 className="mt-2"
-                disabled={loadingMore}
+                isPending={loadingMore}
                 size="sm"
                 type="button"
                 variant="secondary"

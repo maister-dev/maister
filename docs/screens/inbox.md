@@ -16,6 +16,8 @@ ungranted administrators receive no actionable company card. Form data excludes
 server prompt, checkpoint and supervisor metadata. The badge and cards derive
 from the same canonical queue; project-scoped queues exclude company work.
 
+The review preview has independent pages for evidence and applied vault revisions. First and Previous affect only their own section.
+
 ## JTBD
 
 When several things across my projects are waiting on me, I want one full-width,

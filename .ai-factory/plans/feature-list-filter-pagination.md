@@ -255,6 +255,11 @@ browser and full-suite gates remain open.
 
 ### Phase 5 — Studio and nested list controls
 
+Phase 5 implementation checkpoint. Focused Studio, CursorPager, and Reviews
+DOM suites passed. Five PostgreSQL suites passed 64 nested-read and panel
+contract tests. The browser fixture matrix and full-suite verification remain
+open. No schema change was needed.
+
 - [ ] **C19 — Studio Packages and Local Packages**
   - **Files.** `web/components/studio/{packages-list,local-packages-list}.tsx` and the existing loaders in `web/app/(app)/studio/{packages,local}/page.tsx`. Specify in `docs/screens/studio/{README,local-workspace}.md`.
   - On Packages use URL-backed `q` and `trust` (`trusted` or `untrusted`, omitted for All) with the shared `FilterBar`, `SearchField` and Clear. Keep the existing authorized name/source URL substring and trust matching over the already loaded groups. On Local Packages move the existing `CheckboxField` into `FilterBar` and use `archived=1` to show active and archived rows together. Unfiltered Local Packages shows active rows. Keep archive counts, mutation/refresh behavior and source/install-qualified detail links. Preserve the `create=flow` entry intent and `recovery=rolled-back` notice. Later filter edits must respect an explicitly dismissed create dialog.
