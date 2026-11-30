@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import pino from "pino";
@@ -295,6 +295,7 @@ export async function captureReworkProducedFiles(
 
   for (const spec of args.produces) {
     if (spec.path !== undefined) {
+      await mkdir(args.runDir, { recursive: true });
       const wtFile = await resolveConfinedExistingFile(
         args.worktreePath,
         spec.path,

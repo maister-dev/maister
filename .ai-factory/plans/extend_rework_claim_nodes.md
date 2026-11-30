@@ -547,7 +547,7 @@ Implementation is **RED → GREEN → REFACTOR per task** (never test-after):
 
 > **Phase 5 Exit Criteria**: Every `AC-FC1..AC-FC22` is verified green by its mapped `T-FC*` test; zero spec drift; all doc status tags flipped `Designed → Implemented`; every repo validation gate passes with 0 failures.
 
-- [ ] **Task 15: SDD conformance walk, doc status flip (`Designed → Implemented`), and full verification gates (TDD/SDD: `T-FC22`)** (depends on 12, 14)
+- [x] **Task 15: SDD conformance walk, doc status flip (`Designed → Implemented`), and full verification gates (TDD/SDD: `T-FC22`)** (depends on 12, 14)
   - **Traces to**: All `REQ-FC1..REQ-FC18` · `AC-FC22`
   - **Conformance walk**:
     1. Grep every `T-FC1`..`T-FC21` across `web/` and confirm 100% of `AC-FC1..AC-FC21` in `.ai-factory/specs/failed-crashed-rework-claim.spec.md` map to a passing, non-skipped test.

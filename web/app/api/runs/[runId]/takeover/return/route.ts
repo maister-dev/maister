@@ -16,9 +16,9 @@ import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { transitionNodeId } from "@/lib/flows/graph/transition-target";
+import { isReworkClaimDecision } from "@/lib/flows/graph/attempt-decisions";
 import {
   getActiveTakeover,
-  isReworkClaimDecision,
   markDownstreamStale,
   recordTakeoverReturn,
 } from "@/lib/flows/graph/ledger";

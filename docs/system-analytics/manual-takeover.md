@@ -267,7 +267,7 @@ linear run renders an empty-but-valid timeline (no crash).
   return route flips `HumanWorking → Running` (the AFTER-side marker) and then
   `queueMicrotask(runFlow)`; a crash in that window strands the run in `Running`
   holding a cap slot, with no live runner. `runTakeoverReturnRecoverySweep`
-  covers three recovery windows (S1 Implemented; S2/S3 Designed — ADR-228):
+  covers three recovery windows (S1, S2, S3 — Implemented, ADR-030 / ADR-160 / ADR-228):
   **S1** (`Review` rework claims and ADR-030 takeovers whose re-entry node's
   `gate_results` are still `stale` with no post-takeover non-takeover attempt),
   **S2** (`Failed`/`Crashed` `restart_node` and no-gates `complete_node` returns
@@ -330,7 +330,7 @@ it is applied unconditionally, so it governs ADR-030 takeovers too. Whether it
 changed observable ADR-030 behaviour was settled by test rather than by argument;
 see ADR-160's consequences.
 
-**ADR-228 extension (Designed):** [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim)
+**ADR-228 extension (Implemented):** [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim)
 extends rework claims to top-level `Failed` and `Crashed` (including `discard-only`)
 Flow runs anchored on `ai_coding | cli | check` (`decision ∈ {'review_rework_claim',
 'failed_rework_claim', 'crashed_rework_claim'}`), returning on Release exclusively to

@@ -2232,7 +2232,7 @@ function productArtifactsEnabled(node: CompiledNode, loaded: LoadedRun): boolean
 /**
  * ADR-228: pure in-memory resolution of restriction path sets for `must_not_touch`
  * gates on `human_rework` gates-only completions — avoids worktree file writes
- * (`.claude/settings.local.json`) and `admin.diagnostics()` calls when no agent
+ * (`.claude/settings.local.json`) and host diagnostics probes when no agent
  * session will be spawned.
  */
 function resolveNodeRestrictionPaths(
@@ -4202,7 +4202,7 @@ export async function runGraph(
       if (completedAction?.source === "human_rework") {
         // ADR-228 (REQ-FC15): gates-only human rework completion spawns no ACP
         // session and must not dirty the worktree with .claude/settings.local.json
-        // or call admin.diagnostics(). Resolve restriction path sets purely in memory.
+        // or probe host diagnostics. Resolve restriction path sets purely in memory.
         humanReworkRestrictionPaths = resolveNodeRestrictionPaths(
           node,
           loaded.run.projectId ?? null,

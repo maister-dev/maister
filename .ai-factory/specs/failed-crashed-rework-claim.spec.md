@@ -1,6 +1,6 @@
 # Failed and Crashed Flow Node Rework Claim — handoff round-trip + gates-only completion (ADR-228)
 
-Status: **Designed (ADR-228; amends ADR-160).** Contract frozen before implementation; status flips to **Implemented** in Phase 5 after `AC-FC1..AC-FC22` conformance.
+Status: **Implemented (ADR-228; amends ADR-160).** All `REQ-FC1..REQ-FC18` and `AC-FC1..AC-FC22` verified green.
 Date: 2026-11-29
 Branch: `extend_rework_claim_nodes`
 

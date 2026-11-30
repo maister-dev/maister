@@ -267,7 +267,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-225](#adr-225-root-client-message-pruning) | Root client-message pruning | Implemented | 2026-11-25 |
 | [ADR-226](#adr-226-account-scoped-product-workspace) | Account-scoped Product workspace | Implemented | 2026-11-28 |
 | [ADR-227](#adr-227-immutable-product-artifact-revisions-and-handoff) | Immutable Product artifact revisions and handoff | Implemented | 2026-11-28 |
-| [ADR-228](#adr-228-failed-and-crashed-flow-node-rework-claim) | Failed and Crashed flow node rework claim | Accepted (Designed) | 2026-11-29 |
+| [ADR-228](#adr-228-failed-and-crashed-flow-node-rework-claim) | Failed and Crashed flow node rework claim | Accepted (Implemented) | 2026-11-29 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2599,7 +2599,7 @@ Full record: [`decisions/adr-227.md`](decisions/adr-227.md)
 
 ### ADR-228: Failed and Crashed flow node rework claim
 
-**Status:** Accepted (Designed)
+**Status:** Accepted (Implemented)
 **Date:** 2026-11-29
 
 Full record: [`decisions/adr-228.md`](decisions/adr-228.md)

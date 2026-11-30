@@ -1977,6 +1977,25 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "lib/runs/rework-claim-produces.ts",
+      "manager-flow-state",
+      "flow-engine state the manager owns: confined worktree output.produces staging into .maister/<slug>/runs/<runId> on ADR-228 complete_node return",
+      [
+        ["resolveConfinedExistingFile", "node:fs/promises.lstat", "stat"],
+        ["resolveConfinedExistingFile", "node:fs/promises.realpath", "stat"],
+        ["resolveConfinedExistingFile", "node:fs/promises.stat", "stat"],
+        ["assertConfinedWriteDestination", "node:fs/promises.realpath", "stat"],
+        ["assertConfinedWriteDestination", "node:fs/promises.lstat", "stat"],
+        ["captureReworkProducedFiles", "node:fs/promises.mkdir", "write"],
+        ["captureReworkProducedFiles", "node:fs/promises.readFile", "read"],
+        [
+          "captureReworkProducedFiles",
+          "lib/atomic.ts#atomicWriteBuffer",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
       "lib/flows/graph/consensus/runtime.ts",
       "manager-flow-state",
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
@@ -3758,6 +3777,9 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ]),
   ...wrappers("lib/flows/graph/artifact-content.ts", "manager-flow-state", [
     ["resolveArtifactContent", false],
+  ]),
+  ...wrappers("lib/runs/rework-claim-produces.ts", "manager-flow-state", [
+    ["captureReworkProducedFiles", false],
   ]),
   ...wrappers("lib/flows/graph/consensus/runtime.ts", "manager-flow-state", [
     ["runConsensusNode", false],

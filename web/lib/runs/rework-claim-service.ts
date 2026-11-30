@@ -10,8 +10,6 @@ import type {
 } from "@/lib/runs/rework-claim-ingest";
 import type { TaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
 
-import { mkdir } from "node:fs/promises";
-
 import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
@@ -1343,7 +1341,6 @@ export async function returnRunFromReworkClaim(args: {
     const root = args.runtimeRoot ?? configuredRuntimeRoot();
     const nodeRunDir = runDirPath(root, loaded.projectSlug, runId);
 
-    await mkdir(nodeRunDir, { recursive: true });
     capturedProduces = await captureReworkProducedFiles({
       runId,
       nodeId: anchorNode.id,
