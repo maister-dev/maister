@@ -122,6 +122,10 @@ test.describe("Manual task admission through the real browser and controlled pro
       const detail = `/projects/${fixture.slug}/tasks/${task.number}`;
 
       await page.goto(detail);
+      await page
+        .getByTestId("task-qualification-section")
+        .locator("summary")
+        .click();
       const panel = page.getByTestId("task-qualification");
       const older = panel.getByRole("button", { name: "Older assessments" });
       const rows = panel.locator(":scope > ul.space-y-3 > li");

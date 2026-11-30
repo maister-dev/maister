@@ -585,6 +585,18 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     .getByRole("button", { name: "Grant access", exact: true })
     .click();
   await expect(page).toHaveURL(/\/settings\/company-grants$/);
+  await page.goto("/settings/company-grants?limit=1");
+  const grantsPager = surface.getByRole("navigation", {
+    name: "Company access",
+  });
+
+  await grantsPager.getByRole("link", { name: "Next", exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("limit") === "1" && url.searchParams.has("cursor"),
+  );
+  await grantsPager.getByRole("link", { name: "First page" }).click();
+  await expect(page).toHaveURL("/settings/company-grants?limit=1");
   await page.goto("/knowledge");
   await expect(
     surface.getByRole("heading", { name: "Company Brain", exact: true }),

@@ -65,9 +65,13 @@ export default async function AgentMemoryPage({
   const locationId = params.get("locationId");
   const db = getDb();
   const path = "/knowledge/memory";
-  const listParams = new URLSearchParams(params);
+  const listParams = new URLSearchParams();
 
-  listParams.delete("locationId");
+  for (const key of ["owner", "projectId", "companyId", "agentId", "cursor"]) {
+    const value = params.get(key);
+
+    if (value !== null) listParams.set(key, value);
+  }
   const catalogHref = knowledgeContinuationHref(
     path,
     listParams,

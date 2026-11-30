@@ -28,6 +28,20 @@ type MemoryHref = (target: string, extra?: Record<string, string>) => string;
 type Read<T> = { data: T; issue?: never } | { data?: never; issue: Issue };
 
 const defaults = { memorySearch: "" };
+const noteParams = [
+  "memoryNoteId",
+  "memoryRevision",
+  "memoryView",
+  "memoryCursor",
+  "memoryHistoryCursor",
+] as const;
+const catalogParams = [
+  "owner",
+  "projectId",
+  "companyId",
+  "agentId",
+  "cursor",
+] as const;
 const preserveSearchParams = [
   "locationId",
   "binding",
@@ -36,6 +50,8 @@ const preserveSearchParams = [
   "memoryTag",
   "memoryTagCursor",
   "memoryBacklinkCursor",
+  ...noteParams,
+  ...catalogParams,
 ] as const;
 
 function useIndexRead<T>(
@@ -106,6 +122,18 @@ export function AgentMemoryNavigation({
     ...(tagCursor && { memoryTagCursor: tagCursor }),
     ...(backlinkCursor && { memoryBacklinkCursor: backlinkCursor }),
   };
+  const retained = (keys: readonly string[]): Record<string, string> =>
+    Object.fromEntries(
+      keys.flatMap((key) => {
+        const value = search.get(key);
+
+        return value ? [[key, value]] : [];
+      }),
+    );
+  const catalog = search.has("locationId") ? retained(catalogParams) : {};
+  const noteSelection = retained(noteParams);
+  const currentHref = (extra: Record<string, string>) =>
+    href(path, { ...catalog, ...noteSelection, ...extra });
   const tags = useIndexRead<Tags>(
     tagCursor
       ? `${api}/tags?${new URLSearchParams({ cursor: tagCursor })}`
@@ -165,7 +193,7 @@ export function AgentMemoryNavigation({
         />
         {q || tag ? (
           <Link
-            href={href(path, {
+            href={currentHref({
               ...(tagCursor && { memoryTagCursor: tagCursor }),
               ...(backlinkCursor && { memoryBacklinkCursor: backlinkCursor }),
             })}
@@ -185,7 +213,7 @@ export function AgentMemoryNavigation({
             <Link
               key={item.tag}
               aria-current={tag === item.tag ? "true" : undefined}
-              href={href(path, {
+              href={currentHref({
                 ...withCursor("memorySearchCursor"),
                 memoryTag: item.tag,
               })}
@@ -197,12 +225,12 @@ export function AgentMemoryNavigation({
       ) : null}
       <CursorPager
         firstHref={
-          tagCursor ? href(path, withCursor("memoryTagCursor")) : undefined
+          tagCursor ? currentHref(withCursor("memoryTagCursor")) : undefined
         }
         labels={{ ...pagerLabels, ariaLabel: t("tags"), next: t("nextTags") }}
         nextHref={
           tags?.data?.nextCursor
-            ? href(path, withCursor("memoryTagCursor", tags.data.nextCursor))
+            ? currentHref(withCursor("memoryTagCursor", tags.data.nextCursor))
             : undefined
         }
         pageExpired={tagExpired}
@@ -219,7 +247,10 @@ export function AgentMemoryNavigation({
                 <li key={hit.noteId}>
                   <Link
                     className="break-all"
-                    href={href(hit.path, withCursor("memoryBacklinkCursor"))}
+                    href={href(hit.path, {
+                      ...catalog,
+                      ...withCursor("memoryBacklinkCursor"),
+                    })}
                   >
                     {hit.path}
                   </Link>
@@ -236,7 +267,7 @@ export function AgentMemoryNavigation({
       ) : null}
       <CursorPager
         firstHref={
-          cursor ? href(path, withCursor("memorySearchCursor")) : undefined
+          cursor ? currentHref(withCursor("memorySearchCursor")) : undefined
         }
         labels={{
           ...pagerLabels,
@@ -245,8 +276,7 @@ export function AgentMemoryNavigation({
         }}
         nextHref={
           results?.data?.nextCursor
-            ? href(
-                path,
+            ? currentHref(
                 withCursor("memorySearchCursor", results.data.nextCursor),
               )
             : undefined
@@ -278,7 +308,7 @@ export function AgentMemoryNavigation({
         <CursorPager
           firstHref={
             backlinkCursor
-              ? href(path, withCursor("memoryBacklinkCursor"))
+              ? currentHref(withCursor("memoryBacklinkCursor"))
               : undefined
           }
           labels={{
@@ -288,8 +318,7 @@ export function AgentMemoryNavigation({
           }}
           nextHref={
             backlinks?.data?.nextCursor
-              ? href(
-                  path,
+              ? currentHref(
                   withCursor("memoryBacklinkCursor", backlinks.data.nextCursor),
                 )
               : undefined

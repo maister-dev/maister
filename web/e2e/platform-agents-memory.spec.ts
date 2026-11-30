@@ -61,6 +61,14 @@ test("AV-17 edits Markdown through Memory and restores a revision on a narrow sc
   await expect(
     memory.getByText("Reference facts.", { exact: false }),
   ).toBeVisible();
+  const notes = await page.request.get(
+    `/api/projects/${slug}/agents/${encodeURIComponent(agentId)}/memory/notes?path=%2Fmemories%2Findex.md`,
+  );
+
+  expect(notes.ok(), await notes.text()).toBe(true);
+  const { noteId } = (await notes.json()) as { noteId: string };
+
+  await page.goto(`${href}&memoryNoteId=${encodeURIComponent(noteId)}`);
   await memory.getByRole("link", { name: "reference (1)" }).click();
   const results = memory.getByRole("region", { name: "Search results" });
 
@@ -77,6 +85,7 @@ test("AV-17 edits Markdown through Memory and restores a revision on a narrow sc
     (url) =>
       url.searchParams.get("memorySearch") === "facts" &&
       url.searchParams.get("memoryTag") === "reference" &&
+      url.searchParams.get("memoryNoteId") === noteId &&
       url.searchParams.get("memoryPath") === "/memories/index.md",
   );
   await expect(
@@ -90,6 +99,11 @@ test("AV-17 edits Markdown through Memory and restores a revision on a narrow sc
     memory.getByRole("link", { name: "reference (1)" }),
   ).toBeVisible();
   await memory.getByRole("link", { name: "First page" }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("memoryNoteId") === noteId &&
+      !url.searchParams.has("memorySearchCursor"),
+  );
   await expect(
     results.getByRole("link", { name: "/memories/index.md" }),
   ).toBeVisible();
