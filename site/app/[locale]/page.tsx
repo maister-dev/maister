@@ -103,8 +103,16 @@ export default async function LandingPage({
         { href: quickstart, label: content.footer.docs.gettingStarted },
         { href: docsHome, label: content.footer.docs.home },
         {
+          href: localizedDocsUrl(locale, "guides/product-workspace"),
+          label: content.footer.docs.productView,
+        },
+        {
           href: localizedDocsUrl(locale, "guides/human-in-the-loop"),
           label: content.footer.docs.hitl,
+        },
+        {
+          href: localizedDocsUrl(locale, "operations/execution-hosts"),
+          label: content.footer.docs.hosts,
         },
         {
           href: localizedDocsUrl(locale, "operations/costs-and-budgets"),
@@ -249,6 +257,31 @@ export default async function LandingPage({
               </div>
             ))}
           </dl>
+        </section>
+
+        <section className="roles-section" id="roles">
+          <div className="section-shell section-block">
+            <div className="section-heading split-heading">
+              <div>
+                <p className="eyebrow">{content.roles.eyebrow}</p>
+                <h2>
+                  {content.roles.title} <em>{content.roles.accent}</em>
+                </h2>
+              </div>
+              <p>{content.roles.body}</p>
+            </div>
+
+            <div className="roles-grid">
+              {content.roles.items.map((item) => (
+                <article key={item.role} className="role-card">
+                  <span className="card-index">{item.role}</span>
+                  <h3>{item.title}</h3>
+                  <p>{item.body}</p>
+                  <span className="feature-meta">{item.meta}</span>
+                </article>
+              ))}
+            </div>
+          </div>
         </section>
 
         <section className="section-shell section-block" id="why">

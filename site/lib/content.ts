@@ -12,10 +12,20 @@ type FeatureCopy = {
   meta: string;
 };
 
+type RoleCopy = {
+  role: string;
+  title: string;
+  body: string;
+  meta: string;
+};
+
 export type TourShotId =
+  | "product"
   | "portfolio"
   | "board"
   | "run"
+  | "scratch"
+  | "studio"
   | "inbox"
   | "review"
   | "knowledge";
@@ -59,6 +69,13 @@ type LandingContent = {
       scriptLink: string;
     };
     rail: ReadonlyArray<{ label: string; value: string }>;
+  };
+  roles: {
+    eyebrow: string;
+    title: string;
+    accent: string;
+    body: string;
+    items: ReadonlyArray<RoleCopy>;
   };
   problem: {
     eyebrow: string;
@@ -189,7 +206,9 @@ type LandingContent = {
       title: string;
       gettingStarted: string;
       home: string;
+      productView: string;
       hitl: string;
+      hosts: string;
       costs: string;
     };
     platform: {
@@ -222,9 +241,9 @@ type LandingContent = {
 const CONTENT = {
   en: {
     meta: {
-      title: "MAIster: shared workspace for engineering teams and AI agents",
+      title: "MAIster: workspace for product, engineering, and AI agents",
       description:
-        "Run coding agents across private repositories on your own servers. Track tasks, answer agent questions, and review code together in one web workspace.",
+        "Build delivery pipelines for private repositories, shape work in a product view across multi-project Spaces, or work solo in agent chat across one or more supervisor hosts.",
     },
     nav: {
       why: "Why MAIster",
@@ -245,9 +264,9 @@ const CONTENT = {
     },
     hero: {
       eyebrow: "Open source · self-hosted · MIT license · beta",
-      title: "A shared workspace for",
-      accent: "teams and AI agents.",
-      body: "Connect your private repositories and run coding agents on your own servers through repeatable step-by-step processes. Start a task from the board, reply when an agent asks a question, or take over a colleague's task with its full step history and diff right in front of you.",
+      title: "One workspace for",
+      accent: "product, engineering, and AI agents.",
+      body: "Engineers build repeatable delivery pipelines across private repositories. Product owners shape work and watch progress in a product view over multi-project Spaces. Solo engineers start in familiar agent chat and turn repeating tasks into pinned workflows. Everything runs on your own supervisor hosts with different models, harnesses, API keys, or subscriptions where each job needs them.",
       primary: "Get started",
       secondary: "Read the docs",
       install: {
@@ -255,7 +274,7 @@ const CONTENT = {
         command: "curl -fsSL https://imaister.dev/quickstart.sh | bash",
         copy: "Copy",
         copied: "Copied",
-        hint: "Postgres in Docker, two local services, and your first working task in about ten minutes.",
+        hint: "Postgres in Docker, two local services, and your first working session in about ten minutes.",
         hintLink: "Read the quickstart",
         scriptLink: "Inspect the script",
       },
@@ -265,80 +284,132 @@ const CONTENT = {
           value: "Claude · Codex · Gemini · OpenCode · MiMo",
         },
         {
-          label: "model providers",
-          value: "Anthropic · OpenAI · OpenRouter · compatible APIs",
+          label: "models & routing",
+          value: "Anthropic · OpenAI · Google · OpenRouter · compatible APIs",
         },
-        { label: "interfaces", value: "Web · REST · MCP · ACP" },
-        { label: "where it runs", value: "your own servers" },
-        { label: "on the roadmap", value: "cloud execution nodes" },
+        {
+          label: "workspace modes",
+          value: "Engineering · Product · Spaces · Scratch",
+        },
+        {
+          label: "where it runs",
+          value: "your own servers · multi-host supervisors",
+        },
+      ],
+    },
+    roles: {
+      eyebrow: "One system, three ways to work",
+      title: "Built for teams and",
+      accent: "for a single engineer.",
+      body: "Switch between Engineering and Product views over the same projects, tasks, and runs. Keep permissions intact while giving each role the surface that fits its work.",
+      items: [
+        {
+          role: "01 · Engineers",
+          title: "Assemble and tune delivery pipelines",
+          body: "Build versioned Flow graphs in Flow Studio, assign different harnesses and models to each step, import skills from skills.sh and servers from the official MCP Registry, and route runs across your supervisor hosts.",
+          meta: "Engineering view · Flow Studio · multi-host",
+        },
+        {
+          role: "02 · Product owners & PMs",
+          title: "Shape the product and track delivery",
+          body: "Work in Product view over the same repositories. Group repos into Spaces, discuss scope with the Space Librarian, inspect versioned prototype previews, send decisions straight to project tasks, and accept finished outcomes.",
+          meta: "Product view · Spaces · Initiatives",
+        },
+        {
+          role: "03 · Solo engineers",
+          title: "Start in chat, grow into pipelines",
+          body: "Run MAIster on one machine and work in a Scratch Run or with your Personal Librarian in familiar dialogue mode. Once a task pattern repeats, pin it into a Flow with checks and reuse it across projects.",
+          meta: "Scratch Run · Personal Librarian · Flows",
+        },
       ],
     },
     problem: {
-      eyebrow: "Teamwork",
-      title: "When an agent needs a decision,",
-      accent: "your team can step in.",
-      body: "A developer reviews a coding agent's changes. An operational agent handling an incoming request pauses to ask a question. In both cases, the teammate who answers sees the full trail of steps and checks that led there.",
+      eyebrow: "Why teams switch",
+      title: "Move past scattered CLIs",
+      accent: "without slowing down.",
+      body: "A developer reviews code an agent wrote on a remote host. A product owner opens a Space to check how an initiative moves across two repositories. An engineer working alone opens a quick chat in a clean branch. Each person sees the exact steps, checks, and artifacts behind the work.",
       items: [
         {
           before: "Scattered terminals",
-          after: "One shared workspace",
-          body: "Track projects, active workspaces, and agent questions from one web screen. Stop switching across terminal tabs.",
+          after: "Two views on one source of truth",
+          body: "Switch between Engineering and Product views from the top bar. Track repos, multi-project Spaces, active branches, and agent questions in one web workspace.",
         },
         {
-          before: "Ad-hoc prompts",
-          after: "Repeatable processes",
-          body: "Store your team's steps, checks, and agent instructions in versioned Git packages. Each run records the exact package version and model it used.",
+          before: "Hand-assembled prompts",
+          after: "Fast package assembly",
+          body: "Build versioned Git packages in Flow Studio. Import skills from skills.sh or public GitHub repos and MCP servers from the official registry after reviewing commits, diffs, and SHA-256 digests.",
+        },
+        {
+          before: "One machine, one vendor",
+          after: "Multi-host supervisors, any harness",
+          body: "Mix Claude, Codex, Gemini, OpenCode, and MiMo across steps and roles. Connect extra supervisor hosts with their own Git caches, MCP caches, API keys, or agent subscriptions.",
         },
         {
           before: "Looks finished",
-          after: "Verified before review",
-          body: "Required outputs and automated checks tell you what passed, what failed, and what still needs your sign-off before code reaches a branch.",
-        },
-        {
-          before: "Unrestricted agents",
-          after: "Scoped access",
-          body: "Give each agent session only the skills, tools, MCP servers, and environment variables that its step declares.",
+          after: "Verified before release",
+          body: "Required artifacts, automated checks, human review, and 2x2 compatibility matrices for multi-repo Spaces prove what passed before code reaches a target branch.",
         },
       ],
     },
     tour: {
       eyebrow: "Product tour",
-      title: "Projects, runs, and team decisions in one place.",
-      body: "Launch a workflow on a server attached to your project, let a teammate answer an agent's question, and open the pull request from the task card. You can also assign non-code tasks to specialist agents or ask your personal librarian to locate past work.",
+      title: "Product views, pipelines, and agent chat in one place.",
+      body: "Switch to Product view to follow initiatives and conversations, jump to Engineering view to run tasks on any attached supervisor, or open Flow Studio to assemble packages from public registries.",
       shots: [
+        {
+          id: "product",
+          label: "Product view",
+          title: "Conversations, Spaces, and project progress in one rail.",
+          body: "Switch to Product view from the header to follow active work across projects and Spaces, inspect versioned prototype previews, or expand the native task board only when you need it.",
+          alt: "MAIster Product view showing the Engineering/Product header switcher, Conversations rail, Create space button, and Project work overview",
+        },
         {
           id: "portfolio",
           label: "Portfolio",
           title: "All projects and active workspaces at a glance.",
-          body: "See your connected repositories, active branches, agent readiness, and pending decisions on one screen, without opening a terminal.",
+          body: "See connected repositories, active branches, readiness across all five agent harnesses, and pending decisions on one screen without opening a terminal.",
           alt: "MAIster portfolio showing project cards with active workspaces, runner readiness, and the launch button",
         },
         {
           id: "board",
           label: "Board",
-          title: "Pick a task and choose where it runs.",
-          body: "Start a workflow from the project board on any server configured for that repository. Follow progress from the task card, then open the pull request and check its status.",
+          title: "Pick a task and choose which host runs it.",
+          body: "Start a workflow from the project board on any supervisor configured for that repository. Follow progress from the task card, then open the pull request and watch CI status.",
           alt: "MAIster project board with Backlog, Prepare, In production, and On review columns",
         },
         {
           id: "run",
           label: "Run",
-          title: "Watch a workflow while it runs.",
-          body: "Open the active step to read the agent transcript and check context usage. Pause an agent mid-step to give a correction. When a step fails, retry from the current files or restore its saved checkpoint.",
+          title: "Watch a workflow while it runs and recover fast.",
+          body: "Open any step to read the transcript and context usage. Pause an agent mid-step to steer it, or claim a Review, Failed, or Crashed run locally for rework and continue right after your fix.",
           alt: "MAIster Run page showing the outcome, verification checks, and the workflow graph",
+        },
+        {
+          id: "scratch",
+          label: "Scratch chat",
+          title: "Familiar dialogue mode in an isolated worktree.",
+          body: "Press Cmd/Ctrl+K to open a Scratch Run outside the task board. Pick any model, reasoning effort, work mode, and capability bundle, then review the diff and ship a branch or PR.",
+          alt: "MAIster Scratch workspace launcher showing prompt input, model and effort selectors, repository selector, and Capabilities badge",
+        },
+        {
+          id: "studio",
+          label: "Flow Studio",
+          title: "Assemble packages from public skills and MCP registries.",
+          body: "Create or fork a local package, search skills.sh, approved GitHub repos, and the official MCP Registry, inspect exact commits and SHA-256 digests, and cut a versioned release.",
+          alt: "MAIster Flow Studio package editor with Add from catalog search open showing live MCP registry entries",
         },
         {
           id: "inbox",
           label: "Inbox",
           title: "One queue for everything waiting on you.",
-          body: "Reply to an agent's question and watch the paused step resume. Review proposed updates to agent memory and shared knowledge in the same queue. Private questions from your personal librarian stay in your own chat.",
+          body: "Answer questions raised mid-Flow and watch the paused session resume from its checkpoint. Review proposed updates to agent memory and shared knowledge in the same queue.",
           alt: "MAIster inbox showing a paused task and two items waiting for a decision",
         },
         {
           id: "review",
           label: "Review & deliver",
           title: "Inspect changes and ship on your terms.",
-          body: "Review code diffs, test reports, and plans side by side. Approve the result, return it to the agent with specific comments, or ship it as a pull request, a local merge, or a published branch.",
+          body: "Review code diffs, test reports, and plans side by side. Approve the result, return it with specific comments, or ship via pull request, local merge, or coordinated Space release.",
           alt: "MAIster review screen showing the changed files tree and diff viewer",
         },
         {
@@ -351,78 +422,90 @@ const CONTENT = {
       ],
     },
     workflow: {
-      eyebrow: "How a task moves",
-      title: "Follow a task from intent to merged code.",
-      body: "MAIster wraps the coding agents your team already uses in a repeatable delivery process. Define your steps, checks, and review gates once, then reuse them across repositories.",
+      eyebrow: "How work moves",
+      title: "Follow work from conversation or task to released code.",
+      body: "Start with a Space discussion, a board task, or a quick Scratch Run. MAIster wraps the agents your team uses in isolated host workspaces, clear checks, and explicit release rules.",
       nodes: [
-        { label: "Project", detail: "private repository" },
-        { label: "Flow package", detail: "versioned workflow" },
-        { label: "Task / Scratch", detail: "planned or ad-hoc work" },
-        { label: "Run", detail: "recorded attempt" },
-        { label: "Workspace", detail: "isolated Git branch" },
-        { label: "Agents", detail: "scoped ACP sessions" },
-        { label: "Human input", detail: "approvals and answers" },
-        { label: "Checks", detail: "tests and required files" },
-        { label: "Review", detail: "human inspection" },
-        { label: "Delivery", detail: "PR, merge, or branch" },
+        { label: "Space / Project", detail: "one or many repos" },
+        { label: "Flow package", detail: "flows, skills, MCPs" },
+        { label: "Task / Scratch", detail: "planned or chat work" },
+        { label: "Run", detail: "pinned attempt" },
+        { label: "Host workspace", detail: "supervisor Git copy" },
+        { label: "Agents & models", detail: "mixed ACP sessions" },
+        { label: "Human input", detail: "questions & approvals" },
+        { label: "Checks", detail: "tests & required files" },
+        { label: "Review", detail: "code or outcome" },
+        { label: "Delivery", detail: "PR, merge, or rollout" },
       ],
-      note: "MAIster logs each handoff and checks all required evidence before any code merges.",
+      note: "MAIster logs every handoff, pins package versions and runner snapshots, and verifies required evidence before release.",
     },
     controlsSection: {
       eyebrow: "Built for daily operations",
-      title: "Keep the whole system around your agents visible.",
-      body: "The core stays simple: clear ownership, step state, check results, budgets, and delivery rules. Around it, MAIster adds source-linked knowledge, private agent memory, a visual workflow editor, and side-by-side run comparison.",
+      title: "Everything around your agents stays explicit.",
+      body: "Clear ownership, host isolation, step state, checks, budgets, and delivery rules form the core. Around it sit Product view, multi-project Spaces, fast package assembly, and side-by-side run comparison.",
       features: [
         {
           number: "01",
-          title: "Versioned workflow packages",
-          body: "Pin each project to exact package versions. Track each installation on its own, fix a broken dependency, and retry. Runs already in progress finish on the versions they started with.",
-          meta: "versions · compatibility · trust",
+          title: "Product view and multi-project Spaces",
+          body: "Switch between Engineering and Product views over the same projects. Group repos into Spaces with shared discussions, a Space Librarian, cross-repo initiatives, outcome review, and 2x2 compatibility release gates.",
+          meta: "Product view · Spaces · coordinated release",
         },
         {
           number: "02",
-          title: "Checks and CI waits before delivery",
-          body: "Run integration and end-to-end checks inside the workflow, then push a branch and wait for CI on that commit without tying up an execution slot. When your project policy allows it, MAIster finishes delivery once required checks and review pass.",
-          meta: "in-run checks · CI waits · safe delivery",
+          title: "Distributed multi-host supervisors",
+          body: "Start on one machine and add execution hosts per project. Each supervisor owns its Git cache, worktrees, and MCP cache, and can run with its own model API keys or agent subscriptions.",
+          meta: "multi-host · isolated credentials · host workspaces",
         },
         {
           number: "03",
-          title: "Human decisions built into the workflow",
-          body: "Permission prompts, input forms, plan reviews, local takeover, rework loops, and conflict resolution appear at the exact points your process defines.",
-          meta: "approvals · assignments · inbox",
+          title: "Different models and harnesses per step",
+          body: "Route Claude, Codex, Gemini, OpenCode, and MiMo across Flow steps, named sessions, or consensus roles. Use one model for architecture or review and another for implementation or triage.",
+          meta: "5 ACP harnesses · multi-provider · per-step routing",
         },
         {
           number: "04",
-          title: "Coordinated multi-agent work",
-          body: "Nested runs, packaged agents, specialist assignments, event triggers, and multi-agent consensus share budgets and one audit trail.",
-          meta: "orchestration · budgets · audit trail",
+          title: "Fast package assembly from public catalogs",
+          body: "Import skills from skills.sh or approved GitHub repos and servers from the official MCP Registry inside Flow Studio. Review commits, diffs, and SHA-256 digests, share skills across project Flows, and keep each MCP scoped until you share it.",
+          meta: "skills.sh · MCP Registry · scoped delivery",
         },
         {
           number: "05",
-          title: "Controlled skills and tools",
-          body: "Inspect skills from skills.sh and MCP server entries from the official registry inside Flow Studio. Pin them to a package version and choose which agents or project sessions can use them.",
-          meta: "skills · MCP · access policy",
+          title: "Solo chat mode to managed pipelines",
+          body: "Work solo in a Scratch Run (Cmd/Ctrl+K) or with your Personal Librarian inside an isolated worktree. Keep conversational speed for exploration, or turn repeated steps into a versioned Flow.",
+          meta: "Scratch Runs · Personal Librarian · Flows",
         },
         {
           number: "06",
-          title: "Compare workflows, agents, and models",
-          body: "Run the same task across different workflow versions, coding agents, and models. Compare check results and AI-judge scores alongside elapsed time, token usage, and estimated cost.",
-          meta: "workflows · agents · models · quality · cost",
+          title: "Checks and CI waits before delivery",
+          body: "Run integration and end-to-end checks inside the workflow, push a branch, and wait for external CI without tying up an agent slot. Finish delivery via PR, local merge, or policy-gated auto-promotion.",
+          meta: "in-run checks · CI waits · safe delivery",
         },
         {
           number: "07",
+          title: "Human checkpoints and fast rework",
+          body: "Agents pause mid-Flow to ask structured questions in Inbox and resume from their checkpoint on your answer. Claim Review, Failed, or Crashed runs locally, fix the worktree, and restart or continue past the node.",
+          meta: "node questions · local rework · inbox",
+        },
+        {
+          number: "08",
+          title: "Compare workflows, agents, and models",
+          body: "Run the same task across workflow versions, harnesses, and models in Evaluation Lab. Compare check verdicts and AI-judge scores beside elapsed time and token usage.",
+          meta: "Evaluation Lab · quality · tokens",
+        },
+        {
+          number: "09",
           title: "Knowledge backed by sources",
-          body: "Project Brain indexes repository docs and keeps lessons from past tasks. Company Brain stores shared company and project records linked to their evidence: people and agents propose edits, a reviewer publishes them, and fact confirmation stays a separate decision.",
-          meta: "knowledge · sources · review",
+          body: "Project Brain indexes repository docs and lessons from past tasks. Company Brain tracks shared company and project records linked to source evidence, with separate publication and fact confirmation.",
+          meta: "Project Brain · Company Brain · sources",
         },
       ],
     },
     autonomy: {
       eyebrow: "Path to autonomy",
-      title: "Move from pairing with an agent to autonomous background agents.",
-      body: "Adopt agents in four stages, each with a clear control boundary and audit trail. Advance to the next stage once the current one repeats with dependable evidence.",
+      title: "Start in familiar agent chat and grow into autonomous background agents.",
+      body: "Adopt MAIster at your own pace across four stages. Solo engineers can stay in Scratch Runs and Flows; teams can layer policy checks and background agents once evidence holds.",
       levels: [
-        { mode: "Pair work", artifact: "Scratch Run" },
+        { mode: "Dialogue & pairing", artifact: "Scratch Run" },
         { mode: "Human in the loop", artifact: "Flow" },
         { mode: "Checks + oversight", artifact: "Policy" },
         { mode: "Autonomous", artifact: "Platform Agent" },
@@ -431,13 +514,13 @@ const CONTENT = {
     },
     packages: {
       eyebrow: "Workflow packages",
-      title: "Ship your engineering method as a versioned package.",
-      body: "Workflows, skills, agents, and MCP templates live together in Git repositories pinned by tag. The public catalog includes methods teams use with coding agents today, so a process written for one project moves to another unchanged.",
+      title: "Package your engineering method, skills, and MCPs in Git.",
+      body: "Workflows, skills, agents, and MCP templates live in tag-pinned Git packages. Start from the public catalog or assemble your own package in Flow Studio by pulling skills from skills.sh and servers from the official MCP Registry.",
       items: [
         {
           id: "aif",
           name: "AI Factory",
-          body: "Plan, implement, review, and evolve: five structured workflows with bundled skills and agents.",
+          body: "Plan, implement, review, and evolve: structured workflows with bundled skills and agents.",
         },
         {
           id: "superpowers",
@@ -482,8 +565,8 @@ const CONTENT = {
     },
     compare: {
       eyebrow: "Compare",
-      title: "Can a teammate pick up where an agent left off?",
-      body: "Open a task a colleague started. The run history shows what the agent changed, which checks passed, and where a decision is still pending.",
+      title: "Can product, engineering, and agents work from one state?",
+      body: "Open a Space initiative or a colleague's task. The history shows the discussion, the exact package version, the host that ran it, which checks passed, and where a decision waits.",
       columns: {
         criterion: "",
         kanban: "Agent boards",
@@ -492,43 +575,53 @@ const CONTENT = {
       },
       rows: [
         {
-          criterion: "Process",
-          kanban: "A board and a worktree per agent",
-          runners: "An issue tracker used as a queue",
-          maister: "A versioned workflow package pinned to each run",
-        },
-        {
-          criterion: "Proof before merge",
-          kanban: "Read the diff",
-          runners: "Check the pull request",
-          maister: "Automated checks, required files, and human review",
-        },
-        {
-          criterion: "Human checkpoints",
-          kanban: "Approve when the CLI asks",
-          runners: "Watch the pull request",
+          criterion: "Workspace views",
+          kanban: "Developer board only",
+          runners: "Issue tracker comments",
           maister:
-            "Defined in the workflow: permissions, forms, reviews, escalations, one inbox",
+            "Engineering and Product views plus multi-project Spaces over one source of truth",
         },
         {
-          criterion: "Budgets",
-          kanban: "None",
-          runners: "Per agent",
-          maister: "Per run, step, and run tree: warn → escalate → stop",
-        },
-        {
-          criterion: "Access scope",
-          kanban: "Everything available to the CLI",
-          runners: "Everything available to the CLI",
+          criterion: "Process & chat",
+          kanban: "Worktree per chat",
+          runners: "Fixed background loop",
           maister:
-            "Only the skills, MCP servers, tools, and env vars declared for the session",
+            "Both Scratch chat for solo work and version-pinned Flow packages",
         },
         {
-          criterion: "Agents",
+          criterion: "Skills & MCP setup",
+          kanban: "Global machine config",
+          runners: "Static container image",
+          maister:
+            "Flow Studio import from skills.sh & MCP Registry with digest approval and session scoping",
+        },
+        {
+          criterion: "Agents & models",
           kanban: "Several CLIs side by side",
           runners: "Often tied to one vendor",
           maister:
-            "Claude, Codex, Gemini, OpenCode, and MiMo via ACP, including subscriptions",
+            "Mix Claude, Codex, Gemini, OpenCode, and MiMo per step, session, or consensus role",
+        },
+        {
+          criterion: "Proof before release",
+          kanban: "Read the diff",
+          runners: "Check the pull request",
+          maister:
+            "Automated checks, required artifacts, human review, and 2x2 Space compatibility gates",
+        },
+        {
+          criterion: "Human checkpoints",
+          kanban: "Approve when CLI prompts",
+          runners: "Watch the pull request",
+          maister:
+            "Mid-Flow node questions, approvals, Inbox queue, and local rework on Review/Failed/Crashed runs",
+        },
+        {
+          criterion: "Where it runs",
+          kanban: "Your laptop",
+          runners: "Their cloud or yours",
+          maister:
+            "Distributed multi-host supervisors on your servers, each with its own repos and model credentials",
         },
         {
           criterion: "Compare variants",
@@ -536,12 +629,6 @@ const CONTENT = {
           runners: "By hand",
           maister:
             "Evaluation Lab: one task across several workflows, agents, and models",
-        },
-        {
-          criterion: "Where it runs",
-          kanban: "Your laptop",
-          runners: "Their cloud or yours",
-          maister: "Your own servers assigned to each project",
         },
       ],
       note: "Agent boards: Vibe Kanban, Superset, Paseo, and similar tools. Autonomous runners: Symphony, Paperclip, and similar tools. These are product categories; several tools in each group work well for their scope.",
@@ -588,7 +675,7 @@ const CONTENT = {
         {
           name: "Implementation sprint",
           duration: "two to four weeks",
-          body: "MAIster running on your server, connected to your Git host and CI. Includes workflows for bugfixes, features, reviews, docs, and dependencies, plus checks, budgets, roles, team training, and 30 days of support.",
+          body: "MAIster running on your servers, connected to your Git host and CI. Includes workflows for bugfixes, features, reviews, docs, and dependencies, plus checks, budgets, roles, team training, and 30 days of support.",
         },
         {
           name: "Support and evolution",
@@ -607,48 +694,53 @@ const CONTENT = {
       title: "Before you install",
       items: [
         {
+          question: "Can I use MAIster as a solo engineer?",
+          answer:
+            "Yes. Install it on your workstation or a single server, connect a repository, and start in Scratch Runs (Cmd/Ctrl+K) or with your Personal Librarian in a familiar chat workflow. Whenever you want repeatable steps, checks, and review gates, switch the same project to a Flow package.",
+        },
+        {
+          question: "How do Product view and multi-project Spaces work?",
+          answer:
+            "The header lets any user switch between Engineering and Product views over the same projects and permissions. In Product view, product owners and PMs follow active work, preview versioned artifacts, and group several repositories into a Space with shared discussions, a Space Librarian, cross-repo initiatives, outcome review, and coordinated releases.",
+        },
+        {
+          question: "How do multiple supervisor hosts work? Can they use different model keys or subscriptions?",
+          answer:
+            "The web app stores state in Postgres while one or more supervisor hosts execute agent sessions and hold Git worktrees and MCP caches. Each supervisor reads its own local environment variables and CLI authentication, so different hosts can use different model API keys, agent subscriptions, network perimeters, or hardware.",
+        },
+        {
+          question: "Which coding agents and models work?",
+          answer:
+            "Claude Code, Codex, Gemini CLI, OpenCode, and MiMo connect through the Agent Client Protocol (ACP), alongside API providers such as Anthropic, OpenAI, Google, and OpenRouter. Inside one Flow, you can bind different harnesses and models to different steps, sessions, or consensus roles.",
+        },
+        {
+          question: "How fast is it to assemble a custom workflow package?",
+          answer:
+            "Start from ready-made packages (AI Factory, Spec Kit, OpenSpec, BMAD, Superpowers) or create a local package in Flow Studio. Import skills from skills.sh or approved GitHub repos and servers from the official MCP Registry, review commits and SHA-256 digests, cut a pinned version, and attach it to your project.",
+        },
+        {
           question: "Does my code leave our infrastructure?",
           answer:
-            "No. Repositories, prompts, diffs, secrets, and artifacts stay on your own servers. MAIster ships no analytics and no telemetry. Outbound traffic goes only to the model providers, Git remotes, and MCP servers you configure.",
-        },
-        {
-          question: "Which coding agents work?",
-          answer:
-            "Claude Code, Codex, Gemini CLI, OpenCode, and MiMo connect through the Agent Client Protocol (ACP). MAIster runs each CLI with the authentication configured on your server, including supported subscription sessions. API providers such as Anthropic, OpenAI, and OpenRouter live in the same runner catalog.",
-        },
-        {
-          question: "Can we keep the workflow our team already uses?",
-          answer:
-            "Yes. Spec Kit, OpenSpec, BMAD, Superpowers, and AI Factory ship as ready-made packages, and any Git repository with a flow.yaml file works as a package. In Flow Studio, you can edit packaged workflows on a visual canvas and fork them into local copies.",
-        },
-        {
-          question: "What happens during a first run?",
-          answer:
-            "Connect a repository, create a task, pick a workflow, and launch it. MAIster creates an isolated Git branch, pins the workflow version, and records each step and check. Merging or opening a pull request stays a separate action you trigger yourself.",
-        },
-        {
-          question: "How does it run under the hood?",
-          answer:
-            "The web app stores task and run history in Postgres. By default, the background execution service (the supervisor) runs on the same machine. When you connect extra servers to a project, you choose which server runs a task from the board; that server holds the Git working copy and resumes the run after any pause.",
+            "No. Repositories, prompts, diffs, secrets, and artifacts stay on your own servers. MAIster ships no analytics and no telemetry. Outbound traffic goes only to the model providers, Git remotes, registries, and MCP servers you configure.",
         },
         {
           question: "What does it cost?",
           answer:
-            "MAIster uses the MIT license, so you pay only your model providers. The Run screen shows input, output, cache-read, and cache-creation tokens beside execution time and total duration. Budgets warn your team, pause for approval, or stop a run before spend gets out of hand. Built-in currency pricing is on the roadmap.",
+            "MAIster uses the MIT license, so you pay only your model providers or agent subscriptions. The Run screen shows input, output, cache-read, and cache-creation tokens beside execution time and total duration. Budgets warn your team, pause for approval, or stop a run before spend gets out of hand.",
         },
       ],
     },
     final: {
-      eyebrow: "Start with one real process",
-      title: "Run your team's first workflow.",
-      body: "Connect a private repository, pick a task from the board, and review the agent's work together.",
+      eyebrow: "Start with one project or a full team",
+      title: "Run your first session or workflow today.",
+      body: "Install on your server, connect a private repository, and start in Scratch chat or a pinned Flow package.",
       primary: "Read the quickstart",
       secondary: "Browse the repository",
     },
     footer: {
       motto: "Ship happens",
-      tagline: "Shared software delivery for teams and AI agents.",
-      taglineAccent: "Work, checks, and decisions in one place.",
+      tagline: "Shared software delivery for product, engineering, and AI agents.",
+      taglineAccent: "Chat, pipelines, and multi-host control in one place.",
       product: {
         title: "Product",
         why: "Why MAIster",
@@ -660,7 +752,9 @@ const CONTENT = {
         title: "Docs",
         gettingStarted: "Getting started",
         home: "Documentation home",
+        productView: "Product view & Spaces",
         hitl: "Human in the loop",
+        hosts: "Execution hosts",
         costs: "Costs and budgets",
       },
       platform: {
@@ -686,14 +780,14 @@ const CONTENT = {
         telegram: "Contact on Telegram",
       },
       copyright: "© 2026 MAIster · MIT",
-      status: "self-hosted · API-first · private",
+      status: "self-hosted · multi-host · private",
     },
   },
   ru: {
     meta: {
-      title: "MAIster: общее рабочее пространство для команд разработки и ИИ-агентов",
+      title: "MAIster: рабочее пространство для продукта, инженеров и ИИ-агентов",
       description:
-        "Запускайте агентов-разработчиков в приватных репозиториях на своих серверах. Ведите задачи, отвечайте на вопросы агентов и проверяйте изменения вместе в одном веб-интерфейсе.",
+        "Собирайте пайплайны доставки в приватных репозиториях, ведите продукт в мультипроектных Пространствах или работайте solo в диалоге с агентом на одном или нескольких хостах супервизоров.",
     },
     nav: {
       why: "Зачем MAIster",
@@ -714,9 +808,9 @@ const CONTENT = {
     },
     hero: {
       eyebrow: "Открытый код · на ваших серверах · лицензия MIT · бета",
-      title: "Общее рабочее пространство",
-      accent: "для команд и ИИ-агентов.",
-      body: "Подключите свои репозитории и запускайте агентов-разработчиков на собственных серверах по понятным пошаговым сценариям. Берите задачи с доски, отвечайте на вопросы агентов в общей очереди или подхватывайте работу коллеги: история шагов и изменений уже собрана в карточке.",
+      title: "Общее пространство",
+      accent: "для продукта, инженеров и ИИ-агентов.",
+      body: "Инженеры собирают воспроизводимые пайплайны доставки для приватных репозиториев. Владельцы продукта и продакт-менеджеры ведут инициативы и наблюдают прогресс в Продуктовом виде поверх мультипроектных Пространств. Solo-инженер начинает в привычном диалоге с агентом и постепенно оформляет повторяющиеся задачи в управляемые процессы. Всё работает в распределённой многохостовой среде с разными моделями, харнессами, ключами и подписками под каждый тип задач.",
       primary: "Начать",
       secondary: "Документация",
       install: {
@@ -724,90 +818,142 @@ const CONTENT = {
         command: "curl -fsSL https://imaister.dev/quickstart.sh | bash",
         copy: "Копировать",
         copied: "Скопировано",
-        hint: "Postgres в Docker, две фоновые службы на сервере и первая выполненная задача примерно за десять минут.",
+        hint: "Postgres в Docker, две локальные службы и первая рабочая сессия примерно за десять минут.",
         hintLink: "Открыть быстрый старт",
         scriptLink: "Посмотреть скрипт",
       },
       rail: [
         {
-          label: "агенты-разработчики",
+          label: "агенты и харнессы",
           value: "Claude · Codex · Gemini · OpenCode · MiMo",
         },
         {
-          label: "сервисы моделей",
-          value: "Anthropic · OpenAI · OpenRouter · совместимые API",
+          label: "модели и провайдеры",
+          value: "Anthropic · OpenAI · Google · OpenRouter · совместимые API",
         },
-        { label: "интерфейсы", value: "Веб · REST · MCP · ACP" },
-        { label: "где работает", value: "на ваших серверах" },
-        { label: "в планах", value: "облачные серверы исполнения" },
+        {
+          label: "режимы работы",
+          value: "Инженерный · Продуктовый · Пространства · Диалог",
+        },
+        {
+          label: "где работает",
+          value: "ваши серверы · несколько супервизоров",
+        },
+      ],
+    },
+    roles: {
+      eyebrow: "Одна система, три сценария",
+      title: "Удобно и команде,",
+      accent: "и solo-инженеру.",
+      body: "Переключайтесь между Инженерным и Продуктовым видом поверх одних и тех же проектов, задач и запусков. Права доступа сохраняются, а каждая роль получает свой понятный интерфейс.",
+      items: [
+        {
+          role: "01 · Инженеры",
+          title: "Собирайте и отлаживайте пайплайны",
+          body: "Проектируйте версионированные графы процессов во Флоу-студии, назначайте разные харнессы и модели на разные шаги, импортируйте скиллы из skills.sh и серверы из официального реестра MCP и распределяйте запуски между хостами супервизоров.",
+          meta: "Инженерный вид · Флоу-студия · мультихост",
+        },
+        {
+          role: "02 · Владельцы продукта и PM",
+          title: "Ведите продукт и наблюдайте прогресс",
+          body: "Работайте в Продуктовом виде поверх тех же репозиториев. Объединяйте проекты в Пространства, обсуждайте задачи с Библиотекарем пространства, смотрите версии прототипов, переводите решения прямо в задачи и принимайте готовый результат.",
+          meta: "Продуктовый вид · Пространства · Инициативы",
+        },
+        {
+          role: "03 · Solo-инженеры",
+          title: "Начните с диалога и перейдите к процессам",
+          body: "Разверните MAIster на своей машине и работайте в Черновом запуске или с Личным библиотекарем в привычном формате чата. Когда задача начинает повторяться, закрепите её в версионированном Flow с проверками.",
+          meta: "Черновой запуск · Личный библиотекарь · Flow",
+        },
       ],
     },
     problem: {
-      eyebrow: "Командная работа",
-      title: "Когда агенту нужно решение,",
-      accent: "подключается команда.",
-      body: "Разработчик проверяет изменения в коде, которые подготовил агент. Агент эксплуатации или поддержки разбирает входящее обращение и просит уточнить детали. В обоих случаях человек сразу видит пройденные шаги и собранные проверки.",
+      eyebrow: "Зачем переходить",
+      title: "Уйдите от десятков терминалов",
+      accent: "без потери скорости.",
+      body: "Разработчик проверяет код, который агент написал на удалённом хосте. Владелец продукта открывает Пространство и видит статус инициативы сразу по двум репозиториям. Solo-инженер запускает быстрый диалог в чистой ветке. Каждый видит точные шаги, проверки и артефакты.",
       items: [
         {
-          before: "Десятки терминалов",
-          after: "Общее рабочее пространство",
-          body: "Следите за проектами, активными ветками и вопросами агентов в одном веб-интерфейсе. Вам больше не придётся переключаться между вкладками терминала.",
+          before: "Разрозненные терминалы",
+          after: "Два вида поверх одних данных",
+          body: "Переключайтесь между Инженерным и Продуктовым видом в верхней панели. Следите за проектами, мультипроектными Пространствами, ветками и вопросами агентов в одном веб-интерфейсе.",
         },
         {
-          before: "Разрозненные запросы",
-          after: "Воспроизводимые сценарии",
-          body: "Храните шаги работы, проверки и инструкции агента в версионированных пакетах в Git. Каждый запуск фиксирует точную версию пакета и модели.",
+          before: "Ручная сборка промптов",
+          after: "Быстрая сборка пакетов",
+          body: "Собирайте версионированные пакеты в Git прямо во Флоу-студии. Импортируйте скиллы из skills.sh и публичных репозиториев GitHub, а серверы MCP — из официального реестра с проверкой коммитов, diff и SHA-256.",
+        },
+        {
+          before: "Одна машина и один вендор",
+          after: "Мультихост и разные модели",
+          body: "Комбинируйте Claude, Codex, Gemini, OpenCode и MiMo внутри одного процесса. Подключайте дополнительные хосты супервизоров со своими Git-копиями, кешем MCP, ключами API или подписками агентов.",
         },
         {
           before: "Вроде готово",
-          after: "Проверено до приёмки",
-          body: "Обязательные файлы и автоматические проверки сразу показывают, что прошло успешно, что сломалось и где нужно ваше подтверждение, ещё до попадания кода в ветку.",
-        },
-        {
-          before: "У агента доступ ко всему",
-          after: "Ограниченные права",
-          body: "Выдавайте каждой сессии агента только те навыки, инструменты, серверы MCP и переменные окружения, которые заданы для этого шага.",
+          after: "Проверено до выпуска",
+          body: "Обязательные артефакты, автопроверки, ревью человека и матрица совместимости 2×2 в Пространствах подтверждают готовность до того, как изменения попадут в целевую ветку.",
         },
       ],
     },
     tour: {
       eyebrow: "Обзор продукта",
-      title: "Проекты, запуски и решения команды в одном месте.",
-      body: "Запустите сценарий на сервере проекта, дайте коллеге ответить на вопрос агента и откройте запрос на слияние прямо из карточки задачи. Здесь же можно поручить работу агенту-специалисту без привязки к коду или попросить личного библиотекаря найти прошлую задачу.",
+      title: "Продуктовый вид, пайплайны и диалог с агентом в одном окне.",
+      body: "Откройте Продуктовый вид, чтобы следить за беседами и инициативами, переключитесь в Инженерный вид для запуска задач на выбранном супервизоре или откройте Флоу-студию для сборки пакетов из публичных реестров.",
       shots: [
+        {
+          id: "product",
+          label: "Продуктовый вид",
+          title: "Беседы, Пространства и прогресс проекта на одном экране.",
+          body: "Переключитесь в Продуктовый вид из шапки, чтобы видеть статус работы по проектам и Пространствам, смотреть версии прототипов и раскрывать доску задач только при необходимости.",
+          alt: "Продуктовый вид MAIster с переключателем Инженерный/Продуктовый, панелью Беседы, кнопкой Создать пространство и обзором работы проекта",
+        },
         {
           id: "portfolio",
           label: "Портфель",
-          title: "Все проекты и активные рабочие копии на одном экране.",
-          body: "Подключённые репозитории, активные ветки, готовность агентов и счётчик задач, ждущих вашего ответа, видны сразу, без открытого терминала.",
+          title: "Все проекты и активные рабочие копии сразу на виду.",
+          body: "Подключённые репозитории, активные ветки, готовность всех пяти харнессов и счётчик решений, ждущих вашего ответа, собраны на одном экране без терминала.",
           alt: "Портфель MAIster: карточки проектов с активными рабочими копиями, готовностью агентов и кнопкой запуска",
         },
         {
           id: "board",
           label: "Доска",
-          title: "Выберите задачу и сервер для её запуска.",
-          body: "Запускайте сценарий с доски проекта на нужном сервере. Следите за ходом работы из карточки задачи, а после публикации откройте запрос на слияние и проверьте его статус.",
+          title: "Выберите задачу и хост супервизора для её запуска.",
+          body: "Запускайте сценарий с доски проекта на любом супервизоре, подключённом к репозиторию. Следите за статусом в карточке задачи, открывайте PR и проверяйте CI.",
           alt: "Доска проекта MAIster с колонками очереди, подготовки, разработки и проверки",
         },
         {
           id: "run",
           label: "Запуск",
-          title: "Наблюдайте за сценарием прямо во время работы.",
-          body: "Откройте текущий шаг, чтобы прочитать переписку с агентом и увидеть расход контекста. Работу агента можно поставить на паузу и уточнить задание. После сбоя повторите шаг на текущих файлах или восстановите сохранённую контрольную точку.",
+          title: "Наблюдайте за ходом работы и быстро восстанавливайтесь.",
+          body: "Откройте любой шаг, чтобы прочитать переписку и расход контекста. Поставьте агента на паузу для уточнения или заберите Review, Failed или Crashed запуск на локальную доработку и продолжите с нужного узла.",
           alt: "Экран запуска MAIster с итогом работы, проверками и схемой сценария",
+        },
+        {
+          id: "scratch",
+          label: "Диалог",
+          title: "Привычный чат с агентом в изолированной рабочей копии.",
+          body: "Нажмите Cmd/Ctrl+K и откройте Черновой запуск вне доски задач. Выберите модель, уровень рассуждения, режим работы и набор возможностей, а затем проверьте diff и выпустите ветку или PR.",
+          alt: "Экран создания Чернового запуска MAIster с полем запроса, выбором модели, режима, репозитория и бейджем возможностей",
+        },
+        {
+          id: "studio",
+          label: "Флоу-студия",
+          title: "Собирайте пакеты из публичных каталогов скиллов и MCP.",
+          body: "Создайте локальный пакет или форк, найдите скиллы в skills.sh и на GitHub или серверы в официальном реестре MCP, проверьте точный коммит и хеш SHA-256 и зафиксируйте версию.",
+          alt: "Редактор пакета Флоу-студии MAIster с открытым поиском в каталоге MCP",
         },
         {
           id: "inbox",
           label: "Входящие",
           title: "Единая очередь для всех вопросов к вам.",
-          body: "Ответьте на вопрос агента во «Входящих», и приостановленный шаг продолжится. В той же очереди вы рассматриваете правки к памяти агентов и общим знаниям. Личные вопросы библиотекаря остаются в вашем приватном диалоге.",
+          body: "Ответьте на вопрос, который агент задал посреди сценария, и сессия продолжится с сохранённой точки. В той же очереди рассматриваются правки памяти агентов и общих знаний.",
           alt: "Раздел «Входящие» MAIster с приостановленной задачей и двумя запросами на решение",
         },
         {
           id: "review",
-          label: "Проверка и выпуск",
+          label: "Приёмка",
           title: "Проверяйте результат и выпускайте код осознанно.",
-          body: "Просматривайте изменения кода, отчёты проверок и планы на одном экране. Результат можно принять, вернуть агенту на доработку с конкретными замечаниями или выпустить через запрос на слияние, локальное слияние или публикацию ветки.",
+          body: "Просматривайте изменения кода, отчёты проверок и планы рядом. Примите результат, верните на доработку с замечаниями или выпустите через PR, локальное слияние или скоординированный релиз Пространства.",
           alt: "Экран проверки MAIster с деревом изменённых файлов и просмотром правок",
         },
         {
@@ -820,93 +966,105 @@ const CONTENT = {
       ],
     },
     workflow: {
-      eyebrow: "Как проходит задача",
-      title: "Весь путь виден целиком: от постановки задачи до готового кода.",
-      body: "MAIster оборачивает агентов-разработчиков, которыми уже пользуется ваша команда, в воспроизводимый процесс. Задайте шаги, проверки и точки контроля один раз, а затем применяйте их в своих репозиториях.",
+      eyebrow: "Как движется работа",
+      title: "Весь путь виден целиком: от обсуждения или задачи до выпуска.",
+      body: "Начните с беседы в Пространстве, задачи на доске или Чернового запуска. MAIster оборачивает агентов в изолированные рабочие копии на хостах, понятные проверки и явные правила выпуска.",
       nodes: [
-        { label: "Проект", detail: "приватный репозиторий" },
-        { label: "Пакет процессов", detail: "версионированный сценарий" },
-        { label: "Задача / проба", detail: "с доски или в свободном чате" },
-        { label: "Запуск", detail: "зафиксированная попытка" },
-        { label: "Рабочая копия", detail: "изолированная ветка Git" },
-        { label: "Агенты", detail: "ограниченные сессии ACP" },
-        { label: "Решения команды", detail: "ответы и подтверждения" },
-        { label: "Проверки", detail: "тесты и обязательные файлы" },
-        { label: "Приёмка", detail: "проверка человеком" },
-        { label: "Выпуск", detail: "слияние или публикация ветки" },
+        { label: "Пространство / Проект", detail: "один или несколько репо" },
+        { label: "Пакет процессов", detail: "сценарии, скиллы, MCP" },
+        { label: "Задача / Диалог", detail: "с доски или в чате" },
+        { label: "Запуск", detail: "закреплённая попытка" },
+        { label: "Копия на хосте", detail: "ворктри супервизора" },
+        { label: "Агенты и модели", detail: "разные сессии ACP" },
+        { label: "Решения команды", detail: "вопросы и подтверждения" },
+        { label: "Проверки", detail: "тесты и артефакты" },
+        { label: "Приёмка", detail: "код или результат" },
+        { label: "Выпуск", detail: "PR, слияние или релиз" },
       ],
-      note: "MAIster записывает каждый переход между шагами и проверяет обязательные условия перед выпуском кода.",
+      note: "MAIster фиксирует каждый переход, версии пакетов и профили моделей и проверяет обязательные условия перед выпуском.",
     },
     controlsSection: {
       eyebrow: "Для повседневной работы",
       title: "Вся система вокруг агентов остаётся на виду.",
-      body: "Основа проста: понятные ответственные, состояние каждого шага, результаты проверок, бюджеты и правила выпуска. Вокруг неё MAIster добавляет базу знаний с источниками, память агентов, визуальный редактор сценариев и сравнение запусков.",
+      body: "В основе лежат понятные ответственные, изоляция хостов, состояние шагов, проверки, бюджеты и правила выпуска. Вокруг неё работают Продуктовый вид, мультипроектные Пространства, быстрая сборка пакетов и сравнение запусков.",
       features: [
         {
           number: "01",
-          title: "Версионированные пакеты процессов",
-          body: "Закрепляйте в проекте точные версии пакетов. Следите за каждой установкой по отдельности, исправляйте сломанную зависимость и повторяйте попытку. Уже идущие запуски завершаются на тех версиях, с которых начались.",
-          meta: "версии · совместимость · доверие",
+          title: "Продуктовый вид и мультипроектные Пространства",
+          body: "Переключайтесь между Инженерным и Продуктовым видом поверх тех же проектов. Объединяйте репозитории в Пространства с общими беседами, Библиотекарем пространства, кросс-проектными инициативами, приёмкой результата и матрицей совместимости 2×2.",
+          meta: "Продуктовый вид · Пространства · скоординированный выпуск",
         },
         {
           number: "02",
-          title: "Проверки и ожидание CI перед выпуском",
-          body: "Запускайте интеграционные и сквозные тесты внутри сценария, затем публикуйте ветку и ждите ответа CI по этому коммиту, не занимая слот агента. Если правила проекта это разрешают, MAIster сам завершит выпуск после всех проверок и одобрения.",
-          meta: "проверки в запуске · ожидание CI · безопасный выпуск",
+          title: "Распределённые многохостовые супервизоры",
+          body: "Начните на одном сервере и подключайте дополнительные хосты исполнения на проект. Каждый супервизор владеет своим Git-кешем, рабочими копиями и кешем MCP и может работать со своими ключами API или подписками агентов.",
+          meta: "мультихост · свои ключи и подписки · копии на хосте",
         },
         {
           number: "03",
-          title: "Участие человека в нужных точках",
-          body: "Запросы разрешений, формы ввода, проверка плана, перехват работы на свою машину, возврат на доработку и разбор конфликтов появляются ровно там, где вы задали их в сценарии.",
-          meta: "подтверждения · ответственные · входящие",
+          title: "Разные модели и харнессы под разную работу",
+          body: "Назначайте Claude, Codex, Gemini, OpenCode и MiMo на разные шаги, сессии или роли консенсуса внутри одного Flow. Одна модель может проектировать и проверять код, другая — писать реализацию или разбирать входящие.",
+          meta: "5 харнессов ACP · разные провайдеры · маршрутизация по шагам",
         },
         {
           number: "04",
-          title: "Согласованная работа нескольких агентов",
-          body: "Вложенные запуски, агенты из пакетов, поручения специалистам, запуск по событиям и совместные решения работают в общих бюджетах и с единым журналом действий.",
-          meta: "координация · бюджеты · журнал действий",
+          title: "Быстрая сборка пакетов из публичных каталогов",
+          body: "Импортируйте скиллы из skills.sh и разрешённых репозиториев GitHub, а серверы MCP — из официального реестра прямо во Флоу-студии. Проверяйте коммиты, diff и хеш SHA-256, делитесь скиллами между Flow проекта и выдавайте MCP точечно.",
+          meta: "skills.sh · реестр MCP · границы доступа",
         },
         {
           number: "05",
-          title: "Контроль навыков и инструментов",
-          body: "Проверяйте навыки из skills.sh и описания серверов MCP из официального реестра в Студии процессов. Закрепляйте их в версии пакета и решайте, каким агентам и сессиям проекта они доступны.",
-          meta: "навыки · MCP · правила доступа",
+          title: "От solo-диалога к полноценным пайплайнам",
+          body: "Работайте в одиночку в Черновом запуске (Cmd/Ctrl+K) или с Личным библиотекарем в управляемой рабочей копии. Оставляйте чат для быстрых экспериментов, а повторяющиеся шаги оформляйте в версионированный Flow.",
+          meta: "Черновой запуск · Личный библиотекарь · Flow",
         },
         {
           number: "06",
-          title: "Сравнение сценариев, агентов и моделей",
-          body: "Запускайте одну задачу на разных версиях сценария, агентах-разработчиках и моделях. Сравнивайте результаты проверок и оценки ИИ-судей вместе со временем работы, расходом токенов и расчётной стоимостью.",
-          meta: "сценарии · агенты · модели · качество · стоимость",
+          title: "Проверки и ожидание CI перед выпуском",
+          body: "Запускайте интеграционные и сквозные тесты внутри сценария, публикуйте ветку и ждите внешний CI без удержания слота агента. Выпускайте код через PR, локальное слияние или автослияние по правилам проекта.",
+          meta: "проверки в запуске · ожидание CI · безопасный выпуск",
         },
         {
           number: "07",
+          title: "Вопросы по ходу работы и быстрая доработка",
+          body: "Узел Flow может поставить себя на паузу, задать вопрос в «Входящих» и продолжить с сохранённой точки после вашего ответа. Заберите Review, Failed или Crashed запуск на локальную правку и перезапустите или продолжите после исправленного шага.",
+          meta: "вопросы из узла · локальная доработка · входящие",
+        },
+        {
+          number: "08",
+          title: "Сравнение сценариев, агентов и моделей",
+          body: "Прогоняйте одну задачу на разных версиях сценария, харнессах и моделях в Лаборатории сравнений. Сопоставляйте вердикты проверок и оценки ИИ-судей со временем работы и расходом токенов.",
+          meta: "Лаборатория сравнений · качество · токены",
+        },
+        {
+          number: "09",
           title: "Знания с привязкой к источникам",
-          body: "База знаний проекта индексирует документы репозитория и сохраняет уроки из выполненных задач. База знаний компании хранит общие записи со ссылками на источники: люди и агенты предлагают правки, проверяющий публикует их, а подтверждение фактов остаётся отдельным решением.",
-          meta: "знания · источники · проверка",
+          body: "Мозг проекта индексирует документы репозитория и уроки из прошлых задач. База знаний компании хранит общие записи со ссылками на источники, разделяя публикацию и подтверждение фактов.",
+          meta: "Мозг проекта · База знаний компании · источники",
         },
       ],
     },
     autonomy: {
       eyebrow: "Путь к автономности",
-      title: "От совместной сессии с агентом до самостоятельных фоновых агентов.",
-      body: "Внедряйте агентов в четыре этапа: у каждого своя граница контроля и понятный результат. Переходите к следующему шагу, когда предыдущий стал предсказуемым и подтверждён проверками.",
+      title: "От привычного диалога с агентом до самостоятельных фоновых агентов.",
+      body: "Внедряйте MAIster в удобном темпе по четырём этапам. Solo-инженеру часто хватает Черновых запусков и Flow, а команда добавляет правила выпуска и фоновых агентов по мере роста доверия.",
       levels: [
-        { mode: "Совместная работа", artifact: "Свободный запуск" },
+        { mode: "Диалог и парная работа", artifact: "Черновой запуск" },
         { mode: "Человек в процессе", artifact: "Сценарий (Flow)" },
-        { mode: "Проверки и надзор", artifact: "Правила" },
-        { mode: "Полная автономность", artifact: "Агент платформы" },
+        { mode: "Проверки и правила", artifact: "Политика" },
+        { mode: "Автономная работа", artifact: "Агент платформы" },
       ],
       link: "Подробнее о четырёх этапах",
     },
     packages: {
       eyebrow: "Пакеты процессов",
-      title: "Переносите методику работы команды как версионированный пакет.",
-      body: "Сценарии, навыки, агенты и шаблоны MCP хранятся в Git-репозиториях с закреплением по тегу. В открытом каталоге уже собраны готовые методики для агентов-разработчиков, так что процесс из одного проекта без переделок переносится в другой.",
+      title: "Храните методику работы, скиллы и MCP в версионированном пакете.",
+      body: "Сценарии, скиллы, агенты и шаблоны MCP живут в Git-репозиториях с закреплением по тегу. Берите готовые методики из каталога или собирайте свой пакет во Флоу-студии с импортом скиллов из skills.sh и серверов из официального реестра MCP.",
       items: [
         {
           id: "aif",
           name: "AI Factory",
-          body: "Планирование, реализация, проверка и развитие: пять готовых сценариев со своими навыками и агентами.",
+          body: "Планирование, реализация, проверка и развитие: готовые сценарии со своими скиллами и агентами.",
         },
         {
           id: "superpowers",
@@ -941,7 +1099,7 @@ const CONTENT = {
         {
           id: "core",
           name: "core",
-          body: "Первичный разбор задач, улучшение базы знаний, агент-оценщик и наборы навыков для Java, React и Postgres.",
+          body: "Первичный разбор задач, улучшение базы знаний, агент-оценщик и наборы скиллов для Java, React и Postgres.",
         },
       ],
       link: {
@@ -951,8 +1109,8 @@ const CONTENT = {
     },
     compare: {
       eyebrow: "Сравнение",
-      title: "Сможет ли коллега продолжить работу с того же места?",
-      body: "Откройте задачу, которую начал коллега. В истории запуска сразу видно, что изменил агент, какие проверки прошли и где ещё ждёт решение команды.",
+      title: "Могут ли продукт, инженеры и агенты работать с одними данными?",
+      body: "Откройте инициативу в Пространстве или задачу коллеги. В истории сразу видны обсуждение, точная версия пакета, хост исполнения, результаты проверок и шаг, ждущий решения.",
       columns: {
         criterion: "",
         kanban: "Доски для агентов",
@@ -961,45 +1119,53 @@ const CONTENT = {
       },
       rows: [
         {
-          criterion: "Процесс",
-          kanban: "Доска и рабочая копия на агента",
-          runners: "Трекер задач как очередь",
+          criterion: "Виды и масштаб",
+          kanban: "Только инженерная доска",
+          runners: "Комментарии в трекере задач",
           maister:
-            "Версионированный пакет процессов, закреплённый за каждым запуском",
+            "Инженерный и Продуктовый вид плюс мультипроектные Пространства поверх одних данных",
         },
         {
-          criterion: "Проверки до слияния",
-          kanban: "Читать изменения вручную",
-          runners: "Проверять запрос на слияние",
-          maister: "Автоматические проверки, обязательные файлы и приёмка человеком",
+          criterion: "Чат и процессы",
+          kanban: "Отдельная копия под чат",
+          runners: "Фиксированный фоновый цикл",
+          maister:
+            "И Черновые диалоги для solo-работы, и версионированные пакеты Flow",
         },
         {
-          criterion: "Точки участия человека",
-          kanban: "Отвечать, когда спросит терминал",
-          runners: "Следить за запросами на слияние",
+          criterion: "Скиллы и MCP",
+          kanban: "Глобальные настройки машины",
+          runners: "Статичный образ контейнера",
           maister:
-            "Заданы в сценарии: разрешения, формы, приёмка, эскалация и общая очередь «Входящие»",
+            "Импорт из skills.sh и реестра MCP во Флоу-студии с проверкой SHA-256 и раздельным шарингом",
         },
         {
-          criterion: "Бюджеты",
-          kanban: "Нет",
-          runners: "На одного агента",
+          criterion: "Агенты и модели",
+          kanban: "Несколько CLI рядом",
+          runners: "Часто привязка к одному вендору",
           maister:
-            "На запуск, шаг и дерево запусков: предупредить → позвать человека → остановить",
+            "Комбинация Claude, Codex, Gemini, OpenCode и MiMo по шагам, сессиям и ролям консенсуса",
         },
         {
-          criterion: "Границы доступа",
-          kanban: "Всё, что доступно в терминале",
-          runners: "Всё, что доступно в терминале",
+          criterion: "Проверки до выпуска",
+          kanban: "Читать diff вручную",
+          runners: "Смотреть pull request",
           maister:
-            "Только навыки, серверы MCP, инструменты и переменные окружения, указанные для сессии",
+            "Автопроверки, обязательные артефакты, ревью и матрица совместимости 2×2 в Пространствах",
         },
         {
-          criterion: "Агенты",
-          kanban: "Несколько терминальных утилит рядом",
-          runners: "Часто привязка к одному поставщику",
+          criterion: "Участие человека",
+          kanban: "Отвечать в терминале",
+          runners: "Следить за PR",
           maister:
-            "Claude, Codex, Gemini, OpenCode и MiMo через ACP, включая подписки",
+            "Вопросы прямо из узлов Flow, «Входящие» и локальная доработка для Review/Failed/Crashed",
+        },
+        {
+          criterion: "Где работает",
+          kanban: "На ноутбуке",
+          runners: "В чужом облаке или у вас",
+          maister:
+            "Распределённые супервизоры на ваших серверах, каждый со своими репо, ключами и подписками",
         },
         {
           criterion: "Сравнение вариантов",
@@ -1007,12 +1173,6 @@ const CONTENT = {
           runners: "Вручную",
           maister:
             "Лаборатория сравнений: одна задача на разных сценариях, агентах и моделях",
-        },
-        {
-          criterion: "Где работает",
-          kanban: "На ноутбуке",
-          runners: "В чужом облаке или у вас",
-          maister: "На ваших серверах, подключённых к проекту",
         },
       ],
       note: "Доски для агентов: Vibe Kanban, Superset, Paseo и похожие инструменты. Автономные исполнители: Symphony, Paperclip и похожие. Это разные классы инструментов, и многие из них хорошо решают свои задачи.",
@@ -1059,7 +1219,7 @@ const CONTENT = {
         {
           name: "Внедрение под ключ",
           duration: "две–четыре недели",
-          body: "Развернём MAIster на вашем сервере и подключим к вашему Git и CI. Настроим сценарии для исправлений, новых функций, проверок, документации и зависимостей, зададим бюджеты и роли, обучим команду и обеспечим 30 дней поддержки.",
+          body: "Развернём MAIster на ваших серверах и подключим к вашему Git и CI. Настроим сценарии для исправлений, новых функций, проверок, документации и зависимостей, зададим бюджеты и роли, обучим команду и обеспечим 30 дней поддержки.",
         },
         {
           name: "Сопровождение и развитие",
@@ -1075,48 +1235,53 @@ const CONTENT = {
       title: "Перед установкой",
       items: [
         {
+          question: "Подходит ли MAIster для работы в одиночку?",
+          answer:
+            "Да. Разверните MAIster на своей машине или одном сервере, подключите репозиторий и начните с Чернового запуска (Cmd/Ctrl+K) или Личного библиотекаря в привычном формате диалога. Когда задача начинает повторяться, переключите тот же проект на версионированный Flow с проверками.",
+        },
+        {
+          question: "Как устроены Продуктовый вид и мультипроектные Пространства?",
+          answer:
+            "В шапке приложения есть переключатель между Инженерным и Продуктовым видом поверх тех же проектов и прав доступа. В Продуктовом виде владельцы продукта и продакт-менеджеры следят за статусом работы, смотрят версии прототипов и объединяют несколько репозиториев в Пространство с общими беседами, Библиотекарем пространства, кросс-проектными инициативами, приёмкой результата и скоординированным выпуском.",
+        },
+        {
+          question: "Как работают несколько супервизоров и можно ли использовать на них разные ключи или подписки?",
+          answer:
+            "Веб-приложение хранит состояние в Postgres, а один или несколько хостов супервизоров исполняют сессии агентов и держат рабочие копии Git и кеш MCP. Каждый супервизор читает свои локальные переменные окружения и авторизации CLI, поэтому разные хосты могут работать с разными ключами API, подписками агентов, сетевыми контурами или железом.",
+        },
+        {
+          question: "Какие агенты и модели поддерживаются?",
+          answer:
+            "Claude Code, Codex, Gemini CLI, OpenCode и MiMo работают через Agent Client Protocol (ACP), а провайдеры API (Anthropic, OpenAI, Google, OpenRouter и совместимые) настраиваются в том же каталоге раннеров. Внутри одного Flow можно назначать разные харнессы и модели на разные шаги, сессии или роли консенсуса.",
+        },
+        {
+          question: "Насколько быстро можно собрать свой пакет процессов?",
+          answer:
+            "Возьмите готовый пакет (AI Factory, Spec Kit, OpenSpec, BMAD, Superpowers) или создайте локальный пакет во Флоу-студии. Импортируйте скиллы из skills.sh и разрешённых репозиториев GitHub, а серверы MCP — из официального реестра, проверьте коммиты и хеш SHA-256, зафиксируйте версию и подключите к проекту.",
+        },
+        {
           question: "Код покидает нашу инфраструктуру?",
           answer:
-            "Нет. Репозитории, запросы, изменения кода, секреты и отчёты остаются на ваших серверах. В MAIster нет аналитики и телеметрии: внешние запросы уходят только к тем сервисам моделей, Git-репозиториям и серверам MCP, которые вы настроили сами.",
-        },
-        {
-          question: "Какие агенты-разработчики поддерживаются?",
-          answer:
-            "Claude Code, Codex, Gemini CLI, OpenCode и MiMo работают через протокол Agent Client Protocol (ACP). MAIster запускает консольных агентов с авторизацией на вашем сервере, включая поддерживаемые подписки. Сервисы с доступом по API (Anthropic, OpenAI, OpenRouter и совместимые) настраиваются в том же каталоге профилей.",
-        },
-        {
-          question: "Можно сохранить методику, к которой привыкла команда?",
-          answer:
-            "Да. Spec Kit, OpenSpec, BMAD, Superpowers и AI Factory доступны в виде готовых пакетов, а собственный пакет легко собрать из любого Git-репозитория с файлом flow.yaml. В Студии процессов вы редактируете сценарии на визуальной схеме и создаёте локальные копии под свои задачи.",
-        },
-        {
-          question: "Как проходит первый запуск?",
-          answer:
-            "Подключите репозиторий, создайте задачу, выберите сценарий и нажмите «Запустить». MAIster создаст изолированную ветку Git, зафиксирует версию сценария и запишет каждый шаг и проверку. Слияние кода или открытие запроса на слияние остаётся отдельным действием, которое подтверждаете вы.",
-        },
-        {
-          question: "Как это устроено технически?",
-          answer:
-            "Веб-приложение хранит историю задач и запусков в Postgres. По умолчанию фоновая служба исполнения (супервизор) работает на том же сервере. Если к проекту подключено несколько серверов, вы выбираете нужный при запуске задачи с доски: на нём хранится рабочая копия Git и там же работа продолжается после паузы.",
+            "Нет. Репозитории, запросы, изменения кода, секреты и отчёты остаются на ваших серверах. В MAIster нет аналитики и телеметрии: внешние запросы уходят только к тем сервисам моделей, Git-репозиториям, каталогам и серверам MCP, которые вы настроили сами.",
         },
         {
           question: "Сколько это стоит?",
           answer:
-            "MAIster открыт по лицензии MIT, поэтому вы платите только поставщикам моделей. На экране запуска видны входные, выходные и кешированные токены, время работы агента и общая длительность. Бюджеты предупреждают команду, запрашивают подтверждение или останавливают запуск при превышении лимита. Расчёт стоимости в деньгах запланирован.",
+            "MAIster открыт по лицензии MIT, поэтому вы платите только поставщикам моделей или за подписки агентов. На экране запуска видны входные, выходные и кешированные токены, время работы агента и общая длительность. Бюджеты предупреждают команду, запрашивают подтверждение или останавливают запуск при превышении лимита.",
         },
       ],
     },
     final: {
-      eyebrow: "Начните с одного реального процесса",
-      title: "Запустите первый сценарий вместе с командой.",
-      body: "Подключите приватный репозиторий, возьмите задачу с доски и проверьте работу агента вместе с коллегами.",
+      eyebrow: "Начните с одного проекта или всей команды",
+      title: "Запустите первую сессию или пайплайн сегодня.",
+      body: "Установите на свой сервер, подключите приватный репозиторий и начните с Чернового диалога или закреплённого пакета Flow.",
       primary: "Открыть быстрый старт",
       secondary: "Открыть репозиторий",
     },
     footer: {
       motto: "Ship happens",
-      tagline: "Совместная разработка для команд и ИИ-агентов.",
-      taglineAccent: "Работа, проверки и решения в одном месте.",
+      tagline: "Общее пространство для продукта, инженеров и ИИ-агентов.",
+      taglineAccent: "Диалоги, пайплайны и мультихост в одном месте.",
       product: {
         title: "Продукт",
         why: "Зачем MAIster",
@@ -1128,7 +1293,9 @@ const CONTENT = {
         title: "Документация",
         gettingStarted: "Быстрый старт",
         home: "Главная документации",
+        productView: "Продуктовый вид и Пространства",
         hitl: "Участие человека",
+        hosts: "Хосты исполнения",
         costs: "Расходы и бюджеты",
       },
       platform: {
@@ -1154,7 +1321,7 @@ const CONTENT = {
         telegram: "Написать в Telegram",
       },
       copyright: "© 2026 MAIster · MIT",
-      status: "на ваших серверах · открытый API · приватный код",
+      status: "на ваших серверах · мультихост · приватный код",
     },
   },
 } satisfies Record<Locale, LandingContent>;
