@@ -128,10 +128,13 @@ export async function GET(
 
   try {
     const user = await requireActiveSession();
-
     const detail = await getRunDetail(runId);
 
-    if (!detail) {
+    if (
+      !detail ||
+      (detail as { runKind?: string }).runKind === "librarian" ||
+      (detail as { runKind?: string }).runKind === "space_librarian"
+    ) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 

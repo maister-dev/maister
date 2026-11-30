@@ -42,14 +42,9 @@ import {
 
 const exec = promisify(execFile);
 
-vi.mock("@/lib/scheduler", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/scheduler")>();
-
-  return {
-    ...actual,
-    tryStartRun: vi.fn(async () => ({ started: false, queuePosition: 1 })),
-  };
-});
+vi.mock("@/lib/scheduler/start-allocated-run", () => ({
+  startAllocatedRun: vi.fn(async () => ({ started: false, queuePosition: 1 })),
+}));
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
@@ -360,6 +355,7 @@ describe("ADR-102 — shared writable child finalizes to Review regardless of ha
     if ("deduped" in allocator || "deduped" in reuser) {
       throw new Error("delegated launch unexpectedly deduped");
     }
+    expect([allocator.status, reuser.status]).toEqual(["Pending", "Pending"]);
 
     // Sanity: exactly the allocator owns a workspaces row; the reuser owns none.
     const allocatorWs = await pool.query(

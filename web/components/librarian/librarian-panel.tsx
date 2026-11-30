@@ -11,13 +11,17 @@ import type {
   LibrarianMessageDto,
   LibrarianUpdateDto,
 } from "@/lib/librarian/view";
+import type { SpaceDiscussionCreateResult } from "@/lib/spaces/types";
 
 import {
   ArrowDownIcon,
   ArrowsPointingInIcon,
   ArrowsPointingOutIcon,
   ArrowPathIcon,
+  ArrowTopRightOnSquareIcon,
   CircleStackIcon,
+  DocumentTextIcon,
+  LockClosedIcon,
   PaperAirplaneIcon,
   PaperClipIcon,
   StopIcon,
@@ -25,9 +29,17 @@ import {
   XMarkIcon,
 } from "@heroicons/react/24/outline";
 import clsx from "clsx";
-import { usePathname } from "next/navigation";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 
 import { LibrarianQuestion } from "./librarian-question";
 
@@ -40,7 +52,14 @@ import {
 } from "@/components/librarian/librarian-work";
 import { librarianPanelMode } from "@/components/librarian/panel-mode";
 import { TranscriptView } from "@/components/run-transcript/transcript-view";
+import {
+  readStoredSpaceDraft,
+  spaceNewDiscussionDraftKey,
+  useSpaceDiscussion,
+  writeStoredSpaceDraft,
+} from "@/components/spaces/use-space-discussion";
 import { useModalA11y } from "@/components/use-modal-a11y";
+import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 import { useIsClient } from "@/lib/use-is-client";
 
 type WorkMessages = {
@@ -173,10 +192,720 @@ function updateTaskPath(update: LibrarianUpdateDto | null): string | null {
 export function LibrarianPanel(): ReactElement | null {
   const librarian = useLibrarian();
 
-  return librarian ? <LibrarianPanelBody key={librarian.ownerId} /> : null;
+  if (!librarian) return null;
+
+  if (librarian.routeContext.mode === "space_discussion") {
+    return (
+      <SpaceDiscussionLibrarianPanel
+        key={`${librarian.ownerId}:discussion:${librarian.routeContext.discussionId}`}
+        discussionId={librarian.routeContext.discussionId}
+      />
+    );
+  }
+
+  if (librarian.routeContext.mode === "space_new") {
+    return (
+      <SpaceNewLibrarianPanel
+        key={`${librarian.ownerId}:space:${librarian.routeContext.spaceId}`}
+        spaceId={librarian.routeContext.spaceId}
+      />
+    );
+  }
+
+  return <LibrarianPanelBody key={librarian.ownerId} />;
 }
 
-function LibrarianPanelBody(): ReactElement {
+function usePanelPresentation(active: boolean): {
+  mode: LibrarianPanelMode;
+  modal: boolean;
+  expanded: boolean;
+  setExpanded: React.Dispatch<React.SetStateAction<boolean>>;
+  panelClass: string;
+  open: boolean;
+  closePanel: () => void;
+  panelRef: React.RefObject<HTMLDivElement | null>;
+  composerRef: React.RefObject<HTMLTextAreaElement | null>;
+} {
+  const librarian = useLibrarian()!;
+  const pathname = usePathname() ?? "/";
+  const {
+    open: logicalOpen,
+    suspended,
+    hostComposerVisible,
+    closePanel,
+    takeOpener,
+  } = librarian;
+  const open = logicalOpen && !suspended;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const wasOpenRef = useRef(false);
+  const [viewportWidth, setViewportWidth] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  const mode: LibrarianPanelMode =
+    viewportWidth === null
+      ? "docked"
+      : librarianPanelMode({ viewportWidth, pathname, hostComposerVisible });
+  const modal = mode !== "docked" || expanded;
+
+  useEffect(() => {
+    const measure = () => setViewportWidth(window.innerWidth);
+
+    measure();
+    window.addEventListener("resize", measure);
+
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+
+  useModalA11y(panelRef, closePanel, active && open && modal);
+
+  useEffect(() => {
+    if (open) {
+      const opening = !wasOpenRef.current;
+
+      wasOpenRef.current = true;
+      if (opening) composerRef.current?.focus();
+
+      return;
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      takeOpener()?.focus();
+    }
+  }, [open, modal, takeOpener]);
+
+  const panelClass = clsx(
+    "flex-col border-line bg-paper text-ink",
+    open ? "flex" : "hidden",
+    mode === "fullscreen" && "fixed inset-0 z-[60] h-[100dvh] w-full",
+    mode !== "fullscreen" &&
+      modal &&
+      clsx(
+        "fixed inset-y-0 right-0 z-[60] h-[100dvh] border-l shadow-2xl",
+        expanded
+          ? "w-[min(960px,calc(100vw-32px))]"
+          : "w-[min(480px,calc(100vw-64px))]",
+      ),
+    !modal &&
+      "sticky top-[57px] h-[calc(100dvh-57px-36px)] w-[clamp(360px,28vw,440px)] self-start border-l",
+  );
+
+  return {
+    mode,
+    modal,
+    expanded,
+    setExpanded,
+    panelClass,
+    open,
+    closePanel,
+    panelRef,
+    composerRef,
+  };
+}
+
+function SpaceDiscussionLibrarianPanel({
+  discussionId,
+}: {
+  discussionId: string;
+}): ReactElement {
+  const librarian = useLibrarian()!;
+  const pathname = usePathname();
+  const t = useTranslations("librarian");
+  const tSpaces = useTranslations("spaces");
+  const [personalMode, setPersonalMode] = useState(false);
+  const {
+    mode,
+    modal,
+    expanded,
+    setExpanded,
+    panelClass,
+    open,
+    closePanel,
+    panelRef,
+    composerRef,
+  } = usePanelPresentation(!personalMode);
+
+  const thread = useSpaceDiscussion({
+    discussionId,
+    viewerId: librarian.ownerId,
+    enabled: open && !personalMode,
+    streamEnabled: pathname !== `/product/discussions/${discussionId}`,
+  });
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const lastMsgId = thread.messages.at(-1)?.id ?? null;
+
+  useEffect(() => {
+    const list = listRef.current;
+
+    if (!list || !lastMsgId) return;
+    list.scrollTop = list.scrollHeight;
+  }, [lastMsgId]);
+
+  if (personalMode) {
+    return (
+      <LibrarianPanelBody
+        key={librarian.ownerId}
+        onReturnToSpace={() => setPersonalMode(false)}
+      />
+    );
+  }
+
+  const detail = thread.detail;
+  const activeTurn =
+    detail?.activeTurn &&
+    (detail.activeTurn.status === "queued" ||
+      detail.activeTurn.status === "running")
+      ? detail.activeTurn
+      : null;
+  const retryableTurn = thread.retryableTurn;
+
+  async function handleSend(): Promise<void> {
+    if (!detail?.canSend || thread.accessLost || thread.sending) return;
+    await thread.sendMessage();
+  }
+
+  return (
+    <>
+      {open && modal ? (
+        <div
+          aria-hidden
+          className="fixed inset-0 z-[55] bg-black/30"
+          data-testid="librarian-backdrop"
+          onClick={closePanel}
+        />
+      ) : null}
+      <div
+        ref={panelRef}
+        aria-label={t("panelLabel")}
+        aria-modal={modal ? true : undefined}
+        className={panelClass}
+        data-context="space_discussion"
+        data-discussion-id={discussionId}
+        data-mode={expanded && mode !== "fullscreen" ? "expanded" : mode}
+        data-testid="librarian-panel"
+        id="librarian-panel"
+        role={modal ? "dialog" : "complementary"}
+        onKeyDown={(event) => {
+          if (!modal && event.key === "Escape") {
+            event.stopPropagation();
+            closePanel();
+          }
+        }}
+      >
+        <header className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+          <h2 className="m-0 mr-auto truncate text-[14px] font-semibold">
+            {detail?.discussion.title ?? t("title")}
+          </h2>
+          <button
+            className="inline-flex items-center gap-1 text-xs underline"
+            data-testid="librarian-switch-personal"
+            type="button"
+            onClick={() => setPersonalMode(true)}
+          >
+            {t("switchToPersonal")}
+          </button>
+          {mode === "fullscreen" ? null : (
+            <button
+              aria-label={expanded ? t("collapseReading") : t("expandReading")}
+              aria-pressed={expanded}
+              className="rounded-md p-1.5 text-mute hover:text-ink"
+              data-testid="librarian-expand"
+              title={expanded ? t("collapseReading") : t("expandReading")}
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? (
+                <ArrowsPointingInIcon aria-hidden className="h-4 w-4" />
+              ) : (
+                <ArrowsPointingOutIcon aria-hidden className="h-4 w-4" />
+              )}
+            </button>
+          )}
+          <button
+            aria-label={t("close")}
+            className="rounded-md p-1.5 text-mute hover:text-ink"
+            data-testid="librarian-close"
+            title={t("close")}
+            type="button"
+            onClick={closePanel}
+          >
+            <XMarkIcon aria-hidden className="h-4 w-4" />
+          </button>
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
+            <span
+              className="inline-flex min-w-0 items-center gap-1 truncate rounded-full border border-amber-line bg-amber-soft px-2.5 py-0.5 font-mono text-[11px] text-amber"
+              data-testid="librarian-space-context-badge"
+            >
+              {t("spaceDiscussionBadge")}
+            </span>
+            <Link
+              className="inline-flex items-center gap-1 text-[11px] text-mute hover:text-ink hover:underline"
+              href={`/product/discussions/${discussionId}`}
+              prefetch={false}
+            >
+              <ArrowTopRightOnSquareIcon aria-hidden className="h-3.5 w-3.5" />
+              {t("openDiscussionPage")}
+            </Link>
+          </div>
+        </header>
+
+        <div className="relative min-h-0 flex-1">
+          <div
+            ref={listRef}
+            aria-label={t("transcriptLabel")}
+            aria-live="polite"
+            className="grid h-full content-start gap-2.5 overflow-y-auto px-4 py-3"
+            data-testid="librarian-transcript"
+            role="log"
+          >
+            {thread.hasMoreBefore ? (
+              <button
+                className="justify-self-start text-xs underline"
+                disabled={thread.loadingOlder}
+                type="button"
+                onClick={() => void thread.loadOlder()}
+              >
+                {thread.loadingOlder
+                  ? tSpaces("discussions.loadingOlder")
+                  : tSpaces("discussions.loadOlder")}
+              </button>
+            ) : null}
+
+            {thread.loading && thread.messages.length === 0 ? (
+              <p className="m-0 text-xs text-mute" role="status">
+                {tSpaces("discussions.loading")}
+              </p>
+            ) : thread.messages.length === 0 ? (
+              <p className="m-0 text-[12.5px] text-mute">
+                {tSpaces("discussions.emptyMessages")}
+              </p>
+            ) : (
+              thread.messages.map((message) => (
+                <article
+                  key={message.id}
+                  className={clsx(
+                    "min-w-0 rounded-lg border px-3 py-2 text-[12.5px]",
+                    message.role === "user"
+                      ? "border-line bg-ivory/60"
+                      : "border-line bg-paper",
+                  )}
+                  data-seq={message.seq}
+                  data-testid="librarian-space-message"
+                >
+                  <div className="mb-1 flex items-center justify-between gap-2 font-mono text-[10px] text-mute">
+                    <span className="uppercase">
+                      {message.role === "user"
+                        ? tSpaces("discussions.roleUser")
+                        : message.role === "assistant"
+                          ? tSpaces("discussions.roleAssistant")
+                          : tSpaces("discussions.roleSystem")}
+                    </span>
+                    <span>#{message.seq}</span>
+                  </div>
+                  {message.restricted ? (
+                    <p className="m-0 inline-flex items-center gap-1 text-xs italic text-mute">
+                      <LockClosedIcon aria-hidden className="h-3.5 w-3.5" />
+                      {tSpaces("discussions.messageRestricted")}
+                    </p>
+                  ) : (
+                    <p className="m-0 whitespace-pre-wrap break-words text-ink">
+                      {message.body}
+                    </p>
+                  )}
+                  {!message.restricted && message.citations.length > 0 ? (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {message.citations.map((citation, idx) => (
+                        <span
+                          key={`${citation.sourceKind}-${citation.sourceId}-${idx}`}
+                          className="inline-flex items-center gap-1 rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] text-mute"
+                        >
+                          <DocumentTextIcon aria-hidden className="h-3 w-3" />
+                          {citation.sourceKind}
+                          {citation.sourceRevision
+                            ? ` · ${citation.sourceRevision}`
+                            : ""}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </article>
+              ))
+            )}
+
+            {activeTurn ? (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-line bg-amber-soft/70 px-3 py-2 text-xs text-ink"
+                role="status"
+              >
+                <span>
+                  {activeTurn.status === "queued"
+                    ? tSpaces("discussions.turnQueued")
+                    : tSpaces("discussions.turnRunning")}
+                </span>
+              </div>
+            ) : null}
+
+            {!activeTurn && retryableTurn ? (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-ivory px-3 py-2 text-xs text-ink"
+                role="alert"
+              >
+                <span>
+                  {retryableTurn.status === "cancelled"
+                    ? tSpaces("discussions.turnCancelled")
+                    : tSpaces("discussions.turnFailed")}
+                </span>
+                <button
+                  className="inline-flex items-center gap-1 font-semibold text-amber underline disabled:opacity-50"
+                  disabled={thread.turnBusy}
+                  type="button"
+                  onClick={() => void thread.retryTurn(retryableTurn)}
+                >
+                  <ArrowPathIcon aria-hidden className="h-3.5 w-3.5" />
+                  {tSpaces("discussions.turnRetry")}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <form
+          className="sticky bottom-0 border-t border-line bg-paper px-4 py-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSend();
+          }}
+        >
+          <textarea
+            ref={composerRef}
+            aria-label={t("composerLabel")}
+            className="block max-h-40 min-h-[64px] w-full resize-y rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-ink disabled:opacity-50"
+            data-testid="librarian-composer"
+            disabled={!detail?.canSend || thread.accessLost}
+            placeholder={t("composerPlaceholder")}
+            value={thread.draft}
+            onChange={(event) => {
+              thread.clearError();
+              thread.setDraft(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                void handleSend();
+              }
+            }}
+          />
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-1.5 text-[12.5px] font-semibold text-paper disabled:opacity-50"
+              data-testid="librarian-send"
+              disabled={
+                !detail?.canSend ||
+                thread.accessLost ||
+                thread.sending ||
+                thread.draft.trim().length === 0
+              }
+              type="submit"
+            >
+              <PaperAirplaneIcon aria-hidden className="h-4 w-4" />
+              {t("send")}
+            </button>
+            <button
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-[12.5px] text-ink disabled:opacity-50"
+              data-testid="librarian-stop-response"
+              disabled={!activeTurn || thread.turnBusy}
+              type="button"
+              onClick={() => {
+                if (activeTurn) void thread.cancelTurn(activeTurn);
+              }}
+            >
+              <StopIcon aria-hidden className="h-4 w-4" />
+              {t("stopResponse")}
+            </button>
+          </div>
+          {thread.errorKey ? (
+            <p
+              className="m-0 mt-1.5 text-[12px] leading-[1.45] text-red-700"
+              data-testid="librarian-error"
+              role="alert"
+            >
+              {tSpaces(thread.errorKey)}
+            </p>
+          ) : null}
+        </form>
+      </div>
+    </>
+  );
+}
+
+function SpaceNewLibrarianPanel({
+  spaceId,
+}: {
+  spaceId: string;
+}): ReactElement {
+  const librarian = useLibrarian()!;
+  const router = useRouter();
+  const t = useTranslations("librarian");
+  const tSpaces = useTranslations("spaces");
+  const [, startTransition] = useTransition();
+  const [personalMode, setPersonalMode] = useState(false);
+  const [createdDiscussionId, setCreatedDiscussionId] = useState<string | null>(
+    null,
+  );
+  const draftKey = spaceNewDiscussionDraftKey(librarian.ownerId, spaceId);
+  const [draft, setDraftState] = useState("");
+  const [sending, setSending] = useState(false);
+  const [errorKey, setErrorKey] = useState<string | null>(null);
+  const pendingKeyRef = useRef<{ body: string; key: string } | null>(null);
+  const {
+    mode,
+    modal,
+    expanded,
+    setExpanded,
+    panelClass,
+    open,
+    closePanel,
+    panelRef,
+    composerRef,
+  } = usePanelPresentation(!personalMode && !createdDiscussionId);
+
+  useEffect(() => {
+    let active = true;
+
+    queueMicrotask(() => {
+      if (active) setDraftState(readStoredSpaceDraft(draftKey));
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [draftKey]);
+
+  function updateDraft(next: string): void {
+    setDraftState(next);
+    writeStoredSpaceDraft(draftKey, next);
+  }
+
+  if (personalMode) {
+    return (
+      <LibrarianPanelBody
+        key={librarian.ownerId}
+        onReturnToSpace={() => setPersonalMode(false)}
+      />
+    );
+  }
+
+  if (createdDiscussionId) {
+    return (
+      <SpaceDiscussionLibrarianPanel
+        key={`${librarian.ownerId}:discussion:${createdDiscussionId}`}
+        discussionId={createdDiscussionId}
+      />
+    );
+  }
+
+  async function handleStartDiscussion(): Promise<void> {
+    const trimmed = draft.trim();
+
+    if (!trimmed || sending) return;
+    setSending(true);
+    setErrorKey(null);
+    const idempotencyKey =
+      pendingKeyRef.current?.body === trimmed
+        ? pendingKeyRef.current.key
+        : crypto.randomUUID();
+
+    pendingKeyRef.current = { body: trimmed, key: idempotencyKey };
+
+    try {
+      const res = await fetch("/api/space-discussions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": idempotencyKey,
+        },
+        body: JSON.stringify({
+          scopeKind: "space",
+          spaceId,
+          initialMessage: trimmed,
+        }),
+      });
+
+      if (!res.ok) {
+        const parsed = await readSpaceApiErrorKey(res);
+
+        if (parsed.key === "errors.idempotency_payload_mismatch") {
+          pendingKeyRef.current = null;
+        }
+        setErrorKey(parsed.key);
+
+        return;
+      }
+
+      const created = (await res.json()) as SpaceDiscussionCreateResult;
+
+      pendingKeyRef.current = null;
+      updateDraft("");
+      setCreatedDiscussionId(created.discussion.id);
+      startTransition(() => {
+        router.push(`/product/discussions/${created.discussion.id}`);
+        router.refresh();
+      });
+    } catch {
+      setErrorKey("errors.generic");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <>
+      {open && modal ? (
+        <div
+          aria-hidden
+          className="fixed inset-0 z-[55] bg-black/30"
+          data-testid="librarian-backdrop"
+          onClick={closePanel}
+        />
+      ) : null}
+      <div
+        ref={panelRef}
+        aria-label={t("panelLabel")}
+        aria-modal={modal ? true : undefined}
+        className={panelClass}
+        data-context="space_new"
+        data-mode={expanded && mode !== "fullscreen" ? "expanded" : mode}
+        data-space-id={spaceId}
+        data-testid="librarian-panel"
+        id="librarian-panel"
+        role={modal ? "dialog" : "complementary"}
+        onKeyDown={(event) => {
+          if (!modal && event.key === "Escape") {
+            event.stopPropagation();
+            closePanel();
+          }
+        }}
+      >
+        <header className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+          <h2 className="m-0 mr-auto text-[14px] font-semibold">
+            {t("title")}
+          </h2>
+          <button
+            className="inline-flex items-center gap-1 text-xs underline"
+            data-testid="librarian-switch-personal"
+            type="button"
+            onClick={() => setPersonalMode(true)}
+          >
+            {t("switchToPersonal")}
+          </button>
+          {mode === "fullscreen" ? null : (
+            <button
+              aria-label={expanded ? t("collapseReading") : t("expandReading")}
+              aria-pressed={expanded}
+              className="rounded-md p-1.5 text-mute hover:text-ink"
+              data-testid="librarian-expand"
+              title={expanded ? t("collapseReading") : t("expandReading")}
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? (
+                <ArrowsPointingInIcon aria-hidden className="h-4 w-4" />
+              ) : (
+                <ArrowsPointingOutIcon aria-hidden className="h-4 w-4" />
+              )}
+            </button>
+          )}
+          <button
+            aria-label={t("close")}
+            className="rounded-md p-1.5 text-mute hover:text-ink"
+            data-testid="librarian-close"
+            title={t("close")}
+            type="button"
+            onClick={closePanel}
+          >
+            <XMarkIcon aria-hidden className="h-4 w-4" />
+          </button>
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
+            <span
+              className="inline-flex min-w-0 items-center gap-1 truncate rounded-full border border-amber-line bg-amber-soft px-2.5 py-0.5 font-mono text-[11px] text-amber"
+              data-testid="librarian-space-context-badge"
+            >
+              {t("spaceNewBadge")}
+            </span>
+          </div>
+        </header>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          <p className="m-0 text-[12.5px] leading-relaxed text-mute">
+            {t("spaceNewHint")}
+          </p>
+        </div>
+
+        <form
+          className="sticky bottom-0 border-t border-line bg-paper px-4 py-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleStartDiscussion();
+          }}
+        >
+          <textarea
+            ref={composerRef}
+            aria-label={t("composerLabel")}
+            className="block max-h-40 min-h-[64px] w-full resize-y rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-ink"
+            data-testid="librarian-composer"
+            placeholder={t("composerPlaceholder")}
+            value={draft}
+            onChange={(event) => {
+              setErrorKey(null);
+              updateDraft(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                void handleStartDiscussion();
+              }
+            }}
+          />
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-1.5 text-[12.5px] font-semibold text-paper disabled:opacity-50"
+              data-testid="librarian-send"
+              disabled={sending || draft.trim().length === 0}
+              type="submit"
+            >
+              <PaperAirplaneIcon aria-hidden className="h-4 w-4" />
+              {t("send")}
+            </button>
+          </div>
+          {errorKey ? (
+            <p
+              className="m-0 mt-1.5 text-[12px] leading-[1.45] text-red-700"
+              data-testid="librarian-error"
+              role="alert"
+            >
+              {tSpaces(errorKey)}
+            </p>
+          ) : null}
+        </form>
+      </div>
+    </>
+  );
+}
+
+function LibrarianPanelBody({
+  onReturnToSpace,
+}: {
+  onReturnToSpace?: () => void;
+}): ReactElement {
   const librarian = useLibrarian()!;
   const t = useTranslations("librarian");
   const stageT = useTranslations("workStage");
@@ -757,6 +1486,15 @@ function LibrarianPanelBody(): ReactElement {
               )}
             </button>
           )}
+          {onReturnToSpace ? (
+            <button
+              className="text-xs text-mute hover:text-ink"
+              type="button"
+              onClick={onReturnToSpace}
+            >
+              {t("switchToSpace")}
+            </button>
+          ) : null}
           <button
             aria-label={t("close")}
             className="rounded-md p-1.5 text-mute hover:text-ink"

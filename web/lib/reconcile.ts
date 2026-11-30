@@ -102,6 +102,7 @@ const {
   runMessages,
   runs,
   runSyncAttempts,
+  spaceDiscussionTurns,
   tasks,
   workspaces,
 } = schemaModule as unknown as Record<string, any>;
@@ -394,7 +395,8 @@ function classifyLibrarian(input: ReconcileInput): ReconcileDecision {
 }
 
 function classifyInner(input: ReconcileInput): ReconcileDecision {
-  if (input.runKind === "librarian") return classifyLibrarian(input);
+  if (input.runKind === "librarian" || input.runKind === "space_librarian")
+    return classifyLibrarian(input);
 
   // 0. M36 (ADR-095) T7.1: a parked orchestrator (WaitingOnChildren). It is
   //    woken by a child-terminal event (orchestrator_resume) or a manual resume,
@@ -1231,6 +1233,26 @@ async function resolveGraceAnchor(
   if (cand.runKind === "librarian") {
     return {
       at: await activeLibrarianTurnStartedAt(db, cand.runId),
+      source: "librarian_turn",
+    };
+  }
+  if (cand.runKind === "space_librarian") {
+    const rows = await db
+      .select({
+        startedAt: spaceDiscussionTurns.startedAt,
+        createdAt: spaceDiscussionTurns.createdAt,
+      })
+      .from(spaceDiscussionTurns)
+      .where(
+        and(
+          eq(spaceDiscussionTurns.runId, cand.runId),
+          inArray(spaceDiscussionTurns.status, ["queued", "running"]),
+        ),
+      )
+      .limit(1);
+
+    return {
+      at: rows[0]?.startedAt ?? rows[0]?.createdAt ?? cand.runStartedAt,
       source: "librarian_turn",
     };
   }
@@ -2188,6 +2210,7 @@ export async function runReconcileSweep(
       cand.runKind === "scratch" ||
       cand.runKind === "agent" ||
       cand.runKind === "librarian" ||
+      cand.runKind === "space_librarian" ||
       cand.status === "WaitingOnChildren"
         ? { nodeKind: null }
         : await resolveCurrentNodeContext(db, {
@@ -3042,6 +3065,23 @@ export async function runReconcileSweep(
         return;
       }
       case "librarian-park": {
+        if (cand.runKind === "space_librarian") {
+          const { failSpaceDiscussionTurnForHostLoss } =
+            await import("@/lib/spaces/scoped-turns");
+          const outcome = await failSpaceDiscussionTurnForHostLoss(
+            db,
+            cand.runId,
+          );
+
+          log.warn(
+            { runId: cand.runId, reason, outcome },
+            "reconcile: space discussion turn lost its host",
+          );
+          if (outcome === "failed") crashed += 1;
+          else skipped += 1;
+
+          return;
+        }
         // Lazy import: the librarian runtime pulls in the execution host and
         // token modules, which the pure classifier must not load.
         const { failLibrarianTurnForHostLoss } =

@@ -95,7 +95,16 @@ const COMPANY = {
     ["company-brain-specialists-qualification.md", "CBX-01", "EDGE-CBX-01"],
   ],
 };
-const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY];
+const SPACES = {
+  label: "Multi-project Spaces",
+  traceabilityFile: "multi-project-spaces-traceability.md",
+  documents: [
+    ["multi-project-spaces.md", "SPC-01", "EDGE-SPC-01"],
+    ["space-discussions.md", "SDS-01", "EDGE-SDS-01"],
+    ["coordinated-release.md", "CRL-01", "EDGE-CRL-01"],
+  ],
+};
+const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

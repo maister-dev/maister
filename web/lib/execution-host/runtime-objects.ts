@@ -40,6 +40,7 @@ export type RuntimeObjectWithRun = {
   companyId: string | null;
   localPackageId: string | null;
   createdByUserId: string | null;
+  runKind?: typeof runs.$inferSelect.runKind;
   executionHost: ExecutionHost;
 };
 
@@ -239,6 +240,7 @@ export async function getRuntimeObjectForRun(input: {
       companyId: runs.companyId,
       localPackageId: runs.localPackageId,
       createdByUserId: runs.createdByUserId,
+      runKind: runs.runKind,
       executionHost: executionHosts,
     })
     .from(executionRuntimeObjects)

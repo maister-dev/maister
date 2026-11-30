@@ -26,6 +26,7 @@ import { WebhooksPanel } from "@/components/board/panels/webhooks-panel";
 import { ProjectMembersPanel } from "@/components/project/project-members-panel";
 import { ConfigPersistBanner } from "@/components/projects/config-persist-banner";
 import { SchedulesPanel } from "@/components/schedules/schedules-panel";
+import { SpaceOriginBar } from "@/components/spaces/space-origin-bar";
 import { AutomationsPanel } from "@/components/automations/automations-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import {
@@ -78,6 +79,7 @@ import { listTaskDTOs } from "@/lib/services/tasks";
 import { getPlatformStatus } from "@/lib/execution-host";
 import { listTokenAudit, TOKEN_AUDIT_PAGE_SIZE } from "@/lib/tokens/audit-list";
 import { listTokens } from "@/lib/tokens/list";
+import { getProjectSpaceOriginContext } from "@/lib/spaces/overview";
 import { listBranches } from "@/lib/worktree";
 
 const VALID_TABS: readonly ProjectTab[] = [
@@ -285,7 +287,7 @@ export default async function ProjectBoardPage({
     fetchFailed: tWorkbench("files.fetchFailed"),
   };
 
-  const [pageData, board, hitl, platformStatus, projectDecisions] =
+  const [pageData, board, hitl, platformStatus, projectDecisions, spaceOrigin] =
     await Promise.all([
       getProjectPageData(project),
       getBoardData(project.id),
@@ -296,6 +298,7 @@ export default async function ProjectBoardPage({
       // ADR-169 D8: the project-scoped slice of the SAME canonical queue, not a
       // second local sum that is free to disagree with the rail badge.
       getDecisionsCount(user.id, user.role, { projectId: project.id }),
+      getProjectSpaceOriginContext(getDb(), user, project.id, undefined),
     ]);
   const activityLog =
     tab === "activity"
@@ -496,6 +499,10 @@ export default async function ProjectBoardPage({
               <Count
                 label={t("workspaces.retained")}
                 value={pageData.activeWorkspaces.length}
+              />
+              <SpaceOriginBar
+                mode="engineering"
+                visibleSpaces={spaceOrigin.visibleSpaces}
               />
             </div>
             <details className="mt-2 text-xs">

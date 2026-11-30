@@ -293,6 +293,14 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
   },
   flow_list: { method: "get", path: "/api/v1/ext/projects/{slug}/flows" },
   runner_list: { method: "get", path: "/api/v1/ext/projects/{slug}/runners" },
+  space_repository_file: {
+    method: "get",
+    path: "/api/v1/ext/spaces/repository/file",
+  },
+  space_repository_tree: {
+    method: "get",
+    path: "/api/v1/ext/spaces/repository/tree",
+  },
   evaluation_context_get: {
     method: "get",
     path: "/api/v1/ext/evaluations/context",

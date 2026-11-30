@@ -109,6 +109,15 @@ const librarianRefs = [
   z.object({ ...turn, variant: z.literal("explain") }).strict(),
   z.object({ ...turn, variant: z.literal("summary") }).strict(),
 ] as const;
+// ADR-229: isolated scoped Space Librarian turn; distinct from personal librarian_turn.
+const spaceDiscussionRef = z
+  .object({
+    ...turn,
+    discussionId: id,
+    scopeGeneration: z.number().int().min(1).max(2_147_483_647),
+    variant: z.literal("space_message"),
+  })
+  .strict();
 const gateRef = z
   .object({
     ...common,
@@ -159,6 +168,12 @@ export const PromptOwnerSchema = z.discriminatedUnion("kind", [
       ref: z.discriminatedUnion("variant", librarianRefs),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal("space_discussion_turn"),
+      ref: spaceDiscussionRef,
+    })
+    .strict(),
 ]);
 
 export type PromptOwner = z.infer<typeof PromptOwnerSchema>;
@@ -178,6 +193,7 @@ export const PROMPT_OWNER_SHAPES = [
   { kind: "gate_chat", ref: gateRef },
   { kind: "sync_resolution", ref: syncRef },
   ...librarianRefs.map((ref) => ({ kind: "librarian_turn", ref })),
+  { kind: "space_discussion_turn", ref: spaceDiscussionRef },
 ].map(({ kind, ref }) => ({
   kind,
   variant: ref.shape.variant.value,

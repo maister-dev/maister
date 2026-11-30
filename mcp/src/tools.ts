@@ -8,6 +8,7 @@ import scopedAskHumanInputSchema from "../../runtime/scoped-ask-human-input.sche
 import askHumanInputSchema from "../../runtime/ask-human-input.schema.json";
 import agentMemorySchema from "../../runtime/agent-memory.schema.json";
 import { PERSONAL_KNOWLEDGE_TOOLS } from "../../runtime/knowledge-tool-effects";
+import { isSpaceRepositoryTool } from "../../runtime/space-repository-tools";
 
 import { type AuthContext, resolveAuthHeader } from "./auth";
 import {
@@ -34,6 +35,11 @@ import {
   parseKnowledgeToolArguments,
   knowledgeToolRouting,
 } from "./knowledge-tools";
+import {
+  routeSpaceRepositoryTool,
+  spaceRepositoryInputs,
+  spaceRepositoryToolSpecs,
+} from "./space-repository-tools";
 
 export type ToolSpec = {
   description: string;
@@ -115,6 +121,7 @@ const TASK_SOURCE_PROPERTIES = {
 
 export const TOOL_SPECS: Record<string, ToolSpec> = {
   ...librarianVaultToolSpecs,
+  ...spaceRepositoryToolSpecs,
   observatory_summary: {
     description:
       "Read scoped installation run counts, successful executions and elapsed durations by project.",
@@ -1714,6 +1721,20 @@ export async function dispatchTool(opts: {
       code: "CONFIG",
       message: "Invalid installation pagination or selection",
     };
+  let repositoryRoute: ReturnType<typeof routeSpaceRepositoryTool> | undefined;
+
+  if (isSpaceRepositoryTool(name)) {
+    const input = spaceRepositoryInputs[name].safeParse(normalizedArgs);
+
+    if (!input.success)
+      return {
+        isError: true,
+        status: 422,
+        code: "CONFIG",
+        message: "Invalid Space repository source selection",
+      };
+    repositoryRoute = routeSpaceRepositoryTool(name, input.data);
+  }
   const librarian = opts.toolset === "librarian";
   const confirmation =
     name === "agent_vault_propose_edit"
@@ -1754,7 +1775,7 @@ export async function dispatchTool(opts: {
         }
       : installationPage
         ? routeInstallationPage(name, installationPage.data)
-        : resolveRouting(name, normalizedArgs);
+        : (repositoryRoute ?? resolveRouting(name, normalizedArgs));
   const headers =
     typeof contextKey === "string" && contextKey.length > 0
       ? { "Idempotency-Key": contextKey }
@@ -1790,6 +1811,7 @@ export async function dispatchTool(opts: {
       isVaultIndexTool(name) ||
       name === "agent_memory_write" ||
       isKnowledgeTool(name) ||
+      isSpaceRepositoryTool(name) ||
       name.startsWith("stand_operation_")
     )
       return structuredResponseToToolError(res);
@@ -2921,12 +2943,16 @@ export function toolNamesForToolset(
   scopes: readonly string[] = [],
   askHumanOrigin?: string,
 ): string[] {
-  const names = Object.keys(TOOL_SPECS);
+  const names = Object.keys(TOOL_SPECS).filter(
+    (name) => toolset === "space-librarian" || !isSpaceRepositoryTool(name),
+  );
 
   if (!isToolsetName(toolset)) {
     const personal = new Set<string>(PERSONAL_KNOWLEDGE_TOOLS);
 
-    return names.filter((name) => !personal.has(name) && name !== "product_artifact_publish");
+    return names.filter(
+      (name) => !personal.has(name) && name !== "product_artifact_publish",
+    );
   }
 
   const selection =

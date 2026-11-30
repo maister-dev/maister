@@ -3029,6 +3029,19 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "lib/spaces/toolset.ts",
+      "repository-worktree",
+      "ADR-229: isolated empty working directory and L2 adapter deny settings for scoped Space Librarian turns under `_librarian` — Stage C workspace cut",
+      [
+        [
+          "materializeSpaceLibrarianAdapterSettings",
+          "lib/atomic.ts#atomicWriteText",
+          "wrapper",
+        ],
+        ["ensureSpaceLibrarianWorkspace", "node:fs/promises.mkdir", "write"],
+      ],
+    ),
+    ...classified(
       "lib/queries/project-directory.ts",
       "repository-worktree",
       "ADR-186 project directory: a bounded, symlink-refusing read of the registered repository's README first paragraph — Stage C repository cut",
@@ -3286,6 +3299,24 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         lifetime:
           "until S4.8 revokes import authority after the guarded cutover",
       },
+    ),
+    ...classified(
+      "lib/spaces/release-adapters/native-package.ts",
+      "repository-worktree",
+      "The fenced release step uses native package attachment against the enrolled repository project",
+      [
+        [
+          "adoptNativeRelease",
+          "lib/packages/attach.ts#changeLaunchPackage",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "scripts/record-space-qualification.ts",
+      "build-tooling",
+      "The trusted qualification CLI reads its explicit report input outside the Web process",
+      [["main", "node:fs/promises.readFile", "read"]],
     ),
     ...classified(
       "scripts/smoke-production-image.ts",
@@ -3589,6 +3620,9 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ]),
   ...wrappers("lib/librarian/workspace.ts", "repository-worktree", [
     ["ensureLibrarianWorkspace", false],
+  ]),
+  ...wrappers("lib/spaces/toolset.ts", "repository-worktree", [
+    ["ensureSpaceLibrarianWorkspace", false],
   ]),
   ...wrappers("lib/agents/effective.ts", "repository-worktree", [
     ["resolveEffectiveAgentDefinition", false],

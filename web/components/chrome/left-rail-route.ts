@@ -47,6 +47,8 @@ export function railSectionForPathname(
   if (
     isPathPrefix(path, "/projects") ||
     isPathPrefix(path, "/product/projects") ||
+    isPathPrefix(path, "/spaces") ||
+    isPathPrefix(path, "/product/spaces") ||
     isPathPrefix(path, "/runs") ||
     isPathPrefix(path, "/scratch-runs")
   ) {

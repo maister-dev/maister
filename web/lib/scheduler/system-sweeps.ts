@@ -407,6 +407,18 @@ export async function runSystemSweep(
     );
   }
 
+  try {
+    const { recoverExpiredReleaseClaims } = await import("@/lib/spaces/release-recovery");
+    const released = await recoverExpiredReleaseClaims(getDb());
+    if (released.scanned) log.info(released, "system_sweep release claim reconciliation");
+    errors.push(...released.errors.map((id) => `release claim recovery failed: ${id}`));
+  } catch (error) {
+    const message = "release claim recovery failed";
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error({ errorType: error instanceof Error ? error.name : typeof error }, message);
+  }
+
   if (process.env.MAISTER_STAND_AUTHORITY_PORT) {
     try {
       const recovered = await recoverInterruptedStandOperations(getDb());
@@ -517,6 +529,22 @@ export async function runSystemSweep(
     errors.push(`librarian sweep failed: ${message}`);
     bundleErrors.push(`librarian sweep failed: ${message}`);
     log.error({ err: message }, "system_sweep librarian threw");
+  }
+
+  try {
+    const { reconcileSpaceDiscussionTurns } =
+      await import("@/lib/spaces/scoped-turns");
+    const spaceTurns = await reconcileSpaceDiscussionTurns(getDb());
+
+    if (spaceTurns.timedOut + spaceTurns.staleScoped > 0) {
+      log.warn(spaceTurns, "system_sweep space discussion turns reconciled");
+    }
+  } catch (err) {
+    const message = errorMessage(err);
+
+    errors.push(`space discussion turn sweep failed: ${message}`);
+    bundleErrors.push(`space discussion turn sweep failed: ${message}`);
+    log.error({ err: message }, "system_sweep space discussion turns threw");
   }
 
   try {

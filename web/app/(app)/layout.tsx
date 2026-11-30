@@ -33,9 +33,9 @@ import { getUpdatesCount } from "@/lib/queries/updates";
 import { getProposalReviewCounter } from "@/lib/queries/knowledge-memory-reviews";
 import { getRailWorkspaceGroups } from "@/lib/queries/portfolio";
 import {
-  getActionableProjectIds,
-  getVisibleProjects,
-} from "@/lib/queries/visible-projects";
+  getRailSpacesNavigation,
+  listEnrollableProjects,
+} from "@/lib/spaces/overview";
 import {
   getPlatformDiagnostics,
   getPlatformStatus,
@@ -71,18 +71,24 @@ export default async function AppLayout({
     redirect("/change-password");
   }
   const mode = sessionUser ? await getWorkspaceMode(sessionUser.id) : undefined;
-  const [visibleProjects, actionableProjectIds] = sessionUser
+  const [railSpacesNav, enrollableProjects] = sessionUser
     ? await Promise.all([
-        getVisibleProjects(sessionUser.id, sessionUser.role),
-        getActionableProjectIds(sessionUser.id, sessionUser.role),
+        getRailSpacesNavigation(getDb(), sessionUser),
+        listEnrollableProjects(getDb(), sessionUser),
       ])
-    : [[], []];
-  const railProjects = visibleProjects
-    .map((project) => ({
-      ...project,
-      canStart: actionableProjectIds.includes(project.id),
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    : [
+        {
+          spaces: [],
+          standaloneProjects: [],
+          unboundDiscussions: [],
+          archivedDiscussions: [],
+          canCreateSpace: false,
+        },
+        [],
+      ];
+  const railProjects = [...railSpacesNav.standaloneProjects].sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
 
   // ATN-05 / ADR-169 D7: BOTH counters are computed here, once, and passed
   // down. No surface recomputes its own number, and no badge derives one from
@@ -186,7 +192,15 @@ export default async function AppLayout({
         mode={mode}
         projectNavigation={
           sessionUser ? (
-            <ProjectRail mobile projects={railProjects} />
+            <ProjectRail
+              mobile
+              archivedDiscussions={railSpacesNav.archivedDiscussions}
+              canCreateSpace={railSpacesNav.canCreateSpace}
+              enrollableProjects={enrollableProjects}
+              projects={railProjects}
+              spaces={railSpacesNav.spaces}
+              unboundDiscussions={railSpacesNav.unboundDiscussions}
+            />
           ) : undefined
         }
         sections={railSections}
@@ -216,9 +230,14 @@ export default async function AppLayout({
           preference={mode}
           product={
             <ProductDesktopRail
+              archivedDiscussions={railSpacesNav.archivedDiscussions}
               badges={railBadges}
+              canCreateSpace={railSpacesNav.canCreateSpace}
+              enrollableProjects={enrollableProjects}
               projects={railProjects}
               sections={railSections}
+              spaces={railSpacesNav.spaces}
+              unboundDiscussions={railSpacesNav.unboundDiscussions}
             />
           }
         />

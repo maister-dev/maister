@@ -565,3 +565,382 @@ test("PW-06 rechecks project access before an expanded board loads @product-brow
     );
   }
 });
+
+test.describe.serial("Working Spaces browser & board-deferral checks", () => {
+  test("E2E-SPC-06 SPC-NAV-01 rail grouping, Create space modal, ?fromSpace= origin, chooser, Back and zero board reads @product-browser", async ({
+    page,
+  }) => {
+    const { projAlpha, spaceA, spaceB } = loadFixtures().byKey.spaces;
+    const invocation = invocationFromEnvironment();
+
+    if (!invocation)
+      throw new Error("Expected an isolated production web fixture");
+
+    const readBoardCount = async (projectId: string) => {
+      const log = await readFile(
+        path.join(invocation.directory, "e2e-web.log"),
+        "utf8",
+      );
+
+      return log
+        .split("\n")
+        .filter(
+          (line) =>
+            line.includes('"msg":"full board read"') &&
+            line.includes(`"projectId":"${projectId}"`),
+        ).length;
+    };
+
+    const createdSlug = `e2e-created-${randomUUID().slice(0, 8)}`;
+    let createdId: string | null = null;
+
+    try {
+      await page.goto("/product");
+      await expect(page.getByTestId("product-spaces-rail")).toBeVisible();
+      await expect(page.locator("#product-project-rail")).toBeVisible();
+
+      const spacesRail = page.getByTestId("product-spaces-rail");
+      const spaceAChevron = spacesRail.getByRole("button", {
+        name: spaceA.name,
+        exact: true,
+      });
+
+      await expect(spaceAChevron).toHaveAttribute("aria-expanded", "false");
+      await spaceAChevron.click();
+      await expect(spaceAChevron).toHaveAttribute("aria-expanded", "true");
+      await expect(page).toHaveURL(/\/product$/);
+
+      // Create a new Space via the rail "+" trigger and verify redirect + toast.
+      await page.getByTestId("desktop-rail-create-space").click();
+      const dialog = page.getByRole("dialog");
+
+      await expect(dialog).toBeVisible();
+      await dialog.getByLabel("Name").fill("E2E Created Space");
+      await dialog.getByLabel("Slug").fill(createdSlug);
+      await dialog
+        .getByLabel("Description")
+        .fill("Created from product rail modal");
+      await dialog.getByRole("button", { name: "Create space" }).click();
+
+      await page.waitForURL(/\/product\/spaces\/[0-9a-f-]+$/i);
+      createdId = new URL(page.url()).pathname.split("/").pop() ?? null;
+      await expect(page.getByText("Space created.")).toBeVisible();
+      await expect(
+        page.getByRole("heading", { level: 1, name: "E2E Created Space" }),
+      ).toBeVisible();
+
+      // Navigate from spaceA -> projAlpha (?fromSpace=) with zero full-board reads.
+      const initialReads = await readBoardCount(projAlpha.id);
+
+      await page.goto(`/product/spaces/${spaceA.id}?groupBy=project`);
+      await expect(page.getByTestId("space-projects-grid")).toBeVisible();
+      await page
+        .getByTestId("space-projects-grid")
+        .getByRole("link", { name: projAlpha.name, exact: true })
+        .click();
+      await expect(page).toHaveURL(
+        `/product/projects/${projAlpha.slug}?fromSpace=${spaceA.id}`,
+      );
+      expect(await readBoardCount(projAlpha.id)).toBe(initialReads);
+      await expect(
+        page.getByRole("button", { name: "Task board", exact: true }),
+      ).toHaveAttribute("aria-expanded", "false");
+
+      // Go to space returns deterministically to spaceA.
+      await page.getByTestId("space-origin-direct").click();
+      await expect(page).toHaveURL(`/product/spaces/${spaceA.id}`);
+
+      // Direct entry without ?fromSpace= shows access-filtered chooser (spaceA + spaceB).
+      await page.goto(`/product/projects/${projAlpha.slug}`);
+      expect(await readBoardCount(projAlpha.id)).toBe(initialReads);
+      const chooser = page.getByTestId("space-origin-chooser");
+
+      await expect(chooser).toBeVisible();
+      await chooser.click();
+      const chooserList = page.getByTestId("space-origin-chooser-list");
+
+      await expect(
+        chooserList.getByRole("link", { name: spaceA.name, exact: true }),
+      ).toBeVisible();
+      await expect(
+        chooserList.getByRole("link", { name: spaceB.name, exact: true }),
+      ).toBeVisible();
+      await chooserList
+        .getByRole("link", { name: spaceB.name, exact: true })
+        .click();
+      await expect(page).toHaveURL(`/product/spaces/${spaceB.id}`);
+
+      await page.goBack();
+      await expect(page).toHaveURL(`/product/projects/${projAlpha.slug}`);
+    } finally {
+      if (createdId) {
+        await withE2EDb((pool) =>
+          pool.query("DELETE FROM spaces WHERE id = $1", [createdId]),
+        );
+      }
+    }
+  });
+
+  test("SPC-NAV-02 engineering entry points, mode switch symmetry, empty and retired spaces @product-browser", async ({
+    page,
+  }) => {
+    const { projAlpha, spaceA, spaceEmpty, spaceRetired } =
+      loadFixtures().byKey.spaces;
+
+    try {
+      // Desk strip + zero permanent "Spaces" nav item in Engineering left rail.
+      await page.goto("/");
+      const strip = page.getByRole("main").getByTestId("desk-spaces-strip");
+
+      await expect(strip).toBeVisible();
+      await expect(
+        strip.getByRole("link", { name: new RegExp(spaceA.name) }),
+      ).toHaveAttribute("href", `/spaces/${spaceA.id}`);
+      await expect(
+        page
+          .locator("aside nav")
+          .getByRole("link", { name: "Spaces", exact: true }),
+      ).toHaveCount(0);
+
+      // Portfolio project card Space chip.
+      await page.goto("/projects");
+      await expect(
+        page
+          .getByTestId("project-card-spaces")
+          .getByRole("link", { name: spaceA.name, exact: true })
+          .first(),
+      ).toHaveAttribute("href", `/spaces/${spaceA.id}`);
+
+      // Engineering project board header Space chooser/chip.
+      await page.goto(`/projects/${projAlpha.slug}`);
+      const boardHeader = page.getByTestId("project-board-header");
+
+      await boardHeader.getByTestId("space-origin-chooser").click();
+      await expect(
+        boardHeader
+          .getByTestId("space-origin-chooser-list")
+          .getByRole("link", { name: spaceA.name, exact: true }),
+      ).toHaveAttribute("href", `/spaces/${spaceA.id}`);
+
+      // /spaces/[spaceId] <-> /product/spaces/[spaceId] mode switch symmetry.
+      await page.goto(`/spaces/${spaceA.id}`);
+      await expect(page.getByTestId("engineering-space-view")).toBeVisible();
+      await expect(page.getByTestId("engineering-release-work")).toBeVisible();
+
+      const mode = page.getByTestId("workspace-mode-desktop");
+
+      await mode.getByRole("button", { name: "Product", exact: true }).click();
+      await expect(page).toHaveURL(`/product/spaces/${spaceA.id}`);
+      await expect(page.getByTestId("space-overview")).toBeVisible();
+
+      await mode
+        .getByRole("button", { name: "Engineering", exact: true })
+        .click();
+      await expect(page).toHaveURL(`/spaces/${spaceA.id}`);
+      await expect(page.getByTestId("engineering-space-view")).toBeVisible();
+
+      // Empty space renders Add/Manage project CTA cleanly.
+      await page.goto(`/product/spaces/${spaceEmpty.id}?groupBy=project`);
+      await expect(page.getByTestId("space-empty-projects")).toBeVisible();
+      await expect(
+        page.getByTestId("space-empty-projects").getByRole("button", {
+          name: "Manage space",
+        }),
+      ).toBeVisible();
+
+      // Retired space renders banner, keeps readable project link, and disables edits.
+      await page.goto(`/product/spaces/${spaceRetired.id}?groupBy=project`);
+      await expect(page.getByTestId("space-retired-banner")).toBeVisible();
+      await expect(
+        page
+          .getByTestId("space-projects-grid")
+          .getByRole("link", { name: projAlpha.name, exact: true }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Manage space" }).click();
+      const managePanel = page.getByTestId("space-manage-panel");
+
+      await expect(managePanel).toBeVisible();
+      await expect(managePanel.getByLabel("Name")).toBeDisabled();
+      await expect(
+        managePanel.getByRole("button", { name: "Restore space" }),
+      ).toBeEnabled();
+    } finally {
+      await page.goto(`/spaces/${spaceA.id}`).catch(() => {});
+      const engBtn = page
+        .getByTestId("workspace-mode-desktop")
+        .getByRole("button", { name: "Engineering", exact: true });
+
+      if (await engBtn.isVisible().catch(() => false)) {
+        await engBtn.click().catch(() => {});
+      }
+    }
+  });
+});
+
+test("SPC-AUTH-01 enforces Space isolation for global admin without membership and restricted member", async ({
+  browser,
+  baseURL,
+}) => {
+  const {
+    projAlpha,
+    projBeta,
+    spaceA,
+    spaceB,
+    restrictedMember,
+    globalAdminNoSpace,
+  } = loadFixtures().byKey.spaces;
+
+  // 1. Global admin with zero space_members rows gets 404 and zero leakage.
+  const adminCtx = await browser.newContext({
+    baseURL,
+    storageState: { cookies: [], origins: [] },
+  });
+
+  try {
+    const adminPage = await adminCtx.newPage();
+
+    await adminPage.goto("/login");
+    await adminPage
+      .locator('input[name="email"]')
+      .fill(globalAdminNoSpace.email);
+    await adminPage
+      .locator('input[name="password"]')
+      .fill(globalAdminNoSpace.password);
+    await adminPage.locator('form button[type="submit"]').click();
+    await adminPage.waitForURL((url) => !url.pathname.startsWith("/login"));
+
+    // Next streams the app shell via loading.tsx before notFound() renders inside RSC.
+    await adminPage.goto(`/product/spaces/${spaceA.id}`);
+    await expect(
+      adminPage.getByRole("heading", { name: "404", exact: true }),
+    ).toBeVisible();
+    await expect(adminPage.getByTestId("space-overview")).toHaveCount(0);
+    await expect(adminPage.getByText(spaceA.name, { exact: true })).toHaveCount(
+      0,
+    );
+
+    await adminPage.goto(`/spaces/${spaceA.id}`);
+    await expect(
+      adminPage.getByRole("heading", { name: "404", exact: true }),
+    ).toBeVisible();
+    await expect(adminPage.getByTestId("engineering-space-view")).toHaveCount(
+      0,
+    );
+    await expect(adminPage.getByText(spaceA.name, { exact: true })).toHaveCount(
+      0,
+    );
+
+    expect(
+      (await adminPage.request.get(`/api/spaces/${spaceA.id}`)).status(),
+    ).toBe(404);
+
+    await adminPage.goto("/");
+    await expect(
+      adminPage
+        .getByTestId("desk-spaces-strip")
+        .getByRole("link", { name: new RegExp(spaceA.name) }),
+    ).toHaveCount(0);
+
+    await adminPage.goto(`/product/projects/${projAlpha.slug}`);
+    await expect(adminPage.getByText(spaceA.name, { exact: true })).toHaveCount(
+      0,
+    );
+  } finally {
+    await adminCtx.close();
+  }
+
+  // 2. Restricted member sees only authorized project inside Space A and only Space A on projAlpha.
+  const memberCtx = await browser.newContext({
+    baseURL,
+    storageState: { cookies: [], origins: [] },
+  });
+
+  try {
+    const memberPage = await memberCtx.newPage();
+
+    await memberPage.goto("/login");
+    await memberPage
+      .locator('input[name="email"]')
+      .fill(restrictedMember.email);
+    await memberPage
+      .locator('input[name="password"]')
+      .fill(restrictedMember.password);
+    await memberPage.locator('form button[type="submit"]').click();
+    await memberPage.waitForURL((url) => !url.pathname.startsWith("/login"));
+
+    await memberPage.goto(`/product/spaces/${spaceA.id}?groupBy=project`);
+    await expect(
+      memberPage
+        .getByTestId("space-projects-grid")
+        .getByRole("link", { name: projAlpha.name, exact: true }),
+    ).toBeVisible();
+    await expect(memberPage.getByText(projBeta.name)).toHaveCount(0);
+
+    await memberPage.goto(`/product/projects/${projAlpha.slug}`);
+    await expect(memberPage.getByTestId("space-origin-direct")).toContainText(
+      spaceA.name,
+    );
+    await expect(
+      memberPage.getByText(spaceB.name, { exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await memberCtx.close();
+  }
+});
+
+test("SPC-I18N-01 renders Space routes cleanly in RU/EN, light/dark themes, and narrow mobile drawer @product-browser", async ({
+  baseURL,
+  page,
+}) => {
+  const { spaceA, spaceB } = loadFixtures().byKey.spaces;
+  const origin = new URL(baseURL ?? "http://localhost:3100").origin;
+  const missingHits: string[] = [];
+
+  page.on("console", (msg) => {
+    if (msg.text().includes("MISSING_MESSAGE")) {
+      missingHits.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => {
+    if (err.message.includes("MISSING_MESSAGE")) {
+      missingHits.push(err.message);
+    }
+  });
+
+  for (const theme of ["light", "dark"] as const) {
+    await page.context().addCookies([
+      { name: "NEXT_LOCALE", value: "ru", url: origin },
+      { name: "theme", value: theme, url: origin },
+    ]);
+
+    await page.goto(`/product/spaces/${spaceA.id}?groupBy=project`);
+    await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+    await expect(page.locator("html")).toHaveClass(
+      new RegExp(`\\b${theme}\\b`),
+    );
+    await expect(
+      page.getByRole("button", { name: "По проектам", exact: true }),
+    ).toBeVisible();
+
+    await page.goto(`/spaces/${spaceA.id}`);
+    await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+    await expect(
+      page.getByRole("heading", { name: "Доступные проекты" }),
+    ).toBeVisible();
+  }
+
+  await page.setViewportSize({ width: 412, height: 820 });
+  await page.goto(`/product/spaces/${spaceA.id}`);
+  expect(
+    await page.locator("body").evaluate((body) => body.scrollWidth),
+  ).toBeLessThanOrEqual(413);
+
+  await page.getByTestId("mobile-rail-toggle").click();
+  const drawer = page.getByTestId("mobile-rail-drawer");
+
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole("link", { name: spaceB.name, exact: true }).click();
+  await expect(page).toHaveURL(`/product/spaces/${spaceB.id}`);
+  await expect(page.getByTestId("mobile-rail-drawer")).toHaveCount(0);
+  expect(missingHits).toEqual([]);
+});

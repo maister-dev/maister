@@ -172,7 +172,8 @@ mAIster/
     │   ├── board-column.tsx        # Board column (Backlog / In Flight)
     │   ├── task-card.tsx           # Task card on board (carries Launch button when in Backlog)
     │   ├── hitl-form.tsx           # Inline form rendered from JSON Schema
-    │   └── inbox-block.tsx         # HITL Inbox panel on board page
+    │   ├── inbox-block.tsx         # HITL Inbox panel on board page
+    │   └── spaces/                 # Phase 1 Space UI (create-space-modal, space-overview, space-manage-panel, space-origin-bar, engineering-space-view); Phases 2–6 surfaces planned
     │
     ├── config/                     # ── SITE-LEVEL CONFIG (static) ──
     │   ├── site.ts                 # navItems (Portfolio/Projects/Settings)
@@ -188,6 +189,7 @@ mAIster/
     │   ├── flows.ts                # Flow plugin install: git clone --branch <tag>, symlink, manifest validation
     │   ├── executors.ts            # Executor registry + override resolution
     │   ├── projects.ts             # Project registry CRUD, recursive MAISTER_PROJECTS_DIR scan, Flow install on register
+    │   ├── spaces/                 # (Phase 1 Implemented) access.ts, store.ts, overview.ts, http.ts, server-only; schemas.ts, types.ts, ui-helpers.ts client-safe; Phases 2–6 modules (conversations, proposals, confirm, initiatives, evidence, review, release-*) planned
     │   ├── scheduler.ts            # Global concurrency cap + Pending queue
     │   ├── reconcile.ts            # Startup: runs vs git worktree list vs supervisor sessions
     │   └── db/                     # ── PERSISTENCE LAYER ──
@@ -343,7 +345,7 @@ Representative members: `errors-core`, `config.schema`,
 `flows/graph/{compile,topology,presentation-layout}`, `flows/editor/*`
 (pure reducers), `flows/artifact-frontmatter`, `flows/artifact-validate`,
 `flows/shell-lint`, `flows/authored-lint`, the `board/*-layout`
-projections, and the client UI utilities (`theme`, `i18n`,
+projections, `spaces/{types,schemas,ui-helpers}`, and the client UI utilities (`theme`, `i18n`,
 `use-run-stream`, `use-run-workbench-stream`), plus the zod-only
 `runs/peek-stream-contract` and type-only `runs/peek-types`. Everything else in `lib/` stays server-only and
 should carry the `"server-only"` guard when it touches `node:*`, db, or

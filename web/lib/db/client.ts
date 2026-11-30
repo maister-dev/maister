@@ -81,7 +81,9 @@ export function getDb(): ReturnType<typeof buildClient> {
 }
 
 /** Notification clients are autocommit and never borrow a query-pool slot. */
-export function createDbNotificationClient(): Client {
+export function createDbNotificationClient(
+  applicationName = "maister-run-peek",
+): Client {
   if (lifecycle.closing)
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
@@ -90,7 +92,7 @@ export function createDbNotificationClient(): Client {
 
   return new Client({
     connectionString: resolvePostgresDbUrl(),
-    application_name: "maister-run-peek",
+    application_name: applicationName,
   });
 }
 

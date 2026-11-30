@@ -598,6 +598,7 @@ it("IT-CBX-01 company migration preserves existing project data and identity acr
     bound_run_id: null,
     origin_kind: null,
     revocation_reason: null,
+    space_discussion_turn_id: null,
   });
   expect(Object.keys(after).sort()).toEqual(
     [

@@ -34,6 +34,7 @@ import { getOpenWaitLabels } from "@/lib/waits/attention";
 import { buildWorkRowsLabels } from "@/lib/work/work-row-labels";
 import { countWorkInFlightByStage } from "@/lib/work/stage-counts";
 import { getActivityCursor } from "@/lib/queries/activity-cursor";
+import { getDeskSpaceSummaries } from "@/lib/spaces/overview";
 import {
   decisionQueueReadsRepoFiles,
   getDecisionsQueue,
@@ -87,28 +88,41 @@ export default async function DeskPage({
   searchParams: SearchParams;
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
-  const [params, t, tInbox, tPortfolio, tStage, tWork, tActivity, locale] =
-    await Promise.all([
-      searchParams,
-      getTranslations("desk"),
-      getTranslations("inbox"),
-      getTranslations("portfolio"),
-      getTranslations("workStage"),
-      getTranslations("work"),
-      getTranslations("activityFeed"),
-      getLocale(),
-    ]);
+  const [
+    params,
+    t,
+    tInbox,
+    tPortfolio,
+    tStage,
+    tWork,
+    tActivity,
+    tSpaces,
+    locale,
+  ] = await Promise.all([
+    searchParams,
+    getTranslations("desk"),
+    getTranslations("inbox"),
+    getTranslations("portfolio"),
+    getTranslations("workStage"),
+    getTranslations("work"),
+    getTranslations("activityFeed"),
+    getTranslations("spaces"),
+    getLocale(),
+  ]);
 
   // ADR-169 D8/ATN-05: `getDecisionsQueue` is the ONE canonical queue, and it is
   // React-`cache`d — so the rail badge, `/inbox` and this page are the same
   // computation rather than three free to disagree.
-  const [portfolio, queue, table, feed, cursor] = await Promise.all([
-    getPortfolio(user.id, user.role),
-    getDecisionsQueue(user.id, user.role),
-    getWorkTable({ id: user.id, role: user.role }),
-    getCrossProjectActivityFeed({ id: user.id, role: user.role }),
-    getActivityCursor(user.id),
-  ]);
+  const [portfolio, queue, table, feed, cursor, deskSpaces] = await Promise.all(
+    [
+      getPortfolio(user.id, user.role),
+      getDecisionsQueue(user.id, user.role),
+      getWorkTable({ id: user.id, role: user.role }),
+      getCrossProjectActivityFeed({ id: user.id, role: user.role }),
+      getActivityCursor(user.id),
+      getDeskSpaceSummaries(getDb(), user),
+    ],
+  );
 
   const now = new Date();
   // Flagged tasks and addressed clarifications retain direct action cards.
@@ -208,7 +222,36 @@ export default async function DeskPage({
 
   return (
     <div className="flex w-full flex-col gap-7">
-      <PageHeader eyebrow={t("eyebrow")} title={t("title")} />
+      <PageHeader
+        eyebrow={t("eyebrow")}
+        title={t("title")}
+        below={
+          deskSpaces.length > 0 ? (
+            <nav
+              aria-label={tSpaces("deskStripTitle")}
+              className="flex flex-wrap items-center gap-2 pt-1"
+              data-testid="desk-spaces-strip"
+            >
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
+                {tSpaces("deskStripTitle")}
+              </span>
+              {deskSpaces.map((space) => (
+                <Link
+                  key={space.id}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-paper px-2.5 py-1 text-xs font-medium text-ink no-underline hover:border-amber hover:bg-ivory"
+                  href={`/spaces/${space.id}`}
+                  prefetch={false}
+                >
+                  <span>{space.name}</span>
+                  <span className="font-mono text-[10px] text-mute">
+                    {space.visibleProjectCount}
+                  </span>
+                </Link>
+              ))}
+            </nav>
+          ) : null
+        }
+      />
 
       <NowTiles
         activeStage={activeStage}

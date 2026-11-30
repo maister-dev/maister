@@ -1,10 +1,8 @@
-import {
-  dependencyAttemptStatuses,
-  dependencyKinds,
-  dependencyStages,
-  type ProjectDependencyPin,
-  type DependencyCheckpoint,
-} from "@/lib/project-dependencies/types";
+import type {
+  SpaceProposalPayload,
+  SpaceProposalDiff,
+  SpaceProposalConfirmReceipt,
+} from "@/lib/spaces/proposal-contract";
 import type { ProjectAgentProfileSnapshot } from "@/lib/agents/project-instance-profile";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
 import type {
@@ -181,6 +179,13 @@ import {
 } from "drizzle-orm/pg-core";
 
 import {
+  dependencyAttemptStatuses,
+  dependencyKinds,
+  dependencyStages,
+  type ProjectDependencyPin,
+  type DependencyCheckpoint,
+} from "@/lib/project-dependencies/types";
+import {
   companyAgentSnapshotShape,
   companyFlowSnapshotShape,
 } from "@/lib/agents/company-agent-scope-schema";
@@ -215,6 +220,22 @@ import {
   STAND_VERIFICATION_STATES,
 } from "@/lib/stand-operations/operation-types";
 import { PROMPT_OWNER_SHAPES } from "@/lib/execution-host/prompt-owner-contract";
+import {
+  SPACE_DISCUSSION_CHANGE_KINDS,
+  SPACE_DISCUSSION_EVENT_TYPES,
+  SPACE_DISCUSSION_MESSAGE_ROLES,
+  SPACE_DISCUSSION_SCOPE_KINDS,
+  SPACE_DISCUSSION_SOURCE_KINDS,
+  SPACE_DISCUSSION_STATUSES,
+  SPACE_DISCUSSION_TARGET_SCOPE_KINDS,
+  SPACE_DISCUSSION_TURN_STATUSES,
+  SPACE_IDEMPOTENCY_SCOPES,
+  SPACE_PROJECT_STATUSES,
+  SPACE_REFERENCE_KINDS,
+  SPACE_ROLES,
+  SPACE_STATUSES,
+  type SpaceDiscussionVisibilityRef,
+} from "@/lib/spaces/types";
 import {
   ASSIGNMENT_STATES,
   COMMAND_KINDS,
@@ -643,47 +664,62 @@ export const platformAcpRunners = pgTable(
   }),
 );
 
-export const platformRuntimeSettings = pgTable("platform_runtime_settings", {
-  id: text("id").primaryKey().default("singleton"),
-  defaultRunnerId: text("default_runner_id")
-    .notNull()
-    .references(() => platformAcpRunners.id),
-  webhooksEnabled: boolean("webhooks_enabled").notNull().default(true),
-  autonomousCompletionEnabled: boolean("autonomous_completion_enabled")
-    .notNull()
-    .default(false),
-  autonomousCompletionRevision: integer("autonomous_completion_revision")
-    .notNull()
-    .default(0),
-  // ADR-122 (Project Brain): OpenAI-compatible embedding + distillation provider
-  // config. All nullable. API keys are `env:NAME` references only — never the
-  // raw secret. Changing embedding_model/embedding_dimensions is a reindex
-  // generation, never a schema migration.
-  embeddingBaseUrl: text("embedding_base_url"),
-  embeddingModel: text("embedding_model"),
-  embeddingDimensions: integer("embedding_dimensions"),
-  embeddingApiKeyRef: text("embedding_api_key_ref"),
-  distillBaseUrl: text("distill_base_url"),
-  distillModel: text("distill_model"),
-  distillApiKeyRef: text("distill_api_key_ref"),
-  // ADR-185 (migration 0184): the personal librarian is off until an admin
-  // enables it and names a read-only-capable runner.
-  librarianEnabled: boolean("librarian_enabled").notNull().default(false),
-  librarianRunnerId: text("librarian_runner_id").references(
-    (): AnyPgColumn => platformAcpRunners.id,
-    { onDelete: "set null" },
-  ),
-  workspaceIntegrityMaxSizeMiB: integer("workspace_integrity_max_size_mib"),
-  workspaceIntegrityMaxDurationSeconds: integer("workspace_integrity_max_duration_seconds"),
-  workspaceIntegrityMaxEntries: integer("workspace_integrity_max_entries"),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
-    .notNull()
-    .defaultNow(),
-}, (t) => [
-  check("platform_workspace_integrity_size_range", sql`${t.workspaceIntegrityMaxSizeMiB} BETWEEN 1 AND 8192`),
-  check("platform_workspace_integrity_duration_range", sql`${t.workspaceIntegrityMaxDurationSeconds} BETWEEN 1 AND 240`),
-  check("platform_workspace_integrity_entries_range", sql`${t.workspaceIntegrityMaxEntries} BETWEEN 1 AND 500000`),
-]);
+export const platformRuntimeSettings = pgTable(
+  "platform_runtime_settings",
+  {
+    id: text("id").primaryKey().default("singleton"),
+    defaultRunnerId: text("default_runner_id")
+      .notNull()
+      .references(() => platformAcpRunners.id),
+    webhooksEnabled: boolean("webhooks_enabled").notNull().default(true),
+    autonomousCompletionEnabled: boolean("autonomous_completion_enabled")
+      .notNull()
+      .default(false),
+    autonomousCompletionRevision: integer("autonomous_completion_revision")
+      .notNull()
+      .default(0),
+    // ADR-122 (Project Brain): OpenAI-compatible embedding + distillation provider
+    // config. All nullable. API keys are `env:NAME` references only — never the
+    // raw secret. Changing embedding_model/embedding_dimensions is a reindex
+    // generation, never a schema migration.
+    embeddingBaseUrl: text("embedding_base_url"),
+    embeddingModel: text("embedding_model"),
+    embeddingDimensions: integer("embedding_dimensions"),
+    embeddingApiKeyRef: text("embedding_api_key_ref"),
+    distillBaseUrl: text("distill_base_url"),
+    distillModel: text("distill_model"),
+    distillApiKeyRef: text("distill_api_key_ref"),
+    // ADR-185 (migration 0184): the personal librarian is off until an admin
+    // enables it and names a read-only-capable runner.
+    librarianEnabled: boolean("librarian_enabled").notNull().default(false),
+    librarianRunnerId: text("librarian_runner_id").references(
+      (): AnyPgColumn => platformAcpRunners.id,
+      { onDelete: "set null" },
+    ),
+    workspaceIntegrityMaxSizeMiB: integer("workspace_integrity_max_size_mib"),
+    workspaceIntegrityMaxDurationSeconds: integer(
+      "workspace_integrity_max_duration_seconds",
+    ),
+    workspaceIntegrityMaxEntries: integer("workspace_integrity_max_entries"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      "platform_workspace_integrity_size_range",
+      sql`${t.workspaceIntegrityMaxSizeMiB} BETWEEN 1 AND 8192`,
+    ),
+    check(
+      "platform_workspace_integrity_duration_range",
+      sql`${t.workspaceIntegrityMaxDurationSeconds} BETWEEN 1 AND 240`,
+    ),
+    check(
+      "platform_workspace_integrity_entries_range",
+      sql`${t.workspaceIntegrityMaxEntries} BETWEEN 1 AND 500000`,
+    ),
+  ],
+);
 
 // Platform-scoped MCP capability catalog (M27/T-C2, ADR-067). Admin CRUD mirrors
 // platform_acp_runners (ADR-065). ADR-179: `env`/`headers` are
@@ -2282,7 +2318,14 @@ export const flowRunnerRemaps = pgTable(
 );
 
 // ADR-185: `librarian` is the personal librarian's project-less conversation run.
-export const RUN_KINDS = ["flow", "scratch", "agent", "librarian"] as const;
+// ADR-229: `space_librarian` is the isolated, non-persistent scoped Space discussion turn run.
+export const RUN_KINDS = [
+  "flow",
+  "scratch",
+  "agent",
+  "librarian",
+  "space_librarian",
+] as const;
 export type RunKind = (typeof RUN_KINDS)[number];
 
 export type DeliveryDiffStat = {
@@ -2906,6 +2949,12 @@ export const runs = pgTable(
       "runs_librarian_shape_check",
       sql`${t.runKind} <> 'librarian' OR (${t.projectId} IS NULL AND ${t.taskId} IS NULL AND ${t.persistent} = true AND ${t.createdByUserId} IS NOT NULL AND ${t.agentWorkspace} IS NOT DISTINCT FROM 'none')`,
     ),
+    // ADR-229: a space_librarian run is project-less, task-less, non-persistent,
+    // owned by its initiating actor, workspace-less and tagged flow_version='space_librarian'.
+    spaceLibrarianShapeCheck: check(
+      "runs_space_librarian_shape_check",
+      sql`${t.runKind} <> 'space_librarian' OR (${t.projectId} IS NULL AND ${t.taskId} IS NULL AND ${t.persistent} = false AND ${t.createdByUserId} IS NOT NULL AND ${t.agentWorkspace} IS NOT DISTINCT FROM 'none' AND ${t.flowVersion} IS NOT DISTINCT FROM 'space_librarian')`,
+    ),
     uniqLibrarianOperation: unique("runs_librarian_operation_uq").on(
       t.librarianOperationId,
     ),
@@ -3097,7 +3146,9 @@ export const executionHosts = pgTable(
     // E-EH-01: at most one live legacy default.
     uniqLocalActive: uniqueIndex("execution_hosts_local_active_uq")
       .on(t.kind)
-      .where(sql`${t.kind} = 'local_direct' AND ${t.retiredAt} IS NULL AND coalesce(${t.transport}->>'role', 'default') = 'default'`),
+      .where(
+        sql`${t.kind} = 'local_direct' AND ${t.retiredAt} IS NULL AND coalesce(${t.transport}->>'role', 'default') = 'default'`,
+      ),
     kindCheck: check(
       "execution_hosts_kind_check",
       inLiteralList(t.kind, EXECUTION_HOST_KINDS),
@@ -3112,18 +3163,22 @@ export const executionHosts = pgTable(
 export const executionHostLosses = pgTable(
   "execution_host_losses",
   {
-    executionHostId: text("execution_host_id").primaryKey()
+    executionHostId: text("execution_host_id")
+      .primaryKey()
       .references(() => executionHosts.id, { onDelete: "restrict" }),
     hostKey: text("host_key").notNull(),
     observedBootId: text("observed_boot_id").notNull(),
     operatorId: text("operator_id").notNull(),
     isolationEvidenceRef: text("isolation_evidence_ref").notNull(),
     recordedAt: timestamp("recorded_at", { withTimezone: true, mode: "date" })
-      .notNull().defaultNow(),
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
-    evidenceRef: check("execution_host_losses_evidence_ref_check",
-      sql`${t.isolationEvidenceRef} ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{2,159}$'`),
+    evidenceRef: check(
+      "execution_host_losses_evidence_ref_check",
+      sql`${t.isolationEvidenceRef} ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{2,159}$'`,
+    ),
   }),
 );
 
@@ -3290,6 +3345,7 @@ export const executionCommands = pgTable(
         "agent_turn",
         "sync_resolution",
         "librarian_turn",
+        "space_discussion_turn",
       ],
     }),
     ownerRef: jsonb("owner_ref").$type<PromptOwnerReference>(),
@@ -3398,10 +3454,10 @@ export const executionCommands = pgTable(
       sql`${t.createIntent} IS NULL OR (${t.kind} = 'session.create'
         AND jsonb_typeof(${t.createIntent}) = 'object' AND ${t.createIntent}->'version' = '1'::jsonb
         AND jsonb_typeof(${t.createIntent}->'owner') = 'object'
-        AND ${t.createIntent}->'owner'->>'variant' IN ('node', 'gate_ai', 'gate_skill', 'agent', 'librarian', 'consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume')
+        AND ${t.createIntent}->'owner'->>'variant' IN ('node', 'gate_ai', 'gate_skill', 'agent', 'librarian', 'consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion')
         AND (${t.createIntent} - ARRAY['version','owner','operationKey','generation','supersedesCommandId','sessionFallback','requestCanonicalJson','requestSha256','continuation']) = '{}'::jsonb
         AND jsonb_typeof(${t.createIntent}->'sessionFallback') = 'boolean'
-        AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume') THEN
+        AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion') THEN
           (${sql.join(
             ADDITIONAL_CREATE_OWNER_SHAPES.map(
               ({ variant, keys, operation }) => {
@@ -3494,7 +3550,7 @@ export const executionCommands = pgTable(
         AND (${t.createIntent}->>'requestCanonicalJson')::jsonb->'fence'->>'runId' = ${t.runId}
         AND (${t.createIntent}->>'requestCanonicalJson')::jsonb->'fence'->>'assignmentId' = ${t.executionAssignmentId}
         AND (${t.createIntent}->>'requestCanonicalJson')::jsonb->'fence'->'assignmentEpoch' = to_jsonb(${t.assignmentEpoch})
-        AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('agent', 'librarian', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume') THEN
+        AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('agent', 'librarian', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion') THEN
           NOT ((${t.createIntent}->>'requestCanonicalJson')::jsonb->'payload' ? 'nodeAttemptId')
         ELSE (${t.createIntent}->>'requestCanonicalJson')::jsonb->'payload'->>'nodeAttemptId' = ${t.createIntent}->'owner'->>'nodeAttemptId' END
       ) IS TRUE`,
@@ -3521,7 +3577,9 @@ export const executionCommands = pgTable(
     idxAssignment: index("execution_commands_assignment_idx").on(
       t.executionAssignmentId,
     ),
-    uniqWorkspaceMaterialization: uniqueIndex("execution_commands_workspace_materialize_uq")
+    uniqWorkspaceMaterialization: uniqueIndex(
+      "execution_commands_workspace_materialize_uq",
+    )
       .on(t.executionAssignmentId)
       .where(sql`${t.kind} = 'workspace.materialize'`),
     idxReconciliation: index("execution_commands_reconciliation_idx")
@@ -3568,7 +3626,7 @@ export const executionCommands = pgTable(
     ),
     ownerShapeCheck: check(
       "execution_commands_owner_shape_check",
-      sql`(${t.ownerKind} IS NULL AND ${t.ownerRef} IS NULL AND ${t.logicalOperationKey} IS NULL AND ${t.requestSchema} IS NULL AND ${t.requestSha256} IS NULL) OR (${t.ownerKind} IN ('flow_node_attempt', 'scratch_message', 'gate_chat', 'agent_turn', 'sync_resolution', 'librarian_turn') AND jsonb_typeof(${t.ownerRef}) = 'object' AND ${t.logicalOperationKey} IS NOT NULL AND ${t.requestSchema} IS NOT NULL AND ${t.requestSha256} ~ '^[a-f0-9]{64}$')`,
+      sql`(${t.ownerKind} IS NULL AND ${t.ownerRef} IS NULL AND ${t.logicalOperationKey} IS NULL AND ${t.requestSchema} IS NULL AND ${t.requestSha256} IS NULL) OR (${t.ownerKind} IN ('flow_node_attempt', 'scratch_message', 'gate_chat', 'agent_turn', 'sync_resolution', 'librarian_turn', 'space_discussion_turn') AND jsonb_typeof(${t.ownerRef}) = 'object' AND ${t.logicalOperationKey} IS NOT NULL AND ${t.requestSchema} IS NOT NULL AND ${t.requestSha256} ~ '^[a-f0-9]{64}$')`,
     ),
     requestShapeCheck: check(
       "execution_commands_request_v2_check",
@@ -3598,6 +3656,10 @@ export const executionCommands = pgTable(
             );
             const fields = keys.map((key) => {
               const name = sql.raw(`'${key}'`);
+
+              if (key === "scopeGeneration") {
+                return sql`CASE WHEN jsonb_typeof(${t.ownerRef}->${name}) = 'number' THEN (${t.ownerRef}->>${name})::numeric BETWEEN 1 AND 2147483647 AND (${t.ownerRef}->>${name}) ~ '^[1-9][0-9]*$' ELSE false END`;
+              }
 
               return [
                 "version",
@@ -5573,13 +5635,16 @@ export const executionEventSkips = pgTable(
       .defaultNow(),
   },
   (t) => ({
-    ownerShape: check("execution_event_skips_owner_shape_check", sql`(
+    ownerShape: check(
+      "execution_event_skips_owner_shape_check",
+      sql`(
       (${t.reason} = 'workspace_owner_unverified' AND ${t.runId} IS NULL
         AND ${t.workspaceCommandId} IS NOT NULL AND ${t.envelopeSha256} ~ '^[a-f0-9]{64}$'
         AND ${t.envelopeSha256} IS NOT NULL)
       OR (${t.reason} <> 'workspace_owner_unverified' AND ${t.runId} IS NOT NULL
         AND ${t.workspaceCommandId} IS NULL AND ${t.envelopeSha256} IS NULL)
-    )`),
+    )`,
+    ),
     uniqStreamSequence: unique(
       "execution_event_skips_stream_sequence_unique",
     ).on(t.eventStreamId, t.hostSequence),
@@ -6188,7 +6253,9 @@ export const workspaces = pgTable(
     executionWorkspaceId: text("execution_workspace_id"),
     preparationAssignmentId: text("preparation_assignment_id"),
     workspaceGeneration: integer("workspace_generation"),
-    workspaceMaterializationGeneration: integer("workspace_materialization_generation"),
+    workspaceMaterializationGeneration: integer(
+      "workspace_materialization_generation",
+    ),
     workspaceInputDigest: text("workspace_input_digest"),
     rootWorkspaceId: text("root_workspace_id"),
     legacyHostAdoptionIssue: text("legacy_host_adoption_issue", {
@@ -6411,23 +6478,40 @@ export const workspaces = pgTable(
 export const workspaceInputCaptures = pgTable(
   "workspace_input_captures",
   {
-    workspaceId: text("workspace_id").primaryKey()
+    workspaceId: text("workspace_id")
+      .primaryKey()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     originUserId: text("origin_user_id"),
-    files: jsonb("files").$type<readonly { path: string; base64: string; executable?: true }[]>().notNull(),
+    files: jsonb("files")
+      .$type<readonly { path: string; base64: string; executable?: true }[]>()
+      .notNull(),
     contentDigest: text("content_digest").notNull(),
-    requirementProbeCount: integer("requirement_probe_count").default(0).notNull(),
+    requirementProbeCount: integer("requirement_probe_count")
+      .default(0)
+      .notNull(),
     flowSetupRevisionId: text("flow_setup_revision_id"),
   },
   (t) => ({
-    boundedFiles: check("workspace_input_captures_files_check", sql`
+    boundedFiles: check(
+      "workspace_input_captures_files_check",
+      sql`
       CASE WHEN jsonb_typeof(${t.files}) = 'array'
         THEN jsonb_array_length(${t.files}) <= 255 AND octet_length(${t.files}::text) <= 90 * 1024 * 1024
         ELSE false
-      END`),
-    digestShape: check("workspace_input_captures_digest_check", sql`${t.contentDigest} ~ '^[a-f0-9]{64}$'`),
-    boundedProbes: check("workspace_input_captures_probe_count_check", sql`${t.requirementProbeCount} BETWEEN 0 AND 128`),
-    setupRevisionShape: check("workspace_input_captures_setup_revision_check", sql`${t.flowSetupRevisionId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
+      END`,
+    ),
+    digestShape: check(
+      "workspace_input_captures_digest_check",
+      sql`${t.contentDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+    boundedProbes: check(
+      "workspace_input_captures_probe_count_check",
+      sql`${t.requirementProbeCount} BETWEEN 0 AND 128`,
+    ),
+    setupRevisionShape: check(
+      "workspace_input_captures_setup_revision_check",
+      sql`${t.flowSetupRevisionId} ~ '^[A-Za-z0-9_-]{1,128}$'`,
+    ),
   }),
 );
 
@@ -7883,7 +7967,9 @@ export const runContextUsage = pgTable(
     coverageIncomplete: boolean("coverage_incomplete").notNull().default(false),
     activeCompactions: integer("active_compactions").notNull().default(0),
     completedCompactions: integer("completed_compactions").notNull().default(0),
-    compactionRunSequence: bigint("compaction_run_sequence", { mode: "bigint" }),
+    compactionRunSequence: bigint("compaction_run_sequence", {
+      mode: "bigint",
+    }),
   },
   (t) => ({
     scope: unique("run_context_usage_scope_uq")
@@ -8218,7 +8304,9 @@ export const productArtifactRevisions = pgTable(
   "product_artifact_revisions",
   {
     id: text("id").primaryKey(),
-    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
     resultId: text("result_id").notNull(),
     revision: integer("revision").notNull(),
     predecessorId: text("predecessor_id"),
@@ -8230,15 +8318,34 @@ export const productArtifactRevisions = pgTable(
     turnId: text("turn_id").notNull(),
     title: text("title").notNull(),
     objectId: text("object_id").notNull(),
-    artifactId: text("artifact_id").references(() => artifactInstances.id, { onDelete: "set null" }),
-    abandonedAt: timestamp("abandoned_at", { withTimezone: true, mode: "date" }),
-    reconcileAfter: timestamp("reconcile_after", { withTimezone: true, mode: "date" }),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    artifactId: text("artifact_id").references(() => artifactInstances.id, {
+      onDelete: "set null",
+    }),
+    abandonedAt: timestamp("abandoned_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    reconcileAfter: timestamp("reconcile_after", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
-    intent: uniqueIndex("product_artifact_revisions_intent_idx").on(t.runId, t.intentKey),
-    series: uniqueIndex("product_artifact_revisions_series_idx").on(t.runId, t.resultId, t.revision),
-    artifact: uniqueIndex("product_artifact_revisions_artifact_idx").on(t.artifactId),
+    intent: uniqueIndex("product_artifact_revisions_intent_idx").on(
+      t.runId,
+      t.intentKey,
+    ),
+    series: uniqueIndex("product_artifact_revisions_series_idx").on(
+      t.runId,
+      t.resultId,
+      t.revision,
+    ),
+    artifact: uniqueIndex("product_artifact_revisions_artifact_idx").on(
+      t.artifactId,
+    ),
     settlement: check(
       "product_artifact_revisions_settlement_check",
       sql`${t.artifactId} IS NULL OR ${t.abandonedAt} IS NULL`,
@@ -8257,20 +8364,32 @@ export const productArtifactFeedback = pgTable(
   "product_artifact_feedback",
   {
     id: text("id").primaryKey(),
-    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
-    revisionId: text("revision_id").notNull().references(() => productArtifactRevisions.id, { onDelete: "cascade" }),
-    actorId: text("actor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    messageId: text("message_id").notNull().references(() => runMessages.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    revisionId: text("revision_id")
+      .notNull()
+      .references(() => productArtifactRevisions.id, { onDelete: "cascade" }),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => runMessages.id, { onDelete: "cascade" }),
     targetId: text("target_id").notNull(),
     targetLabel: text("target_label").notNull(),
     requestDigest: text("request_digest").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
     revision: index("product_artifact_feedback_revision_idx").on(t.revisionId),
     run: index("product_artifact_feedback_run_idx").on(t.runId),
     actor: index("product_artifact_feedback_actor_idx").on(t.actorId),
-    message: uniqueIndex("product_artifact_feedback_message_idx").on(t.messageId),
+    message: uniqueIndex("product_artifact_feedback_message_idx").on(
+      t.messageId,
+    ),
     shape: check(
       "product_artifact_feedback_shape_check",
       sql`${t.targetId} ~ '^[1-9][0-9]{0,2}$' AND length(${t.targetLabel}) BETWEEN 1 AND 96 AND ${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
@@ -8282,16 +8401,29 @@ export const productTaskMaterials = pgTable(
   "product_task_materials",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
     runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
-    revisionId: text("revision_id").references(() => productArtifactRevisions.id, { onDelete: "set null" }),
+    revisionId: text("revision_id").references(
+      () => productArtifactRevisions.id,
+      { onDelete: "set null" },
+    ),
     kind: text("kind", { enum: ["artifact", "discussion"] }).notNull(),
     fingerprint: text("fingerprint").notNull(),
-    discussion: jsonb("discussion").$type<readonly { id: string; role: "assistant" | "user"; content: string }[]>(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    discussion:
+      jsonb("discussion").$type<
+        readonly { id: string; role: "assistant" | "user"; content: string }[]
+      >(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
-    identity: uniqueIndex("product_task_materials_source_idx").on(t.taskId, t.fingerprint),
+    identity: uniqueIndex("product_task_materials_source_idx").on(
+      t.taskId,
+      t.fingerprint,
+    ),
     run: index("product_task_materials_run_idx").on(t.runId),
     revision: index("product_task_materials_revision_idx").on(t.revisionId),
     payload: check(
@@ -8307,18 +8439,31 @@ export const productTaskMaterialReceipts = pgTable(
   "product_task_material_receipts",
   {
     id: text("id").primaryKey(),
-    actorId: text("actor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
     intentKey: text("intent_key").notNull(),
     requestDigest: text("request_digest").notNull(),
-    taskId: text("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
     materialIds: jsonb("material_ids").$type<readonly string[]>().notNull(),
   },
   (t) => ({
-    identity: uniqueIndex("product_task_material_receipts_intent_idx").on(t.actorId, t.projectId, t.intentKey),
+    identity: uniqueIndex("product_task_material_receipts_intent_idx").on(
+      t.actorId,
+      t.projectId,
+      t.intentKey,
+    ),
     task: index("product_task_material_receipts_task_idx").on(t.taskId),
-    project: index("product_task_material_receipts_project_idx").on(t.projectId),
-    shape: check("product_task_material_receipts_shape_check",
+    project: index("product_task_material_receipts_project_idx").on(
+      t.projectId,
+    ),
+    shape: check(
+      "product_task_material_receipts_shape_check",
       sql`${t.requestDigest} ~ '^[a-f0-9]{64}$' AND jsonb_typeof(${t.materialIds})='array' AND jsonb_array_length(${t.materialIds}) BETWEEN 1 AND 2`,
     ),
   }),
@@ -9841,7 +9986,7 @@ export const projectTokens = pgTable(
     ),
     name: text("name").notNull(),
     token_kind: text("token_kind", {
-      enum: ["project", "user", "agent", "librarian"],
+      enum: ["project", "user", "agent", "librarian", "space_librarian"],
     })
       .notNull()
       .default("project"),
@@ -9856,6 +10001,9 @@ export const projectTokens = pgTable(
     // ADR-186: a librarian token is minted for exactly one librarian turn and
     // revoked when that turn ends.
     librarian_turn_id: text("librarian_turn_id"),
+    // ADR-229: a space_librarian token is minted for one scoped discussion turn
+    // and revoked when that turn ends.
+    space_discussion_turn_id: text("space_discussion_turn_id"),
     // Native coordinator authority is bound to the exact attempt that received this token.
     knowledge_node_attempt_id: text("knowledge_node_attempt_id").references(
       () => nodeAttempts.id,
@@ -9933,7 +10081,7 @@ export const projectTokens = pgTable(
     ),
     kindCheck: check(
       "project_tokens_kind_check",
-      sql`${t.token_kind} IN ('project', 'user', 'agent', 'librarian')`,
+      sql`${t.token_kind} IN ('project', 'user', 'agent', 'librarian', 'space_librarian')`,
     ),
     originBindingCheck: check(
       "project_tokens_origin_binding_check",
@@ -9967,6 +10115,19 @@ export const projectTokens = pgTable(
     idxLibrarianTurn: index("project_tokens_librarian_turn_idx").on(
       t.librarian_turn_id,
     ),
+    // ADR-229 (migration 0422): scoped Space Librarian turn token.
+    spaceDiscussionTurnFk: foreignKey({
+      name: "project_tokens_space_discussion_turn_fk",
+      columns: [t.space_discussion_turn_id],
+      foreignColumns: [spaceDiscussionTurns.id],
+    }).onDelete("cascade"),
+    spaceLibrarianCheck: check(
+      "project_tokens_space_librarian_check",
+      sql`(${t.token_kind} <> 'space_librarian' AND ${t.space_discussion_turn_id} IS NULL) OR (${t.token_kind} = 'space_librarian' AND ${t.owner_user_id} IS NOT NULL AND ${t.project_id} IS NULL AND ${t.agent_id} IS NULL AND ${t.librarian_turn_id} IS NULL AND ${t.space_discussion_turn_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL)`,
+    ),
+    idxSpaceDiscussionTurn: index(
+      "project_tokens_space_discussion_turn_idx",
+    ).on(t.space_discussion_turn_id),
   }),
 );
 
@@ -10000,6 +10161,10 @@ export const tokenAuditLog = pgTable(
       { onDelete: "set null" },
     ),
     librarian_turn_id: text("librarian_turn_id"),
+    space_discussion_turn_id: text("space_discussion_turn_id").references(
+      (): AnyPgColumn => spaceDiscussionTurns.id,
+      { onDelete: "set null" },
+    ),
     operation_id: text("operation_id"),
     created_at: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
@@ -10009,6 +10174,9 @@ export const tokenAuditLog = pgTable(
     idxToken: index("token_audit_token_idx").on(t.token_id),
     idxLibrarianTurn: index("token_audit_librarian_turn_idx").on(
       t.librarian_turn_id,
+    ),
+    idxSpaceDiscussionTurn: index("token_audit_space_discussion_turn_idx").on(
+      t.space_discussion_turn_id,
     ),
     idxProjectCreated: index("token_audit_project_created_idx").on(
       t.project_id,
@@ -10318,6 +10486,12 @@ export const taskRelations = pgTable(
     projectId: text("project_id")
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
+    spaceId: text("space_id").references(() => spaces.id, {
+      onDelete: "set null",
+    }),
+    initiativeId: text("initiative_id").references(() => spaceInitiatives.id, {
+      onDelete: "set null",
+    }),
     fromTaskId: text("from_task_id")
       .notNull()
       .references(() => tasks.id, { onDelete: "cascade" }),
@@ -10336,6 +10510,9 @@ export const taskRelations = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    spaceIdx: index("task_relations_space_idx")
+      .on(t.spaceId)
+      .where(sql`${t.spaceId} IS NOT NULL`),
     uniqRelation: unique("task_relations_from_kind_to_uq").on(
       t.fromTaskId,
       t.kind,
@@ -14606,4 +14783,1591 @@ export const agentInstallationRunSources = pgTable(
       .defaultNow(),
   },
   (t) => ({ pk: primaryKey({ columns: [t.runId, t.projectId] }) }),
+);
+
+export const spaces = pgTable(
+  "spaces",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    status: text("status", { enum: SPACE_STATUSES })
+      .notNull()
+      .default("active"),
+    scopeGeneration: integer("scope_generation").notNull().default(1),
+    revision: integer("revision").notNull().default(1),
+    retiredAt: timestamp("retired_at", { withTimezone: true, mode: "date" }),
+    retiredByUserId: text("retired_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    ownerFrozenAt: timestamp("owner_frozen_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    statusUpdatedIdx: index("spaces_status_updated_idx").on(
+      t.status,
+      t.updatedAt.desc(),
+      t.id.desc(),
+    ),
+    statusCheck: check(
+      "spaces_status_check",
+      sql`${t.status} IN ('active','retired')`,
+    ),
+    shapeCheck: check(
+      "spaces_shape_check",
+      sql`(${t.slug} ~ '^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$' AND length(trim(${t.name})) BETWEEN 1 AND 120 AND length(${t.description}) <= 4000 AND ${t.scopeGeneration} >= 1 AND ${t.revision} >= 1 AND ((${t.status} = 'retired') = (${t.retiredAt} IS NOT NULL))) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceMembers = pgTable(
+  "space_members",
+  {
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: SPACE_ROLES }).notNull(),
+    addedByUserId: text("added_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.spaceId, t.userId] }),
+    userIdx: index("space_members_user_idx").on(t.userId, t.spaceId),
+    roleCheck: check(
+      "space_members_role_check",
+      sql`${t.role} IN ('owner','contributor','reader')`,
+    ),
+  }),
+);
+
+export const spaceProjects = pgTable(
+  "space_projects",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    status: text("status", { enum: SPACE_PROJECT_STATUSES })
+      .notNull()
+      .default("active"),
+    roleLabel: text("role_label"),
+    addedByUserId: text("added_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    addedInGeneration: integer("added_in_generation").notNull(),
+    withdrawnAt: timestamp("withdrawn_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    withdrawnByUserId: text("withdrawn_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    spaceProjectUq: unique("space_projects_space_project_uq").on(
+      t.spaceId,
+      t.projectId,
+    ),
+    projectIdx: index("space_projects_project_idx").on(
+      t.projectId,
+      t.spaceId,
+      t.status,
+    ),
+    statusCheck: check(
+      "space_projects_status_check",
+      sql`${t.status} IN ('active','withdrawn')`,
+    ),
+    shapeCheck: check(
+      "space_projects_shape_check",
+      sql`(${t.addedInGeneration} >= 1 AND (${t.roleLabel} IS NULL OR length(trim(${t.roleLabel})) BETWEEN 1 AND 64) AND ((${t.status} = 'withdrawn') = (${t.withdrawnAt} IS NOT NULL))) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceReferences = pgTable(
+  "space_references",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    refKind: text("ref_kind", { enum: SPACE_REFERENCE_KINDS }).notNull(),
+    projectId: text("project_id").references(() => projects.id, {
+      onDelete: "set null",
+    }),
+    targetId: text("target_id").notNull(),
+    targetRevision: integer("target_revision"),
+    targetDigest: text("target_digest"),
+    addedByUserId: text("added_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    spaceIdx: index("space_references_space_idx").on(
+      t.spaceId,
+      t.createdAt.desc(),
+    ),
+    kindCheck: check(
+      "space_references_kind_check",
+      sql`${t.refKind} IN ('knowledge','artifact','discussion','task','external')`,
+    ),
+    shapeCheck: check(
+      "space_references_shape_check",
+      sql`(length(trim(${t.targetId})) BETWEEN 1 AND 256 AND (${t.targetRevision} IS NULL OR ${t.targetRevision} >= 1) AND (${t.targetDigest} IS NULL OR ${t.targetDigest} ~ '^[a-f0-9]{64}$')) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceOrphanRecoveries = pgTable(
+  "space_orphan_recoveries",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    recoveredByAdminId: text("recovered_by_admin_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    grantedOwnerUserId: text("granted_owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    reason: text("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    spaceIdx: index("space_orphan_recoveries_space_idx").on(
+      t.spaceId,
+      t.createdAt.desc(),
+    ),
+    reasonCheck: check(
+      "space_orphan_recoveries_reason_check",
+      sql`length(trim(${t.reason})) BETWEEN 1 AND 2000`,
+    ),
+  }),
+);
+
+export const spaceIdempotencyRecords = pgTable(
+  "space_idempotency_records",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    principalUserId: text("principal_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    spaceId: text("space_id").references(() => spaces.id, {
+      onDelete: "cascade",
+    }),
+    scopeKind: text("scope_kind", { enum: SPACE_IDEMPOTENCY_SCOPES }).notNull(),
+    resourceId: text("resource_id").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    responseStatus: integer("response_status").notNull(),
+    responseJson: jsonb("response_json")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    keyUq: unique("space_idempotency_records_key_uq").on(
+      t.principalUserId,
+      t.scopeKind,
+      t.resourceId,
+      t.idempotencyKey,
+    ),
+    expiresIdx: index("space_idempotency_records_expires_idx").on(t.expiresAt),
+    shapeCheck: check(
+      "space_idempotency_records_shape_check",
+      sql`(${t.scopeKind} IN ('space','discussion','proposal','initiative','review','release_set','release_step','relation') AND length(trim(${t.resourceId})) BETWEEN 1 AND 128 AND ${t.idempotencyKey} ~ '^[A-Za-z0-9._:-]{8,128}$' AND ${t.requestDigest} ~ '^[a-f0-9]{64}$') IS TRUE`,
+    ),
+  }),
+);
+
+// Phase 2 (0421, ADR-229): durable Product discussions (unbound | project | space),
+// seq-ordered messages, per-viewer archive/read cursor, and idle-only bind preview/receipt.
+export const spaceDiscussions = pgTable(
+  "space_discussions",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    scopeKind: text("scope_kind", {
+      enum: SPACE_DISCUSSION_SCOPE_KINDS,
+    }).notNull(),
+    spaceId: text("space_id").references(() => spaces.id, {
+      onDelete: "cascade",
+    }),
+    projectId: text("project_id").references(() => projects.id, {
+      onDelete: "cascade",
+    }),
+    ownerUserId: text("owner_user_id").references(() => users.id, {
+      onDelete: "cascade",
+    }),
+    title: text("title").notNull(),
+    status: text("status", { enum: SPACE_DISCUSSION_STATUSES })
+      .notNull()
+      .default("open"),
+    scopeGeneration: integer("scope_generation").notNull().default(1),
+    contextEpoch: integer("context_epoch").notNull().default(1),
+    lastEventSeq: bigint("last_event_seq", { mode: "bigint" })
+      .notNull()
+      .default(sql`0`),
+    revision: integer("revision").notNull().default(1),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    spaceIdx: index("space_discussions_space_idx").on(
+      t.spaceId,
+      t.updatedAt.desc(),
+      t.id.desc(),
+    ),
+    projectIdx: index("space_discussions_project_idx").on(
+      t.projectId,
+      t.updatedAt.desc(),
+      t.id.desc(),
+    ),
+    ownerIdx: index("space_discussions_owner_idx").on(
+      t.ownerUserId,
+      t.updatedAt.desc(),
+      t.id.desc(),
+    ),
+    scopeKindCheck: check(
+      "space_discussions_scope_kind_check",
+      sql`${t.scopeKind} IN ('unbound','project','space')`,
+    ),
+    statusCheck: check(
+      "space_discussions_status_check",
+      sql`${t.status} IN ('open','closed')`,
+    ),
+    shapeCheck: check(
+      "space_discussions_shape_check",
+      sql`(length(trim(${t.title})) BETWEEN 1 AND 200 AND ${t.scopeGeneration} >= 1 AND ${t.contextEpoch} >= 1 AND ${t.lastEventSeq} >= 0 AND ${t.revision} >= 1 AND ((${t.scopeKind} = 'unbound' AND ${t.ownerUserId} IS NOT NULL AND ${t.spaceId} IS NULL AND ${t.projectId} IS NULL) OR (${t.scopeKind} = 'project' AND ${t.projectId} IS NOT NULL AND ${t.spaceId} IS NULL) OR (${t.scopeKind} = 'space' AND ${t.spaceId} IS NOT NULL AND ${t.projectId} IS NULL))) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceDiscussionMessages = pgTable(
+  "space_discussion_messages",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    discussionId: text("discussion_id")
+      .notNull()
+      .references(() => spaceDiscussions.id, { onDelete: "cascade" }),
+    seq: bigint("seq", { mode: "bigint" }).notNull(),
+    role: text("role", { enum: SPACE_DISCUSSION_MESSAGE_ROLES }).notNull(),
+    authorUserId: text("author_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    turnId: text("turn_id"),
+    scopeGeneration: integer("scope_generation").notNull(),
+    contextEpoch: integer("context_epoch").notNull(),
+    body: text("body").notNull(),
+    visibilityRefs: jsonb("visibility_refs")
+      .$type<SpaceDiscussionVisibilityRef[]>()
+      .notNull()
+      .default([]),
+    restrictedOnBind: boolean("restricted_on_bind").notNull().default(false),
+    clientMessageId: text("client_message_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    discSeqUq: unique("space_discussion_messages_disc_seq_uq").on(
+      t.discussionId,
+      t.seq,
+    ),
+    discIdUq: unique("space_discussion_messages_disc_id_uq").on(
+      t.discussionId,
+      t.id,
+    ),
+    clientMsgUq: uniqueIndex("space_discussion_messages_client_msg_uq")
+      .on(t.discussionId, t.authorUserId, t.clientMessageId)
+      .where(sql`${t.clientMessageId} IS NOT NULL`),
+    seqIdx: index("space_discussion_messages_seq_idx").on(
+      t.discussionId,
+      t.seq.desc(),
+    ),
+    roleCheck: check(
+      "space_discussion_messages_role_check",
+      sql`${t.role} IN ('user','assistant','system')`,
+    ),
+    shapeCheck: check(
+      "space_discussion_messages_shape_check",
+      sql`(${t.seq} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.contextEpoch} >= 1 AND length(${t.body}) BETWEEN 1 AND 60000 AND jsonb_typeof(${t.visibilityRefs}) = 'array') IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceDiscussionViewerStates = pgTable(
+  "space_discussion_viewer_states",
+  {
+    discussionId: text("discussion_id")
+      .notNull()
+      .references(() => spaceDiscussions.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "date" }),
+    readThroughSeq: bigint("read_through_seq", { mode: "bigint" })
+      .notNull()
+      .default(sql`0`),
+    revision: integer("revision").notNull().default(1),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.discussionId, t.userId] }),
+    userIdx: index("space_discussion_viewer_user_idx").on(
+      t.userId,
+      t.archivedAt,
+      t.updatedAt.desc(),
+    ),
+    shapeCheck: check(
+      "space_discussion_viewer_states_shape_check",
+      sql`(${t.readThroughSeq} >= 0 AND ${t.revision} >= 1) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceDiscussionBindPreviews = pgTable(
+  "space_discussion_bind_previews",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    discussionId: text("discussion_id")
+      .notNull()
+      .references(() => spaceDiscussions.id, { onDelete: "cascade" }),
+    actorUserId: text("actor_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    oldScopeGeneration: integer("old_scope_generation").notNull(),
+    targetScopeKind: text("target_scope_kind", {
+      enum: SPACE_DISCUSSION_TARGET_SCOPE_KINDS,
+    }).notNull(),
+    targetScopeId: text("target_scope_id").notNull(),
+    targetAudienceGeneration: integer("target_audience_generation").notNull(),
+    watermarkSeq: bigint("watermark_seq", { mode: "bigint" }).notNull(),
+    eligibleMessageIdsDigest: text("eligible_message_ids_digest").notNull(),
+    tokenDigest: text("token_digest").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    tokenUq: unique("space_discussion_bind_previews_token_uq").on(
+      t.tokenDigest,
+    ),
+    discIdx: index("space_discussion_bind_previews_disc_idx").on(
+      t.discussionId,
+      t.createdAt.desc(),
+    ),
+    expiresIdx: index("space_discussion_bind_previews_expires_idx").on(
+      t.expiresAt,
+    ),
+    shapeCheck: check(
+      "space_discussion_bind_previews_shape_check",
+      sql`(${t.oldScopeGeneration} >= 1 AND ${t.targetScopeKind} IN ('project','space') AND length(trim(${t.targetScopeId})) BETWEEN 1 AND 128 AND ${t.targetAudienceGeneration} >= 1 AND ${t.watermarkSeq} >= 0 AND ${t.eligibleMessageIdsDigest} ~ '^[a-f0-9]{64}$' AND ${t.tokenDigest} ~ '^[a-f0-9]{64}$') IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceDiscussionBindReceipts = pgTable(
+  "space_discussion_bind_receipts",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    discussionId: text("discussion_id")
+      .notNull()
+      .references(() => spaceDiscussions.id, { onDelete: "cascade" }),
+    previewId: text("preview_id").references(
+      () => spaceDiscussionBindPreviews.id,
+      { onDelete: "set null" },
+    ),
+    actorUserId: text("actor_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    oldScopeKind: text("old_scope_kind", { enum: ["unbound"] }).notNull(),
+    oldScopeGeneration: integer("old_scope_generation").notNull(),
+    newScopeKind: text("new_scope_kind", {
+      enum: SPACE_DISCUSSION_TARGET_SCOPE_KINDS,
+    }).notNull(),
+    newScopeId: text("new_scope_id").notNull(),
+    newScopeGeneration: integer("new_scope_generation").notNull(),
+    watermarkSeq: bigint("watermark_seq", { mode: "bigint" }).notNull(),
+    restrictedCount: integer("restricted_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    discGenUq: unique("space_discussion_bind_receipts_disc_gen_uq").on(
+      t.discussionId,
+      t.newScopeGeneration,
+    ),
+    discIdx: index("space_discussion_bind_receipts_disc_idx").on(
+      t.discussionId,
+      t.createdAt.desc(),
+    ),
+    shapeCheck: check(
+      "space_discussion_bind_receipts_shape_check",
+      sql`(${t.oldScopeKind} = 'unbound' AND ${t.oldScopeGeneration} >= 1 AND ${t.newScopeKind} IN ('project','space') AND length(trim(${t.newScopeId})) BETWEEN 1 AND 128 AND ${t.newScopeGeneration} > ${t.oldScopeGeneration} AND ${t.watermarkSeq} >= 0 AND ${t.restrictedCount} >= 0) IS TRUE`,
+    ),
+  }),
+);
+
+// Phase 2 (0422, ADR-229): isolated scoped Space Librarian turns, observed source disclosure sets,
+// and pointer-only SSE event log.
+export const spaceDiscussionTurns = pgTable(
+  "space_discussion_turns",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    discussionId: text("discussion_id")
+      .notNull()
+      .references(() => spaceDiscussions.id, { onDelete: "cascade" }),
+    triggerMessageId: text("trigger_message_id").notNull(),
+    attemptSeq: integer("attempt_seq").notNull().default(1),
+    retriedFromTurnId: text("retried_from_turn_id").references(
+      (): AnyPgColumn => spaceDiscussionTurns.id,
+      { onDelete: "set null" },
+    ),
+    requestedByUserId: text("requested_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
+    status: text("status", { enum: SPACE_DISCUSSION_TURN_STATUSES })
+      .notNull()
+      .default("queued"),
+    scopeGeneration: integer("scope_generation").notNull(),
+    contextEpoch: integer("context_epoch").notNull(),
+    selectedProjectIds: jsonb("selected_project_ids")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    runnerId: text("runner_id").references(() => platformAcpRunners.id, {
+      onDelete: "set null",
+    }),
+    responseMessageId: text("response_message_id"),
+    errorCode: text("error_code"),
+    errorReason: text("error_reason"),
+    stopOutcome: jsonb("stop_outcome_json").$type<{
+      status: "failed" | "cancelled" | "timed_out" | "stale_scope";
+      errorCode: string;
+      errorReason: string;
+    }>(),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "date" }),
+    finishedAt: timestamp("finished_at", { withTimezone: true, mode: "date" }),
+    deadlineAt: timestamp("deadline_at", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    triggerMessageFk: foreignKey({
+      name: "space_discussion_turns_trigger_msg_fk",
+      columns: [t.discussionId, t.triggerMessageId],
+      foreignColumns: [
+        spaceDiscussionMessages.discussionId,
+        spaceDiscussionMessages.id,
+      ],
+    }).onDelete("cascade"),
+    attemptUq: unique("space_discussion_turns_attempt_uq").on(
+      t.discussionId,
+      t.triggerMessageId,
+      t.attemptSeq,
+    ),
+    oneActiveUq: uniqueIndex("space_discussion_turns_one_active_uq")
+      .on(t.discussionId)
+      .where(sql`${t.status} IN ('queued','running')`),
+    discIdx: index("space_discussion_turns_disc_idx").on(
+      t.discussionId,
+      t.createdAt.desc(),
+    ),
+    userDayIdx: index("space_discussion_turns_user_day_idx").on(
+      t.requestedByUserId,
+      t.createdAt.desc(),
+    ),
+    statusCheck: check(
+      "space_discussion_turns_status_check",
+      sql`${t.status} IN ('queued','running','completed','failed','cancelled','timed_out','stale_scope')`,
+    ),
+    shapeCheck: check(
+      "space_discussion_turns_shape_check",
+      sql`(${t.attemptSeq} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.contextEpoch} >= 1 AND jsonb_typeof(${t.selectedProjectIds}) = 'array') IS TRUE`,
+    ),
+    stopOutcomeCheck: check(
+      "space_discussion_turns_stop_outcome_check",
+      sql`(${t.stopOutcome} IS NULL OR (${t.status} = 'running' AND jsonb_typeof(${t.stopOutcome}) = 'object' AND ${t.stopOutcome}->>'status' IN ('failed','cancelled','timed_out','stale_scope') AND jsonb_typeof(${t.stopOutcome}->'errorCode') = 'string' AND jsonb_typeof(${t.stopOutcome}->'errorReason') = 'string')) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceDiscussionTurnSources = pgTable(
+  "space_discussion_turn_sources",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    turnId: text("turn_id")
+      .notNull()
+      .references(() => spaceDiscussionTurns.id, { onDelete: "cascade" }),
+    projectId: text("project_id").references(() => projects.id, {
+      onDelete: "set null",
+    }),
+    sourceKind: text("source_kind", {
+      enum: SPACE_DISCUSSION_SOURCE_KINDS,
+    }).notNull(),
+    sourceId: text("source_id").notNull(),
+    sourceRevision: text("source_revision"),
+    sourceDigest: text("source_digest"),
+    knowledgeRestrictions: jsonb("knowledge_restrictions").$type<
+      readonly KnowledgeAccessRestriction[]
+    >(),
+    restrictionClass: text("restriction_class").notNull(),
+    disclosed: boolean("disclosed").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    turnIdx: index("space_discussion_turn_sources_turn_idx").on(t.turnId),
+    sourceKindCheck: check(
+      "space_discussion_turn_sources_kind_check",
+      sql`${t.sourceKind} IN ('board','repo_file','brain','artifact','discussion','reference')`,
+    ),
+    shapeCheck: check(
+      "space_discussion_turn_sources_shape_check",
+      sql`(length(trim(${t.sourceId})) BETWEEN 1 AND 256 AND length(trim(${t.restrictionClass})) BETWEEN 1 AND 128) IS TRUE`,
+    ),
+  }),
+);
+
+export const spaceDiscussionEvents = pgTable(
+  "space_discussion_events",
+  {
+    discussionId: text("discussion_id")
+      .notNull()
+      .references(() => spaceDiscussions.id, { onDelete: "cascade" }),
+    seq: bigint("seq", { mode: "bigint" }).notNull(),
+    eventType: text("event_type", {
+      enum: SPACE_DISCUSSION_EVENT_TYPES,
+    }).notNull(),
+    changeKind: text("change_kind", {
+      enum: SPACE_DISCUSSION_CHANGE_KINDS,
+    }),
+    entityId: text("entity_id"),
+    scopeGeneration: integer("scope_generation").notNull(),
+    contextEpoch: integer("context_epoch").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.discussionId, t.seq] }),
+    occurredIdx: index("space_discussion_events_occurred_idx").on(t.occurredAt),
+    eventTypeCheck: check(
+      "space_discussion_events_type_check",
+      sql`${t.eventType} IN ('discussion.changed','discussion.reset')`,
+    ),
+    changeKindCheck: check(
+      "space_discussion_events_change_kind_check",
+      sql`${t.changeKind} IS NULL OR ${t.changeKind} IN ('message_created','turn_started','turn_settled','proposal_updated','initiative_confirmed','scope_updated','access_revoked')`,
+    ),
+    shapeCheck: check(
+      "space_discussion_events_shape_check",
+      sql`(${t.seq} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.contextEpoch} >= 1 AND (${t.entityId} IS NULL OR length(${t.entityId}) BETWEEN 1 AND 128)) IS TRUE`,
+    ),
+  }),
+);
+
+// Shared Space drafts, immutable agreements and the native work they materialize.
+export const spaceProposals = pgTable(
+  "space_proposals",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    discussionId: text("discussion_id")
+      .notNull()
+      .references(() => spaceDiscussions.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["draft", "confirmed", "superseded"] })
+      .notNull()
+      .default("draft"),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    currentRevision: integer("current_revision").notNull().default(1),
+    proposedOwnerUserId: text("proposed_owner_user_id").references(
+      () => users.id,
+      { onDelete: "set null" },
+    ),
+    linkedInitiativeId: text("linked_initiative_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    discussionIdx: index("space_proposals_discussion_idx").on(
+      t.discussionId,
+      t.updatedAt.desc(),
+      t.id.desc(),
+    ),
+    oneDraft: uniqueIndex("space_proposals_discussion_draft_uq")
+      .on(t.discussionId)
+      .where(sql`${t.status} = 'draft'`),
+    shape: check(
+      "space_proposals_shape_check",
+      sql`${t.status} IN ('draft','confirmed','superseded') AND ${t.coverageKind} IN ('deliverable_only','release_coupled') AND ${t.currentRevision} >= 1`,
+    ),
+  }),
+);
+
+export const spaceProposalRevisions = pgTable(
+  "space_proposal_revisions",
+  {
+    id: text("id").primaryKey(),
+    proposalId: text("proposal_id")
+      .notNull()
+      .references(() => spaceProposals.id, { onDelete: "cascade" }),
+    sourceMessageId: text("source_message_id")
+      .notNull()
+      .references(() => spaceDiscussionMessages.id, { onDelete: "no action" }),
+    turnId: text("turn_id").references(() => spaceDiscussionTurns.id, {
+      onDelete: "set null",
+    }),
+    revision: integer("revision").notNull(),
+    scopeGeneration: integer("scope_generation").notNull(),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    title: text("title").notNull(),
+    outcomeSummary: text("outcome_summary").notNull(),
+    criteria: jsonb("criteria_json")
+      .$type<SpaceProposalPayload["criteria"]>()
+      .notNull(),
+    items: jsonb("items_json").$type<SpaceProposalPayload["items"]>().notNull(),
+    edges: jsonb("edges_json").$type<SpaceProposalPayload["edges"]>().notNull(),
+    visibilityRefs: jsonb("visibility_refs")
+      .$type<SpaceDiscussionVisibilityRef[]>()
+      .notNull(),
+    diff: jsonb("diff_json").$type<SpaceProposalDiff>(),
+    payloadDigest: text("payload_digest").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    revisionUq: unique("space_proposal_revisions_revision_uq").on(
+      t.proposalId,
+      t.revision,
+    ),
+    turnUq: unique("space_proposal_revisions_turn_uq").on(t.turnId),
+    shape: check(
+      "space_proposal_revisions_shape_check",
+      sql`${t.revision} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.coverageKind} IN ('deliverable_only','release_coupled') AND length(trim(${t.title})) BETWEEN 1 AND 200 AND length(${t.outcomeSummary}) <= 8000 AND ${t.payloadDigest} ~ '^[a-f0-9]{64}$' AND jsonb_array_length(${t.criteria}) BETWEEN 1 AND 32 AND jsonb_array_length(${t.items}) BETWEEN 1 AND 100 AND jsonb_array_length(${t.edges}) <= 100`,
+    ),
+  }),
+);
+
+export const spaceInitiatives = pgTable(
+  "space_initiatives",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    keySeq: integer("key_seq").notNull(),
+    title: text("title").notNull(),
+    outcomeSummary: text("outcome_summary").notNull(),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    status: text("status", {
+      enum: [
+        "active",
+        "held",
+        "ready_for_review",
+        "returned",
+        "accepted",
+        "retired",
+      ],
+    })
+      .notNull()
+      .default("active"),
+    currentAgreementRevision: integer("current_agreement_revision")
+      .notNull()
+      .default(1),
+    currentReviewGeneration: integer("current_review_generation")
+      .notNull()
+      .default(1),
+    ownerUserId: text("owner_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    originDiscussionId: text("origin_discussion_id").references(
+      () => spaceDiscussions.id,
+      { onDelete: "set null" },
+    ),
+    originMessageId: text("origin_message_id").references(
+      () => spaceDiscussionMessages.id,
+      { onDelete: "set null" },
+    ),
+    revision: integer("revision").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    keyUq: unique("space_initiatives_space_key_uq").on(t.spaceId, t.keySeq),
+    shape: check(
+      "space_initiatives_shape_check",
+      sql`${t.keySeq} >= 1 AND ${t.currentAgreementRevision} >= 1 AND ${t.currentReviewGeneration} >= 1 AND ${t.revision} >= 1 AND ${t.coverageKind} IN ('deliverable_only','release_coupled') AND ${t.status} IN ('active','held','ready_for_review','returned','accepted','retired')`,
+    ),
+  }),
+);
+
+export const spaceAgreementRevisions = pgTable(
+  "space_agreement_revisions",
+  {
+    id: text("id").primaryKey(),
+    initiativeId: text("initiative_id")
+      .notNull()
+      .references(() => spaceInitiatives.id, { onDelete: "cascade" }),
+    agreementRevision: integer("agreement_revision").notNull(),
+    proposalId: text("proposal_id")
+      .notNull()
+      .references(() => spaceProposals.id, { onDelete: "no action" }),
+    proposalRevision: integer("proposal_revision").notNull(),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    participatingProjectIds: jsonb("participating_project_ids")
+      .$type<string[]>()
+      .notNull(),
+    criteria: jsonb("criteria_json")
+      .$type<SpaceProposalPayload["criteria"]>()
+      .notNull(),
+    amendmentDiff: jsonb("amendment_diff_json").$type<SpaceProposalDiff>(),
+    confirmedByUserId: text("confirmed_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    agreementUq: unique("space_agreement_revisions_revision_uq").on(
+      t.initiativeId,
+      t.agreementRevision,
+    ),
+    proposalRevisionFk: foreignKey({
+      columns: [t.proposalId, t.proposalRevision],
+      foreignColumns: [
+        spaceProposalRevisions.proposalId,
+        spaceProposalRevisions.revision,
+      ],
+      name: "space_agreement_proposal_revision_fk",
+    }),
+    shape: check(
+      "space_agreement_revisions_shape_check",
+      sql`${t.agreementRevision} >= 1 AND ${t.coverageKind} IN ('deliverable_only','release_coupled')`,
+    ),
+  }),
+);
+
+export const spaceInitiativeConfirmations = pgTable(
+  "space_initiative_confirmations",
+  {
+    id: text("id").primaryKey(),
+    initiativeId: text("initiative_id").notNull(),
+    agreementRevision: integer("agreement_revision").notNull(),
+    proposalId: text("proposal_id").notNull(),
+    proposalRevision: integer("proposal_revision").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    confirmedByUserId: text("confirmed_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    receipt: jsonb("receipt_json")
+      .$type<SpaceProposalConfirmReceipt>()
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    proposalUq: unique("space_initiative_confirmations_proposal_uq").on(
+      t.proposalId,
+      t.proposalRevision,
+    ),
+    agreementFk: foreignKey({
+      columns: [t.initiativeId, t.agreementRevision],
+      foreignColumns: [
+        spaceAgreementRevisions.initiativeId,
+        spaceAgreementRevisions.agreementRevision,
+      ],
+      name: "space_confirmation_agreement_revision_fk",
+    }).onDelete("cascade"),
+    proposalFk: foreignKey({
+      columns: [t.proposalId, t.proposalRevision],
+      foreignColumns: [
+        spaceProposalRevisions.proposalId,
+        spaceProposalRevisions.revision,
+      ],
+      name: "space_confirmation_proposal_revision_fk",
+    }),
+    shape: check(
+      "space_initiative_confirmations_digest_check",
+      sql`${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+  }),
+);
+
+export const spaceInitiativeTasks = pgTable(
+  "space_initiative_tasks",
+  {
+    id: text("id").primaryKey(),
+    initiativeId: text("initiative_id").notNull(),
+    agreementRevision: integer("agreement_revision").notNull(),
+    proposalItemId: text("proposal_item_id").notNull(),
+    taskId: text("task_id").references(() => tasks.id, {
+      onDelete: "set null",
+    }),
+    projectId: text("project_id").references(() => projects.id, {
+      onDelete: "set null",
+    }),
+    state: text("state", { enum: ["active", "retained", "superseded"] })
+      .notNull()
+      .default("active"),
+    supersededByRevision: integer("superseded_by_revision"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    itemUq: unique("space_initiative_tasks_item_uq").on(
+      t.initiativeId,
+      t.proposalItemId,
+      t.agreementRevision,
+    ),
+    taskIdx: index("space_initiative_tasks_task_idx").on(t.taskId),
+    agreementFk: foreignKey({
+      columns: [t.initiativeId, t.agreementRevision],
+      foreignColumns: [
+        spaceAgreementRevisions.initiativeId,
+        spaceAgreementRevisions.agreementRevision,
+      ],
+      name: "space_initiative_task_agreement_revision_fk",
+    }).onDelete("cascade"),
+    shape: check(
+      "space_initiative_tasks_shape_check",
+      sql`${t.state} IN ('active','retained','superseded') AND (${t.supersededByRevision} IS NULL OR ${t.supersededByRevision} > ${t.agreementRevision})`,
+    ),
+  }),
+);
+
+export const spaceReviewBases = pgTable(
+  "space_review_bases",
+  {
+    id: text("id").primaryKey(),
+    initiativeId: text("initiative_id").notNull(),
+    agreementRevision: integer("agreement_revision").notNull(),
+    reviewGeneration: integer("review_generation").notNull(),
+    coverageKind: text("coverage_kind", {
+      enum: ["deliverable_only", "release_coupled"],
+    }).notNull(),
+    releaseSetId: text("release_set_id"),
+    releaseSetDigest: text("release_set_digest"),
+    status: text("status", { enum: ["open", "accepted", "returned", "stale"] })
+      .notNull()
+      .default("open"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    generationUq: unique("space_review_bases_generation_uq").on(
+      t.initiativeId,
+      t.agreementRevision,
+      t.reviewGeneration,
+    ),
+    agreementFk: foreignKey({
+      name: "space_review_bases_agreement_fk",
+      columns: [t.initiativeId, t.agreementRevision],
+      foreignColumns: [
+        spaceAgreementRevisions.initiativeId,
+        spaceAgreementRevisions.agreementRevision,
+      ],
+    }).onDelete("cascade"),
+    shape: check(
+      "space_review_bases_shape_check",
+      sql`${t.reviewGeneration} >= 1 AND ${t.status} IN ('open','accepted','returned','stale') AND ${t.coverageKind} IN ('deliverable_only','release_coupled') AND ((${t.releaseSetId} IS NULL AND ${t.releaseSetDigest} IS NULL) OR (${t.coverageKind} = 'release_coupled' AND ${t.releaseSetId} IS NOT NULL AND ${t.releaseSetDigest} ~ '^[a-f0-9]{64}$'))`,
+    ),
+  }),
+);
+
+export const spaceCriterionEvidence = pgTable(
+  "space_criterion_evidence",
+  {
+    id: text("id").primaryKey(),
+    reviewBasisId: text("review_basis_id")
+      .notNull()
+      .references(() => spaceReviewBases.id, { onDelete: "cascade" }),
+    criterionId: text("criterion_id").notNull(),
+    evidenceKind: text("evidence_kind", {
+      enum: [
+        "artifact_revision",
+        "run_result",
+        "report_sample",
+        "release_observation",
+      ],
+    }).notNull(),
+    producerProjectId: text("producer_project_id").references(
+      () => projects.id,
+      { onDelete: "set null" },
+    ),
+    sourceId: text("source_id").notNull(),
+    sourceRevision: text("source_revision"),
+    contentDigest: text("content_digest").notNull(),
+    restrictionMeta: jsonb("restriction_meta")
+      .$type<{ runId?: string }>()
+      .notNull()
+      .default({}),
+    validity: text("validity", {
+      enum: ["valid", "stale", "revoked", "unavailable"],
+    })
+      .notNull()
+      .default("valid"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pinUq: unique("space_criterion_evidence_pin_uq").on(
+      t.reviewBasisId,
+      t.criterionId,
+      t.sourceId,
+    ),
+    shape: check(
+      "space_criterion_evidence_shape_check",
+      sql`length(${t.criterionId}) BETWEEN 1 AND 64 AND length(${t.sourceId}) BETWEEN 1 AND 256 AND ${t.contentDigest} ~ '^[a-f0-9]{64}$' AND ${t.evidenceKind} IN ('artifact_revision','run_result','report_sample','release_observation') AND ${t.validity} IN ('valid','stale','revoked','unavailable')`,
+    ),
+  }),
+);
+
+export const spaceReviewDecisions = pgTable(
+  "space_review_decisions",
+  {
+    id: text("id").primaryKey(),
+    reviewBasisId: text("review_basis_id")
+      .notNull()
+      .references(() => spaceReviewBases.id, { onDelete: "cascade" }),
+    initiativeId: text("initiative_id")
+      .notNull()
+      .references(() => spaceInitiatives.id, { onDelete: "cascade" }),
+    decision: text("decision", { enum: ["accept", "return"] }).notNull(),
+    reviewerUserId: text("reviewer_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    comment: text("comment"),
+    affectedIds: jsonb("affected_ids_json")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    discussionMessageId: text("discussion_message_id").references(
+      () => spaceDiscussionMessages.id,
+      { onDelete: "set null" },
+    ),
+    requestDigest: text("request_digest").notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    basisUq: unique("space_review_decisions_basis_uq").on(t.reviewBasisId),
+    initiativeIdx: index("space_review_decisions_initiative_idx").on(
+      t.initiativeId,
+      t.decidedAt.desc(),
+    ),
+    shape: check(
+      "space_review_decisions_shape_check",
+      sql`(${t.decision} = 'accept' OR (${t.decision} = 'return' AND ${t.comment} IS NOT NULL AND length(trim(${t.comment})) > 0)) AND (${t.comment} IS NULL OR length(${t.comment}) <= 4000) AND ${t.requestDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+  }),
+);
+
+export const spaceReleaseTargets = pgTable(
+  "space_release_targets",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    targetKey: text("target_key").notNull(),
+    displayName: text("display_name").notNull(),
+    targetKind: text("target_kind", {
+      enum: ["native_project_package", "external_environment"],
+    }).notNull(),
+    environmentTier: text("environment_tier", {
+      enum: ["dev", "staging", "canary", "production"],
+    })
+      .notNull()
+      .default("staging"),
+    packageName: text("package_name"),
+    canonicalTargetRef: text("canonical_target_ref"),
+    deploymentScopeKey: text("deployment_scope_key").notNull(),
+    observerPrincipalId: text("observer_principal_id"),
+    status: text("status", { enum: ["active", "disabled"] })
+      .notNull()
+      .default("active"),
+    revision: integer("revision").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    keyUq: unique("space_release_targets_space_key_uq").on(
+      t.spaceId,
+      t.targetKey,
+    ),
+    installationIdx: index("space_release_targets_scope_idx").on(
+      t.deploymentScopeKey,
+    ),
+    shape: check(
+      "space_release_targets_shape_check",
+      sql`
+    ${t.targetKey} ~ '^[a-z0-9][a-z0-9._-]{0,63}$' AND length(trim(${t.displayName})) BETWEEN 1 AND 120
+    AND length(trim(${t.deploymentScopeKey})) BETWEEN 1 AND 256
+    AND ${t.environmentTier} IN ('dev','staging','canary','production')
+    AND ${t.status} IN ('active','disabled') AND ${t.revision} >= 1
+    AND ((${t.targetKind} = 'native_project_package' AND ${t.packageName} IS NOT NULL AND ${t.canonicalTargetRef} IS NULL)
+      OR (${t.targetKind} = 'external_environment' AND ${t.packageName} IS NULL
+        AND ${t.canonicalTargetRef} IS NOT NULL AND length(trim(${t.canonicalTargetRef})) BETWEEN 1 AND 256))`,
+    ),
+  }),
+);
+
+export const spaceReleaseSets = pgTable(
+  "space_release_sets",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    initiativeId: text("initiative_id").notNull(),
+    agreementRevision: integer("agreement_revision").notNull(),
+    environmentTier: text("environment_tier", {
+      enum: ["dev", "staging", "canary", "production"],
+    }).notNull(),
+    contractVersion: text("contract_version").notNull(),
+    baselineTuple: jsonb("baseline_tuple_json")
+      .$type<import("@/lib/spaces/release-matrix").ReleaseTuple>()
+      .notNull(),
+    candidateTuple: jsonb("candidate_tuple_json")
+      .$type<import("@/lib/spaces/release-matrix").ReleaseTuple>()
+      .notNull(),
+    declaredOrders: jsonb("declared_orders_json")
+      .$type<string[][]>()
+      .notNull()
+      .default([]),
+    requestedSteps: jsonb("requested_steps_json")
+      .$type<import("@/lib/spaces/release-contract").RequestedReleaseStep[]>()
+      .notNull(),
+    requiredChecks: jsonb("required_checks_json").$type<string[]>().notNull(),
+    qualificationGeneration: integer("qualification_generation")
+      .notNull()
+      .default(1),
+    qualificationRequestedAt: timestamp("qualification_requested_at", {
+      withTimezone: true,
+    }),
+    tupleDigest: text("tuple_digest").notNull(),
+    status: text("status", {
+      enum: [
+        "pending",
+        "qualified",
+        "target_failed",
+        "no_safe_order",
+        "held",
+        "stale",
+      ],
+    })
+      .notNull()
+      .default("pending"),
+    selectedOrder: jsonb("selected_order_json").$type<string[]>(),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    agreementFk: foreignKey({
+      name: "space_release_sets_agreement_fk",
+      columns: [t.initiativeId, t.agreementRevision],
+      foreignColumns: [
+        spaceAgreementRevisions.initiativeId,
+        spaceAgreementRevisions.agreementRevision,
+      ],
+    }).onDelete("cascade"),
+    initiativeIdx: index("space_release_sets_init_idx").on(
+      t.initiativeId,
+      t.agreementRevision,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    shape: check(
+      "space_release_sets_shape_check",
+      sql`
+    ${t.tupleDigest} ~ '^[a-f0-9]{64}$' AND ${t.status} IN ('pending','qualified','target_failed','no_safe_order','held','stale')
+    AND ${t.environmentTier} IN ('dev','staging','canary','production')
+    AND length(${t.contractVersion}) BETWEEN 1 AND 64`,
+    ),
+  }),
+);
+
+export const spaceReleaseMatrixCells = pgTable(
+  "space_release_matrix_cells",
+  {
+    id: text("id").primaryKey(),
+    releaseSetId: text("release_set_id")
+      .notNull()
+      .references(() => spaceReleaseSets.id, { onDelete: "cascade" }),
+    cellKey: text("cell_key").notNull(),
+    cellRole: text("cell_role", {
+      enum: ["baseline", "intermediate", "target", "graph_transition"],
+    }).notNull(),
+    combination: jsonb("combination_json")
+      .$type<import("@/lib/spaces/release-matrix").ReleaseTuple>()
+      .notNull(),
+    combinationDigest: text("combination_digest").notNull(),
+    outcome: text("outcome", {
+      enum: ["pending", "passed", "failed", "guarded_refusal", "stale"],
+    })
+      .notNull()
+      .default("pending"),
+    summary: text("summary"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    cellUq: unique("space_release_matrix_cells_key_uq").on(
+      t.releaseSetId,
+      t.cellKey,
+    ),
+    shape: check(
+      "space_release_matrix_cells_shape_check",
+      sql`
+    length(${t.cellKey}) BETWEEN 1 AND 128 AND ${t.combinationDigest} ~ '^[a-f0-9]{64}$'
+    AND ${t.cellRole} IN ('baseline','intermediate','target','graph_transition')
+    AND ${t.outcome} IN ('pending','passed','failed','guarded_refusal','stale')`,
+    ),
+  }),
+);
+
+export const spaceReleaseChecks = pgTable(
+  "space_release_checks",
+  {
+    id: text("id").primaryKey(),
+    cellId: text("cell_id")
+      .notNull()
+      .references(() => spaceReleaseMatrixCells.id, { onDelete: "cascade" }),
+    checkName: text("check_name").notNull(),
+    qualificationGeneration: integer("qualification_generation")
+      .notNull()
+      .default(1),
+    combinationDigest: text("combination_digest").notNull(),
+    platformSha: text("platform_sha").notNull(),
+    packagePeeledSha: text("package_peeled_sha"),
+    materialDigest: text("material_digest"),
+    engineVersion: text("engine_version"),
+    outcome: text("outcome", {
+      enum: ["passed", "failed", "guarded_refusal", "expired", "error"],
+    }).notNull(),
+    refusalReason: text("refusal_reason"),
+    evidence: jsonb("evidence_json")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    executedAt: timestamp("executed_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    cellIdx: index("space_release_checks_cell_idx").on(
+      t.cellId,
+      t.executedAt.desc(),
+    ),
+    shape: check(
+      "space_release_checks_shape_check",
+      sql`
+    ${t.combinationDigest} ~ '^[a-f0-9]{64}$' AND ${t.platformSha} ~ '^[a-f0-9]{40}$'
+    AND (${t.packagePeeledSha} IS NULL OR ${t.packagePeeledSha} ~ '^[a-f0-9]{40}$')
+    AND (${t.materialDigest} IS NULL OR ${t.materialDigest} ~ '^[a-f0-9]{64}$')
+    AND ${t.outcome} IN ('passed','failed','guarded_refusal','expired','error')`,
+    ),
+  }),
+);
+
+export const spaceReleaseSteps = pgTable(
+  "space_release_steps",
+  {
+    id: text("id").primaryKey(),
+    releaseSetId: text("release_set_id")
+      .notNull()
+      .references(() => spaceReleaseSets.id, { onDelete: "cascade" }),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    targetId: text("target_id")
+      .notNull()
+      .references(() => spaceReleaseTargets.id, { onDelete: "no action" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    stepOrder: integer("step_order").notNull(),
+    stepKind: text("step_kind", {
+      enum: [
+        "native_package_adopt",
+        "external_deploy",
+        "joint_verify",
+        "rollback",
+      ],
+    }).notNull(),
+    expectedRef: text("expected_ref").notNull(),
+    expectedDigest: text("expected_digest"),
+    expectedPackageInstallId: text("expected_package_install_id").references(
+      () => packageInstalls.id,
+      { onDelete: "set null" },
+    ),
+    status: text("status", {
+      enum: [
+        "pending",
+        "ready",
+        "claimed",
+        "dispatched",
+        "unknown",
+        "verified",
+        "failed",
+        "held",
+        "skipped",
+      ],
+    })
+      .notNull()
+      .default("pending"),
+    failureReason: text("failure_reason"),
+    revision: integer("revision").notNull().default(1),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    orderUq: unique("space_release_steps_order_uq").on(
+      t.releaseSetId,
+      t.stepOrder,
+    ),
+    targetIdx: index("space_release_steps_target_idx").on(t.targetId, t.status),
+    shape: check(
+      "space_release_steps_shape_check",
+      sql`${t.stepOrder} BETWEEN 1 AND 50 AND ${t.revision} >= 1
+    AND length(${t.expectedRef}) BETWEEN 1 AND 256 AND (${t.expectedDigest} IS NULL OR ${t.expectedDigest} ~ '^[a-f0-9]{64}$')
+    AND ${t.stepKind} IN ('native_package_adopt','external_deploy','joint_verify','rollback')
+    AND ${t.status} IN ('pending','ready','claimed','dispatched','unknown','verified','failed','held','skipped')`,
+    ),
+  }),
+);
+
+export const spaceReleaseStepDependencies = pgTable(
+  "space_release_step_dependencies",
+  {
+    releaseSetId: text("release_set_id")
+      .notNull()
+      .references(() => spaceReleaseSets.id, { onDelete: "cascade" }),
+    stepId: text("step_id")
+      .notNull()
+      .references(() => spaceReleaseSteps.id, { onDelete: "cascade" }),
+    dependsOnStepId: text("depends_on_step_id")
+      .notNull()
+      .references(() => spaceReleaseSteps.id, { onDelete: "cascade" }),
+  },
+  (t) => ({
+    key: primaryKey({ columns: [t.stepId, t.dependsOnStepId] }),
+    nonreflexive: check(
+      "space_release_step_dep_nonreflexive",
+      sql`${t.stepId} <> ${t.dependsOnStepId}`,
+    ),
+  }),
+);
+
+export const spaceReleaseClaims = pgTable(
+  "space_release_claims",
+  {
+    id: text("id").primaryKey(),
+    targetId: text("target_id")
+      .notNull()
+      .references(() => spaceReleaseTargets.id, { onDelete: "cascade" }),
+    nativeAttachmentId: text("native_attachment_id").references(
+      () => projectPackageAttachments.id,
+      { onDelete: "set null" },
+    ),
+    deploymentScopeKey: text("deployment_scope_key").notNull(),
+    releaseSetId: text("release_set_id")
+      .notNull()
+      .references(() => spaceReleaseSets.id, { onDelete: "cascade" }),
+    releaseStepId: text("release_step_id")
+      .notNull()
+      .references(() => spaceReleaseSteps.id, { onDelete: "cascade" }),
+    leaseEpoch: bigint("lease_epoch", { mode: "number" }).notNull().default(1),
+    claimState: text("claim_state", { enum: ["active", "released", "expired"] })
+      .notNull()
+      .default("active"),
+    claimedByUserId: text("claimed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    leaseExpiresAt: timestamp("lease_expires_at", {
+      withTimezone: true,
+    }).notNull(),
+    releasedAt: timestamp("released_at", { withTimezone: true }),
+    lastRecoveryAttemptAt: timestamp("last_recovery_attempt_at", {
+      withTimezone: true,
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    targetUq: uniqueIndex("space_release_claims_active_target_uq")
+      .on(t.targetId)
+      .where(sql`${t.claimState} = 'active'`),
+    attachmentUq: uniqueIndex("space_release_claims_active_attachment_uq")
+      .on(t.nativeAttachmentId)
+      .where(
+        sql`${t.claimState} = 'active' AND ${t.nativeAttachmentId} IS NOT NULL`,
+      ),
+    scopeUq: uniqueIndex("space_release_claims_active_scope_uq")
+      .on(t.deploymentScopeKey)
+      .where(sql`${t.claimState} = 'active'`),
+    epochUq: unique("space_release_claims_step_epoch_uq").on(
+      t.releaseStepId,
+      t.leaseEpoch,
+    ),
+    expirationIdx: index("space_release_claims_expiry_idx")
+      .on(t.leaseExpiresAt)
+      .where(sql`${t.claimState} = 'active'`),
+    shape: check(
+      "space_release_claims_shape_check",
+      sql`${t.leaseEpoch} >= 1 AND length(trim(${t.deploymentScopeKey})) BETWEEN 1 AND 256
+    AND ${t.claimState} IN ('active','released','expired')`,
+    ),
+  }),
+);
+
+export const spaceReleaseStepAttempts = pgTable(
+  "space_release_step_attempts",
+  {
+    id: text("id").primaryKey(),
+    releaseStepId: text("release_step_id")
+      .notNull()
+      .references(() => spaceReleaseSteps.id, { onDelete: "cascade" }),
+    attemptSeq: integer("attempt_seq").notNull(),
+    leaseEpoch: bigint("lease_epoch", { mode: "number" }).notNull(),
+    operationKey: text("operation_key").notNull(),
+    actorUserId: text("actor_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    priorState: jsonb("prior_state_json")
+      .$type<import("@/lib/spaces/release-step-contract").InstalledState>()
+      .notNull(),
+    status: text("status", {
+      enum: [
+        "intent_committed",
+        "dispatched",
+        "unknown",
+        "reconciled_verified",
+        "reconciled_retryable",
+        "failed",
+        "held",
+      ],
+    }).notNull(),
+    errorReason: text("error_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    attemptUq: unique("space_release_attempts_sequence_uq").on(
+      t.releaseStepId,
+      t.attemptSeq,
+    ),
+    operationUq: unique("space_release_attempts_operation_uq").on(
+      t.operationKey,
+    ),
+    shape: check(
+      "space_release_attempts_shape_check",
+      sql`${t.attemptSeq} >= 1 AND ${t.leaseEpoch} >= 1
+    AND ${t.status} IN ('intent_committed','dispatched','unknown','reconciled_verified','reconciled_retryable','failed','held')`,
+    ),
+  }),
+);
+
+export const spaceReleaseObservations = pgTable(
+  "space_release_observations",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    releaseSetId: text("release_set_id")
+      .notNull()
+      .references(() => spaceReleaseSets.id, { onDelete: "cascade" }),
+    releaseStepId: text("release_step_id")
+      .notNull()
+      .references(() => spaceReleaseSteps.id, { onDelete: "cascade" }),
+    targetId: text("target_id")
+      .notNull()
+      .references(() => spaceReleaseTargets.id, { onDelete: "no action" }),
+    sourceKind: text("source_kind", {
+      enum: [
+        "native_package_attachment",
+        "external_observer",
+        "human_attestation",
+      ],
+    }).notNull(),
+    verdict: text("verdict", {
+      enum: ["verified", "mismatch", "failed"],
+    }).notNull(),
+    observedRef: text("observed_ref").notNull(),
+    observedDigest: text("observed_digest"),
+    observedPackageInstallId: text("observed_package_install_id"),
+    effectiveGeneration: integer("effective_generation"),
+    summary: text("summary").notNull(),
+    evidence: jsonb("evidence_json")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    evidenceDigest: text("evidence_digest").notNull(),
+    leaseEpoch: bigint("lease_epoch", { mode: "number" }).notNull(),
+    idempotencyKey: text("idempotency_key"),
+    observedByUserId: text("observed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    tokenId: text("token_id").references(() => projectTokens.id, {
+      onDelete: "set null",
+    }),
+    observedAt: timestamp("observed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    replayUq: uniqueIndex("space_release_observations_replay_uq")
+      .on(t.releaseStepId, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} IS NOT NULL`),
+    stepIdx: index("space_release_observations_step_idx").on(
+      t.releaseStepId,
+      t.observedAt.desc(),
+    ),
+    shape: check(
+      "space_release_observations_shape_check",
+      sql`${t.leaseEpoch} >= 1 AND ${t.evidenceDigest} ~ '^[a-f0-9]{64}$'
+    AND ${t.sourceKind} IN ('native_package_attachment','external_observer','human_attestation')
+    AND ${t.verdict} IN ('verified','mismatch','failed') AND length(${t.observedRef}) BETWEEN 1 AND 256`,
+    ),
+  }),
 );

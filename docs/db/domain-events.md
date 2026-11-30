@@ -131,3 +131,7 @@ and catches up eligible facts on committed registration. Adoption never
 advances an execution-host stream cursor.
 
 See the [storage contract](../database-schema.md#flow-waits-publication-and-autonomous-decisions-designed).
+
+## Multi-project Spaces cross-project confirmation outbox (Implemented — ADR-230)
+
+Proposal confirmation (`0423`) emits existing native `task.*` outbox events inside the same transaction for each materialized project task using its owning `project_id`, while Space-level notifications and SSE invalidations ride `space_discussion_events` (`0422`) and [`spaces-domain.md`](spaces-domain.md).

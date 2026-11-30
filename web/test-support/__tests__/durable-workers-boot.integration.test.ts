@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -622,8 +622,8 @@ describe("P0-2 durable workers in the production web boot", () => {
       await gate.query("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", [
         adminUserId,
       ]);
-      await drizzle(testDatabase.pool, { schema }).transaction((tx) =>
-        enqueueProjectDependencies(tx, {
+      await drizzle(testDatabase.pool, { schema }).transaction(async (tx) => {
+        await enqueueProjectDependencies(tx, {
           projectId: target.projectId,
           actorUserId: adminUserId,
           declarations: sources.map((source, ordinal) => ({
@@ -632,8 +632,19 @@ describe("P0-2 durable workers in the production web boot", () => {
             logicalId: ordinal === 0 ? "broken" : "healthy",
             desired: { source, version: "v1" },
           })),
-        }),
-      );
+        });
+        // The two real worker slots may claim different declarations in either order.
+        // Keep the sibling outside the claim window until the issuer has exited.
+        await tx
+          .update(schema.projectDependencyAttempts)
+          .set({ dueAt: sql`clock_timestamp() + interval '1 hour'` })
+          .where(
+            and(
+              eq(schema.projectDependencyAttempts.projectId, target.projectId),
+              sql`${schema.projectDependencyAttempts.desired}->>'source' = ${sources[1]}`,
+            ),
+          );
+      });
       const claimed = await poll(
         async () => {
           const rows = await attempts();
@@ -664,6 +675,10 @@ describe("P0-2 durable workers in the production web boot", () => {
       await testDatabase.pool.query(
         "UPDATE project_dependency_attempts SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1 AND claim_token=$2",
         [claimed.id, claimed.claimToken],
+      );
+      await testDatabase.pool.query(
+        "UPDATE project_dependency_attempts SET due_at=clock_timestamp() WHERE id=$1 AND status='pending'",
+        [sibling!.id],
       );
       // The recovered installer uses a fixture-owned home for its package cache.
       web = await issuer.restart({
@@ -724,24 +739,22 @@ describe("P0-2 durable workers in the production web boot", () => {
 
   describe("registry composition and worker lifecycle", () => {
     it("R1: a registry missing a schema kind refuses to compose with CONFIG and starts nothing", async () => {
-      const [{ composePromptOwnerRegistry }, { PROMPT_OWNER_SHAPES }, health] =
-        await Promise.all([
-          import("@/lib/workers/runtime"),
-          import("@/lib/execution-host/prompt-owner-contract"),
-          import("@/lib/workers/health"),
-        ]);
-      const kinds = [
-        ...new Set(PROMPT_OWNER_SHAPES.map((shape) => shape.kind)),
-      ];
+      const [
+        { composePromptOwnerRegistry, createProductionPromptOwnerRegistries },
+        health,
+      ] = await Promise.all([
+        import("@/lib/workers/runtime"),
+        import("@/lib/workers/health"),
+      ]);
+      const withoutSpaceTurns = createProductionPromptOwnerRegistries().filter(
+        (registry) => !registry.has("space_discussion_turn"),
+      );
 
-      expect(kinds).toHaveLength(6);
-      // Drop exactly one family: the composition must refuse rather than start
-      // a worker that owns only a subset of the six kinds.
-      const { flowPromptOwners } =
-        await import("@/lib/flows/graph/prompt-owner");
-
-      expect(() => composePromptOwnerRegistry([flowPromptOwners])).toThrow(
-        expect.objectContaining({ code: "CONFIG" }),
+      expect(() => composePromptOwnerRegistry(withoutSpaceTurns)).toThrow(
+        expect.objectContaining({
+          code: "CONFIG",
+          message: expect.stringContaining("missing: space_discussion_turn"),
+        }),
       );
       expect(health.durableWorkersHealth().promptOwner.state).toBe("stopped");
     });

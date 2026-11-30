@@ -2,6 +2,7 @@ import "server-only";
 
 import type { SQL } from "drizzle-orm";
 import type { KnowledgeDatabase } from "./knowledge-access";
+import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
 import type { KnowledgePrincipal } from "./knowledge-types";
 import type {
   KnowledgeSearch,
@@ -28,8 +29,15 @@ import {
 } from "./knowledge-read-types";
 import { knowledgeReadPolicyCte } from "./knowledge-query-policy";
 import { readKnowledgeRecord } from "./knowledge-records";
-import { restrictionsForKnowledgeAccess } from "./knowledge-restrictions";
+import {
+  restrictionsForKnowledgeAccess,
+  unavailableKnowledgeReference,
+} from "./knowledge-restrictions";
 
+import {
+  lockSpaceKnowledgeRead,
+  recordSpaceKnowledgeRead,
+} from "@/lib/spaces/knowledge-disclosure";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { MaisterError } from "@/lib/errors";
@@ -45,8 +53,19 @@ export type KnowledgePage = Readonly<{
   nextCursor: string | null;
 }>;
 
-function searchSelection(input: KnowledgeSearch): SQL {
+function searchSelection(
+  input: KnowledgeSearch,
+  selected: readonly string[] | null,
+): SQL {
   const conditions: SQL[] = [sql`i.status='active'`];
+
+  if (selected?.length)
+    conditions.push(
+      sql`i.project_id IN (${sql.join(
+        selected.map((id) => sql`${id}`),
+        sql`, `,
+      )})`,
+    );
 
   if (input.owner?.kind === "company")
     conditions.push(sql`i.company_id=${input.owner.companyId}`);
@@ -80,6 +99,7 @@ export async function searchKnowledge(
   db: KnowledgeDatabase,
   principal: KnowledgePrincipal,
   input: KnowledgeSearch,
+  spaceRead?: SpaceKnowledgeRead,
 ): Promise<KnowledgePage> {
   const parsed = knowledgeSearchSchema.safeParse(input);
 
@@ -91,18 +111,35 @@ export async function searchKnowledge(
     return await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      const selected = spaceRead
+        ? await lockSpaceKnowledgeRead(tx, spaceRead)
+        : null;
+
+      if (selected) {
+        if (
+          filters.owner &&
+          (filters.owner.kind !== "project" ||
+            !selected.includes(filters.owner.projectId))
+        )
+          throw unavailableKnowledgeReference();
+
+        if (selected.length === 0) return { items: [], nextCursor: null };
+      }
       const consumer = await lockKnowledgeReadConsumer(tx, principal);
       const identity = await resolveKnowledgePrincipal(
         tx,
         principal,
         "knowledge:read",
       );
-      const scope = await knowledgeCursorScope(
+      const nativeScope = await knowledgeCursorScope(
         tx,
         principal,
         identity,
         filters,
       );
+      const scope = spaceRead
+        ? contentDigest({ nativeScope, turnId: spaceRead.turnId, selected })
+        : nativeScope;
       const cursor =
         rawCursor === undefined
           ? null
@@ -118,7 +155,7 @@ export async function searchKnowledge(
         );
       const policy = knowledgeReadPolicyCte(
         identity,
-        searchSelection(parsed.data),
+        searchSelection(parsed.data, selected),
       );
       const after =
         cursor === null
@@ -130,6 +167,9 @@ export async function searchKnowledge(
         )
       ).rows;
       const items: KnowledgeSummaryDto[] = [];
+      const disclosed: Parameters<
+        typeof recordSpaceKnowledgeRead
+      >[3][number][] = [];
       let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
       let nextCursor: string | null = null;
 
@@ -192,6 +232,11 @@ export async function searchKnowledge(
           break;
         }
         items.push(summary);
+        if (spaceRead)
+          disclosed.push({
+            ...summary,
+            restrictions: restrictionsForKnowledgeAccess(result.access),
+          });
         access = { visited, remaining: 256 - visited.length };
         nextCursor = continuation;
       }
@@ -200,6 +245,8 @@ export async function searchKnowledge(
         consumer,
         restrictionsForKnowledgeAccess(access),
       );
+      if (spaceRead && selected)
+        await recordSpaceKnowledgeRead(tx, spaceRead, selected, disclosed);
       log.debug(
         {
           queryHash: contentDigest(filters),

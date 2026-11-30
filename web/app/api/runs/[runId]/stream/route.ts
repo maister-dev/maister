@@ -650,7 +650,7 @@ export async function GET(
 
   const run = await loadRunLite(runId);
 
-  if (!run) {
+  if (!run || run.runKind === "space_librarian") {
     return NextResponse.json(
       { code: "PRECONDITION", message: `run not found: ${runId}` },
       { status: 404 },

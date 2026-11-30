@@ -159,6 +159,8 @@ describe("TOOL_SPECS registry", () => {
         "librarian_memory_remember",
         "project_members_list",
         "runner_list",
+        "space_repository_file",
+        "space_repository_tree",
         "specialist_assignment_work_decide",
         "stand_operation_create",
         "stand_operation_get",

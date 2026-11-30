@@ -112,9 +112,22 @@ export const SessionCreateOwnerSchema = z.discriminatedUnion("variant", [
       sourceIncarnationId: id,
     })
     .strict(),
+  // ADR-229: isolated scoped Space Librarian turn session.
+  z
+    .object({
+      variant: z.literal("space_discussion"),
+      discussionId: id,
+      turnId: id,
+      promptOrdinal: z.number().int().nonnegative(),
+    })
+    .strict(),
 ]);
 
 export type SessionCreateOwner = z.infer<typeof SessionCreateOwnerSchema>;
+export type SpaceDiscussionCreateOwner = Extract<
+  SessionCreateOwner,
+  { variant: "space_discussion" }
+>;
 export type ConsensusCreateOwner = Extract<
   SessionCreateOwner,
   { variant: "consensus_verifier" | "consensus_synthesis" }
@@ -180,6 +193,10 @@ const additionalOperationParts: Readonly<
   scratch_resume: {
     prefix: "scratch_resume-create:",
     fields: ["sourceIncarnationId"],
+  },
+  space_discussion: {
+    prefix: "space-discussion-create:",
+    fields: ["turnId", "promptOrdinal"],
   },
 };
 

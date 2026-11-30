@@ -19,6 +19,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 
+import { listTaskSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { readProductTaskMaterials } from "@/lib/product-workspace/task-material";
 import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission";
 import { TaskQualificationControl } from "@/components/agents/task-qualification-control";
@@ -188,9 +189,10 @@ export default async function TaskDetailPage({
 
   // Hide existence from non-members (mirrors the project board page).
   if (!role) notFound();
-  const [tProduct, reviewed] = await Promise.all([
+  const [tProduct, reviewed, initiatives] = await Promise.all([
     getTranslations("productWorkspace"),
     readProductTaskMaterials(detail.task.id, detail.project.id, user.id),
+    listTaskSpaceInitiatives(getDb(), user, detail.task.id),
   ]);
 
   const canAct = role === "owner" || role === "admin" || role === "member";
@@ -1052,6 +1054,20 @@ export default async function TaskDetailPage({
         </details>
       ) : null}
 
+      {initiatives.length ? (
+        <ul className="flex flex-wrap gap-2">
+          {initiatives.map((initiative) => (
+            <li key={initiative.initiativeId}>
+              <Link
+                className={secondaryLink}
+                href={`/product/spaces/${initiative.spaceId}/initiatives/${initiative.initiativeId}`}
+              >
+                I-{initiative.keySeq} · {initiative.title}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {reviewed.length ? (
         <section
           aria-label={tProduct("taskMaterial")}

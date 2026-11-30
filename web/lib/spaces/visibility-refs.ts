@@ -1,0 +1,162 @@
+import "server-only";
+
+import type { SessionUser } from "@/lib/authz";
+import type { SpaceDb } from "./access";
+import type { SpaceDiscussionVisibilityRef } from "./types";
+
+import { eq } from "drizzle-orm";
+
+import { evaluateSpaceReferenceAccess, hasProjectActionInTx } from "./access";
+import { spaceUuidSchema } from "./schemas";
+
+import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
+import { spaceReferences } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
+
+function parsePositiveIntRevision(value: string | null): number | null {
+  if (value === null || !/^[1-9][0-9]*$/.test(value)) {
+    return null;
+  }
+
+  const parsed = Number.parseInt(value, 10);
+
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+}
+
+export async function evaluateVisibilityRefForViewer(
+  tx: SpaceDb,
+  viewer: Pick<SessionUser, "id" | "role">,
+  ref: SpaceDiscussionVisibilityRef,
+): Promise<boolean> {
+  if (ref.sourceKind === "board") {
+    if (!ref.projectId) return false;
+
+    return hasProjectActionInTx(tx, ref.projectId, viewer, ["readBoard"]);
+  }
+
+  if (ref.sourceKind === "repo_file") {
+    if (!ref.projectId) return false;
+
+    return hasProjectActionInTx(tx, ref.projectId, viewer, ["readRepoFiles"]);
+  }
+
+  if (ref.sourceKind === "brain") {
+    const revision = parsePositiveIntRevision(ref.sourceRevision);
+
+    if (revision === null) return false;
+    if (
+      ref.restrictionClass === "knowledge_read" &&
+      (!ref.projectId || !ref.knowledgeRestrictions)
+    )
+      return false;
+
+    const canRead = await evaluateSpaceReferenceAccess(tx, viewer, {
+      refKind: "knowledge",
+      projectId: ref.projectId,
+      targetId: ref.sourceId,
+      targetRevision: revision,
+    });
+
+    if (!canRead || !ref.knowledgeRestrictions) return canRead;
+
+    try {
+      await authorizeSourceRestrictions(
+        tx,
+        { kind: "user", userId: viewer.id },
+        ref.knowledgeRestrictions,
+        {
+          visited: [],
+          remaining: 256,
+        },
+      );
+
+      return true;
+    } catch (error) {
+      if (
+        isMaisterError(error) &&
+        (error.code === "PRECONDITION" || error.code === "UNAUTHORIZED")
+      )
+        return false;
+      throw error;
+    }
+  }
+
+  if (ref.sourceKind === "artifact") {
+    return evaluateSpaceReferenceAccess(tx, viewer, {
+      refKind: "artifact",
+      projectId: ref.projectId,
+      targetId: ref.sourceId,
+      targetRevision: parsePositiveIntRevision(ref.sourceRevision),
+    });
+  }
+
+  if (ref.sourceKind === "discussion") {
+    // Older turns recorded local message IDs as Run references and did not
+    // capture all of their sources. Those replies cannot be disclosed safely.
+    if (ref.restrictionClass === "discussion_member") return false;
+
+    return evaluateSpaceReferenceAccess(tx, viewer, {
+      refKind: "discussion",
+      projectId: ref.projectId,
+      targetId: ref.sourceId,
+      targetRevision: null,
+    });
+  }
+
+  // ref.sourceKind === "reference"
+  if (spaceUuidSchema.safeParse(ref.sourceId).success) {
+    const [spaceRef] = await tx
+      .select()
+      .from(spaceReferences)
+      .where(eq(spaceReferences.id, ref.sourceId));
+
+    if (spaceRef) {
+      return evaluateSpaceReferenceAccess(tx, viewer, {
+        refKind: spaceRef.refKind,
+        projectId: spaceRef.projectId,
+        targetId: spaceRef.targetId,
+        targetRevision: spaceRef.targetRevision,
+      });
+    }
+  }
+
+  return false;
+}
+
+export function deriveVisibilityRefs(
+  sources: readonly (SpaceDiscussionVisibilityRef & { disclosed: boolean })[],
+): SpaceDiscussionVisibilityRef[] {
+  const refs = new Map<string, SpaceDiscussionVisibilityRef>();
+
+  for (const source of sources) {
+    if (!source.disclosed) continue;
+
+    const {
+      sourceKind,
+      projectId,
+      sourceId,
+      sourceRevision,
+      restrictionClass,
+      knowledgeRestrictions,
+    } = source;
+    const key = JSON.stringify([
+      sourceKind,
+      projectId,
+      sourceId,
+      sourceRevision,
+      restrictionClass,
+      knowledgeRestrictions,
+    ]);
+
+    refs.set(key, {
+      sourceKind,
+      projectId,
+      sourceId,
+      sourceRevision,
+      restrictionClass,
+      knowledgeRestrictions: knowledgeRestrictions ?? undefined,
+    });
+  }
+
+  return [...refs.keys()].sort().map((key) => refs.get(key)!);
+}

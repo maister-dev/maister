@@ -1,10 +1,12 @@
 import "server-only";
 
 import type { KnowledgeAction, KnowledgePrincipal } from "./knowledge-types";
+import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
 
 import { NextResponse } from "next/server";
 
 import { knowledgeErrorResponse } from "./knowledge-http";
+import { unavailableKnowledgeReference } from "./knowledge-restrictions";
 
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
 
@@ -12,9 +14,24 @@ export async function handleKnowledgeExt(
   request: Request,
   scopeLabel: KnowledgeAction,
   endpoint: string,
-  work: (principal: KnowledgePrincipal) => Promise<NextResponse>,
-  admission?: Readonly<{ installation?: true; librarian?: "read" | "confirm" }>,
+  work: (
+    principal: KnowledgePrincipal,
+    spaceRead?: SpaceKnowledgeRead,
+  ) => Promise<NextResponse>,
+  admission?: Readonly<{
+    installation?: true;
+    librarian?: "read" | "confirm";
+    spaceLibrarian?: "read";
+  }>,
 ): Promise<NextResponse> {
+  const isReadMethod = request.method === "GET" || request.method === "HEAD";
+  const admitSpaceLibrarian =
+    scopeLabel === "knowledge:read" &&
+    isReadMethod &&
+    admission?.spaceLibrarian === "read"
+      ? true
+      : undefined;
+
   return handleOwnedExt(
     request,
     {
@@ -23,10 +40,25 @@ export async function handleKnowledgeExt(
       method: request.method,
       admitInstallation: admission?.installation,
       admitLibrarian: admission?.librarian === "read" ? true : undefined,
+      admitSpaceLibrarian,
     },
     async ({ actor }) => {
+      if (actor.tokenKind === "space_librarian") {
+        if (
+          !admitSpaceLibrarian ||
+          !actor.ownerUserId ||
+          !actor.spaceDiscussionTurnId
+        )
+          throw unavailableKnowledgeReference();
+
+        return work(
+          { kind: "user", userId: actor.ownerUserId },
+          { turnId: actor.spaceDiscussionTurnId, userId: actor.ownerUserId },
+        );
+      }
+
       if (
-        (request.method === "GET" || request.method === "HEAD") &&
+        isReadMethod &&
         actor.tokenKind === "user" &&
         actor.projectId === null &&
         actor.ownerUserId !== null

@@ -1050,9 +1050,9 @@ async function fetchBudgetCandidates(db: Db): Promise<BudgetCandidate[]> {
     .where(
       and(
         inArray(runs.status, ["Running", "WaitingOnChildren"]),
-        // ADR-185: a librarian turn owns its own deadline watchdog and carries
-        // no execution policy; the budget breach dispositions do not apply.
-        ne(runs.runKind, "librarian"),
+        // ADR-185 / ADR-229: librarian and space_librarian turns own their own
+        // deadline watchdogs and carry no execution policy; budget dispositions do not apply.
+        notInArray(runs.runKind, ["librarian", "space_librarian"]),
         excludeActiveSyncAttempt(db),
       ),
     )

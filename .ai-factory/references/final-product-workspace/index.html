@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru" class="dark font-sans-system font-mono-system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>MAIster</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="data.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Перейти к основному содержимому</a>
+
+  <header class="top" role="banner">
+    <div class="top-left">
+      <button type="button" class="icon" id="nav-toggle" data-action="toggle-rail" aria-label="Свернуть панель навигации" aria-expanded="true"></button>
+
+      <button type="button" class="brand" data-action="go-home" aria-label="MAIster — на главный экран">
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 28 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 12 a8 8 0 1 1 -2.34 -5.66"/>
+          <polyline points="22 5 22 9 18 9"/>
+          <path d="M14 2v2.5"/>
+          <g fill="currentColor" stroke="none">
+            <circle cx="14" cy="1.6" r="1"/>
+            <circle cx="11" cy="12" r="1.2"/>
+            <circle cx="16" cy="12" r="1.2"/>
+          </g>
+        </svg>
+        <span class="wm">m<strong>ai</strong>ster</span>
+      </button>
+
+      <nav class="modes" aria-label="Вид рабочего пространства">
+        <button type="button" data-mode="product" aria-pressed="true">Продуктовый</button>
+        <button type="button" data-mode="engineering" aria-pressed="false">Инженерный</button>
+      </nav>
+
+      <div id="top-crumb" class="top-crumb" aria-label="Текущий путь"></div>
+    </div>
+
+    <div class="top-right">
+      <button type="button" class="lib-trigger" id="librarian-trigger" data-action="toggle-librarian" aria-controls="librarian-panel" aria-expanded="false">
+        <span class="lib-trigger-ico" aria-hidden="true"></span>
+        <span class="lib-trigger-text">Библиотекарь</span>
+        <span class="lib-dot" id="librarian-dot" aria-hidden="true" hidden></span>
+      </button>
+      <button type="button" class="icon" id="theme-toggle" data-action="toggle-theme" aria-label="Сменить тему оформления"></button>
+      <span class="avatar" title="Альберт К." aria-label="Профиль АК">АК</span>
+    </div>
+  </header>
+
+  <div id="shell" class="shell">
+    <div id="rail-backdrop" class="backdrop" data-action="close-mobile-rail" hidden></div>
+
+    <aside id="left-rail" class="left-rail" aria-label="Навигация"></aside>
+
+    <div id="split" class="splitter" tabindex="0" role="separator" aria-label="Ширина левой панели" aria-orientation="vertical" aria-valuemin="200" aria-valuemax="360" aria-valuenow="284"></div>
+
+    <main id="main-content" class="main-content" tabindex="-1"></main>
+
+    <div id="librarian-backdrop" class="backdrop backdrop-lib" data-action="close-librarian" hidden></div>
+    <aside id="librarian-panel" class="librarian-panel" aria-label="Библиотекарь" hidden></aside>
+  </div>
+
+  <footer class="statusbar" aria-label="Состояние системы">
+    <div class="statusbar-left">
+      <span class="status-pill">
+        <span>Схематичный макет</span>
+      </span>
+      <span class="sep hide-sm">·</span>
+      <span class="hide-sm">Локальные демоданные</span>
+    </div>
+    <div class="statusbar-right">
+      <button type="button" class="status-btn hide-sm" data-action="open-shortcuts" aria-haspopup="dialog">Клавиши</button>
+      <span class="sep hide-sm">·</span>
+      <button type="button" class="status-btn" data-action="reset-demo">Сбросить демо</button>
+    </div>
+  </footer>
+
+  <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

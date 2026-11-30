@@ -51,6 +51,7 @@ export const CLIENT_NAMESPACES = [
   "scratch",
   "settings",
   "settingsEvaluations",
+  "spaces",
   "specialistAssignments",
   "studio",
   "taskDetail",

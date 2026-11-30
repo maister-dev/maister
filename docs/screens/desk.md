@@ -193,6 +193,10 @@ Each state is reached by a different reader rather than by a flag, which is how
 namespaces for the composed regions. Count-bearing client templates use
 `$count`; numeric totals render through `Intl.NumberFormat(locale)`.
 
+## Spaces in Engineering
+
+The desk links to Engineering Spaces the viewer can open. In the Space, choose a release-coupled initiative to inspect its pinned compatibility matrix and delivery steps. Project pages retain their contextual navigation to Spaces.
+
 ## Linked artifacts
 
 - [ADR-174](../decisions.md#adr-174-the-desk-renders-one-object-per-work-item) · [ADR-172](../decisions.md#adr-172) · [ADR-169](../decisions.md#adr-169) · [ADR-171](../decisions.md#adr-171)

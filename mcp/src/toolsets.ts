@@ -4,6 +4,7 @@ import {
 } from "../../runtime/installation-agent-tools";
 import { COMPANY_FLOW_TOOL_CONTRACT } from "../../runtime/company-flow-tools";
 import { PERSONAL_KNOWLEDGE_TOOLS } from "../../runtime/knowledge-tool-effects";
+import { SPACE_LIBRARIAN_TOOLSET } from "../../runtime/space-repository-tools";
 
 // Named tool subsets a facade process may expose (`MAISTER_MCP_TOOLSET`).
 // Listing is a convenience for the model; every refusal is still enforced by
@@ -77,6 +78,8 @@ export const LIBRARIAN_TOOLSET = [
   "relation_remove",
 ] as const;
 
+export { SPACE_LIBRARIAN_TOOLSET };
+
 const projectRunExcluded = [
   "project_list",
   "project_get",
@@ -93,6 +96,7 @@ export const TOOLSETS = {
   "product-artifact": ["product_artifact_publish"],
   company: COMPANY_FLOW_TOOL_CONTRACT.map((tool) => tool.name),
   librarian: LIBRARIAN_TOOLSET,
+  "space-librarian": SPACE_LIBRARIAN_TOOLSET,
   installation: installationToolNames(Object.keys(INSTALLATION_SCOPE_TOOLS)),
   "personal-knowledge": [
     ...PERSONAL_KNOWLEDGE_TOOLS,

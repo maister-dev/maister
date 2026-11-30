@@ -10,7 +10,10 @@ import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
 import { requireActiveSession } from "@/lib/authz";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { isMaisterError } from "@/lib/errors";
-import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
+import {
+  listProductArtifactLinks,
+  readPinnedProductArtifact,
+} from "@/lib/product-workspace/artifact-read";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -21,8 +24,10 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function SharedProductRun({
   params,
+  searchParams,
 }: {
   params: Promise<{ runId: string }>;
+  searchParams: Promise<{ artifact?: string | string[] }>;
 }): Promise<ReactElement> {
   const [viewer, { runId }, t] = await Promise.all([
     requireActiveSession(),
@@ -53,7 +58,17 @@ export default async function SharedProductRun({
     run.localPackageId
   )
     notFound();
+  const { artifact } = await searchParams;
   const links = await listProductArtifactLinks(runId);
+  if (
+    typeof artifact === "string" &&
+    artifact.length <= 128 &&
+    !links.some((link) => link.revisionId === artifact)
+  ) {
+    const pinned = await readPinnedProductArtifact(runId, artifact);
+    if (!pinned) notFound();
+    links.unshift(pinned);
+  }
   const nativeHref = `/${run.runKind === "scratch" ? "scratch-runs" : "runs"}/${encodeURIComponent(runId)}`;
 
   return (

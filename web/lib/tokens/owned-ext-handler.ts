@@ -23,6 +23,7 @@ export type OwnedExtOptions = Readonly<{
   method: string;
   admitInstallation?: true;
   admitLibrarian?: true;
+  admitSpaceLibrarian?: true;
 }>;
 
 export async function handleOwnedExt(
@@ -58,6 +59,16 @@ export async function handleOwnedExt(
         "UNAUTHORIZED",
         "This endpoint does not admit a librarian token",
         { details: { reason: "librarian_not_admitted" } },
+      );
+    if (
+      actor.tokenKind === "space_librarian" &&
+      (!options.admitSpaceLibrarian ||
+        (request.method !== "GET" && request.method !== "HEAD"))
+    )
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "This endpoint does not admit a space_librarian token",
+        { details: { reason: "space_librarian_not_admitted" } },
       );
     if (options.resolveScopeLabel)
       scopeLabel = await options.resolveScopeLabel({ actor });

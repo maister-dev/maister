@@ -9,10 +9,24 @@ import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 
+function runtimeObjectNotFound(): MaisterError {
+  return new MaisterError("PRECONDITION", "runtime object was not found", {
+    details: { reason: "runtime_object_not_found" },
+  });
+}
+
+function assertNotIsolatedLibrarianRun(loaded: RuntimeObjectWithRun): void {
+  if (loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
+    throw runtimeObjectNotFound();
+  }
+}
+
 export async function authorizeRuntimeObjectActor(
   loaded: RuntimeObjectWithRun,
   userId: string,
 ): Promise<void> {
+  assertNotIsolatedLibrarianRun(loaded);
+
   if (loaded.companyId) {
     try {
       await assertCompanyRunReadAccess(getDb(), userId, loaded.object.runId);
@@ -70,6 +84,8 @@ export async function authorizeRuntimeObjectContentActor(
   loaded: RuntimeObjectWithRun,
   userId: string,
 ): Promise<void> {
+  await assertNotIsolatedLibrarianRun(loaded);
+
   if (loaded.projectId) {
     await requireProjectAction(loaded.projectId, "readRepoFiles");
     await assertRunKnowledgeDisclosure(

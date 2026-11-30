@@ -286,6 +286,18 @@ export type E2EDeskFixture = {
   nobody: E2EUserFixture;
 };
 
+export type E2ESpacesFixture = {
+  projAlpha: { id: string; slug: string; name: string };
+  projBeta: { id: string; slug: string; name: string };
+  projExcluded: { id: string; slug: string; name: string };
+  spaceA: { id: string; slug: string; name: string };
+  spaceB: { id: string; slug: string; name: string };
+  spaceEmpty: { id: string; slug: string; name: string };
+  spaceRetired: { id: string; slug: string; name: string };
+  restrictedMember: E2EUserFixture;
+  globalAdminNoSpace: E2EUserFixture;
+};
+
 export type E2EFixtures = {
   adminEmail: string;
   adminPassword: string;
@@ -340,6 +352,7 @@ export type E2EFixtures = {
     workTable: E2EWorkTableFixture;
     activityFeed: E2EActivityFeedFixture;
     desk: E2EDeskFixture;
+    spaces: E2ESpacesFixture;
   };
 };
 

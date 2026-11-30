@@ -69,6 +69,8 @@ export async function tokenTaskLaunchPrincipal(
 ): Promise<TokenTaskLaunchPrincipal> {
   const actor = await verifyToken(presented, db);
 
+  if (actor.tokenKind === "space_librarian") throw tokenAuthorityRevoked();
+
   return {
     [tokenAuthority]: true,
     origin: {
@@ -214,7 +216,8 @@ async function assertLiveTaskLaunchToken(
     )
     .for("share");
 
-  if (!row) throw tokenAuthorityRevoked();
+  if (!row || row.tokenKind === "space_librarian")
+    throw tokenAuthorityRevoked();
   const current: TaskLaunchTokenOrigin = {
     version: 1,
     kind: "token",
@@ -446,7 +449,11 @@ export async function assertAcceptedTaskLaunchDelegationTokenAuthority(
     )
     .for("share");
 
-  if (!token || !tokenHasScope(token.scopes, "runs:delegate"))
+  if (
+    !token ||
+    token.token_kind === "space_librarian" ||
+    !tokenHasScope(token.scopes, "runs:delegate")
+  )
     throw tokenAuthorityRevoked();
   const current: TaskLaunchTokenOrigin = {
     version: 1,

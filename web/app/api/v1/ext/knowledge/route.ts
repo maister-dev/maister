@@ -13,14 +13,15 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     request,
     "knowledge:read",
     "GET /api/v1/ext/knowledge",
-    async (principal) =>
+    async (principal, spaceRead) =>
       knowledgeJson(
         await searchKnowledge(
           getDb(),
           principal,
           knowledgeSearchFromUrl(request.nextUrl.searchParams),
+          spaceRead,
         ),
       ),
-    { installation: true, librarian: "read" },
+    { installation: true, librarian: "read", spaceLibrarian: "read" },
   );
 }

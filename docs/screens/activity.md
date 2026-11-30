@@ -129,6 +129,10 @@ The feed's ROWS live in `web/components/activity/activity-row-list.tsx`
 (ADR-172 D1). The filters, the row count and — importantly — the "mark all as
 read" control stay here: the read cursor is written from ONE place.
 
+## Space activity
+
+The Space section lists accessible confirmation receipts linked to the initiative. The source and project guards apply again on every read. Each receipt gets one row across retries.
+
 ## Linked artifacts
 
 - [ADR-169](../decisions.md#adr-169) · [ADR-171](../decisions.md#adr-171)

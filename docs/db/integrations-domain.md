@@ -144,3 +144,7 @@ Existing rows remain valid; no data backfill is required.
   `0020_m16_api_tokens.sql`, `0031_token_actor_scope_support.sql`).
 - Source targets (Designed): `web/lib/db/migrations/0076_user_access_tokens.sql`,
   `web/lib/db/schema.ts`.
+
+## Space Librarian and external observer tokens (Implemented — ADR-229, ADR-230)
+
+Migration `0422` adds `project_tokens.token_kind = 'space_librarian'` with nullable `space_discussion_turn_id` (`ON DELETE CASCADE`, `SET NULL` on `token_audit_log`), explicitly excluded from `guard_task_launch_token_origin.sql` so a shared discussion turn can never mint a `task_launch_intents` row. Migration `0426` supports scoped bearer authentication on `/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations` with `token_id` attribution on `space_release_observations`. See [`spaces-domain.md`](spaces-domain.md).

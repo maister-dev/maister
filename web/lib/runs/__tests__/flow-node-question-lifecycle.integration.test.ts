@@ -59,7 +59,24 @@ afterAll(async () => {
   await testDatabase?.stop();
 });
 
-async function seedParkedQuestion(db: StartedPostgresTestDb["db"]) {
+const seedLegacyWorkspace: typeof seedWorkspace = async (db, input) => {
+  const id = randomUUID();
+  const branch = input.branch ?? `maister/eh-${id.slice(0, 8)}`;
+
+  // The 0406 workspace table predates the handoff columns in the current schema.
+  await db.execute(sql`
+    INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path)
+    VALUES (${id}, ${input.runId}, ${input.projectId}, ${branch},
+            ${input.worktreePath}, ${input.parentRepoPath})
+  `);
+
+  return id;
+};
+
+async function seedParkedQuestion(
+  db: StartedPostgresTestDb["db"],
+  writeWorkspace: typeof seedWorkspace = seedWorkspace,
+) {
   const projectId = await seedProject(db);
   const runId = await seedRun(db, {
     projectId,
@@ -67,7 +84,7 @@ async function seedParkedQuestion(db: StartedPostgresTestDb["db"]) {
     status: "NeedsInputIdle",
   });
 
-  await seedWorkspace(db, {
+  await writeWorkspace(db, {
     runId,
     projectId,
     parentRepoPath: "/tmp/flow-question-test",
@@ -314,6 +331,7 @@ it("IT-EDGE-ASK-05 repairs a pre-upgrade orphan while retaining the task-questio
     await declareCurrentTestDatabaseWriter(prior);
     const { projectId, runId, questionId, workId } = await seedParkedQuestion(
       prior.db,
+      seedLegacyWorkspace,
     );
     const taskId = randomUUID();
     const legacyQuestionId = randomUUID();

@@ -134,6 +134,7 @@ const labels: TokenLabels = {
   scopeTargetsLogs: "Read sanitized stand logs",
   scopeTargetsRestart: "Request an approved stand restart",
   scopeTargetsRecover: "Recover stand operations",
+  scopeSpacesReleaseObserve: "Report verified Space release observations",
   scopeAssignmentsCancel: "Cancel specialist assignments",
   scopeSpecialistsRead: "Read company specialists",
   scopeMemoryRead: "Read project memory",

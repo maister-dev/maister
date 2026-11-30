@@ -12,6 +12,7 @@ import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { cancelClarificationsForDeactivatedRecipient } from "@/lib/tasks/clarification-requests";
+import { freezeOrphanedSpacesForUser } from "@/lib/spaces/access";
 import {
   generateTempPassword,
   hashPassword,
@@ -428,6 +429,12 @@ export async function updateAdminUser(
       await tx.update(users).set(patch).where(eq(users.id, targetUserId));
       if (input.status === "disabled" && target.accountStatus === "active") {
         await cancelClarificationsForDeactivatedRecipient(
+          tx as unknown as ReturnType<typeof getDb>,
+          targetUserId,
+        );
+      }
+      if (input.status === "disabled" || input.mustChangePassword === true) {
+        await freezeOrphanedSpacesForUser(
           tx as unknown as ReturnType<typeof getDb>,
           targetUserId,
         );
