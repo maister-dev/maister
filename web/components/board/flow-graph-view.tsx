@@ -105,6 +105,7 @@ interface FlowNodeBodyProps {
   status: string;
   statusLabel?: string;
   isCurrent: boolean;
+  isExecuting?: boolean;
   rollup: string;
   // Additive presentation (ADR-064): authored size + color paint the node box in
   // both the read-only view and the editor canvas; absent → default dims/border.
@@ -424,6 +425,7 @@ export function FlowNodeBody({
   status,
   statusLabel,
   isCurrent,
+  isExecuting,
   rollup,
   presentationOnly,
   presentationWidth,
@@ -487,6 +489,13 @@ export function FlowNodeBody({
       data-testid="flow-node"
       title={!tooltip && isCurrent ? labels.currentNode : undefined}
     >
+      {isExecuting ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-[11px] opacity-0 motion-safe:animate-[flow-node-pulse_2s_ease-out_infinite]"
+          style={{ color: accent }}
+        />
+      ) : null}
       <div
         className="w-[200px] overflow-hidden rounded-[11px] border bg-ivory"
         style={cardStyle}
@@ -662,6 +671,7 @@ type FlowNodeRenderData = {
   declaredGateSummary?: FlowNodeBodyProps["declaredGateSummary"];
   status?: string;
   isCurrent?: boolean;
+  isExecuting?: boolean;
   rollup?: string;
   runtimeGateSummary?: GraphNodeStatus["gateSummary"];
   wait?: GraphNodeWait;
@@ -692,6 +702,7 @@ function makeFlowNodeView(
           declaredGateSummary={d.declaredGateSummary}
           displayLabel={d.displayLabel}
           isCurrent={d.isCurrent ?? false}
+          isExecuting={d.isExecuting}
           label={d.label}
           labels={labels}
           nodeRole={d.nodeRole}
@@ -784,6 +795,7 @@ function FlowGraphCanvas({
   presentationOnly,
   statusByNode,
   currentStep,
+  executingStep,
   selectedNodeId,
   nodeTooltips,
   restrictedNodeIds,
@@ -796,6 +808,7 @@ function FlowGraphCanvas({
   presentationOnly: boolean;
   statusByNode?: RunNodeStatuses["nodes"];
   currentStep?: string | null;
+  executingStep?: string | null;
   selectedNodeId?: string | null;
   nodeTooltips?: Record<string, string>;
   restrictedNodeIds?: Set<string>;
@@ -830,6 +843,7 @@ function FlowGraphCanvas({
             : {
                 status: statusByNode?.[n.id]?.status ?? "Pending",
                 isCurrent: n.id === currentStep,
+                isExecuting: n.id === executingStep,
                 rollup: statusByNode?.[n.id]?.rollup ?? "none",
                 runtimeGateSummary: statusByNode?.[n.id]?.gateSummary,
                 wait: statusByNode?.[n.id]?.wait,
@@ -844,6 +858,7 @@ function FlowGraphCanvas({
       presentationOnly,
       statusByNode,
       currentStep,
+      executingStep,
       selectedNodeId,
       nodeTooltips,
       restrictedNodeIds,
@@ -905,6 +920,13 @@ function RunStatusLayer({
   const [currentStep, setCurrentStep] = useState(currentStepId);
   const [liveRunStatus, setLiveRunStatus] = useState(runStatus);
 
+  const executingStep =
+    liveRunStatus === "Running" &&
+    currentStep !== null &&
+    statuses[currentStep]?.status === "Running"
+      ? currentStep
+      : null;
+
   // Live coloring (ADR-052): refetch the lightweight graph-status snapshot ONLY
   // on an SSE event tick (coalesced), never on a timer. A terminal run has no
   // live session, so useRunStream(null) yields no events and nothing refetches.
@@ -950,6 +972,7 @@ function RunStatusLayer({
   return (
     <FlowGraphCanvas
       currentStep={currentStep}
+      executingStep={executingStep}
       heightClassName={heightClassName}
       labels={labels}
       layout={layout}

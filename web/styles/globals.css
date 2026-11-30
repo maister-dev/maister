@@ -398,6 +398,17 @@ input:-webkit-autofill:active {
   }
 }
 
+@keyframes flow-node-pulse {
+  from {
+    box-shadow: 0 0 4px 0 currentColor;
+    opacity: 0.55;
+  }
+  to {
+    box-shadow: 0 0 16px 20px currentColor;
+    opacity: 0;
+  }
+}
+
 /* ═══════════════════════════════════════════════════════════════
    Login spine graph — the animated delivery DAG on the auth aside.
    Static structure is server-rendered; particles/pings are injected

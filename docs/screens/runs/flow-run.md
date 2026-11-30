@@ -149,7 +149,8 @@ Below 1280px the open inspector overlays the main content.
    appends live while the agent streams. Per-node status renders as a localized
    icon + tooltip (not raw status text) in the node list, the canvas chip, and
    the selected-node status field. → [`runs.md`](../../system-analytics/runs.md)
-   "Run transparency".
+   "Run transparency". The executing node on the graph has an expanding glow
+   in its accent color. With reduced motion enabled, the glow is static.
    For a `consensus` node, the selected result additionally shows participant
    draft rows, current round, verifier rotation, material-axis agreement chips,
    disagreement excerpts, child draft run links, and the required
