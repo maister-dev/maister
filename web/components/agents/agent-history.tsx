@@ -8,9 +8,9 @@ import type { ReactElement } from "react";
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 
-import { Button } from "@/components/ui/button";
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { buttonRecipe } from "@/components/ui/primitives";
-import { SelectField } from "@/components/ui/select-field";
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { ScheduledRequestEvidence } from "@/components/agents/scheduled-request-evidence";
 import { taskLaunchReasonKey } from "@/lib/tasks/launch-reason";
 import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
@@ -29,8 +29,10 @@ export async function AgentRunHistory({
   outcome,
   canRetry,
   newerRunsAvailable = false,
+  continued,
 }: {
-  page: ActivityPage<AgentHistoryItem>;
+  page: ActivityPage<AgentHistoryItem> | null;
+  continued: boolean;
   slug: string;
   agentId: string;
   status?: string;
@@ -40,6 +42,7 @@ export async function AgentRunHistory({
   newerRunsAvailable?: boolean;
 }): Promise<ReactElement> {
   const t = await getTranslations("agentActivity");
+  const common = await getTranslations("common");
   const locale = await getLocale();
   const date = new Intl.DateTimeFormat(locale, {
     dateStyle: "short",
@@ -53,13 +56,9 @@ export async function AgentRunHistory({
     ...(triggerSource ? { triggerSource } : {}),
     ...(outcome ? { outcome } : {}),
   });
-  const next = new URLSearchParams({
-    tab: "history",
-    ...(status ? { status } : {}),
-    ...(triggerSource ? { triggerSource } : {}),
-    ...(outcome ? { outcome } : {}),
-    ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
-  });
+  const next = new URLSearchParams(latest);
+
+  if (page?.nextCursor) next.set("cursor", page.nextCursor);
 
   return (
     <section aria-label={t("history")} className="space-y-4">
@@ -74,64 +73,59 @@ export async function AgentRunHistory({
           </Link>
         </p>
       ) : null}
-      <form
-        action={base}
-        className="flex flex-wrap items-end gap-2"
-        method="get"
-      >
-        <input name="tab" type="hidden" value="history" />
-        <SelectField
-          defaultValue={status ?? ""}
-          label={t("statusFilter")}
-          name="status"
-          options={[
-            { value: "", label: t("allStatuses") },
-            ...RUN_STATUS_VALUES.map((value) => ({
-              value,
-              label: t(`status.${value}`),
-            })),
-          ]}
-          size="sm"
-        />
-        <SelectField
-          defaultValue={triggerSource ?? ""}
-          label={t("trigger")}
-          name="triggerSource"
-          options={[
-            { value: "", label: t("allTriggers") },
-            ...[
-              "manual",
-              "cron",
-              "domain_event",
-              "webhook",
-              "flow",
-              "scheduled",
-            ].map((value) => ({ value, label: t(`triggerSource.${value}`) })),
-          ]}
-          size="sm"
-        />
-        <SelectField
-          defaultValue={outcome ?? ""}
-          label={t("outcomeLabel")}
-          name="outcome"
-          options={[
-            { value: "", label: t("allOutcomes") },
-            ...[
-              "success",
-              "partial",
-              "blocked",
-              "failed",
-              "cancelled",
-              "crashed",
-            ].map((value) => ({ value, label: t(`outcome.${value}`) })),
-          ]}
-          size="sm"
-        />
-        <Button size="md" type="submit" variant="secondary">
-          {t("applyFilters")}
-        </Button>
-      </form>
-      {page.items.length === 0 ? (
+      <ListFilterControls
+        applied={{
+          status: status ?? "",
+          triggerSource: triggerSource ?? "",
+          outcome: outcome ?? "",
+        }}
+        label={t("history")}
+        preserveParams={["tab"]}
+        selects={[
+          {
+            key: "status",
+            label: t("statusFilter"),
+            options: [
+              { value: "", label: t("allStatuses") },
+              ...RUN_STATUS_VALUES.map((value) => ({
+                value,
+                label: t(`status.${value}`),
+              })),
+            ],
+          },
+          {
+            key: "triggerSource",
+            label: t("trigger"),
+            options: [
+              { value: "", label: t("allTriggers") },
+              ...[
+                "manual",
+                "cron",
+                "domain_event",
+                "webhook",
+                "flow",
+                "scheduled",
+              ].map((value) => ({ value, label: t(`triggerSource.${value}`) })),
+            ],
+          },
+          {
+            key: "outcome",
+            label: t("outcomeLabel"),
+            options: [
+              { value: "", label: t("allOutcomes") },
+              ...[
+                "success",
+                "partial",
+                "blocked",
+                "failed",
+                "cancelled",
+                "crashed",
+              ].map((value) => ({ value, label: t(`outcome.${value}`) })),
+            ],
+          },
+        ]}
+      />
+      {page === null ? null : page.items.length === 0 ? (
         <p className="rounded-xl border border-dashed border-line p-6 text-sm text-mute">
           {t(
             status || triggerSource || outcome ? "noMatchingRuns" : "notRunYet",
@@ -268,36 +262,34 @@ export async function AgentRunHistory({
           </div>
         </AgentRetryHistorySelection>
       )}
-      <nav aria-label={t("historyPages")} className="flex gap-2">
-        {page.nextCursor ? (
-          <Link
-            className={buttonRecipe({ size: "sm" })}
-            href={`${base}?${next}`}
-          >
-            {t("nextPage")}
-          </Link>
-        ) : null}
-        <Link
-          className={buttonRecipe({ size: "sm" })}
-          href={`${base}?${latest.toString()}`}
-        >
-          {t("latestRuns")}
-        </Link>
-      </nav>
+      <CursorPager
+        firstHref={continued ? `${base}?${latest}` : undefined}
+        labels={{
+          ariaLabel: t("historyPages"),
+          first: common("firstPage"),
+          next: t("nextPage"),
+          pageExpired: common("pageExpired"),
+        }}
+        nextHref={page?.nextCursor ? `${base}?${next}` : undefined}
+        pageExpired={page === null}
+      />
     </section>
   );
 }
 export async function AgentAttemptHistory({
+  continued,
   page,
   slug,
   agentId,
 }: {
-  page: ActivityPage<AgentAttemptItem>;
+  continued: boolean;
+  page: ActivityPage<AgentAttemptItem> | null;
   slug: string;
   agentId: string;
 }): Promise<ReactElement> {
   const t = await getTranslations("agentActivity");
   const launch = await getTranslations("launch");
+  const common = await getTranslations("common");
   const locale = await getLocale();
   const date = new Intl.DateTimeFormat(locale, {
     dateStyle: "short",
@@ -309,7 +301,7 @@ export async function AgentAttemptHistory({
   return (
     <section aria-label={t("attempts")} className="space-y-4">
       <p className="text-sm text-mute">{t("attemptsHint")}</p>
-      {page.items.length === 0 ? (
+      {page === null ? null : page.items.length === 0 ? (
         <p className="text-sm text-mute">{t("noAttempts")}</p>
       ) : (
         <ul className="divide-y divide-line">
@@ -378,14 +370,21 @@ export async function AgentAttemptHistory({
           ))}
         </ul>
       )}
-      {page.nextCursor ? (
-        <Link
-          className={buttonRecipe({ size: "sm" })}
-          href={`${base}?${new URLSearchParams({ tab: "attempts", cursor: page.nextCursor })}`}
-        >
-          {t("nextPage")}
-        </Link>
-      ) : null}
+      <CursorPager
+        firstHref={continued ? `${base}?tab=attempts` : undefined}
+        labels={{
+          ariaLabel: t("attempts"),
+          first: common("firstPage"),
+          next: t("nextPage"),
+          pageExpired: common("pageExpired"),
+        }}
+        nextHref={
+          page?.nextCursor
+            ? `${base}?${new URLSearchParams({ tab: "attempts", cursor: page.nextCursor })}`
+            : undefined
+        }
+        pageExpired={page === null}
+      />
     </section>
   );
 }

@@ -52,7 +52,13 @@ const status: AdminExecutionHostStatus = {
       top: [],
       diagnostics: [],
     },
-    poison: { total: 0, displayed: 0, nextAfter: null, rows: [] },
+    poison: {
+      total: 0,
+      displayed: 0,
+      nextAfter: null,
+      previousAfter: null,
+      rows: [],
+    },
     commands: {
       total: 1,
       queued: 0,
@@ -185,6 +191,7 @@ describe("ExecutionHostStatus", () => {
         },
       }),
     );
+
     expect(matched).toContain("hosts.selected");
     const pending = renderToStaticMarkup(
       await ExecutionHostStatus({
@@ -194,6 +201,7 @@ describe("ExecutionHostStatus", () => {
         },
       }),
     );
+
     expect(pending).toContain(
       "hosts.awaitingRegistration(hostKey=eh_expected)",
     );

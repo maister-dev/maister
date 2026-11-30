@@ -1,5 +1,9 @@
 # Scheduler service domain
 
+## Engine Jobs read
+
+The admin cockpit counts the selection by job kind and disabled state, clamps the page and reads a 50-row window in one read-only snapshot. The last-attempt projection runs on the selected window. The scheduler jobs GET retains its bounded array response.
+
 ## Purpose
 
 This domain (**Implemented**) covers MAIster's unified background clock: a

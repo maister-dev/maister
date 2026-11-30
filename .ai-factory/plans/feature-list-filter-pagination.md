@@ -90,6 +90,20 @@ Complete Phase 0 inside each C-item PR before changing application code. The C I
 
 For C2, C10, C12, C17 and C18, compare `EXPLAIN (ANALYZE, BUFFERS)` on representative disposable PostgreSQL fixtures for the live query shape and new selective or deep-page shape. Record sort and scanned/returned rows, production-relevant index availability and existing timeout or statement-count promises. SQL limits constrain candidate rows or returned rows as described above. Counts can legitimately scan the matching set. Use the measured plan to assess the need for an index.
 
+The implementation was profiled on a disposable, freshly migrated PostgreSQL
+database with analyzed statistics. The figures describe this fixture.
+
+| Owner | Reader and observed query plan |
+| --- | --- |
+| C2 | Across 19,200 activity rows, the legacy head used a top-N sort after the cross-project scan. The selected continuation read 102 task activity candidates and returned 101 using `task_activity_project_created_idx` and an incremental sort. The empty event and webhook branches used their existing project-time and settled-delivery indexes. |
+| C10 | The project count examined 1,600 held requests. The head returned 25 with a top-N sort. Page 60 sorted 1,500 positions to return 25, as expected for this bounded offset reader. The task project indexes supplied the filtered population. |
+| C12 | On 700 recurring schedules, the complete request executed three source reads. Both the filtered head and continuation executed one source read and each returned 51 candidates using a top-N sort. The decision to keep existing indexes covers the project predicate and the conditional timestamp sort. |
+| C17 | On 3,000 jobs, the selected kind matched 60 entries through `scheduler_jobs_kind_due_idx`. The disabled selection returned 30 rows. Exactly those 30 rows probed `scheduler_job_runs_job_claimed_idx`. The capped legacy reader returned 200. |
+| C18 | Out of 10,000 consumer tuples, 153 were poisoned. The head read 21 forward candidates. The second-page reverse seek read 20 tuples before returning a head target. Both directions used `execution_event_consumers_poisoned_idx`. |
+
+The measured reads use existing migrations and stay within their bounds. The
+plan keeps its schema and deployment scope unchanged.
+
 If a measured requirement needs schema work, amend its owning PR specification before code. Define columns/order, predicate, build/lock and deploy behavior, and evidence of preserved data. Resolve the next migration and ADR number against the then-current base and competing branches. The inspected migration journal ends at `0429`, which is a baseline witness. Keep earlier migrations immutable. Pair the Drizzle declaration with the reviewed SQL migration, journal entry and generated snapshot under `web/lib/db/migrations/`. Update `docs/database-schema.md`, the applicable domain ERD and generated `docs/db/erd.dbml`. Exercise fresh install and populated upgrade with the repo's PostgreSQL harness and run `web/lib/db/__tests__/migration-journal-integrity.test.ts` and `pnpm --filter maister-web db:erd --check`. If a migration changes existing records, specify the before/after invariants and failure/rollback behavior before choosing the migration strategy.
 
 ## Commit Plan
@@ -212,6 +226,12 @@ follow-up browser run, query plan evidence and full gates remain open.
   - **Evidence.** Extend `web/lib/scheduled-launches/__tests__/automations-list.integration.test.ts` with a matching type beyond the unfiltered first page, a continued filtered page, both agent row types and scoped evidence. Extend `web/app/api/projects/[slug]/automations/__tests__/routes.test.ts` for GET validation, default compatibility, 400/403/409 and current scope. Extend `web/e2e/project-automations.spec.ts` for tabs, reload, back/forward, stale Load More and post-mutation refresh. Reuse the route logger and typed refusals.
 
 ### Phase 4 — Agent history, observability and scheduler
+
+Phase 4 implementation checkpoint. RED reproduced poison pagination without
+a reverse anchor. The focused unit run passed 100 tests and the owning
+PostgreSQL run passed 20. PostgreSQL also confirmed the existing directional
+poison index and the scheduler kind and latest-attempt indexes. The combined
+browser and full-suite gates remain open.
 
 - [ ] **C14 — Agent History and Attempts**
   - **Files.** `web/components/agents/agent-history.tsx`, the project agent detail route, and `web/lib/agents/{activity-queries,activity-cursor}.ts`. Specify in `docs/screens/projects/project-agent-history.md` and `docs/system-analytics/agent-activity-history.md`.

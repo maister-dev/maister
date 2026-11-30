@@ -303,6 +303,28 @@ test.describe("Agent execution visibility and retained history", () => {
       await expect(
         page.getByTestId("agent-history-row").filter({ visible: true }),
       ).toHaveCount(25);
+      await page.goto(`${path}?tab=history&status=Done&cursor=stale`);
+      const first = page.getByRole("link", {
+        name: locale === "en" ? "First page" : "Первая страница",
+        exact: true,
+      });
+
+      await first.click();
+      await expect(page).toHaveURL(
+        (url) =>
+          url.searchParams.get("status") === "Done" &&
+          !url.searchParams.has("cursor"),
+      );
+      await page
+        .getByRole("button", {
+          name: locale === "en" ? "Clear filters" : "Сбросить фильтры",
+          exact: true,
+        })
+        .click();
+      await expect(page).toHaveURL((url) => url.search === "?tab=history");
+      await page.goto(`${path}?tab=attempts&cursor=stale`);
+      await first.click();
+      await expect(page).toHaveURL((url) => url.search === "?tab=attempts");
       await page.goto(`${path}?tab=definition`);
       await expect(
         page

@@ -2,6 +2,10 @@
 
 **Implemented — ADR-196–198.**
 
+## History navigation
+
+History uses the existing signed cursor scoped to project, agent and selected filters. Attempts uses its own cursor. The browser offers the first page when a cursor no longer matches its scope. A new page read applies current authorization.
+
 ## Purpose
 
 Present all active agent executions and retained run/trigger-attempt history without treating rowless sessions as physical workspaces.

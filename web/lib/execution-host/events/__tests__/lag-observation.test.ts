@@ -513,7 +513,13 @@ describe("createExecutionObservability", () => {
         top: [],
         diagnostics: [],
       },
-      poison: { total: 0, displayed: 0, nextAfter: null, rows: [] },
+      poison: {
+        total: 0,
+        displayed: 0,
+        nextAfter: null,
+        previousAfter: null,
+        rows: [],
+      },
       commands: {
         total: 0,
         queued: 0,

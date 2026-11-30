@@ -14,6 +14,10 @@
 > As-built: every surface in this file is `Implemented` (Stage A shipped in
 > full; the `Designed` tags flipped at the branch's as-built checkpoint).
 
+## Poison paging
+
+The admin poison continuation reads at most 21 tuples in reverse order at or before its boundary to locate the previous page. It uses the existing partial poison index and snapshot. The scheduler head read omits the reverse seek.
+
 ## Purpose
 
 This domain owns how Web Core **addresses execution**: the durable identity of

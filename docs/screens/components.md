@@ -14,7 +14,7 @@
 - **`SelectField` (`web/components/ui/select-field.tsx`):** HeroUI `Select` + `ListBox` accepting typed `options[]`; supports controlled (`value`/`onChange`) and uncontrolled GET-form (`name` + hidden `<input>` + render-time `defaultValue` reconciliation). Option keys are prefixed internally (`v:<value>`, plus a reserved key for `""`), so any option value — including ones that look like internal keys — round-trips verbatim. A `value`/`defaultValue` that matches no option (a deleted project slug in an old URL) falls back to the `""` option when one exists, so a stale value is never resubmitted. A disabled select disables its hidden input too, so it is excluded from form submission. `errorMessage` alone marks the field invalid (React Aria's `FieldError` renders nothing otherwise).
 - **`TextField` / `SearchField` / `TextareaField` (`web/components/ui/text-field.tsx`):** HeroUI wrappers over `fieldRecipe`; `errorMessage` implies `isInvalid` on all three. `SearchField` exposes a 24px clear button, `Enter` → `onSubmit`, `Escape` → clear, and swaps its amber focus ring for danger when invalid; `TextField` forwards native `list` for `<datalist>`. Labels use the shared `FIELD_LABEL_CLASS`.
 - **`CheckboxField` / `SwitchField` (`web/components/ui/checkbox-field.tsx`):** HeroUI v3.2.6 wrappers including mandatory `Checkbox.Content` / `Switch.Content` so a real visually-hidden `<input>` (`display !== "none"`) stays keyboard-reachable (`Tab`/`Space`) in the accessibility tree. They neutralise two `@heroui/styles` layers that otherwise leak through: `.checkbox__control::before` (paints the blue `--accent` over the amber fill → `before:hidden`) and `.switch__thumb`'s own margin shift (doubles our translate → `ms-0`). Checked marks and the selected thumb use `--on-amber` for dark-mode contrast.
-- **`FilterBar`, `useUrlFilters`, `ClearFiltersButton` (`web/components/filters/*`):** Generalize the auto-apply filter rules below using pure `url-filter-state.ts`, in-flight patch composition, 300ms debounced text (folded atomically on discrete filter changes), automatic `page`/`cursor` stripping, `aria-busy` + `role="status"` pending indicator, and `ClearFiltersButton` (hidden when inactive; localized via `common.clearFilters`; `disabled` renders an inert control in both button and link modes). External Back/Forward cancels an armed debounce and drops drafts; the hook's own navigation landing keeps text typed meanwhile. **Adoption:** Admin Users, Work, Runs, and Activity use the shared bar and hook. The Desk, review filters, and evidence graph also use the shared Clear control. The Observatory has its own shared-provider bar.
+- **`FilterBar`, `useUrlFilters`, `ClearFiltersButton` (`web/components/filters/*`):** Generalize the auto-apply filter rules below using pure `url-filter-state.ts`, in-flight patch composition, 300ms debounced text (folded atomically on discrete filter changes), automatic `page`/`cursor` stripping, `aria-busy` + `role="status"` pending indicator, and `ClearFiltersButton` (hidden when inactive; localized via `common.clearFilters`; `disabled` renders an inert control in both button and link modes). External Back/Forward cancels an armed debounce and drops drafts; the hook's own navigation landing keeps text typed meanwhile. **Adoption:** Admin Users, Work, Runs, Activity and Studio use the shared bar and hook. The Desk, review filters, and evidence graph also use the shared Clear control. The Observatory has its own shared-provider bar.
 - **`CursorPager` (`web/components/navigation/cursor-pager.tsx`):** RSC-safe pager (First with `ChevronDoubleLeftIcon` / Prev / Next + `pageExpired` `role="status"` recovery; suppressed when empty) matching `NumberedPagination` chrome (`surface="panel"` = `border-t border-line px-5 py-3`). `disabled` blocks callbacks and renders link mode as inert controls while a page loads. Use `NumberedPagination` for offset reads with a reachable last page. A cursor-bound reader such as the proposal review queue can report an authorized total while still using `CursorPager`. Keep First and Next available on an empty page with a continuation.
 - **`StatusChip` (`web/components/ui/status-chip.tsx`):** RSC-safe chip (`<span>` or `<Link>`) + `statusChipClass` over 6 dark-mode-safe forest tones (`neutral | muted | good | attention | danger | info`), plus `size: "sm" | "md"` (10px / 11px) and `casing: "upper" | "normal"` so consumers do not re-override font classes. `attention` uses the warm `--attention` / `--attention-soft` tokens — `--amber` is the fern-green brand accent, not a warning colour.
 - **`ModalSurface` (`web/components/ui/modal.tsx`):** Shared HeroUI `Modal` shell guaranteeing forest surface tokens, `aria-modal="true"`, busy-lock dismissal guards, `XMarkIcon` close trigger (default label `Close`), and optional `disableTransform` (`animate-none !will-change-auto`) for modals hosting `position: fixed` caret popovers. The backdrop sits at `z-[200]`, above the Librarian panel (`z-[60]`) and its memory dialog uses the shared modal stacking order. Nested confirmation stays above its opener. A document-level `Escape` reaches only the most recently opened modal (ranked by open order, not effect order) and respects that modal's busy lock. When `title` is set without `titleId`, a generated id labels the dialog. Focus returns to the opener on close, including when focus had moved inside. It cancels HeroUI's own dialog padding and absolute close-button placement (`p-0`, `static`).
@@ -182,9 +182,9 @@ own task. Do not convert a bar to this pattern in passing.
   the page. That is the trade `replace` buys. A control that SHOULD be
   history-navigable (a view tab, say) belongs in a `<Link>` instead, which
   pushes; the Observatory's view tabs do exactly that.
-- **Commit on `change` for presets, selects and date inputs; on blur or Enter
-  for free text.** A free-text field that committed per keystroke would issue one
-  server round-trip per character.
+- **Apply discrete changes immediately and debounce text by 300 ms.** Compose
+  a draft with a second control or destination view where that view owns the
+  field. Date ranges apply only as complete pairs.
 - **Pending is visible and accessible.** While the transition is pending the bar
   carries `aria-busy` and shows a text-plus-colour indicator (never colour
   alone). The previous content stays on screen — a filter change never blanks the
@@ -203,26 +203,17 @@ own task. Do not convert a bar to this pattern in passing.
   dropped. Do NOT key that reset on the transition's pending flag: a transition
   whose scope schedules no state update settles before the page it asked for
   arrives.
-- **Anything else that builds a URL from the same state must read the pending
-  patch too.** A view tab, a "reset" link, a breadcrumb — if its href is built
-  from the server's copy of the filters, it is stale by construction and a click
-  on it silently discards whatever the reader just committed. Two clicks in one
-  gesture is the ordinary case, not a corner: clicking such a control BLURS the
-  focused field, which commits. Hold the patch as STATE, not only as a ref, or
-  those hrefs never re-render; own it above every consumer; and make the
-  provider mandatory rather than defaulting to "compose onto nothing", which is
-  the same invisible degradation in a new place.
+- **Compose pending edits above the bar and related navigation.** A shared
+  owner supplies the filter controls and view links with the current patch and
+  draft. The destination view retains only the filters it supports.
 - **A param the current view does not own is not a filter.** Where the field set
   varies by view (or tab, or mode), drop the unowned params where the URL is
   PARSED, so the applied filters and the rendered controls come from one
   ownership rule. Dropping them only when building the tab link leaves a
   bookmark or a pasted URL narrowing the page through a control it never shows.
-- **A draft the URL does not carry must SAY so.** Keeping uncommitted text on
-  screen is right (see the mount rule below), but a field showing a value the
-  page is not filtered by, with no signal, is a lie the reader cannot see — and
-  the only way out of it is to focus and blur the field. Render a hint beside
-  any free-text field whose value differs from the URL's, wired with
-  `aria-describedby`. Text, never colour alone.
+- **Announce a draft where an operator needs to distinguish it from applied
+  results.** Use an accessible description until the committed navigation
+  lands. Browser history disarms a pending text update.
 - **Mount the bar once, above any view switch.** If the bar re-mounts when the
   view changes, text typed but not yet committed is lost.
 - **Every control has a visible `<label>`** (or, for a grouped control like a
@@ -237,7 +228,7 @@ own task. Do not convert a bar to this pattern in passing.
 | | Observatory bar | `FilterBar` + `useUrlFilters` |
 | - | - | - |
 | Source | `observatory/observatory-filter-bar.tsx` + `observatory-filter-state.tsx` | `web/components/filters/*` |
-| Free text commits on | blur or `Enter` | 300ms debounce after the last keystroke; a discrete change mid-debounce folds the draft in and cancels the timer |
+| Free text commits on | 300ms debounce | 300ms debounce after the last keystroke; a discrete change mid-debounce folds the draft in and cancels the timer |
 | In-flight patch owner | mandatory shared provider above every URL-building consumer (view tabs, reset links) | the hook instance; consumers that build URLs must read `values` from the same hook |
 | Unsent-draft hint | rendered beside the field | not rendered — the debounce commits within 300ms, so a draft is never left standing |
 | Back/Forward | discards the patch | cancels an armed debounce and drops drafts; the hook's own landing keeps text typed meanwhile |

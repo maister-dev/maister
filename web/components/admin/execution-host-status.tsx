@@ -19,6 +19,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 import clsx from "clsx";
 
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import {
   formatDuration,
   formatInstant,
@@ -155,12 +156,21 @@ function HostsPanel({
       ) : null}
       {additionalHosts.map((host) =>
         host.kind === "registered" ? null : (
-          <p key={host.kind === "invalid_configuration" ? host.kind : host.hostKey}
-            className="px-5 py-3 text-sm text-amber" role="status">
+          <p
+            key={
+              host.kind === "invalid_configuration" ? host.kind : host.hostKey
+            }
+            className="px-5 py-3 text-sm text-amber"
+            role="status"
+          >
             {host.kind === "invalid_configuration"
               ? t("hosts.invalidAdditionalConfiguration")
-              : t(host.kind === "unregistered" ? "hosts.awaitingRegistration" : "hosts.registrationUnavailable",
-                  { hostKey: host.hostKey })}
+              : t(
+                  host.kind === "unregistered"
+                    ? "hosts.awaitingRegistration"
+                    : "hosts.registrationUnavailable",
+                  { hostKey: host.hostKey },
+                )}
           </p>
         ),
       )}
@@ -189,7 +199,10 @@ function HostsPanel({
                       selectedHost.hostId === host.id ? (
                         <Badge>{t("hosts.selected")}</Badge>
                       ) : null}
-                      {additionalHosts.some((peer) => peer.kind === "registered" && peer.hostId === host.id) ? (
+                      {additionalHosts.some(
+                        (peer) =>
+                          peer.kind === "registered" && peer.hostId === host.id,
+                      ) ? (
                         <Badge>{t("hosts.additional")}</Badge>
                       ) : null}
                     </div>
@@ -209,15 +222,28 @@ function HostsPanel({
                     <Badge tone={readinessTone(host.readiness)}>
                       {t(`readiness.${host.readiness}`)}
                     </Badge>
-                    {configuredHosts.map((entry) => entry?.kind === "registered" && entry.hostId === host.id &&
-                      (entry.draining || entry.maxConcurrentRuns !== undefined) ? (
-                      <div className="mt-1 flex flex-wrap items-center gap-1" key={entry.hostId}>
-                        {entry.draining ? <Badge>{t("hosts.draining")}</Badge> : null}
-                        {entry.maxConcurrentRuns === undefined ? null : (
-                          <span className="text-xs text-mute">{t("hosts.slotLimit", { count: entry.maxConcurrentRuns })}</span>
-                        )}
-                      </div>
-                    ) : null)}
+                    {configuredHosts.map((entry) =>
+                      entry?.kind === "registered" &&
+                      entry.hostId === host.id &&
+                      (entry.draining ||
+                        entry.maxConcurrentRuns !== undefined) ? (
+                        <div
+                          key={entry.hostId}
+                          className="mt-1 flex flex-wrap items-center gap-1"
+                        >
+                          {entry.draining ? (
+                            <Badge>{t("hosts.draining")}</Badge>
+                          ) : null}
+                          {entry.maxConcurrentRuns === undefined ? null : (
+                            <span className="text-xs text-mute">
+                              {t("hosts.slotLimit", {
+                                count: entry.maxConcurrentRuns,
+                              })}
+                            </span>
+                          )}
+                        </div>
+                      ) : null,
+                    )}
                   </td>
                   <td className="px-3 py-3">{host.readinessReason ?? "—"}</td>
                   <td className="px-3 py-3 font-mono text-xs">
@@ -554,6 +580,12 @@ function PoisonPanel({
 }): ReactElement {
   const { t, missing } = format;
 
+  const firstHref = "/admin/execution-host";
+  const href = (
+    anchor: NonNullable<ExecutionEventLagReadModel["poison"]["nextAfter"]>,
+  ) =>
+    `${firstHref}?${new URLSearchParams({ poisonRun: anchor.runId, poisonConsumer: anchor.consumerName })}`;
+
   return (
     <Panel subtitle={t("poison.subtitle")} title={t("poison.title")}>
       <div className="flex flex-col divide-y divide-line">
@@ -595,33 +627,27 @@ function PoisonPanel({
           <p className="px-5 py-6 text-sm text-mute">{t("poison.empty")}</p>
         ) : null}
       </div>
-      <div className="flex items-center justify-between border-t border-line px-5 py-3 text-xs text-mute">
-        <span>{t("poison.count", { total: poison.total })}</span>
-        <span className="flex items-center gap-4">
-          {cursor ? (
-            <Link
-              className="font-semibold text-ink underline"
-              href="/admin/execution-host"
-            >
-              {t("poison.first")}
-            </Link>
-          ) : null}
-          {poison.nextAfter ? (
-            <Link
-              className="font-semibold text-ink underline"
-              href={{
-                pathname: "/admin/execution-host",
-                query: {
-                  poisonRun: poison.nextAfter.runId,
-                  poisonConsumer: poison.nextAfter.consumerName,
-                },
-              }}
-            >
-              {t("poison.next")}
-            </Link>
-          ) : null}
-        </span>
+      <div className="border-t border-line px-5 py-3 text-xs text-mute">
+        {t("poison.count", { total: poison.total })}
       </div>
+      <CursorPager
+        firstHref={cursor ? firstHref : undefined}
+        labels={{
+          ariaLabel: t("poison.title"),
+          first: t("poison.first"),
+          previous: t("poison.previous"),
+          next: t("poison.next"),
+        }}
+        nextHref={poison.nextAfter ? href(poison.nextAfter) : undefined}
+        prevHref={
+          cursor
+            ? poison.previousAfter
+              ? href(poison.previousAfter)
+              : firstHref
+            : undefined
+        }
+        surface="panel"
+      />
     </Panel>
   );
 }

@@ -10,6 +10,10 @@
 > per-flow coverage map. Locked decision:
 > [ADR-073](../decisions.md#adr-073-harness-adequacy--coherence-metrics-read-only-observatory-extension).
 
+## Filter navigation
+
+Both Observatory routes use the same canonical URL serializer. Shared filter state carries the applied patch and typed draft. A custom range applies as a UTC date pair. A view transition retains only keys supported by the destination. Clear restores the 30-day window and removes the optional project, Run kind and drill-down selections.
+
 ## Purpose
 
 Observatory turns the existing run, node, gate, HITL, and artifact ledgers into

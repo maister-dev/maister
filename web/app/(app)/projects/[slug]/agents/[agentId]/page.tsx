@@ -30,6 +30,7 @@ import { AgentMemoryControl } from "@/components/agents/agent-memory-control";
 import { LegacyMemoryReader } from "@/components/agents/legacy-memory-reader";
 import { ProjectAgentDefinitionEditor } from "@/components/agents/project-agent-definition-editor";
 import { ProjectAgentSettings } from "@/components/agents/project-agent-settings";
+import { InvalidKeysetCursorError } from "@/lib/keyset-cursor";
 import { listHumanVaultLocations } from "@/lib/agent-memory-vault/human-catalog";
 
 const querySchema = z
@@ -131,6 +132,9 @@ export default async function ProjectAgentPage({
           status: query.status,
           triggerSource: query.triggerSource,
           outcome: query.outcome,
+        }).catch((error: unknown) => {
+          if (error instanceof InvalidKeysetCursorError) return null;
+          throw error;
         })
       : null;
   const rawAttempts =
@@ -139,6 +143,9 @@ export default async function ProjectAgentPage({
           projectId: access.projectId,
           agentId: access.agentId,
           cursor: query.cursor,
+        }).catch((error: unknown) => {
+          if (error instanceof InvalidKeysetCursorError) return null;
+          throw error;
         })
       : null;
 
@@ -289,12 +296,14 @@ export default async function ProjectAgentPage({
         mode="nav"
       />
       {evidence.unavailable ? <RunSourceUnavailable /> : null}
-      {history ? (
+      {query.tab === "history" ? (
         <AgentRunHistory
           agentId={access.agentId}
           canRetry={access.canRetry}
+          continued={Boolean(query.cursor)}
           newerRunsAvailable={Boolean(
             query.cursor &&
+            history &&
             detail.activity.lastLaunched &&
             detail.activity.lastLaunched.at > history.asOf,
           )}
@@ -305,9 +314,10 @@ export default async function ProjectAgentPage({
           triggerSource={query.triggerSource}
         />
       ) : null}
-      {attempts ? (
+      {query.tab === "attempts" ? (
         <AgentAttemptHistory
           agentId={access.agentId}
+          continued={Boolean(query.cursor)}
           page={attempts}
           slug={slug}
         />

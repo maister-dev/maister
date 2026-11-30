@@ -4379,6 +4379,7 @@
       "incomplete": "Current failure evidence is incomplete; no repair command can be issued safely.",
       "count": "{total} poisoned consumers",
       "next": "Next page",
+      "previous": "Previous page",
       "first": "First page"
     },
     "workers": {

@@ -7,11 +7,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () =>
+    Object.assign((key: string) => key, { raw: () => "Page {page}" }),
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn() }),
   usePathname: () => "/admin/scheduler",
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 import {
@@ -81,6 +83,8 @@ describe("SchedulerJobsTable", () => {
   it("renders a row per job with cadence and failure counts", () => {
     render(
       createElement(SchedulerJobsTable, {
+        page: 1,
+        pageCount: 1,
         filters: { jobKind: "all", state: "all" },
         jobs: [
           job(),
@@ -108,6 +112,8 @@ describe("SchedulerJobsTable", () => {
   it("renders the empty state when there are no jobs", () => {
     render(
       createElement(SchedulerJobsTable, {
+        page: 1,
+        pageCount: 1,
         filters: { jobKind: "all", state: "all" },
         jobs: [],
       }),
@@ -121,6 +127,8 @@ describe("SchedulerJobsTable", () => {
   it("offers every scheduler job kind in the kind filter", async () => {
     render(
       createElement(SchedulerJobsTable, {
+        page: 1,
+        pageCount: 1,
         filters: { jobKind: "all", state: "all" },
         jobs: [],
       }),
@@ -151,6 +159,8 @@ describe("SchedulerJobsTable", () => {
 
     render(
       createElement(SchedulerJobsTable, {
+        page: 1,
+        pageCount: 1,
         filters: { jobKind: "all", state: "all" },
         jobs: [
           job({
@@ -180,6 +190,8 @@ describe("SchedulerJobsTable", () => {
     expect(() => {
       render(
         createElement(SchedulerJobsTable, {
+          page: 1,
+          pageCount: 1,
           filters: { jobKind: "all", state: "all" },
           jobs: [
             job({

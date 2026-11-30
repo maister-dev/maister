@@ -19,6 +19,7 @@ export interface TabItem {
   href?: string;
   scroll?: boolean;
   prefetch?: boolean;
+  onNavigate?: () => void;
   count?: number;
   icon?: ReactNode;
   testId?: string;
@@ -189,6 +190,7 @@ export function Tabs({
               href={item.href}
               prefetch={item.prefetch}
               scroll={item.scroll}
+              onNavigate={item.onNavigate}
             >
               {inner}
             </Link>

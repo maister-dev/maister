@@ -96,7 +96,7 @@ export function TaskActivityLog({
           task: filters.task ?? "",
         }}
         label={labels.title}
-        preserveParams={["tab"]}
+        preserveParams={["tab", "audit_token", "audit_result", "audit_page"]}
         resetParams={["page"]}
         search={{ key: "task", label: labels.filterTask }}
         selects={[

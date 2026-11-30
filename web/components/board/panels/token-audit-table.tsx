@@ -80,7 +80,7 @@ export function TokenAuditTable({
           audit_result: filters.result ?? "",
         }}
         label={labels.title}
-        preserveParams={["tab"]}
+        preserveParams={["tab", "actor_type", "event_kind", "task", "page"]}
         resetParams={["audit_page"]}
         selects={[
           {

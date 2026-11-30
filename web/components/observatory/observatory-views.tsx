@@ -29,13 +29,18 @@ export function ObservatoryViews({
   labels,
   pathname,
 }: ObservatoryViewsProps): ReactElement {
-  const { pending } = useObservatoryFilterState();
-  const items: TabItem[] = OBSERVATORY_VIEWS.map((view) => ({
-    key: view,
-    label: labels.views[view],
-    href: observatoryViewHref(pathname, current, view, pending),
-    testId: `observatory-view-${view}`,
-  }));
+  const { pending, prepareView } = useObservatoryFilterState();
+  const items: TabItem[] = OBSERVATORY_VIEWS.map((view) => {
+    const href = observatoryViewHref(pathname, current, view, pending);
+
+    return {
+      key: view,
+      label: labels.views[view],
+      href,
+      testId: `observatory-view-${view}`,
+      onNavigate: () => prepareView(href),
+    };
+  });
 
   return (
     <Tabs

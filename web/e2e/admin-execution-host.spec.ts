@@ -91,6 +91,11 @@ test("admin sees event-plane diagnostics, repair evidence, and both rail links",
         ],
       );
       await client.query(
+        `INSERT INTO execution_event_consumers(consumer_name, run_id, state)
+         SELECT $1 || '-page-' || n, $2, 'poisoned' FROM generate_series(1, 21) n`,
+        [consumer, runId],
+      );
+      await client.query(
         `INSERT INTO execution_hosts (id, host_key, kind, display_name, transport, retired_at)
          VALUES ($1, $2, 'local_direct', 'e2e stream host', '{"kind":"local_direct"}', clock_timestamp())`,
         [streamHostId, `eh_${streamHostId.replaceAll("-", "")}`],
@@ -139,6 +144,17 @@ test("admin sees event-plane diagnostics, repair evidence, and both rail links",
       ),
     ).toBeVisible();
 
+    const pager = page.getByRole("navigation", { name: "Poisoned consumers" });
+
+    await pager.getByRole("link", { name: "Next page" }).click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.has("poisonRun") &&
+        url.searchParams.has("poisonConsumer"),
+    );
+    await pager.getByRole("link", { name: "Previous page" }).click();
+    await expect(page).toHaveURL("/admin/execution-host");
+
     await expect(page.getByTestId("rail-nav-executionHost")).toHaveAttribute(
       "href",
       "/admin/execution-host",
@@ -172,8 +188,8 @@ test("admin sees event-plane diagnostics, repair evidence, and both rail links",
   } finally {
     await withE2EDb(async (pool) => {
       await pool.query(
-        "DELETE FROM execution_event_consumers WHERE consumer_name = $1 AND run_id = $2",
-        [consumer, runId],
+        "DELETE FROM execution_event_consumers WHERE consumer_name LIKE $1 AND run_id = $2",
+        [`${consumer}%`, runId],
       );
       await pool.query("DELETE FROM execution_events WHERE id = $1", [eventId]);
       await pool.query(

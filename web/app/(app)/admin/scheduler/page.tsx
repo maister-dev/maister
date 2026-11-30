@@ -1,4 +1,3 @@
-import type { SchedulerJobKind } from "@/lib/db/schema";
 import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type {
@@ -23,6 +22,7 @@ import {
   SchedulerScheduledLaunchesOverview,
   type SchedulerScheduledLaunchOverviewView,
 } from "@/components/admin/scheduler-scheduled-launches-overview";
+import { parsePageParam } from "@/lib/numbered-page";
 import { requireGlobalRole } from "@/lib/authz";
 import {
   getSchedulerClockStatus,
@@ -30,7 +30,7 @@ import {
   listCoreSchedulerStatusRows,
   listSchedulerRunScheduleOverviewRows,
   listSchedulerScheduledLaunchOverviewRows,
-  listSchedulerStatusRows,
+  listSchedulerStatusPage,
 } from "@/lib/queries/scheduler";
 import { listWorkspaceReconciliationFindings } from "@/lib/queries/workspace-reconciliation-findings";
 import { FILTERABLE_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
@@ -42,10 +42,6 @@ import {
 const STATES = ["active", "disabled"] as const;
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
-
-function first(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
-}
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("adminScheduler");
@@ -63,28 +59,21 @@ export default async function AdminSchedulerPage({
   const t = await getTranslations("adminScheduler");
   const sp = await searchParams;
 
-  const kindParam = first(sp.jobKind);
-  const stateParam = first(sp.state);
-  const jobKind =
-    kindParam &&
-    (FILTERABLE_SCHEDULER_JOB_KINDS as readonly string[]).includes(kindParam)
-      ? (kindParam as SchedulerJobKind)
-      : undefined;
-  const state =
-    stateParam && (STATES as readonly string[]).includes(stateParam)
-      ? (stateParam as (typeof STATES)[number])
-      : undefined;
+  const jobKind = FILTERABLE_SCHEDULER_JOB_KINDS.find(
+    (kind) => kind === sp.jobKind,
+  );
+  const state = STATES.find((value) => value === sp.state);
 
   const clock = getSchedulerClockStatus();
   const [
-    all,
+    jobs,
     coreJobs,
     schedules,
     scheduledLaunches,
     brainQueue,
     reconciliation,
   ] = await Promise.all([
-    listSchedulerStatusRows({ limit: 200 }),
+    listSchedulerStatusPage({ jobKind, state, page: parsePageParam(sp.page) }),
     listCoreSchedulerStatusRows(),
     listSchedulerRunScheduleOverviewRows({ limit: 200 }),
     listSchedulerScheduledLaunchOverviewRows({ limit: 200 }),
@@ -100,15 +89,7 @@ export default async function AdminSchedulerPage({
     lastStatus: job.lastStatus,
     lastErrorCode: job.lastErrorCode,
   }));
-  const filtered = all.filter((job) => {
-    if (jobKind && job.jobKind !== jobKind) return false;
-    if (state === "active" && job.disabledAt !== null) return false;
-    if (state === "disabled" && job.disabledAt === null) return false;
-
-    return true;
-  });
-
-  const rows: SchedulerJobRow[] = filtered.map((job) => ({
+  const rows: SchedulerJobRow[] = jobs.rows.map((job) => ({
     id: job.id,
     projectId: job.projectId,
     projectName: job.projectName,
@@ -215,6 +196,8 @@ export default async function AdminSchedulerPage({
           state: state ?? "all",
         }}
         jobs={rows}
+        page={jobs.page}
+        pageCount={jobs.pageCount}
       />
       <SchedulerBrainIndexQueue queue={brainQueueRows} />
       <WorkspaceReconciliationFindings

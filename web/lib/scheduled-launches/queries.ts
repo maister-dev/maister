@@ -310,6 +310,8 @@ function decodeAutomationCursor(
       "automation cursor does not match this selection",
     );
   }
+  if (!/^[A-Za-z0-9_-]+$/.test(raw))
+    throw new MaisterError("CONFIG", "invalid automation cursor");
   if (kind !== undefined)
     throw new MaisterError(
       "CONFIG",

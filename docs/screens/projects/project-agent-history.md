@@ -10,7 +10,9 @@ Find execution history or fix the specific blocker without confusing an agent in
 
 
 Agent detail uses shared navigation tabs and history filter controls. The
-filters submit the current tab, status, trigger, and outcome as a GET request.
+history controls apply status, trigger, and outcome immediately.
+Clear restores the unfiltered History tab. First keeps the current filters.
+History and Attempts offer First on a continuation and Next when available.
 The retry dialog keeps focus inside while a batch is submitting. The history
 selection controls preserve each selected failed run until the operator clears it.
 

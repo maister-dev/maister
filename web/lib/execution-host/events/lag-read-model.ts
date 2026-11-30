@@ -88,6 +88,7 @@ type StreamQueryRow = {
 
 type PoisonQueryRow = {
   total_count: number;
+  previous_after: { runId: string; consumerName: string } | null;
   rows: PoisonJsonRow[];
 };
 
@@ -344,6 +345,17 @@ function poisonQuery(after?: { runId: string; consumerName: string }): SQL {
     ? sql`AND (c.run_id, c.consumer_name) > (${after.runId}, ${after.consumerName})`
     : sql``;
 
+  const previous = after
+    ? sql`(
+      SELECT jsonb_build_object('runId', run_id, 'consumerName', consumer_name)
+      FROM execution_event_consumers
+      WHERE state = 'poisoned'
+        AND (run_id, consumer_name) <= (${after.runId}, ${after.consumerName})
+      ORDER BY run_id DESC, consumer_name DESC
+      LIMIT 1 OFFSET ${POISON_LIMIT}
+    )`
+    : sql`NULL::jsonb`;
+
   return sql`
     WITH poison_total AS (
       SELECT COUNT(*)::int AS total_count
@@ -367,6 +379,7 @@ function poisonQuery(after?: { runId: string; consumerName: string }): SQL {
     )
     SELECT
       poison_total.total_count,
+      ${previous} AS previous_after,
       COALESCE((
         SELECT jsonb_agg(
           jsonb_build_object(
@@ -680,6 +693,7 @@ export async function collectExecutionEventLag(input: {
         poison: {
           total: poison.total_count,
           displayed: poisonRows.length,
+          previousAfter: poison.previous_after,
           nextAfter:
             poisonHasNext && poisonLast
               ? {
