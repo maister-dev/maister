@@ -15,6 +15,7 @@ let assignmentId: string;
 let otherAssignmentId: string;
 let outsiderSecret: string;
 let installationBindingId: string;
+let emptyWorkCursor: string;
 const marker = randomUUID().slice(0, 8);
 const objective = `Inspect the staging runbook ${marker}`;
 const otherObjective = `Inspect the production runbook ${marker}`;
@@ -53,12 +54,14 @@ test.beforeAll(() => {
     otherAssignmentId: string;
     outsiderSecret: string;
     installationBindingId: string;
+    emptyWorkCursor: string;
   };
 
   assignmentId = seeded.assignmentId;
   otherAssignmentId = seeded.otherAssignmentId;
   outsiderSecret = seeded.outsiderSecret;
   installationBindingId = seeded.installationBindingId;
+  emptyWorkCursor = seeded.emptyWorkCursor;
 });
 
 test("AV-06 administers installation reach and restores access to retained Memory", async ({
@@ -212,6 +215,19 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
   ).toHaveText("Queued");
   await expect(page.getByText("No work has been delegated yet.")).toBeVisible();
   await expect(page.getByText("Authority at submission")).toBeAttached();
+
+  const assignmentPath = `/specialist-assignments/${assignmentId}`;
+
+  await page.goto(
+    `${assignmentPath}?workCursor=${encodeURIComponent(emptyWorkCursor)}#assignment-work`,
+  );
+  const work = page.locator("#assignment-work");
+
+  await expect(work.getByText("No work has been delegated yet.")).toBeVisible();
+  await expect(work.getByRole("link", { name: "Next page" })).toHaveCount(0);
+  await work.getByRole("link", { name: "First page" }).click();
+  await expect(page).toHaveURL(`${assignmentPath}#assignment-work`);
+  await expect(work.getByRole("link", { name: "First page" })).toHaveCount(0);
 });
 
 test("E2E-CBU-02 cancels through confirmed controls and directs follow-up to the retained work", async ({

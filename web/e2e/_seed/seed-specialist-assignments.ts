@@ -17,6 +17,8 @@ import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { createCompanySpecialistBinding } from "@/lib/agents/company-bindings";
 import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { createCompanyGrants } from "@/lib/company/grants";
+import { contentDigest } from "@/lib/evaluations/digest";
+import { encodeKeysetCursor } from "@/lib/keyset-cursor";
 import {
   installPackageRevision,
   trustPackageRevision,
@@ -138,12 +140,28 @@ async function main(): Promise<void> {
       "INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING",
     );
 
+    // An empty continuation simulates a bookmarked boundary whose Work is no longer visible.
+    process.env.AUTH_SECRET ??= "e2e-insecure-test-secret-change-me";
+    const at = new Date().toISOString().replace(/Z$/u, "000Z");
+    const emptyWorkCursor = encodeKeysetCursor("maister.specialist-work.v1", {
+      version: 1,
+      scope: contentDigest({
+        userId: adminId,
+        assignmentId: assignment.id,
+        limit: 50,
+      }),
+      upper: at,
+      at,
+      id: "retained-boundary#1",
+    });
+
     console.log(
       JSON.stringify({
         assignmentId: assignment.id,
         otherAssignmentId: other.id,
         outsiderSecret: token.secret,
         installationBindingId,
+        emptyWorkCursor,
       }),
     );
   } finally {
