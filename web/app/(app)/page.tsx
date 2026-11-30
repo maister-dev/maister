@@ -16,6 +16,7 @@ import { DecisionSections } from "@/components/inbox/decision-sections";
 import { EmptyState } from "@/components/portfolio/empty-state";
 import { HitlPanel } from "@/components/inbox/hitl-panel";
 import { NowTiles } from "@/components/attention/now-tiles";
+import { ClearFiltersButton } from "@/components/filters/clear-filters-button";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
 import { OnboardingChecklist } from "@/components/portfolio/onboarding-checklist";
 import { PageHeader } from "@/components/ui/page-header";
@@ -223,8 +224,11 @@ export default async function DeskPage({
   return (
     <div className="flex w-full flex-col gap-7">
       <PageHeader
-        eyebrow={t("eyebrow")}
-        title={t("title")}
+        actions={
+          activeStage ? (
+            <ClearFiltersButton active href="/" label={t("workClearFilter")} />
+          ) : undefined
+        }
         below={
           deskSpaces.length > 0 ? (
             <nav
@@ -251,6 +255,8 @@ export default async function DeskPage({
             </nav>
           ) : null
         }
+        eyebrow={t("eyebrow")}
+        title={t("title")}
       />
 
       <NowTiles
@@ -296,11 +302,6 @@ export default async function DeskPage({
       >
         {visible.length === 0 ? (
           <DeskEmpty
-            clear={
-              activeStage === null
-                ? undefined
-                : { href: "/", label: t("workClearFilter") }
-            }
             testid={
               activeStage === null ? "desk-work-empty" : "desk-work-filtered"
             }
@@ -582,11 +583,9 @@ function DeskRegion({
 
 function DeskEmpty({
   text,
-  clear,
   testid,
 }: {
   text: string;
-  clear?: { href: string; label: string };
   testid?: string;
 }): ReactElement {
   return (
@@ -595,14 +594,6 @@ function DeskEmpty({
       data-testid={testid}
     >
       {text}
-      {clear ? (
-        <Link
-          className="font-mono text-[11px] text-mute underline hover:text-ink"
-          href={clear.href}
-        >
-          {clear.label}
-        </Link>
-      ) : null}
     </p>
   );
 }

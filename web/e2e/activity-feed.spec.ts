@@ -13,7 +13,49 @@ import type { Browser, Page } from "@playwright/test";
 
 import { test, expect } from "@playwright/test";
 
+import { withE2EDb } from "./_seed/db";
 import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+
+test("C2 can continue past the latest hundred matching rows", async ({
+  page,
+}) => {
+  const fixture = loadFixtures().byKey.activityFeed;
+  const prefix = "e2e-c2-page-";
+
+  await withE2EDb(async (db) => {
+    await db.query(
+      `INSERT INTO task_activity (id, project_id, task_id, actor_type, event_kind, created_at)
+       SELECT $2 || n, seed.project_id, seed.task_id, 'system', seed.event_kind,
+              now() - interval '1 minute' - n * interval '1 microsecond'
+       FROM (
+         SELECT a.project_id, a.task_id, a.event_kind
+         FROM task_activity a JOIN projects p ON p.id = a.project_id
+         WHERE p.slug = $1
+         LIMIT 1
+       ) seed CROSS JOIN generate_series(1, 101) n`,
+      [fixture.projectSlug, prefix],
+    );
+  });
+  try {
+    await page.goto(`/activity?project=${fixture.projectSlug}&actor=system`);
+    await feed(page).getByRole("link", { name: "Next", exact: true }).click();
+    await expect(page).toHaveURL(
+      (url) =>
+        Boolean(url.searchParams.get("cursor")) &&
+        url.searchParams.get("project") === fixture.projectSlug &&
+        url.searchParams.get("actor") === "system",
+    );
+    await expect(page.getByTestId("activity-mark-read")).toHaveCount(0);
+    await feed(page).getByRole("link", { name: "First page" }).click();
+    await expect(page.getByTestId("activity-mark-read")).toBeVisible();
+  } finally {
+    await withE2EDb(async (db) => {
+      await db.query("DELETE FROM task_activity WHERE id LIKE $1", [
+        `${prefix}%`,
+      ]);
+    });
+  }
+});
 
 // The project runs authenticated as the seeded admin, so `/login` redirects
 // away for it. A member view needs its OWN context, started from empty storage.

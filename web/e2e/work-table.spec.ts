@@ -10,6 +10,7 @@ import type { Browser, Page } from "@playwright/test";
 
 import { test, expect } from "@playwright/test";
 
+import { withE2EDb } from "./_seed/db";
 import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
 
 // The project runs authenticated as the seeded admin, so `/login` redirects
@@ -91,11 +92,14 @@ test("filters and grouping round-trip through the URL", async ({ page }) => {
     .getByRole("button", { name: /Project/ })
     .click();
   await page.getByRole("option", { name: fx.alphaName, exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("project") === fx.alphaSlug,
+  );
   await work(page).getByRole("button", { name: /Stage/ }).click();
   await page.getByRole("option", { name: "Ready", exact: true }).click();
-  await page.getByRole("button", { name: "Apply" }).click();
-
-  await page.waitForURL(/\/work\?.*project=/);
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("stage") === "Ready",
+  );
   expect(new URL(page.url()).searchParams.get("project")).toBe(fx.alphaSlug);
   expect(new URL(page.url()).searchParams.get("stage")).toBe("Ready");
 
@@ -113,6 +117,57 @@ test("filters and grouping round-trip through the URL", async ({ page }) => {
   await expect(
     work(page).getByRole("button", { name: /Group by/ }),
   ).toContainText("Stage");
+});
+
+test("C1 reaches every row of a group across numbered pages", async ({
+  page,
+}) => {
+  const slug = "e2e-work-group-continuation";
+
+  await withE2EDb(async (db) => {
+    await db.query(
+      `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
+       VALUES ($1, $1, 'Grouped fixture', $2, $3, 'PAGE')`,
+      [slug, `/tmp/${slug}`, `/tmp/${slug}/maister.yaml`],
+    );
+    await db.query(
+      `INSERT INTO tasks (id, project_id, number, title, prompt, status, stage)
+       SELECT $1 || '-' || n, $1, n, 'Grouped task ' || n, 'fixture', 'Backlog', 'Backlog'
+       FROM generate_series(1, 52) AS n`,
+      [slug],
+    );
+  });
+  try {
+    await page.goto(`/work?project=${slug}&group=project`);
+    const rows = work(page)
+      .locator(`tbody[data-group="${slug}"] tr`)
+      .filter({
+        has: page.getByRole("link", { name: /^PAGE-\d+$/ }),
+      });
+
+    await expect(rows).toHaveCount(50);
+    const first = await rows
+      .getByRole("link", { name: /^PAGE-\d+$/ })
+      .allTextContents();
+
+    await page.getByTestId("pagination-page-2").click();
+    await expect(rows).toHaveCount(2);
+    const second = await rows
+      .getByRole("link", { name: /^PAGE-\d+$/ })
+      .allTextContents();
+
+    expect(new Set([...first, ...second]).size).toBe(52);
+    await work(page)
+      .getByRole("button", { name: "Clear filters", exact: true })
+      .click();
+    await expect(page).toHaveURL(
+      (url) => url.pathname === "/work" && url.search === "",
+    );
+  } finally {
+    await withE2EDb(async (db) => {
+      await db.query("DELETE FROM projects WHERE id = $1", [slug]);
+    });
+  }
 });
 
 test("E2E-STG-09 an unreachable project filter is dropped, not refused", async ({

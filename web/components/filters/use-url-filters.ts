@@ -25,6 +25,7 @@ import { useLatestRef } from "@/lib/use-latest-ref";
 const EMPTY_PARAMS: readonly string[] = [];
 
 export interface UseUrlFiltersOptions<T extends FilterValues> {
+  appliedValues?: T;
   defaults: T;
   debounceMs?: number;
   preserveParams?: readonly string[];
@@ -48,6 +49,7 @@ function queryOf(url: string): string {
 }
 
 export function useUrlFilters<T extends FilterValues>({
+  appliedValues,
   debounceMs = 300,
   defaults,
   preserveParams = EMPTY_PARAMS,
@@ -60,9 +62,9 @@ export function useUrlFilters<T extends FilterValues>({
   const [isPending, startTransition] = useTransition();
 
   const serverValues = useMemo(
-    () => parseUrlFilters(searchParams, defaults),
+    () => appliedValues ?? parseUrlFilters(searchParams, defaults),
     // searchKey tracks searchParams identity across Next.js renders.
-    [searchKey, defaults],
+    [appliedValues, searchKey, defaults],
   );
 
   const [pending, setPending] = useState<Partial<T>>({});
@@ -146,11 +148,21 @@ export function useUrlFilters<T extends FilterValues>({
       const currentUrl = searchKey ? `${pathname}?${searchKey}` : pathname;
 
       if (nextUrl === currentUrl) {
+        const supersedesNavigation =
+          expectedSearchRef.current !== null &&
+          expectedSearchRef.current !== searchKey;
+
         expectedSearchRef.current = null;
         pendingRef.current = {};
         draftRef.current = {};
         setPending({});
         setDraft({});
+
+        if (supersedesNavigation) {
+          startTransition(() => {
+            router.replace(nextUrl, { scroll: false });
+          });
+        }
 
         return;
       }

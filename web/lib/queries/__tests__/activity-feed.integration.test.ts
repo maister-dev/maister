@@ -34,6 +34,7 @@ let db: NodePgDatabase;
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 let getCrossProjectActivityFeed: typeof import("@/lib/queries/activity-feed").getCrossProjectActivityFeed;
+let getActivityFeedPage: typeof import("@/lib/queries/activity-feed").getActivityFeedPage;
 
 const WORKTREE_PATH = "/Users/kaa/.maister/alpha/runs/run-1/worktree";
 const DIFF_HUNK = "@@ -1,4 +1,9 @@\n-const a = 1;\n+const a = 2;";
@@ -297,7 +298,7 @@ beforeAll(async () => {
     [fx.subscription, fx.project, JSON.stringify(["run.done"])],
   );
 
-  ({ getCrossProjectActivityFeed } =
+  ({ getCrossProjectActivityFeed, getActivityFeedPage } =
     await import("@/lib/queries/activity-feed"));
 }, 180_000);
 
@@ -310,6 +311,77 @@ beforeEach(async () => {
 });
 
 const reader = { id: fx.member, role: "member" as const };
+
+it("C2 seeks across exact timestamps, sources, and numeric event IDs without loss", async () => {
+  vi.stubEnv("AUTH_SECRET", "activity-feed-test-secret");
+  try {
+    const task = await addActivity({
+      taskId: fx.task,
+      projectId: fx.project,
+      kind: "run_launched",
+      at: AT.mid,
+    });
+    const webhook = await addDelivery({
+      projectId: fx.project,
+      runId: fx.run,
+      status: "delivered",
+      at: AT.mid,
+    });
+
+    await pool.query(
+      `UPDATE task_activity SET created_at = created_at + interval '1 microsecond' WHERE id = $1`,
+      [task],
+    );
+    await pool.query(
+      `INSERT INTO domain_events (id, kind, project_id, task_id, run_id, actor_type, payload, occurred_at)
+       OVERRIDING SYSTEM VALUE
+       VALUES (9999999, 'run.crashed', $1, $2, $3, 'system', '{}', $4),
+              (10000000, 'run.crashed', $1, $2, $3, 'system', '{}', $4)`,
+      [fx.project, fx.task, fx.run, AT.mid],
+    );
+
+    const first = await getActivityFeedPage(reader, { limit: 2 });
+
+    expect(first.rows.map(({ id }) => id)).toEqual([
+      `task:${task}`,
+      "event:10000000",
+    ]);
+    expect(first.nextCursor).toBeTruthy();
+    await addActivity({
+      taskId: fx.task,
+      projectId: fx.project,
+      kind: "run_launched",
+      at: AT.newest,
+    });
+    const second = await getActivityFeedPage(
+      reader,
+      { limit: 2 },
+      first.nextCursor!,
+    );
+
+    expect(second.rows.map(({ id }) => id)).toEqual([
+      "event:9999999",
+      `webhook:${webhook}`,
+    ]);
+    expect(second.nextCursor).toBeNull();
+    expect(
+      await getActivityFeedPage(
+        reader,
+        { limit: 2, mine: true },
+        first.nextCursor!,
+      ),
+    ).toMatchObject({ pageExpired: true, rows: [] });
+    expect(
+      await getActivityFeedPage(
+        { ...reader, id: fx.stranger },
+        { limit: 2 },
+        first.nextCursor!,
+      ),
+    ).toMatchObject({ pageExpired: true, rows: [] });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 describe("IT-ATN-09 the feed never carries a path, a hunk or a session id", () => {
   it("fires every probe on the raw rows it was fed (positive control)", async () => {

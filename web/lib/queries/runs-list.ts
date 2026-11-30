@@ -19,6 +19,7 @@ import {
   RUN_OUTCOME_BUCKETS,
 } from "@/lib/runs/outcome-bucket";
 import { dateStart, nextDateStart } from "@/lib/utc-day";
+import { parsePageParam } from "@/lib/numbered-page";
 
 export const RUNS_LIST_STATUSES = [
   "Pending",
@@ -174,12 +175,6 @@ function validDate(value: string | undefined): string | undefined {
     : value;
 }
 
-function validPage(value: string | undefined): number {
-  const page = value ? Number.parseInt(value, 10) : 1;
-
-  return Number.isInteger(page) && page > 0 ? page : 1;
-}
-
 function oneOf<const T extends readonly string[]>(
   value: string | undefined,
   allowed: T,
@@ -193,7 +188,7 @@ export function normalizeRunsListFilters(
   params: Record<string, string | string[] | undefined>,
 ): RunsListFilters {
   return {
-    page: validPage(firstParam(params.page)),
+    page: parsePageParam(params.page),
     projectSlug: firstParam(params.project),
     status: oneOf(firstParam(params.status), RUNS_LIST_STATUSES),
     source: oneOf(firstParam(params.source), RUNS_LIST_SOURCES),
@@ -557,7 +552,7 @@ export async function listRunsPage(args: {
 }): Promise<RunsListPage> {
   const db = args.db ?? (getDb() as unknown as RunsListDb);
   const pageSize = args.pageSize ?? 50;
-  const [projectResult, countResult, runsResult] = await Promise.all([
+  const [projectResult, countResult] = await Promise.all([
     db.execute(visibleProjectOptionsQuery(args.user)),
     db.execute(
       runsListCountQuery({
@@ -565,25 +560,22 @@ export async function listRunsPage(args: {
         user: args.user,
       }),
     ),
-    db.execute(
-      runsListQuery({
-        filters: args.filters,
-        pageSize,
-        user: args.user,
-      }),
-    ),
   ]);
-  const rawRows = (runsResult.rows ?? []) as RawRunsListRow[];
   const totalRows = countTotalRows(
     ((countResult.rows ?? []) as RawRunsListCountRow[])[0],
   );
   const pageCount = Math.max(1, Math.ceil(totalRows / pageSize));
-  const hasNextPage = args.filters.page < pageCount;
+  const page = Math.min(args.filters.page, pageCount);
+  const filters = { ...args.filters, page };
+  const runsResult = await db.execute(
+    runsListQuery({ filters, pageSize, user: args.user }),
+  );
+  const rawRows = (runsResult.rows ?? []) as RawRunsListRow[];
 
   return {
-    filters: args.filters,
-    hasNextPage,
-    page: args.filters.page,
+    filters,
+    hasNextPage: page < pageCount,
+    page,
     pageCount,
     pageSize,
     projectOptions: ((projectResult.rows ?? []) as RawProjectOptionRow[]).map(

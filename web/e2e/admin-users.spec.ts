@@ -6,6 +6,36 @@ import { singleValue } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
 
+test("C16 clears a viewer deep link while retaining page size", async ({
+  page,
+}) => {
+  const { users } = loadFixtures();
+  const table = page.getByRole("table");
+
+  await page.goto("/admin/users?role=viewer&perPage=100");
+  await expect(table.getByText(users.admin.email, { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(
+    table.getByText("viewer", { exact: true }).first(),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Clear filters", exact: true })
+    .click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("perPage") === "100" &&
+      !url.searchParams.has("role") &&
+      !url.searchParams.has("page"),
+  );
+  await expect(
+    table.getByText(users.admin.email, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Clear filters", exact: true }),
+  ).toHaveCount(0);
+});
+
 test("E2E-UIB-04 admin can filter and edit a user account", async ({
   page,
 }) => {

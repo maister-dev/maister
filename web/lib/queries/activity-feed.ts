@@ -34,9 +34,13 @@ import type {
   WebhookErrorKind,
 } from "@/lib/db/schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { SQLWrapper } from "drizzle-orm";
+
+import { createHash } from "node:crypto";
 
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
+import { z } from "zod";
 
 import { ATTENTION_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import { TASK_ACTIVITY_EVENT_KINDS } from "@/lib/db/schema";
@@ -45,6 +49,8 @@ import { humanActivityEventPredicate } from "@/lib/queries/human-activity";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
+import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
+import { MaisterError, isMaisterError } from "@/lib/errors";
 
 const {
   domainEvents,
@@ -141,6 +147,11 @@ export interface ActivityFeedResult {
   projectCount: number;
 }
 
+export interface ActivityFeedPage extends ActivityFeedResult {
+  nextCursor: string | null;
+  pageExpired: boolean;
+}
+
 export interface ActivityFeedUser {
   id: string;
   role: GlobalRole;
@@ -152,12 +163,144 @@ function clampLimit(limit: number | undefined): number {
   return Math.min(Math.max(Math.trunc(limit), 1), ACTIVITY_FEED_MAX_LIMIT);
 }
 
+const ACTIVITY_PAGE_NAMESPACE = "maister.activity-feed.v1";
+const activityAnchorSchema = z.strictObject({
+  scope: z.string().length(64),
+  at: z.string().datetime({ precision: 6 }),
+  source: z.enum(ACTIVITY_SOURCES),
+  id: z.string().min(1).max(256),
+});
+
+type ActivityAnchor = Omit<z.infer<typeof activityAnchorSchema>, "scope">;
+type OrderedActivity = ActivityFeedRow & { anchor?: ActivityAnchor };
+type ActivityReader = Pick<NodePgDatabase<typeof schema>, "select">;
+
+function readScope(
+  user: ActivityFeedUser,
+  visibleIds: readonly string[],
+  options: ActivityFeedOptions,
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        user.id,
+        user.role,
+        [...visibleIds].sort(),
+        options.projectId ?? null,
+        options.actorType ?? null,
+        options.kind ?? null,
+        Boolean(options.mine),
+        clampLimit(options.limit),
+      ]),
+    )
+    .digest("hex");
+}
+
+function decodeAnchor(cursor: string, scope: string): ActivityAnchor | null {
+  try {
+    const parsed = activityAnchorSchema.safeParse(
+      parseCursorPayload(ACTIVITY_PAGE_NAMESPACE, cursor),
+    );
+
+    if (!parsed.success || parsed.data.scope !== scope) return null;
+    if (
+      parsed.data.source === "event" &&
+      (!/^\d+$/.test(parsed.data.id) ||
+        BigInt(parsed.data.id) > 9223372036854775807n)
+    )
+      return null;
+
+    return parsed.data;
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "CONFIG") return null;
+    throw error;
+  }
+}
+
+function preciseTime(column: SQLWrapper) {
+  return sql<string>`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+}
+
+function afterAnchor(
+  time: SQLWrapper,
+  id: SQLWrapper,
+  source: ActivitySource,
+  anchor: ActivityAnchor | undefined,
+) {
+  if (!anchor) return undefined;
+  const rank =
+    ACTIVITY_SOURCES.indexOf(source) - ACTIVITY_SOURCES.indexOf(anchor.source);
+
+  if (rank < 0) return sql`${time} < ${anchor.at}::timestamptz`;
+  if (rank > 0) return sql`${time} <= ${anchor.at}::timestamptz`;
+  const boundaryId =
+    source === "event"
+      ? sql`${anchor.id}::bigint`
+      : sql`${anchor.id}::text COLLATE "C"`;
+
+  return sql`(${time}, ${id}) < (${anchor.at}::timestamptz, ${boundaryId})`;
+}
+
+function compareAnchors(left: ActivityAnchor, right: ActivityAnchor): number {
+  if (left.at !== right.at) return left.at < right.at ? 1 : -1;
+  const rank =
+    ACTIVITY_SOURCES.indexOf(left.source) -
+    ACTIVITY_SOURCES.indexOf(right.source);
+
+  if (rank) return rank;
+  if (left.source === "event") {
+    const lhs = BigInt(left.id);
+    const rhs = BigInt(right.id);
+
+    return lhs === rhs ? 0 : lhs < rhs ? 1 : -1;
+  }
+
+  return Buffer.compare(Buffer.from(right.id), Buffer.from(left.id));
+}
+
 export async function getCrossProjectActivityFeed(
   user: ActivityFeedUser,
   options: ActivityFeedOptions = {},
 ): Promise<ActivityFeedResult> {
-  const client = getDb() as NodePgDatabase<typeof schema>;
+  const { rows, hasMore, projectCount } = await readActivityFeed(
+    getDb(),
+    user,
+    options,
+  );
+
+  return { rows, hasMore, projectCount };
+}
+
+export async function getActivityFeedPage(
+  user: ActivityFeedUser,
+  options: ActivityFeedOptions,
+  cursor?: string,
+): Promise<ActivityFeedPage> {
+  if (!process.env.AUTH_SECRET)
+    throw new MaisterError(
+      "CONFIG",
+      "AUTH_SECRET is required to sign activity cursors",
+    );
+
+  return getDb().transaction(
+    (transaction) => readActivityFeed(transaction, user, options, { cursor }),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
+async function readActivityFeed(
+  client: ActivityReader,
+  user: ActivityFeedUser,
+  options: ActivityFeedOptions,
+  pageRequest?: { cursor?: string },
+): Promise<ActivityFeedPage> {
   const visibleIds = await getVisibleProjectIds(user.id, user.role, client);
+  const scope = pageRequest ? readScope(user, visibleIds, options) : undefined;
+  const anchor =
+    pageRequest?.cursor && scope
+      ? decodeAnchor(pageRequest.cursor, scope)
+      : undefined;
+  const pageExpired = anchor === null;
   // A filter naming a project the reader cannot see intersects to nothing —
   // dropped, never refused, so a shared deep link degrades to an empty feed
   // instead of leaking that the project exists.
@@ -165,8 +308,14 @@ export async function getCrossProjectActivityFeed(
     ? visibleIds.filter((id) => id === options.projectId)
     : visibleIds;
 
-  if (projectIds.length === 0) {
-    return { rows: [], hasMore: false, projectCount: visibleIds.length };
+  if (pageExpired || projectIds.length === 0) {
+    return {
+      rows: [],
+      hasMore: false,
+      projectCount: visibleIds.length,
+      nextCursor: null,
+      pageExpired,
+    };
   }
 
   const limit = clampLimit(options.limit);
@@ -192,6 +341,12 @@ export async function getCrossProjectActivityFeed(
                 where ts.task_id = ${taskIdColumn}
                   and ts.subscriber_type = 'user'
                   and ts.subscriber_id = ${user.id})`;
+  const taskSortId = pageRequest
+    ? sql`${taskActivity.id} COLLATE "C"`
+    : taskActivity.id;
+  const deliverySortId = pageRequest
+    ? sql`${webhookDeliveries.id} COLLATE "C"`
+    : webhookDeliveries.id;
 
   const [taskRows, eventRows, webhookRows, projectRows] = await Promise.all([
     wantTask
@@ -200,6 +355,9 @@ export async function getCrossProjectActivityFeed(
             id: taskActivity.id,
             kind: taskActivity.eventKind,
             occurredAt: taskActivity.createdAt,
+            exactAt: pageRequest
+              ? preciseTime(taskActivity.createdAt)
+              : sql<null>`NULL`,
             projectId: taskActivity.projectId,
             actorType: taskActivity.actorType,
             actorId: taskActivity.actorId,
@@ -213,6 +371,12 @@ export async function getCrossProjectActivityFeed(
           .where(
             and(
               inArray(taskActivity.projectId, projectIds),
+              afterAnchor(
+                taskActivity.createdAt,
+                taskSortId,
+                "task",
+                anchor ?? undefined,
+              ),
               ...(kind
                 ? [eq(taskActivity.eventKind, kind as TaskActivityEventKind)]
                 : []),
@@ -222,7 +386,7 @@ export async function getCrossProjectActivityFeed(
               ...(options.mine ? [subscribed(taskActivity.taskId)] : []),
             ),
           )
-          .orderBy(desc(taskActivity.createdAt), desc(taskActivity.id))
+          .orderBy(desc(taskActivity.createdAt), desc(taskSortId))
           .limit(take)
       : [],
     wantEvent
@@ -231,6 +395,12 @@ export async function getCrossProjectActivityFeed(
             id: domainEvents.id,
             kind: domainEvents.kind,
             occurredAt: domainEvents.occurredAt,
+            exactAt: pageRequest
+              ? preciseTime(domainEvents.occurredAt)
+              : sql<null>`NULL`,
+            exactId: pageRequest
+              ? sql<string>`${domainEvents.id}::text`
+              : sql<null>`NULL`,
             projectId: domainEvents.projectId,
             actorType: domainEvents.actorType,
             actorId: domainEvents.actorId,
@@ -249,6 +419,12 @@ export async function getCrossProjectActivityFeed(
             and(
               humanActivityEventPredicate(),
               inArray(domainEvents.projectId, projectIds),
+              afterAnchor(
+                domainEvents.occurredAt,
+                domainEvents.id,
+                "event",
+                anchor ?? undefined,
+              ),
               inArray(
                 domainEvents.kind,
                 kind
@@ -271,6 +447,9 @@ export async function getCrossProjectActivityFeed(
             id: webhookDeliveries.id,
             status: webhookDeliveries.status,
             occurredAt: webhookDeliveries.updatedAt,
+            exactAt: pageRequest
+              ? preciseTime(webhookDeliveries.updatedAt)
+              : sql<null>`NULL`,
             attemptCount: webhookDeliveries.attemptCount,
             httpStatus: webhookDeliveries.lastHttpStatus,
             errorKind: webhookDeliveries.lastErrorKind,
@@ -290,6 +469,12 @@ export async function getCrossProjectActivityFeed(
           .where(
             and(
               inArray(webhookEvents.projectId, projectIds),
+              afterAnchor(
+                webhookDeliveries.updatedAt,
+                deliverySortId,
+                "webhook",
+                anchor ?? undefined,
+              ),
               inArray(
                 webhookDeliveries.status,
                 kind === "webhook_delivered"
@@ -300,10 +485,7 @@ export async function getCrossProjectActivityFeed(
               ),
             ),
           )
-          .orderBy(
-            desc(webhookDeliveries.updatedAt),
-            desc(webhookDeliveries.id),
-          )
+          .orderBy(desc(webhookDeliveries.updatedAt), desc(deliverySortId))
           .limit(take)
       : [],
     client
@@ -335,7 +517,7 @@ export async function getCrossProjectActivityFeed(
       ? `${project.taskKey}-${taskNumber}`
       : null;
   };
-  const projected: ActivityFeedRow[] = [];
+  const projected: OrderedActivity[] = [];
 
   for (const row of taskRows) {
     const project = projectById.get(row.projectId);
@@ -343,6 +525,9 @@ export async function getCrossProjectActivityFeed(
     if (!project) continue;
     projected.push({
       id: `task:${row.id}`,
+      ...(row.exactAt
+        ? { anchor: { at: row.exactAt, id: row.id, source: "task" } }
+        : {}),
       source: "task",
       kind: row.kind,
       occurredAt: row.occurredAt,
@@ -368,7 +553,10 @@ export async function getCrossProjectActivityFeed(
 
     if (!project) continue;
     projected.push({
-      id: `event:${row.id}`,
+      id: `event:${row.exactId ?? row.id}`,
+      ...(row.exactAt && row.exactId
+        ? { anchor: { at: row.exactAt, id: row.exactId, source: "event" } }
+        : {}),
       source: "event",
       // The WHERE clause is `inArray(kind, ATTENTION_EVENT_KINDS)`; drizzle
       // types the column by its CHECK, which is the wider taxonomy.
@@ -405,6 +593,9 @@ export async function getCrossProjectActivityFeed(
     if (!project) continue;
     projected.push({
       id: `webhook:${row.id}`,
+      ...(row.exactAt
+        ? { anchor: { at: row.exactAt, id: row.id, source: "webhook" } }
+        : {}),
       source: "webhook",
       kind: row.status === "delivered" ? "webhook_delivered" : "webhook_dead",
       occurredAt: row.occurredAt,
@@ -431,13 +622,16 @@ export async function getCrossProjectActivityFeed(
   // Each source is already ordered and capped, so the merge is a sort over at
   // most `3 * (limit + 1)` rows. The id tie-break is what makes two rows
   // written in the same transaction render in a stable order.
-  projected.sort(
-    (a, b) =>
-      b.occurredAt.getTime() - a.occurredAt.getTime() ||
-      (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+  projected.sort((a, b) =>
+    a.anchor && b.anchor
+      ? compareAnchors(a.anchor, b.anchor)
+      : b.occurredAt.getTime() - a.occurredAt.getTime() ||
+        (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
   );
 
   const rows = projected.slice(0, limit);
+  const hasMore = projected.length > rows.length;
+  const last = rows.at(-1)?.anchor;
 
   log.debug(
     {
@@ -452,8 +646,13 @@ export async function getCrossProjectActivityFeed(
   );
 
   return {
-    rows,
-    hasMore: projected.length > rows.length,
+    rows: rows.map(({ anchor: _anchor, ...row }) => row),
+    hasMore,
     projectCount: visibleIds.length,
+    nextCursor:
+      scope && last && hasMore
+        ? signCursorPayload(ACTIVITY_PAGE_NAMESPACE, { scope, ...last })
+        : null,
+    pageExpired: false,
   };
 }

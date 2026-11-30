@@ -11,10 +11,12 @@ import { AdminUsersTable } from "@/components/admin/users-table";
 import messages from "@/messages/en.json";
 
 const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
+let searchParams = new URLSearchParams();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/users",
   useRouter: () => ({ refresh: vi.fn(), replace }),
+  useSearchParams: () => searchParams,
 }));
 
 (
@@ -27,6 +29,7 @@ afterEach(() => {
   act(() => root.unmount());
   document.body.replaceChildren();
   replace.mockClear();
+  searchParams = new URLSearchParams();
 });
 
 function render(element: React.ReactElement): void {
@@ -63,11 +66,13 @@ async function filter(label: string, option: string): Promise<void> {
 it("UT-UIB-05 retains search and existing filters when applying role, status, and project selection", async () => {
   const text = messages.adminUsers;
 
+  searchParams = new URLSearchParams("q=alex&page=2&perPage=10");
+
   render(
     createElement(AdminUsersTable, {
       filters: { projectId: "all", q: "alex", role: "all", status: "all" },
       page: 2,
-      perPage: 25,
+      perPage: 10,
       projectOptions: [{ id: "project-1", name: "Pilot" }],
       total: 40,
       users: [],
@@ -75,22 +80,37 @@ it("UT-UIB-05 retains search and existing filters when applying role, status, an
   );
 
   await filter(text.filterRoleAll, text.role.admin);
-  expect(replace).toHaveBeenLastCalledWith("/admin/users?q=alex&role=admin", {
-    scroll: false,
-  });
+  expectFilterQuery({ perPage: "10", q: "alex", role: "admin" });
   await filter(text.filterAll, text.status.pending);
-  expect(replace).toHaveBeenLastCalledWith(
-    "/admin/users?q=alex&role=admin&status=pending",
-    { scroll: false },
-  );
+  expectFilterQuery({
+    perPage: "10",
+    q: "alex",
+    role: "admin",
+    status: "pending",
+  });
   await filter(text.filterProjectAll, "Pilot");
-  expect(replace).toHaveBeenLastCalledWith(
-    "/admin/users?q=alex&role=admin&status=pending&projectId=project-1",
-    { scroll: false },
-  );
+  expectFilterQuery({
+    perPage: "10",
+    projectId: "project-1",
+    q: "alex",
+    role: "admin",
+    status: "pending",
+  });
   await filter(text.filterRoleAll, text.filterRoleAll);
-  expect(replace).toHaveBeenLastCalledWith(
-    "/admin/users?q=alex&status=pending&projectId=project-1",
-    { scroll: false },
-  );
+  expectFilterQuery({
+    perPage: "10",
+    projectId: "project-1",
+    q: "alex",
+    status: "pending",
+  });
 });
+
+function expectFilterQuery(expected: Record<string, string>): void {
+  const [href, options] = replace.mock.lastCall ?? [];
+
+  expect(href).toEqual(expect.stringMatching(/^\/admin\/users\?/));
+  expect(
+    Object.fromEntries(new URL(String(href), "http://localhost").searchParams),
+  ).toEqual(expected);
+  expect(options).toEqual({ scroll: false });
+}

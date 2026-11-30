@@ -63,7 +63,8 @@ flowchart TD
 1. **Header** - page title and short purpose text.
 2. **URL-backed filters** - project, state, source, runner, inclusive date
    range, and — **(Implemented, ADR-178)** — run kind (`kind`) and outcome bucket
-   (`bucket`). Applying filters submits a GET form, so the URL is shareable and
+   (`bucket`). C3 (Implemented): selections and dates apply immediately, and Clear
+   filters appears while a filter is active. The URL is shareable and
    the browser back button works.
 3. **Run history table** - recent runs first. Columns show run/task identity,
    project, status, source, started time, duration, runner, and token total.

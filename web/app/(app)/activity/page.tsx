@@ -2,20 +2,21 @@ import type { ActivityFeedLabels } from "@/components/activity/activity-feed";
 import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
+import { getLocale, getTranslations } from "next-intl/server";
+
 import { SpaceAttentionList } from "@/components/spaces/space-attention-list";
 import { listSpaceConfirmationActivity } from "@/lib/spaces/attention";
 import { getDb } from "@/lib/db/client";
-import { getLocale, getTranslations } from "next-intl/server";
-
 import { ActivityFeed } from "@/components/activity/activity-feed";
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { PageHeader } from "@/components/ui/page-header";
 import {
   ACTIVITY_ACTOR_TYPES,
-  ACTIVITY_FEED_DEFAULT_LIMIT,
   ACTIVITY_FEED_KINDS,
-  getCrossProjectActivityFeed,
+  getActivityFeedPage,
 } from "@/lib/queries/activity-feed";
 import {
+  activityFiltersToQuery,
   normalizeActivityFilters,
   splitAtCursor,
 } from "@/lib/activity/activity-view";
@@ -38,14 +39,19 @@ export default async function ActivityPage({
   searchParams: SearchParams;
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
-  const [params, t, locale] = await Promise.all([
+  const [params, t, locale, tCommon] = await Promise.all([
     searchParams,
     getTranslations("activityFeed"),
     getLocale(),
+    getTranslations("common"),
   ]);
   const filters = normalizeActivityFilters(params);
+  const continuation =
+    typeof params.cursor === "string" ? params.cursor : undefined;
+  const isContinuation = params.cursor !== undefined;
   const tSpaces = await getTranslations("spaces");
   const initiativeActivity =
+    !isContinuation &&
     filters.projectSlug === null &&
     !filters.actorType &&
     !filters.kind &&
@@ -60,27 +66,28 @@ export default async function ActivityPage({
     projects.find((project) => project.slug === filters.projectSlug)?.id ??
     null;
   const [feed, seenThrough] = await Promise.all([
-    getCrossProjectActivityFeed(
-      { id: user.id, role: user.role },
-      {
-        projectId: filters.projectSlug === null ? null : projectId,
-        actorType: filters.actorType,
-        kind: filters.kind,
-        mine: filters.mine,
-      },
-    ),
+    filters.projectSlug && projectId === null
+      ? { rows: [], nextCursor: null, pageExpired: false }
+      : getActivityFeedPage(
+          { id: user.id, role: user.role },
+          {
+            projectId,
+            actorType: filters.actorType,
+            kind: filters.kind,
+            mine: filters.mine,
+          },
+          isContinuation ? continuation || "invalid" : undefined,
+        ),
     getActivityCursor(user.id),
   ]);
-  // A named-but-unreachable project must not fall back to "everything".
-  const rows =
-    filters.projectSlug !== null && projectId === null ? [] : feed.rows;
+  const rows = feed.rows;
   const split = splitAtCursor(rows, seenThrough);
   // One millisecond PAST the newest rendered row. A `timestamptz` carries
   // microseconds that a JS `Date` has already floored away, so a cursor set to
   // the row's own millisecond is still strictly less than the row — and the row
   // would stay "unseen" forever after a "mark all as read".
   const newestAt =
-    rows.length === 0
+    rows.length === 0 || isContinuation
       ? null
       : new Date(rows[0].occurredAt.getTime() + 1).toISOString();
 
@@ -88,7 +95,6 @@ export default async function ActivityPage({
     // Row labels come from the shared builder the Desk also calls (ADR-172 D1).
     ...buildActivityRowLabels(t, ACTIVITY_FEED_KINDS),
     rowCount: t("rowCount"),
-    latestOnly: t("latestOnly"),
     filters: {
       project: t("filters.project"),
       allProjects: t("filters.allProjects"),
@@ -97,7 +103,6 @@ export default async function ActivityPage({
       kind: t("filters.kind"),
       allKinds: t("filters.allKinds"),
       mine: t("filters.mine"),
-      apply: t("filters.apply"),
     },
     caughtUp: t("caughtUp"),
     neverLooked: t("neverLooked"),
@@ -108,6 +113,14 @@ export default async function ActivityPage({
       noRows: t("empty.noRows"),
     },
   };
+
+  function pageHref(cursor?: string): string {
+    const query = new URLSearchParams(activityFiltersToQuery(filters));
+
+    if (cursor) query.set("cursor", cursor);
+
+    return query.size ? `/activity?${query.toString()}` : "/activity";
+  }
 
   return (
     <div className="flex w-full flex-col gap-6">
@@ -129,14 +142,12 @@ export default async function ActivityPage({
         divider={split.divider}
         filters={filters}
         hasCursor={seenThrough !== null}
-        hasMore={feed.hasMore}
         hasProjects={projects.length > 0}
         kindOptions={ACTIVITY_FEED_KINDS.map((kind) => ({
           value: kind,
           label: labels.kinds[kind],
         }))}
         labels={labels}
-        limit={ACTIVITY_FEED_DEFAULT_LIMIT}
         locale={locale}
         newestAt={newestAt}
         now={new Date()}
@@ -147,6 +158,17 @@ export default async function ActivityPage({
         seen={split.seen}
         totalRows={rows.length}
         unread={split.unread}
+      />
+      <CursorPager
+        firstHref={isContinuation ? pageHref() : undefined}
+        labels={{
+          ariaLabel: t("title"),
+          first: tCommon("firstPage"),
+          next: tCommon("nextPage"),
+          pageExpired: tCommon("pageExpired"),
+        }}
+        nextHref={feed.nextCursor ? pageHref(feed.nextCursor) : undefined}
+        pageExpired={feed.pageExpired}
       />
     </div>
   );

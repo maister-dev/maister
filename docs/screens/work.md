@@ -117,7 +117,12 @@ takes no filter arguments at all. A filter is a view over the one comparable
 list, which is also what keeps its statement count flat under every combination
 of them (`STG-08`).
 
-Saved views use a shared name field and labeled save and remove buttons. Applying the filters submits the existing GET form. The specialist assignments link appears with the header actions.
+Saved views use a shared name field and labeled save and remove buttons. The specialist assignments link appears with the header actions.
+
+C1 (Implemented): Project, stage, and grouping apply immediately. Clear filters
+and saved-view links return to page one. The numbered pager shows up to 50
+matching rows, keeping group order and repeating a group heading where the
+group continues onto another page.
 
 ## States
 

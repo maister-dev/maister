@@ -302,6 +302,17 @@ clients that support this projection.
 - **AV-16 (Implemented).** Acceptance MUST enforce the proposal's original
   revision, source constraints and quotas at effect time.
 
+### Browser Activity continuation (C2, Implemented)
+
+The browser Activity reader authorizes each request before taking up to 101
+candidates from each source. Its signed cursor binds the reader, current scope
+and filters. Exact timestamps, source rank and native IDs define the same order
+at the SQL boundary and in the merge.
+
+Following a browser continuation leaves `user_activity_cursors.seen_through`
+intact. Cross-filter or stale scope tokens offer a First link back to the
+authorized filter selection.
+
 ## Expectations
 
 - **ATN-01:** `decisions` MUST come from one query covering respondable HITL, promotable runs, `Crashed` runs and triage-flagged tasks, scoped to the projects the reader can ACT in (all four populations require project `member`; `readBoard` does not), and its count MUST equal the length of the list it labels.

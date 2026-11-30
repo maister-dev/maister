@@ -10,6 +10,7 @@ import {
 } from "@/components/admin/users-table";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireGlobalRole } from "@/lib/authz";
+import { parsePageParam } from "@/lib/numbered-page";
 import { listProjectOptions } from "@/lib/queries/project";
 import { countAdminUsers, listAdminUsers } from "@/lib/users";
 
@@ -24,9 +25,9 @@ function first(value: string | string[] | undefined): string | undefined {
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
-  const n = value !== undefined ? parseInt(value, 10) : NaN;
+  const n = value !== undefined && /^\d+$/.test(value) ? Number(value) : NaN;
 
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -48,7 +49,9 @@ export default async function AdminUsersPage({
   const q = first(sp.q)?.trim() || undefined;
   const roleParam = first(sp.role);
   const statusParam = first(sp.status);
-  const projectId = first(sp.projectId) || undefined;
+  const projectParam = first(sp.projectId);
+  const projectId =
+    projectParam && projectParam !== "all" ? projectParam : undefined;
 
   const role =
     roleParam && (ROLES as readonly string[]).includes(roleParam)
@@ -60,16 +63,20 @@ export default async function AdminUsersPage({
       : undefined;
 
   const perPage = parsePositiveInt(first(sp.perPage), DEFAULT_PER_PAGE);
-  const page = parsePositiveInt(first(sp.page), 1);
-  const offset = (page - 1) * perPage;
+  const requestedPage = parsePageParam(sp.page);
 
   const filters = { q, role, status, projectId };
 
-  const [users, total, projectOptions] = await Promise.all([
-    listAdminUsers({ ...filters, limit: perPage, offset }),
+  const [total, projectOptions] = await Promise.all([
     countAdminUsers(filters),
     listProjectOptions(),
   ]);
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / perPage)));
+  const users = await listAdminUsers({
+    ...filters,
+    limit: perPage,
+    offset: (page - 1) * perPage,
+  });
 
   const rows: AdminUserRow[] = users.map((user) => ({
     id: user.id,

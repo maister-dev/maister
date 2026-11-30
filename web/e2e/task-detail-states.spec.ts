@@ -7,8 +7,37 @@ import { test, expect } from "@playwright/test";
 
 import { seedDefaultRunSession, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption } from "./_seed/select-field";
 
 type Seeded = { number: number; runId: string; completedAt: string | null };
+
+test("C3 applies Run filters and aligns rows with an out-of-range page", async ({
+  page,
+}) => {
+  await page.goto("/runs?page=999");
+  const main = page.getByRole("main");
+  const table = main.getByRole("table");
+
+  await expect(table.locator("tbody a").first()).toBeVisible();
+  await expect(main.getByRole("button", { name: "Clear filters" })).toHaveCount(
+    0,
+  );
+  await chooseSelectOption(main, "State", "Done");
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("status") === "Done" &&
+      !url.searchParams.has("page"),
+  );
+  await expect(table.getByText("Done", { exact: true }).first()).toBeVisible();
+  await main.locator('input[name="from"]').fill("2099-01-01");
+  await expect(
+    table.getByText("No runs match the current filters."),
+  ).toBeVisible();
+  await main.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/runs" && url.search === "",
+  );
+});
 
 async function seedTask(status: "Backlog" | "Done"): Promise<Seeded> {
   const fx = loadFixtures().byKey.board;

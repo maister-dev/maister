@@ -316,6 +316,21 @@ describe("UIA-09 web/components/filters/use-url-filters.ts", () => {
     expect(captured.current!.values.q).toBe("");
   });
 
+  it("C16 supersedes a still-pending navigation when Clear returns to the current URL", () => {
+    mount();
+
+    act(() => {
+      captured.current!.setFilter("role", "admin");
+      captured.current!.clearFilters();
+    });
+
+    expect(replaceMock.mock.calls).toEqual([
+      ["/admin/users?role=admin", { scroll: false }],
+      ["/admin/users", { scroll: false }],
+    ]);
+    expect(captured.current!.values.role).toBe("all");
+  });
+
   it("setFilters commits a multi-key patch as one navigation", () => {
     currentQuery = "page=5";
     mount();

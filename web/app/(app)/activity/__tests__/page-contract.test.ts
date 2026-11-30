@@ -247,8 +247,6 @@ describe("activity page contract — i18n", () => {
     for (const template of [
       en.activityFeed.rowCount,
       ru.activityFeed.rowCount,
-      en.activityFeed.latestOnly,
-      ru.activityFeed.latestOnly,
       en.activityFeed.webhookAttempts,
       ru.activityFeed.webhookAttempts,
     ]) {

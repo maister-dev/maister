@@ -128,6 +128,10 @@ already had (a task that never ran reads `Triage`, `Ready` or `Held`) with
 
 ## As built
 
+- **C1 (Implemented):** `/work` filters and groups the authorized read model
+  before slicing 50 rows. Group headings repeat across a boundary; the
+  `getWorkTable` batching and its other consumers keep their existing reads.
+
 - **Three of the nine classifier inputs are read by no branch.**
   `taskStatus`, `taskStage` and `runKind` are part of the signature ADR-170 D1
   fixes normatively, and none is consulted today: the run axis dominates

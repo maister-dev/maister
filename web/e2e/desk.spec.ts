@@ -191,6 +191,18 @@ test("T-D3 a Now tile filters the Desk in place, and a bad value does not", asyn
   // Counting after the slice is the plausible-looking bug this catches.
   expect(crashedRows).toBe(Math.min(crashedTile, DESK_WORK_ROWS));
 
+  await page.goto("/?stage=WaitingOnHuman");
+  await expect(
+    desk(page).locator('[data-stage="WaitingOnHuman"]').first(),
+  ).toBeVisible();
+  const clear = desk(page).getByRole("link", {
+    name: "Show everything in flight",
+  });
+
+  await expect(clear).toHaveCount(1);
+  await clear.click();
+  await expect(page).toHaveURL(/\/$/u);
+
   // 3 — an unknown value, and a valid-but-settled one, both render unfiltered
   // rather than refusing (`REQ-D3`).
   for (const value of ["Nonsense", "Promoted"]) {
@@ -200,6 +212,7 @@ test("T-D3 a Now tile filters the Desk in place, and a bad value does not", asyn
       desk(page).locator("[data-now-tile][aria-current]"),
       value,
     ).toHaveCount(0);
+    await expect(clear).toHaveCount(0);
   }
 });
 
@@ -261,8 +274,9 @@ test("T-D6 a filter matching nothing says so, distinctly, and offers a way back"
     await expect(unfilteredEmpty).toHaveCount(0);
     await expect(filtered).toContainText("Crashed");
 
-    // And the filter is reversible from the empty state itself.
-    await filtered.getByRole("link").click();
+    await desk(page)
+      .getByRole("link", { name: "Show everything in flight" })
+      .click();
     await expect(page).toHaveURL(/\/$/u);
     expect(await deskRows(page)).toBeGreaterThan(0);
   } finally {

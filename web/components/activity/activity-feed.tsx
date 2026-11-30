@@ -10,6 +10,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { ActivityRowList } from "@/components/activity/activity-row-list";
+import { FilterBar } from "@/components/filters/filter-bar";
+import { useUrlFilters } from "@/components/filters/use-url-filters";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
@@ -31,7 +33,6 @@ export interface ActivityOption {
 
 export interface ActivityFeedLabels extends ActivityRowLabels {
   rowCount: string;
-  latestOnly: string;
   filters: Record<
     | "project"
     | "allProjects"
@@ -39,8 +40,7 @@ export interface ActivityFeedLabels extends ActivityRowLabels {
     | "allActors"
     | "kind"
     | "allKinds"
-    | "mine"
-    | "apply",
+    | "mine",
     string
   >;
   caughtUp: string;
@@ -54,8 +54,6 @@ export interface ActivityFeedProps {
   unread: ActivityFeedRow[];
   seen: ActivityFeedRow[];
   divider: boolean;
-  hasMore: boolean;
-  limit: number;
   totalRows: number;
   filters: ActivityFilters;
   projectOptions: ActivityProjectOption[];
@@ -69,12 +67,12 @@ export interface ActivityFeedProps {
   now: Date;
 }
 
+const FILTER_DEFAULTS = { project: "", actor: "", kind: "", mine: "" };
+
 export function ActivityFeed({
   unread,
   seen,
   divider,
-  hasMore,
-  limit,
   totalRows,
   filters,
   projectOptions,
@@ -88,6 +86,16 @@ export function ActivityFeed({
   now,
 }: ActivityFeedProps): ReactElement {
   const router = useRouter();
+  const { clearFilters, hasActiveFilters, isPending, setFilter, values } =
+    useUrlFilters({
+      appliedValues: {
+        project: filters.projectSlug ?? "",
+        actor: filters.actorType ?? "",
+        kind: filters.kind ?? "",
+        mine: filters.mine ? "1" : "",
+      },
+      defaults: FILTER_DEFAULTS,
+    });
   const [marking, setMarking] = useState(false);
   const [markFailed, setMarkFailed] = useState(false);
   const numberFormat = new Intl.NumberFormat(locale);
@@ -118,64 +126,66 @@ export function ActivityFeed({
 
   return (
     <div className="flex w-full flex-col gap-4">
-      <form
-        action="/activity"
-        className="grid gap-3 rounded-[14px] border border-line bg-paper px-4 py-4 shadow-[var(--shadow-sm)] md:grid-cols-[minmax(160px,1.1fr)_minmax(140px,0.8fr)_minmax(170px,1fr)_auto_auto]"
+      <FilterBar
+        hasActiveFilters={hasActiveFilters}
+        isPending={isPending}
+        onClear={clearFilters}
       >
         <SelectField
-          defaultValue={filters.projectSlug ?? ""}
           label={labels.filters.project}
           name="project"
           options={[
             { value: "", label: labels.filters.allProjects },
+            ...(values.project &&
+            !projectOptions.some(({ slug }) => slug === values.project)
+              ? [{ value: values.project, label: labels.empty.noRows }]
+              : []),
             ...projectOptions.map((project) => ({
               value: project.slug,
               label: project.name,
             })),
           ]}
+          size="sm"
+          value={values.project}
+          onChange={(value) => setFilter("project", value)}
         />
         <SelectField
-          defaultValue={filters.actorType ?? ""}
           label={labels.filters.actor}
           name="actor"
           options={[
             { value: "", label: labels.filters.allActors },
             ...actorOptions,
           ]}
+          size="sm"
+          value={values.actor}
+          onChange={(value) => setFilter("actor", value)}
         />
         <SelectField
-          defaultValue={filters.kind ?? ""}
           label={labels.filters.kind}
           name="kind"
           options={[
             { value: "", label: labels.filters.allKinds },
             ...kindOptions,
           ]}
+          size="sm"
+          value={values.kind}
+          onChange={(value) => setFilter("kind", value)}
         />
         <CheckboxField
           className="self-end pb-2"
-          defaultSelected={filters.mine}
+          isSelected={values.mine === "1"}
           name="mine"
           value="1"
+          onChange={(selected) => setFilter("mine", selected ? "1" : "")}
         >
           {labels.filters.mine}
         </CheckboxField>
-        <div className="flex items-end">
-          <Button size="md" type="submit" variant="secondary">
-            {labels.filters.apply}
-          </Button>
-        </div>
-      </form>
+      </FilterBar>
 
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-[11px] text-mute">
           {labels.rowCount.replace("$count", numberFormat.format(totalRows))}
         </span>
-        {hasMore ? (
-          <span className="font-mono text-[11px] text-mute">
-            {labels.latestOnly.replace("$count", numberFormat.format(limit))}
-          </span>
-        ) : null}
         {!hasCursor && totalRows > 0 ? (
           <span className="font-mono text-[11px] text-mute">
             {labels.neverLooked}

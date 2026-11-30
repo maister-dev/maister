@@ -272,6 +272,7 @@
     "firstPage": "First page",
     "previousPage": "Previous",
     "nextPage": "Next",
+    "pageNumber": "Page {page}",
     "pageExpired": "This page link is no longer valid.",
     "filtering": "Updating results…"
   },
@@ -6850,8 +6851,7 @@
     "eyebrow": "attention",
     "title": "Activity",
     "sub": "Everything that happened across your projects, newest first. Nothing here is waiting on you.",
-    "rowCount": "$count events",
-    "latestOnly": "Showing the latest $count — narrow the filters to see further back.",
+    "rowCount": "$count events on this page",
     "filters": {
       "project": "Project",
       "allProjects": "All projects",
