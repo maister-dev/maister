@@ -15,6 +15,7 @@ import {
   normalizeSchedulerTargetDraft,
   type SchedulerCommandKind,
 } from "@/lib/scheduler/job-targets";
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { Button } from "@/components/ui/button";
 import { readApiError } from "@/lib/api-error";
@@ -91,6 +92,7 @@ export function SchedulerJobEditModal({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   function buildTarget(): Record<string, unknown> | null {
     try {
@@ -187,7 +189,7 @@ export function SchedulerJobEditModal({
     if (!job) return;
 
     setBusy(true);
-    setError(null);
+    setDeleteError(null);
 
     try {
       const res = await fetch(`/api/admin/scheduler-jobs/${job.id}`, {
@@ -195,7 +197,7 @@ export function SchedulerJobEditModal({
       });
 
       if (!res.ok) {
-        setError(await readApiError(res, tApiErrors));
+        setDeleteError(await readApiError(res, tApiErrors));
 
         return;
       }
@@ -203,7 +205,7 @@ export function SchedulerJobEditModal({
       onSaved();
       onClose();
     } catch {
-      setError(tApiErrors("requestFailed"));
+      setDeleteError(tApiErrors("requestFailed"));
     } finally {
       setBusy(false);
     }
@@ -214,235 +216,231 @@ export function SchedulerJobEditModal({
     !isSeededSingletonSchedulerJob({ id: job.id, jobKind: job.jobKind });
 
   return (
-    <ModalSurface
-      isOpen
-      busy={busy}
-      closeLabel={t("cancel")}
-      footer={
-        <div className="flex w-full items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            {canDelete && !confirmingDelete ? (
-              <Button
-                disabled={busy}
-                type="button"
-                variant="danger-soft"
-                onClick={() => setConfirmingDelete(true)}
-              >
-                {t("delete")}
-              </Button>
-            ) : null}
-            {canDelete && confirmingDelete ? (
-              <>
-                <span className="font-mono text-[11px] font-semibold text-danger">
-                  {t("deleteConfirm")}
-                </span>
+    <>
+      <ModalSurface
+        isOpen
+        busy={busy}
+        closeLabel={t("cancel")}
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {canDelete ? (
                 <Button
                   disabled={busy}
                   type="button"
                   variant="danger-soft"
-                  onClick={() => void remove()}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setConfirmingDelete(true);
+                  }}
                 >
-                  {t("deleteConfirmYes")}
+                  {t("delete")}
                 </Button>
-                <Button
-                  disabled={busy}
-                  type="button"
-                  onClick={() => setConfirmingDelete(false)}
-                >
-                  {t("deleteConfirmNo")}
-                </Button>
-              </>
-            ) : null}
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button disabled={busy} type="button" onClick={onClose}>
+                {t("cancel")}
+              </Button>
+              <Button
+                disabled={busy}
+                type="button"
+                variant="primary"
+                onClick={() => void save()}
+              >
+                {busy ? t("saving") : t("save")}
+              </Button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button disabled={busy} type="button" onClick={onClose}>
-              {t("cancel")}
-            </Button>
-            <Button
-              disabled={busy}
-              type="button"
-              variant="primary"
-              onClick={() => void save()}
-            >
-              {busy ? <span role="status">{t("saving")}</span> : t("save")}
-            </Button>
-          </div>
-        </div>
-      }
-      size="lg"
-      subtitle={isCreate ? undefined : job.id}
-      title={isCreate ? t("createTitle") : t("editTitle")}
-      onClose={onClose}
-    >
-      <div className="flex flex-col gap-4">
-        {isCreate ? (
+        }
+        size="lg"
+        subtitle={isCreate ? undefined : job.id}
+        title={isCreate ? t("createTitle") : t("editTitle")}
+        onClose={onClose}
+      >
+        <div className="flex flex-col gap-4">
+          {isCreate ? (
+            <div className="grid grid-cols-2 gap-3">
+              <TextField
+                disabled={busy}
+                label={t("idLabel")}
+                placeholder={t("idPlaceholder")}
+                spellCheck={false}
+                value={id}
+                onChange={setId}
+              />
+
+              <SelectField
+                disabled={busy}
+                label={t("kindLabel")}
+                options={CREATABLE_SCHEDULER_JOB_KINDS.map((kind) => ({
+                  label: t(`kind.${kind}`),
+                  value: kind,
+                }))}
+                value={jobKind}
+                onChange={(nextValue) =>
+                  setJobKind(nextValue as SchedulerJobKind)
+                }
+              />
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-2 gap-3">
             <TextField
               disabled={busy}
-              label={t("idLabel")}
-              placeholder={t("idPlaceholder")}
-              spellCheck={false}
-              value={id}
-              onChange={setId}
+              label={t("cadence")}
+              min={1}
+              step={1}
+              type="number"
+              value={cadence}
+              onChange={setCadence}
             />
 
-            <SelectField
+            <TextField
               disabled={busy}
-              label={t("kindLabel")}
-              options={CREATABLE_SCHEDULER_JOB_KINDS.map((kind) => ({
-                label: t(`kind.${kind}`),
-                value: kind,
-              }))}
-              value={jobKind}
-              onChange={(nextValue) =>
-                setJobKind(nextValue as SchedulerJobKind)
-              }
+              label={t("maxFailures")}
+              min={1}
+              step={1}
+              type="number"
+              value={maxFailures}
+              onChange={setMaxFailures}
             />
           </div>
-        ) : null}
 
-        <div className="grid grid-cols-2 gap-3">
-          <TextField
-            disabled={busy}
-            label={t("cadence")}
-            min={1}
-            step={1}
-            type="number"
-            value={cadence}
-            onChange={setCadence}
-          />
+          <div className="flex flex-col gap-3">
+            <span className={FIELD_LABEL_CLASS}>{t("targetLabel")}</span>
+            {jobKind === "command" ? (
+              <div className="grid grid-cols-2 gap-3">
+                <SelectField
+                  disabled={busy}
+                  label={t("target.commandKindLabel")}
+                  options={[
+                    { label: t("target.httpPing"), value: "http_ping" },
+                    { label: t("target.consolePing"), value: "console_ping" },
+                  ]}
+                  value={commandKind}
+                  onChange={(nextValue) =>
+                    setCommandKind(nextValue as SchedulerCommandKind)
+                  }
+                />
 
-          <TextField
-            disabled={busy}
-            label={t("maxFailures")}
-            min={1}
-            step={1}
-            type="number"
-            value={maxFailures}
-            onChange={setMaxFailures}
-          />
-        </div>
+                <TextField
+                  disabled={busy}
+                  label={t("target.timeoutMsLabel")}
+                  min={1}
+                  placeholder="5000"
+                  step={1}
+                  type="number"
+                  value={commandTimeoutMs}
+                  onChange={setCommandTimeoutMs}
+                />
 
-        <div className="flex flex-col gap-3">
-          <span className={FIELD_LABEL_CLASS}>{t("targetLabel")}</span>
-          {jobKind === "command" ? (
-            <div className="grid grid-cols-2 gap-3">
-              <SelectField
-                disabled={busy}
-                label={t("target.commandKindLabel")}
-                options={[
-                  { label: t("target.httpPing"), value: "http_ping" },
-                  { label: t("target.consolePing"), value: "console_ping" },
-                ]}
-                value={commandKind}
-                onChange={(nextValue) =>
-                  setCommandKind(nextValue as SchedulerCommandKind)
-                }
-              />
-
-              <TextField
-                disabled={busy}
-                label={t("target.timeoutMsLabel")}
-                min={1}
-                placeholder="5000"
-                step={1}
-                type="number"
-                value={commandTimeoutMs}
-                onChange={setCommandTimeoutMs}
-              />
-
-              {commandKind === "http_ping" ? (
+                {commandKind === "http_ping" ? (
+                  <TextField
+                    className="col-span-2"
+                    disabled={busy}
+                    label={t("target.urlLabel")}
+                    placeholder="https://example.com/healthz"
+                    spellCheck={false}
+                    value={commandUrl}
+                    onChange={setCommandUrl}
+                  />
+                ) : (
+                  <TextField
+                    className="col-span-2"
+                    disabled={busy}
+                    label={t("target.hostLabel")}
+                    placeholder="example.com"
+                    spellCheck={false}
+                    value={commandHost}
+                    onChange={setCommandHost}
+                  />
+                )}
+              </div>
+            ) : null}
+            {jobKind === "flow_run" ? (
+              <div className="grid grid-cols-2 gap-3">
                 <TextField
                   className="col-span-2"
                   disabled={busy}
-                  label={t("target.urlLabel")}
-                  placeholder="https://example.com/healthz"
+                  label={t("target.taskIdLabel")}
+                  placeholder="task-id"
                   spellCheck={false}
-                  value={commandUrl}
-                  onChange={setCommandUrl}
+                  value={flowTaskId}
+                  onChange={setFlowTaskId}
                 />
-              ) : (
+
+                <TextField
+                  disabled={busy}
+                  label={t("target.runnerIdLabel")}
+                  placeholder="codex-default"
+                  spellCheck={false}
+                  value={flowRunnerId}
+                  onChange={setFlowRunnerId}
+                />
+
+                <TextField
+                  disabled={busy}
+                  label={t("target.baseBranchLabel")}
+                  placeholder="main"
+                  spellCheck={false}
+                  value={flowBaseBranch}
+                  onChange={setFlowBaseBranch}
+                />
+
                 <TextField
                   className="col-span-2"
                   disabled={busy}
-                  label={t("target.hostLabel")}
-                  placeholder="example.com"
+                  label={t("target.targetBranchLabel")}
+                  placeholder="feature/scheduler"
                   spellCheck={false}
-                  value={commandHost}
-                  onChange={setCommandHost}
+                  value={flowTargetBranch}
+                  onChange={setFlowTargetBranch}
                 />
-              )}
-            </div>
-          ) : null}
-          {jobKind === "flow_run" ? (
-            <div className="grid grid-cols-2 gap-3">
-              <TextField
-                className="col-span-2"
-                disabled={busy}
-                label={t("target.taskIdLabel")}
-                placeholder="task-id"
-                spellCheck={false}
-                value={flowTaskId}
-                onChange={setFlowTaskId}
-              />
-
-              <TextField
-                disabled={busy}
-                label={t("target.runnerIdLabel")}
-                placeholder="codex-default"
-                spellCheck={false}
-                value={flowRunnerId}
-                onChange={setFlowRunnerId}
-              />
-
-              <TextField
-                disabled={busy}
-                label={t("target.baseBranchLabel")}
-                placeholder="main"
-                spellCheck={false}
-                value={flowBaseBranch}
-                onChange={setFlowBaseBranch}
-              />
-
-              <TextField
-                className="col-span-2"
-                disabled={busy}
-                label={t("target.targetBranchLabel")}
-                placeholder="feature/scheduler"
-                spellCheck={false}
-                value={flowTargetBranch}
-                onChange={setFlowTargetBranch}
-              />
-            </div>
-          ) : null}
-          {jobKind !== "command" && jobKind !== "flow_run" ? (
-            <div className="rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[11px] text-mute">
-              {t("target.noTarget")}
-            </div>
-          ) : null}
-        </div>
-
-        {!isCreate ? (
-          <CheckboxField
-            disabled={busy}
-            isSelected={enabled}
-            onChange={setEnabled}
-          >
-            {t("enabledLabel")}
-          </CheckboxField>
-        ) : null}
-
-        {error ? (
-          <div
-            aria-live="assertive"
-            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
-            role="alert"
-          >
-            {error}
+              </div>
+            ) : null}
+            {jobKind !== "command" && jobKind !== "flow_run" ? (
+              <div className="rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[11px] text-mute">
+                {t("target.noTarget")}
+              </div>
+            ) : null}
           </div>
-        ) : null}
-      </div>
-    </ModalSurface>
+
+          {!isCreate ? (
+            <CheckboxField
+              disabled={busy}
+              isSelected={enabled}
+              onChange={setEnabled}
+            >
+              {t("enabledLabel")}
+            </CheckboxField>
+          ) : null}
+
+          {error ? (
+            <div
+              aria-live="assertive"
+              className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+              role="alert"
+            >
+              {error}
+            </div>
+          ) : null}
+        </div>
+      </ModalSurface>
+      {confirmingDelete ? (
+        <ConfirmDeleteDialog
+          body={t("deleteConfirm")}
+          busy={busy}
+          cancelLabel={t("deleteConfirmNo")}
+          confirmLabel={t("deleteConfirmYes")}
+          error={deleteError}
+          testId="scheduler-job-delete-confirm"
+          title={t("delete")}
+          onClose={() => setConfirmingDelete(false)}
+          onConfirm={() => void remove()}
+        />
+      ) : null}
+    </>
   );
 }
 

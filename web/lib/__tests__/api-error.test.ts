@@ -39,6 +39,35 @@ describe("readApiError", () => {
   });
 
   it.each([
+    ["CONFLICT", "admin_user_email_in_use", "adminUserEmailInUse"],
+    ["PRECONDITION", "admin_user_self_disable", "adminUserSelfDisable"],
+    ["PRECONDITION", "admin_user_self_demote", "adminUserSelfDemote"],
+    [
+      "PRECONDITION",
+      "admin_user_last_active_admin",
+      "adminUserLastActiveAdmin",
+    ],
+    ["PRECONDITION", "admin_user_missing", "adminUserMissing"],
+    ["PRECONDITION", "admin_user_self_delete", "adminUserSelfDelete"],
+    [
+      "PRECONDITION",
+      "admin_user_delete_ineligible",
+      "adminUserDeleteIneligible",
+    ],
+    [
+      "PRECONDITION",
+      "admin_user_delete_referenced",
+      "adminUserDeleteReferenced",
+    ],
+    ["CONFLICT", "admin_user_self_disable", "CONFLICT"],
+    ["PRECONDITION", "unknown_admin_user_error", "PRECONDITION"],
+  ])("localizes %s with reason %s", async (code, reason, key) => {
+    await expect(
+      readApiError(response({ code, details: { reason } }, 409), t),
+    ).resolves.toBe(key);
+  });
+
+  it.each([
     [{ code: "UNKNOWN", message: "server secret" }, 500],
     [{ message: "server secret" }, 500],
     [{ code: "UNKNOWN" }, 500],

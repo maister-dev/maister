@@ -9,6 +9,7 @@ import { useTranslations } from "next-intl";
 import { ModalSurface } from "@/components/ui/modal";
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
+import { NATIVE_RADIO_CLASS } from "@/components/ui/primitives";
 import { secretShapedKey } from "@/lib/mcp/value-grammar";
 
 // ADR-129 (W-D, T6.2): the write dialogs over the bindings/overlay routes.
@@ -176,7 +177,7 @@ export function MatchDialog({
               >
                 <input
                   checked={picked === value}
-                  className="accent-amber"
+                  className={NATIVE_RADIO_CLASS}
                   name="mcp-match-candidate"
                   type="radio"
                   value={value}

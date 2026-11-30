@@ -286,9 +286,13 @@ test("C05 exposes engine decisions and verifies a reported reversal in the run i
       );
     });
     await page.goto(`/projects/completion-${projectId}?tab=settings`);
-    await page
-      .getByRole("checkbox", { name: "Allow evidence-gated completion" })
-      .check();
+    const completionEnabled = page.getByRole("checkbox", {
+      name: "Allow evidence-gated completion",
+    });
+
+    await expect(completionEnabled).not.toBeChecked();
+    await completionEnabled.press("Space");
+    await expect(completionEnabled).toBeChecked();
     await page
       .getByRole("spinbutton", { name: "Minimum confidence" })
       .fill("0.93");

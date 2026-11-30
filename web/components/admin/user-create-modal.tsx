@@ -134,7 +134,7 @@ export function UserCreateModal({
                 variant="primary"
                 onClick={() => void submit()}
               >
-                {busy ? <span role="status">{t("saving")}</span> : t("newUser")}
+                {busy ? t("saving") : t("newUser")}
               </Button>
             </>
           )}

@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-const MIGRATED_B_SCOPE_FILES: readonly string[] = [
+const MIGRATED_B_SCOPE_FILES: ReadonlySet<string> = new Set([
   "app/(app)/account/page.tsx",
   "app/(app)/account/password/page.tsx",
   "app/(app)/agents/page.tsx",
@@ -232,7 +232,15 @@ const MIGRATED_B_SCOPE_FILES: readonly string[] = [
   "components/webhooks/subscriptions-table.tsx",
   "components/webhooks/webhooks-panel-inner.tsx",
   "components/work/work-table.tsx",
-];
+]);
+
+const PRIMITIVE_IMPLEMENTATIONS: ReadonlySet<string> = new Set([
+  "components/ui/button.tsx",
+  "components/ui/checkbox-field.tsx",
+  "components/ui/modal.tsx",
+  "components/ui/select-field.tsx",
+  "components/ui/text-field.tsx",
+]);
 
 type Rule =
   "bare-heroui" | "native-control" | "filled-contrast" | "legacy-overlay";
@@ -266,7 +274,7 @@ const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
   "components/studio/package-file-navigator.tsx:668:native-control:<button",
   "components/flows/package-files-editor.tsx:306:native-control:<button",
   // Native radio choices keep browser keyboard behavior in the MCP match list.
-  "components/board/panels/mcp-bind-dialogs.tsx:177:native-control:<input",
+  "components/board/panels/mcp-bind-dialogs.tsx:178:native-control:<input",
   // Librarian keeps the native draft caret and keyboard handling.
   "components/librarian/librarian-panel.tsx:1064:native-control:<textarea",
   // The mention composer owns caret selection and combobox keyboard events.
@@ -274,10 +282,10 @@ const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
   // The responsive Peek keeps its backdrop outside the focusable controls.
   "components/runs/run-peek-panel.tsx:219:native-control:<button",
   // Run recovery choices retain the native radio group.
-  "components/runs/run-recover-actions.tsx:319:native-control:<input",
-  "components/runs/run-recover-actions.tsx:329:native-control:<input",
+  "components/runs/run-recover-actions.tsx:320:native-control:<input",
+  "components/runs/run-recover-actions.tsx:330:native-control:<input",
   // The verdict winner is a labelled native radio group.
-  "components/evaluations/study-lab.tsx:597:native-control:<input",
+  "components/evaluations/study-lab.tsx:598:native-control:<input",
   // The complete card is a native keyboard disclosure and contains no actions.
   "components/inbox/hitl-card.tsx:110:native-control:<button",
 ]);
@@ -313,9 +321,10 @@ function filledWithWhite(value: string): boolean {
   );
 }
 
-export function scanUiComplianceViolations(
+function scanUiComplianceViolations(
   source: string,
   relPath: string,
+  rules: ReadonlySet<Rule>,
 ): Violation[] {
   const file = ts.createSourceFile(
     relPath,
@@ -331,9 +340,8 @@ export function scanUiComplianceViolations(
       file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
     const snippet = lines[line - 1].trim();
 
-    if (!CALL_SITE_EXEMPTIONS.has(`${relPath}:${line}:${rule}:${snippet}`)) {
+    if (rules.has(rule))
       violations.push({ file: relPath, line, rule, snippet });
-    }
   }
 
   function visit(node: ts.Node): void {
@@ -343,11 +351,15 @@ export function scanUiComplianceViolations(
       if (
         !node.importClause?.isTypeOnly &&
         imports !== undefined &&
-        ts.isNamedImports(imports) &&
         ts.isStringLiteral(node.moduleSpecifier) &&
         node.moduleSpecifier.text === "@heroui/react"
       ) {
-        for (const imported of imports.elements) {
+        if (ts.isNamespaceImport(imports)) {
+          report(imports, "bare-heroui");
+        }
+        for (const imported of ts.isNamedImports(imports)
+          ? imports.elements
+          : []) {
           if (
             !imported.isTypeOnly &&
             BARE_HEROUI.has((imported.propertyName ?? imported.name).text)
@@ -389,9 +401,17 @@ export function scanUiComplianceViolations(
   return violations;
 }
 
+const rules: readonly Rule[] = [
+  "bare-heroui",
+  "filled-contrast",
+  "legacy-overlay",
+  "native-control",
+];
+
 describe("B-scope source compliance", () => {
   it.each([
     ['import { Button } from "@heroui/react";', "bare-heroui"],
+    ['import * as UI from "@heroui/react";', "bare-heroui"],
     ['import { Select as Menu } from "@heroui/react";', "bare-heroui"],
     ...["Input", "TextArea", "Checkbox", "Switch", "Modal", "Chip"].map(
       (name): [string, Rule] => [
@@ -409,7 +429,9 @@ describe("B-scope source compliance", () => {
     ['import { useModalFocusTrap as trap } from "./focus";', "legacy-overlay"],
     ["<AutoCloseDetails />", "legacy-overlay"],
   ] as const)("rejects %s", (source, rule) => {
-    expect(scanUiComplianceViolations("\n" + source, "mutation.tsx")).toEqual([
+    expect(
+      scanUiComplianceViolations("\n" + source, "mutation.tsx", new Set(rules)),
+    ).toEqual([
       expect.objectContaining({ file: "mutation.tsx", line: 2, rule }),
     ]);
   });
@@ -424,16 +446,38 @@ describe("B-scope source compliance", () => {
       </>;
     `;
 
-    expect(scanUiComplianceViolations(source, "clean.tsx")).toEqual([]);
+    expect(
+      scanUiComplianceViolations(source, "clean.tsx", new Set(rules)),
+    ).toEqual([]);
   });
 
-  it("reports violations in migrated files", () => {
-    const messages = MIGRATED_B_SCOPE_FILES.flatMap((file) =>
-      scanUiComplianceViolations(readFileSync(resolve(file), "utf8"), file).map(
-        ({ line, rule, snippet }) => `${file}:${line}:${rule}:${snippet}`,
-      ),
-    );
+  it("checks all application UI and requires every narrow exemption to match", () => {
+    const files = new Set([
+      ...globSync("{app,components}/**/*.{ts,tsx}", {
+        exclude: ["**/__tests__/**", "**/*.test.*"],
+      }),
+      ...MIGRATED_B_SCOPE_FILES,
+    ]);
+    const findings = [...files].flatMap((file) => {
+      const activeRules = new Set<Rule>(["filled-contrast", "legacy-overlay"]);
 
-    expect(messages).toEqual([]);
+      if (!PRIMITIVE_IMPLEMENTATIONS.has(file)) activeRules.add("bare-heroui");
+      // Legacy native filter forms use their own migration plan.
+      if (MIGRATED_B_SCOPE_FILES.has(file)) activeRules.add("native-control");
+
+      return scanUiComplianceViolations(
+        readFileSync(resolve(file), "utf8"),
+        file,
+        activeRules,
+      ).map(({ line, rule, snippet }) => `${file}:${line}:${rule}:${snippet}`);
+    });
+    const allFindings = new Set(findings);
+    const stale = [...CALL_SITE_EXEMPTIONS].filter(
+      (key) => !allFindings.has(key),
+    );
+    const unexpected = findings.filter((key) => !CALL_SITE_EXEMPTIONS.has(key));
+
+    expect(stale, "Stale explicit exceptions").toEqual([]);
+    expect(unexpected.sort(), "Unapproved controls and styles").toEqual([]);
   });
 });

@@ -7893,7 +7893,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RegisterUserResponse" }
         "409":
-          description: Email already registered (`CONFLICT`).
+          description: Email already registered (`CONFLICT` with reason `admin_user_email_in_use`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7929,7 +7929,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Email already registered (`CONFLICT`).
+          description: Email already registered (`CONFLICT` with reason `admin_user_email_in_use`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7974,8 +7974,10 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
           description: |
-            Duplicate email (`CONFLICT`), or self-disable / self-demote /
-            last-active-admin invariant violated (`PRECONDITION`).
+            Duplicate email returns `CONFLICT` with `admin_user_email_in_use`
+            in `details.reason`. The `PRECONDITION` reasons are
+            `admin_user_self_disable`, `admin_user_self_demote`,
+            `admin_user_last_active_admin`, and `admin_user_missing`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -8014,10 +8016,10 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
           description: |
-            Account is not eligible for hard-delete — it is not `pending`,
-            has signed in, or has content references (`PRECONDITION`); or
-            the caller is attempting to self-delete (`PRECONDITION`). Use
-            the aggregating PATCH to disable instead.
+            `PRECONDITION` with `details.reason` of
+            `admin_user_delete_ineligible`, `admin_user_delete_referenced`,
+            `admin_user_self_delete`, or `admin_user_missing`. The aggregating
+            PATCH can disable an ineligible or referenced account.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }

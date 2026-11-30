@@ -29,16 +29,38 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function render(element: React.ReactElement): void {
+function render(
+  element: React.ReactElement,
+  request: typeof fetch = async () => Response.json({ runners: [] }),
+): void {
   const host = document.createElement("div");
 
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.resolve(Response.json({ runners: [] }))),
-  );
+  vi.stubGlobal("fetch", request);
   document.body.append(host);
   root = createRoot(host);
   act(() => root.render(element));
+}
+
+function action(scope: ParentNode, label: string): HTMLButtonElement {
+  const button = [...scope.querySelectorAll("button")].find(
+    (element) => element.textContent === label,
+  );
+
+  expect(button).toBeDefined();
+
+  return button!;
+}
+
+function fill(input: HTMLInputElement, value: string): void {
+  const setValue = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  act(() => {
+    setValue.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 async function openOptions(label: string): Promise<void> {
@@ -212,4 +234,113 @@ describe("buildSchedulePatch", () => {
   it("returns an empty patch when nothing changed", () => {
     expect(buildSchedulePatch(schedule(), draft())).toEqual({});
   });
+});
+
+it("blocks invalid saves and submits the edited form values", async () => {
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const request = vi.fn<typeof fetch>(async (_url, init) =>
+    Response.json(init?.method === "PATCH" ? { ok: true } : { runners: [] }),
+  );
+
+  await act(async () =>
+    render(
+      createElement(ScheduleEditModal, {
+        schedule: schedule(),
+        slug: "proj",
+        tasks: [],
+        onClose,
+        onSaved,
+      }),
+      request,
+    ),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const save = action(dialog, "modal.save");
+  const input = document.querySelector<HTMLInputElement>(
+    'input[value="Nightly bugfix sweep"]',
+  )!;
+
+  fill(input, "");
+
+  await act(async () => save.click());
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+    "modal.nameRequired",
+  );
+  expect(
+    request.mock.calls.filter(([, init]) => init?.method === "PATCH"),
+  ).toHaveLength(0);
+
+  fill(input, "Nightly bugfix sweep");
+  await openOptions("modal.presetLabel");
+  const hourly = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ].find((element) => element.textContent === "modal.presets.hourly");
+
+  expect(hourly).toBeDefined();
+  await act(async () => hourly!.click());
+  await act(async () => save.click());
+  expect(request).toHaveBeenLastCalledWith(
+    "/api/projects/proj/schedules/sched-1",
+    {
+      body: JSON.stringify({ cronExpr: "0 * * * *" }),
+      headers: { "content-type": "application/json" },
+      method: "PATCH",
+    },
+  );
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("keeps the Delete trigger mounted, restores focus on cancel and confirms the mutation", async () => {
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const request = vi.fn<typeof fetch>(async (_url, init) =>
+    Response.json(init?.method === "DELETE" ? { ok: true } : { runners: [] }),
+  );
+
+  await act(async () =>
+    render(
+      createElement(ScheduleEditModal, {
+        schedule: schedule(),
+        slug: "proj",
+        tasks: [],
+        onClose,
+        onSaved,
+      }),
+      request,
+    ),
+  );
+  const opener = action(document, "modal.delete");
+
+  act(() => opener.focus());
+  await act(async () => opener.click());
+  const confirm = document.querySelector<HTMLElement>(
+    '[data-testid="run-schedule-delete-confirm"]',
+  )!;
+
+  expect(confirm).not.toBeNull();
+  expect(opener.isConnected).toBe(true);
+  expect(request.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(
+    false,
+  );
+
+  await act(async () => action(confirm, "modal.deleteConfirmNo").click());
+  expect(confirm.isConnected).toBe(false);
+  await act(async () =>
+    vi.waitFor(() => expect(document.activeElement).toBe(opener)),
+  );
+  await act(async () => opener.click());
+  await act(async () =>
+    action(
+      document.querySelector('[data-testid="run-schedule-delete-confirm"]')!,
+      "modal.deleteConfirmYes",
+    ).click(),
+  );
+  expect(request).toHaveBeenLastCalledWith(
+    "/api/projects/proj/schedules/sched-1",
+    { method: "DELETE" },
+  );
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
 });

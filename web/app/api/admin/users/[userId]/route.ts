@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { isAdminUserErrorReason } from "@/lib/admin-user-error";
 import { requireGlobalRole } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { hardDeleteAdminUser, updateAdminUser } from "@/lib/users";
@@ -55,8 +56,16 @@ function statusForCode(code: string): number {
 
 function errorResponse(err: unknown, userId: string): NextResponse {
   if (isMaisterError(err)) {
+    const reason = err.details?.reason;
+
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...(isAdminUserErrorReason(err.code, reason)
+          ? { details: { reason } }
+          : {}),
+      },
       { status: statusForCode(err.code) },
     );
   }

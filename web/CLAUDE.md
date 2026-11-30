@@ -1121,9 +1121,9 @@ Reach for it before hand-rolling another `Record<string, string>` editor.
   expanded/selected state belong in URL query params (anchors / `searchParams`,
   or nuqs) so views are shareable, survive refresh, and respect back/forward —
   not `useState`-only.
-* **Accessible interactions, built right:** modals get focus-trap + initial
-  focus + focus-restore via refs, Escape-to-close, body scroll lock,
-  `aria-labelledby`; form controls get `<label>`/`aria-label`; async
+* **Accessible interactions, built right:** `ModalSurface` handles focus
+  containment and restoration, Escape, scroll lock, and dialog labelling.
+  Forms label controls with `<label>` or `aria-label`. Async
   updates/errors get `role="alert"`/`aria-live`; locale dates use `Intl` +
   `suppressHydrationWarning`. Use refs for focus/measurement, not to mask
   re-renders.

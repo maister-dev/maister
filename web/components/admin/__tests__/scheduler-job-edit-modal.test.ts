@@ -36,6 +36,28 @@ function render(element: React.ReactElement): void {
   act(() => root.render(element));
 }
 
+function action(scope: ParentNode, label: string): HTMLButtonElement {
+  const button = [...scope.querySelectorAll("button")].find(
+    (element) => element.textContent === label,
+  );
+
+  expect(button).toBeDefined();
+
+  return button!;
+}
+
+function fill(input: HTMLInputElement, value: string): void {
+  const setValue = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  act(() => {
+    setValue.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 async function openOptions(label: string): Promise<void> {
   const trigger = [
     ...document.querySelectorAll<HTMLButtonElement>(
@@ -175,4 +197,106 @@ describe("SchedulerJobEditModal", () => {
       maxFailures: 3,
     });
   });
+});
+
+it("blocks invalid saves and submits the edited form values", async () => {
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const request = vi.fn<typeof fetch>(async (_url, init) =>
+    Response.json(init?.method === "PATCH" ? { ok: true } : { runners: [] }),
+  );
+
+  vi.stubGlobal("fetch", request);
+  await act(async () =>
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({ id: "custom-sweep" }),
+        onClose,
+        onSaved,
+      }),
+    ),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const save = action(dialog, "save");
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="number"]',
+  )!;
+
+  fill(input, "0");
+
+  await act(async () => save.click());
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+    "cadenceInvalid",
+  );
+  expect(
+    request.mock.calls.filter(([, init]) => init?.method === "PATCH"),
+  ).toHaveLength(0);
+
+  fill(input, "75");
+  await act(async () => save.click());
+  expect(request).toHaveBeenLastCalledWith(
+    "/api/admin/scheduler-jobs/custom-sweep",
+    {
+      body: JSON.stringify({
+        cadenceIntervalSeconds: 75,
+        enabled: true,
+        maxFailures: 3,
+      }),
+      headers: { "content-type": "application/json" },
+      method: "PATCH",
+    },
+  );
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("keeps the Delete trigger mounted, restores focus on cancel and confirms the mutation", async () => {
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const request = vi.fn<typeof fetch>(async (_url, init) =>
+    Response.json(init?.method === "DELETE" ? { ok: true } : { runners: [] }),
+  );
+
+  vi.stubGlobal("fetch", request);
+  await act(async () =>
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({ id: "custom-sweep" }),
+        onClose,
+        onSaved,
+      }),
+    ),
+  );
+  const opener = action(document, "delete");
+
+  act(() => opener.focus());
+  await act(async () => opener.click());
+  const confirm = document.querySelector<HTMLElement>(
+    '[data-testid="scheduler-job-delete-confirm"]',
+  )!;
+
+  expect(confirm).not.toBeNull();
+  expect(opener.isConnected).toBe(true);
+  expect(request.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(
+    false,
+  );
+
+  await act(async () => action(confirm, "deleteConfirmNo").click());
+  expect(confirm.isConnected).toBe(false);
+  await act(async () =>
+    vi.waitFor(() => expect(document.activeElement).toBe(opener)),
+  );
+  await act(async () => opener.click());
+  await act(async () =>
+    action(
+      document.querySelector('[data-testid="scheduler-job-delete-confirm"]')!,
+      "deleteConfirmYes",
+    ).click(),
+  );
+  expect(request).toHaveBeenLastCalledWith(
+    "/api/admin/scheduler-jobs/custom-sweep",
+    { method: "DELETE" },
+  );
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
 });

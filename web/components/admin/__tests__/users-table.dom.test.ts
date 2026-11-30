@@ -10,9 +10,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AdminUsersTable } from "@/components/admin/users-table";
 import messages from "@/messages/en.json";
 
+const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
+
 vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/users",
-  useRouter: () => ({ refresh: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ refresh: vi.fn(), replace }),
 }));
 
 (
@@ -24,7 +26,7 @@ let root: Root;
 afterEach(() => {
   act(() => root.unmount());
   document.body.replaceChildren();
-  vi.unstubAllGlobals();
+  replace.mockClear();
 });
 
 function render(element: React.ReactElement): void {
@@ -42,48 +44,53 @@ function render(element: React.ReactElement): void {
   act(() => root.render(createElement(NextIntlClientProvider, providerProps)));
 }
 
-function button(scope: ParentNode, label: string): HTMLButtonElement {
-  const found = [...scope.querySelectorAll("button")].find(
-    (node) => node.textContent?.trim() === label,
-  );
+async function filter(label: string, option: string): Promise<void> {
+  const trigger = document.querySelector<HTMLButtonElement>(
+    `button[aria-label="${label}"]`,
+  )!;
 
-  expect(found, `Expected "${label}" button`).toBeDefined();
+  expect(trigger).not.toBeNull();
+  act(() => trigger.focus());
+  await act(async () => trigger.click());
+  const entry = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ].find((element) => element.textContent === option);
 
-  return found!;
+  expect(entry).toBeDefined();
+  await act(async () => entry!.click());
 }
 
-it("opens the new-user dialog from the table and restores the opener on Escape", async () => {
+it("retains search and existing filters when applying role, status, and project selection", async () => {
+  const text = messages.adminUsers;
+
   render(
     createElement(AdminUsersTable, {
-      filters: { projectId: "all", q: "", role: "all", status: "all" },
-      page: 1,
+      filters: { projectId: "all", q: "alex", role: "all", status: "all" },
+      page: 2,
       perPage: 25,
-      projectOptions: [],
-      total: 0,
+      projectOptions: [{ id: "project-1", name: "Pilot" }],
+      total: 40,
       users: [],
     }),
   );
 
-  const opener = button(document, messages.adminUsers.newUser);
-
-  act(() => opener.focus());
-  await act(async () => opener.click());
-
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  const input = dialog.querySelector<HTMLInputElement>("input")!;
-
-  act(() => input.focus());
-  expect(document.activeElement).toBe(input);
-  await act(async () =>
-    input.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        bubbles: true,
-        key: "Escape",
-      }),
-    ),
-  );
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  await act(async () => {
-    await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+  await filter(text.filterRoleAll, text.role.admin);
+  expect(replace).toHaveBeenLastCalledWith("/admin/users?q=alex&role=admin", {
+    scroll: false,
   });
+  await filter(text.filterAll, text.status.pending);
+  expect(replace).toHaveBeenLastCalledWith(
+    "/admin/users?q=alex&role=admin&status=pending",
+    { scroll: false },
+  );
+  await filter(text.filterProjectAll, "Pilot");
+  expect(replace).toHaveBeenLastCalledWith(
+    "/admin/users?q=alex&role=admin&status=pending&projectId=project-1",
+    { scroll: false },
+  );
+  await filter(text.filterRoleAll, text.filterRoleAll);
+  expect(replace).toHaveBeenLastCalledWith(
+    "/admin/users?q=alex&status=pending&projectId=project-1",
+    { scroll: false },
+  );
 });

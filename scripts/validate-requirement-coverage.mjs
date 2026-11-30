@@ -38,6 +38,11 @@ export const COVERAGE_GROUPS = {
     implementationPhases: /^T(?:0[4-9]|1\d|2[0-5])$/,
     testRoots: ["web", "scripts"],
   },
+  "ui-compliance": {
+    label: "B-scope Web UI compliance",
+    planPath: ".ai-factory/plans/ui_compliance_styling_plan.md",
+    matrixPath: ".ai-factory/specs/ui-compliance-styling-b-scope.md",
+  },
   "studio-catalog": {
     label: "Studio catalog and session delivery",
     planPath: ".ai-factory/plans/feature-studio-catalog-imports.md",
@@ -336,7 +341,71 @@ export function evaluateCoverage({
   return failures;
 }
 
+export function evaluateUiComplianceCoverage(matrix, plan, readEvidence) {
+  const ids = Array.from({ length: 22 }, (_, i) => `UIB-${String(i + 1).padStart(2, "0")}`);
+  const tasks = new Map(
+    [...plan.matchAll(/^- \[x\] \*\*Task (\d+[a-z]?) \((.*?)\):/gm)]
+      .filter(([, , scope]) => !scope.includes(".."))
+      .map(([, task, scope]) => [task, scope.match(/UIB-\d{2}/g) ?? []]),
+  );
+  const failures = [];
+  const rows = new Map();
+  const suiteIds = new Set();
+
+  for (const row of matrix.matchAll(/^\| `(UIB-\d+)` \|.*$/gm)) {
+    const [line, id] = row;
+    if (!ids.includes(id)) failures.push(`${id}: unknown requirement`);
+    if (rows.has(id)) failures.push(`${id}: duplicate matrix row`);
+    const [, , , , taskCell, evidenceCell] = line.split(/(?<!\\)\|/);
+    const own = taskCell?.trim().match(/^Tasks? (\d+[a-z]?(?:, \d+[a-z]?)*)$/);
+    const owners = own?.[1].split(", ") ?? [];
+    const evidence = evidenceCell?.trim().split(", ") ?? [];
+
+    if (owners.length === 0) failures.push(`${id}: missing owning tasks`);
+    for (const task of owners) {
+      if (!tasks.get(task)?.includes(id)) {
+        failures.push(`${id}: Task ${task} must be completed and cite the requirement`);
+      }
+    }
+    for (const entry of evidence) {
+      const file = entry.match(/^`(web\/[\w./-]+\.(?:spec|test)\.ts)`$/)?.[1];
+      const source = file && !file.split("/").includes("..") ? readEvidence(file) : undefined;
+
+      if (!source || !/\b(?:it|test)(?:\.\w+)*\s*\(/.test(source)) {
+        failures.push(`${id}: unresolved primary test evidence ${entry || "(empty)"}`);
+      } else {
+        suiteIds.add(file);
+      }
+    }
+    if (evidence.length === 0) failures.push(`${id}: missing primary test evidence`);
+    rows.set(id, new Set(owners));
+  }
+
+  for (const id of ids) {
+    if (!rows.has(id)) failures.push(`${id}: missing matrix row`);
+  }
+  for (const [task, requirements] of tasks) {
+    for (const id of requirements) {
+      if (!rows.get(id)?.has(task)) failures.push(`Task ${task}: ${id} omits its owning task`);
+    }
+  }
+
+  return { failures, ids, rows, tasks: [...tasks.keys()], suiteIds };
+}
+
 export function checkGroupCoverage(group) {
+  if (group === COVERAGE_GROUPS["ui-compliance"]) {
+    const readSource = (path) => {
+      const file = join(repoRoot, path);
+      return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    };
+    return evaluateUiComplianceCoverage(
+      readSource(group.matrixPath) ?? "",
+      readSource(group.planPath) ?? "",
+      readSource,
+    );
+  }
+
   const failures = [];
   const sources = [];
 
@@ -399,6 +468,13 @@ function main(argv) {
     );
     for (const f of failures) console.error(`  ${f}`);
     return 2;
+  }
+
+  if (name === "ui-compliance") {
+    console.log(
+      `validate-requirement-coverage [${group.label}]: ${rows.size} requirement rows, ${tasks.length} owning tasks, ${suiteIds.size} test files verified`,
+    );
+    return 0;
   }
 
   console.log(

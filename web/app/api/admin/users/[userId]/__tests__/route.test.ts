@@ -1,25 +1,11 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MaisterError } from "@/lib/errors-core";
+
 const requireGlobalRoleMock = vi.hoisted(() => vi.fn());
 const updateAdminUserMock = vi.hoisted(() => vi.fn());
 const hardDeleteAdminUserMock = vi.hoisted(() => vi.fn());
-
-// Stable MaisterError class shared between test mocks and the route module.
-const { MaisterError } = vi.hoisted(() => {
-  class MaisterError extends Error {
-    readonly code: string;
-
-    constructor(code: string, message: string) {
-      super(message);
-      this.name = "MaisterError";
-      this.code = code;
-      Object.setPrototypeOf(this, MaisterError.prototype);
-    }
-  }
-
-  return { MaisterError };
-});
 
 vi.mock("@/lib/authz", () => ({
   requireGlobalRole: requireGlobalRoleMock,
@@ -28,10 +14,7 @@ vi.mock("@/lib/users", () => ({
   updateAdminUser: updateAdminUserMock,
   hardDeleteAdminUser: hardDeleteAdminUserMock,
 }));
-vi.mock("@/lib/errors", () => ({
-  MaisterError,
-  isMaisterError: (err: unknown) => err instanceof MaisterError,
-}));
+vi.mock("@/lib/errors", () => import("@/lib/errors-core"));
 
 const USER_ID = "user-99";
 
@@ -54,7 +37,6 @@ function makeParams(userId: string = USER_ID) {
 
 describe("/api/admin/users/[userId]", () => {
   beforeEach(() => {
-    vi.resetModules();
     requireGlobalRoleMock.mockReset();
     requireGlobalRoleMock.mockResolvedValue({ id: "admin-1", role: "admin" });
     updateAdminUserMock.mockReset();
@@ -146,6 +128,7 @@ describe("/api/admin/users/[userId]", () => {
         new MaisterError(
           "PRECONDITION",
           "Only unused pending accounts can be hard-deleted; disable instead",
+          { details: { reason: "admin_user_delete_ineligible" } },
         ),
       );
       const { DELETE } = await import("../route");
@@ -155,6 +138,7 @@ describe("/api/admin/users/[userId]", () => {
 
       expect(response.status).toBe(409);
       expect(body.code).toBe("PRECONDITION");
+      expect(body.details).toEqual({ reason: "admin_user_delete_ineligible" });
     });
 
     it("returns 403 when requireGlobalRole rejects UNAUTHORIZED", async () => {

@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
+import { NATIVE_RADIO_CLASS } from "@/components/ui/primitives";
 import { SelectField } from "@/components/ui/select-field";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { TextareaField } from "@/components/ui/text-field";
@@ -596,7 +597,7 @@ function VerdictPanel({
                     >
                       <input
                         checked={winnerId === p.id}
-                        className="accent-amber"
+                        className={NATIVE_RADIO_CLASS}
                         name="verdict-winner"
                         type="radio"
                         value={p.id}

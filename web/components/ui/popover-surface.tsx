@@ -5,7 +5,10 @@ import type { PopoverContentProps } from "@heroui/react";
 import type { ReactElement, ReactNode } from "react";
 
 import { Popover } from "@heroui/react";
+import { useEffect, useState } from "react";
 
+import { MODAL_SURFACE_OPEN_EVENT } from "@/components/ui/overlay-events";
+import { useLatestRef } from "@/lib/use-latest-ref";
 import { popoverRecipe } from "@/components/ui/primitives";
 
 interface PopoverSurfaceProps {
@@ -30,9 +33,29 @@ export function PopoverSurface({
   trigger,
 }: PopoverSurfaceProps): ReactElement {
   const slots = popoverRecipe({ layer });
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = isOpen ?? internalOpen;
+
+  function handleOpenChange(nextOpen: boolean): void {
+    if (isOpen === undefined) setInternalOpen(nextOpen);
+    onOpenChange?.(nextOpen);
+  }
+
+  const changeRef = useLatestRef(handleOpenChange);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const dismiss = () => changeRef.current(false);
+
+    document.addEventListener(MODAL_SURFACE_OPEN_EVENT, dismiss);
+
+    return () =>
+      document.removeEventListener(MODAL_SURFACE_OPEN_EVENT, dismiss);
+  }, [changeRef, open]);
 
   return (
-    <Popover isOpen={isOpen} onOpenChange={onOpenChange}>
+    <Popover isOpen={open} onOpenChange={handleOpenChange}>
       {trigger}
       <Popover.Content
         className={slots.content({ className })}

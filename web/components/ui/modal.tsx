@@ -7,6 +7,7 @@ import { XMarkIcon } from "@heroicons/react/24/outline";
 import { Modal } from "@heroui/react";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { MODAL_SURFACE_OPEN_EVENT } from "@/components/ui/overlay-events";
 import { modalRecipe } from "@/components/ui/primitives";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
@@ -113,6 +114,7 @@ export function ModalSurface({
     if (!isOpen) return;
 
     openModals.set(instanceId, openSequence);
+    document.dispatchEvent(new Event(MODAL_SURFACE_OPEN_EVENT));
 
     function onDocumentKeyDown(event: KeyboardEvent): void {
       if (event.key !== "Escape") return;

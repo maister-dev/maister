@@ -101,7 +101,10 @@ it("sends selected role and status and copies the one-time password", async () =
       }),
     ),
   );
-  const writeText = vi.fn(() => Promise.resolve());
+  const writeText = vi
+    .fn<() => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Clipboard permission denied"))
+    .mockResolvedValueOnce(undefined);
 
   vi.stubGlobal("fetch", fetchMock);
   Object.defineProperty(navigator, "clipboard", {
@@ -114,8 +117,16 @@ it("sends selected role and status and copies the one-time password", async () =
 
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
 
+  expect(button(dialog, text.newUser).disabled).toBe(true);
   fill(dialog.querySelector('input[placeholder="Alice Smith"]')!, "Ada");
   fill(dialog.querySelector('input[type="email"]')!, "ada@example.test");
+  const passwordInput = dialog.querySelector<HTMLInputElement>(
+    'input[name="create-password"]',
+  )!;
+
+  fill(passwordInput, "short");
+  expect(button(dialog, text.newUser).disabled).toBe(true);
+  expect(fetchMock).not.toHaveBeenCalled();
   await choose(dialog, text.roleLabel, text.role.viewer);
   await choose(dialog, text.statusLabel, text.status.pending);
   await act(async () => button(dialog, text.generatePassword).click());
@@ -139,5 +150,14 @@ it("sends selected role and status and copies the one-time password", async () =
     text.tempPasswordOnce,
   );
   await act(async () => button(dialog, text.copy).click());
-  expect(writeText).toHaveBeenCalledWith("temporary-password");
+  expect(
+    [...dialog.querySelectorAll('[role="alert"]')].map(
+      (element) => element.textContent,
+    ),
+  ).toContain(text.copyFailed);
+  expect(dialog.querySelector("code")?.textContent).toBe("temporary-password");
+  await act(async () => button(dialog, text.copy).click());
+  expect(writeText).toHaveBeenCalledTimes(2);
+  expect(writeText).toHaveBeenLastCalledWith("temporary-password");
+  expect(button(dialog, text.copied)).toBeDefined();
 });

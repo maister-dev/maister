@@ -6,6 +6,9 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { LaunchPopover } from "@/components/board/launch-popover";
+import { selectOptionKey } from "@/components/ui/select-field-key";
+
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), refresh: vi.fn() }));
 
 vi.mock("next/navigation", () => ({
@@ -17,8 +20,6 @@ vi.mock("next-intl", () => ({
     (namespace: string) => (key: string, values?: Record<string, string>) =>
       `${namespace}.${key}${values?.role ? ` ${values.role}` : ""}${values?.runner ? ` ${values.runner}` : ""}`,
 }));
-
-import { LaunchPopover } from "@/components/board/launch-popover";
 
 const SLOT_KEY = "consensus:plan_consensus:reviewer";
 const ROLE = "plan_consensus · reviewer";
@@ -138,7 +139,7 @@ async function click(target: HTMLElement): Promise<void> {
 
 async function choose(target: HTMLButtonElement, value: string): Promise<void> {
   await click(target);
-  const optionKey = value === "" ? "__maister_select_empty__" : `v:${value}`;
+  const optionKey = selectOptionKey(value);
   const option = document.querySelector<HTMLElement>(
     `[role="option"][data-key=${JSON.stringify(optionKey)}]`,
   );

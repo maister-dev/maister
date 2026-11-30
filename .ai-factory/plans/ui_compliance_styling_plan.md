@@ -2,7 +2,7 @@
 
 Branch: `ui_compliance_styling_plan`
 Created: 2026-11-29
-Refined: 2026-11-29 — SDD specification SSOT (`UIB-01`..`UIB-22`), Contract-Surface & System-Analytics Decision Record, strict per-task TDD (`RED → GREEN → Refactor`), Phase 0 primitive hardening (`ModalSurface` sizing/scroll, `Tabs` `disabled`, `CheckboxField` reconciliation, DRY `PopoverSurface`, shared E2E `SelectField` helper), exact 20-file E2E `.selectOption()` migration map, `B5`/`B11` splits, Re-plan Triggers, and CI-parity gates.
+Refined: 2026-11-30 — review verification of Admin actions, shared UI behavior, and requirement traceability.
 Prerequisite (Completed): A-Scope UI Primitives & Baseline Fixes (`A1–A15`, `.ai-factory/plans/feature-ui-cleanup.md`, `.ai-factory/specs/feature-ui-cleanup.md`)
 Source Audit: `/tmp/maister-ui-audit/{r1-styling,r2-filters,live-ui,live-progress,progress,final-tasks-ru}.md` + direct post-A-scope codebase verification on `web/` HEAD
 
@@ -10,119 +10,20 @@ Source Audit: `/tmp/maister-ui-audit/{r1-styling,r2-filters,live-ui,live-progres
 
 - **Testing:** yes — strict TDD (`RED → GREEN → Refactor`) for every behavioral task (`Tasks 0a, 0c–0e, 1–17`): Node unit tests & mutation-proven static compliance guard (`*.test.ts`), jsdom interactive DOM tests (`*.dom.test.ts`) matching `web/vitest.workspace.ts` (never `*.test.tsx`), and targeted Playwright E2E regression checks per PR. Minimum overlap; zero trivial/tautological tests.
 - **Logging:** standard — committed UI code MUST contain zero `console.*` statements (enforced by ESLint `no-console`); async loading, mutation feedback, and validation errors MUST surface accessibly via `aria-busy`, `role="status"`, `role="alert"`, `aria-live="polite"`, and the shared feedback toast provider (localized EN/RU copy only — never raw error codes, HTTP statuses, or server messages); live browser and jsdom runs require zero React/React-Aria/console warnings.
-- **Docs:** yes — mandatory docs-first Phase 0 SDD freeze (`Designed`), per-PR updates to matching `docs/screens/*.md` and `docs/system-analytics/librarian-surface.md` (`LUI-05`), and Phase 5 as-built flip (`Implemented`) verified by grep sweep and `CI=true pnpm validate:docs:all`.
+- **Docs:** yes — Phase 0 specification, matching screen and Librarian analytics updates, and Phase 5 as-built documentation verified by grep sweep and `CI=true pnpm validate:docs:all`.
 - **Delivery model:** one PR (or isolated commit checkpoint) per feature (`B14`, `B1`, `B2`..`B4`, `B16`..`B17`, `B5a`, `B5b`, `B6`..`B10`, `B11a`, `B11b`, `B12`, `B13`, `B15`), starting with the `web/CLAUDE.md` reference implementation (`B14` Admin) and shared shell (`B1`).
 
 ## Roadmap Linkage
 
-Milestone: "none"
-Rationale: Cross-cutting Web UI compliance and HeroUI wrapper adoption (B-scope, building on completed A-scope) is independent of the Stage C/D execution-host milestones in `.ai-factory/ROADMAP.md`.
+Completed roadmap item: [A- and B-scope Web UI compliance](../ROADMAP.md#completed).
 
 ---
 
-## Contract-Surface Decision Record
+## Implementation specification
 
-Every platform contract surface is audited against the live repository before implementation so zero silent drift can occur:
-
-| Surface | Decision | Exact Scope & CI Guard |
-| --- | --- | --- |
-| HTTP routes, Server Actions, request/response bodies, status codes (`docs/api/web.openapi.yaml`, `supervisor.openapi.yaml`) | **Unchanged** | Zero changes to `app/api/**`, Server Action signatures/payloads, or OpenAPI specs. Uncontrolled GET filter forms preserve exact `name="..."` query parameters and hidden `<input type="hidden">` elements. Guard: `CI=true pnpm validate:contracts`. |
-| Browser & Supervisor SSE wire formats (`docs/api/async/*.asyncapi.yaml`) | **Unchanged** | Zero changes to SSE routes, payloads, or `EventSource` liveness semantics. Guard: `CI=true pnpm validate:contracts`. |
-| DB schema, Drizzle migrations & ERDs (`web/lib/db/schema.ts`, `docs/database-schema.md`, `docs/db/*.md`, `docs/db/erd.dbml`) | **Unchanged (0 migrations)** | Zero schema, table, column, enum, index, or migration changes. Guard: `pnpm --filter maister-web db:erd --check` (inside `validate:docs:all`). |
-| Error taxonomy (`web/lib/errors*.ts`, `docs/error-taxonomy.md`) | **Unchanged** | Zero new `MaisterError` codes; UI continues branching on existing `code` and rendering localized EN/RU copy inside `role="alert"` / shared toasts. |
-| Runtime & deployment (`Dockerfile`, `compose*.yml`, `.env.example`, `web/package.json`) | **Unchanged** | Zero new env vars, config files, ports, mounts, sidecars, or npm dependencies (`@heroui/react@3.2.6`, `@heroicons/react`, `tailwind-variants@3.3.1` are already runtime dependencies). |
-| i18n & ADR-225 (`web/i18n/client-namespaces.ts`, `web/messages/{en,ru}.json`) | **Exact-cover preserved** | Zero new client `useTranslations(...)` namespaces. RSC shell components (`UserMenu`, `LeftRail`, `RunnersReadinessRail`) resolve `"accountMenu"` and `"nav"` strings on the server and pass plain string props into thin client overlay leaves, keeping `CLIENT_NAMESPACES` exact. Guards: `i18n-parity.test.ts`, `i18n-client-namespaces.test.ts`. |
-| System analytics (`docs/system-analytics/*.md`) | **Targeted drift fix (`LUI-05` only)** | Direct `rg` across `docs/system-analytics/` verified only one stale UI-hook reference: `docs/system-analytics/librarian-surface.md:142` (`LUI-05` currently cites `useModalFocusTrap`, whereas `librarian-panel.tsx` uses `useModalA11y` and `librarian-memory-dialog.tsx` moves to `ModalSurface` in `B10`). Update `LUI-05` in Task 13 (`B10`) so deleting `use-modal-focus-trap.ts` in Task 18 leaves zero stale analytics claims. Per `docs/CLAUDE.md` R7, reusable UI primitive rules live in `docs/screens/components.md` (no duplicate UI analytics file). |
-| Architectural decisions (`docs/decisions.md`, `docs/decisions/adr-*.md`) | **Unchanged** | Follows ADR-001 (HeroUI v3), ADR-178, and ADR-225; no new ADR or supersession required. |
-| Screens & Chrome docs (`docs/screens/*`, `web/CLAUDE.md`, `.ai-factory/rules/frontend.md`) | **Changed (docs-first → per-PR → as-built)** | Phase 0 updates `docs/screens/components.md` (`Designed`); each B-scope PR updates its matching `docs/screens/*.md` (including fixing stale `useModalFocusTrap` refs in `docs/screens/chrome/librarian-panel.md:88` and `docs/screens/projects/project-settings-agents.md:86`); Phase 5 flips all `Designed` tags to `Implemented` and syncs `web/CLAUDE.md` + `.ai-factory/rules/frontend.md`. Guard: `CI=true pnpm validate:docs:all`. |
-
----
-
-## SDD Traceability Contract (`UIB-01`..`UIB-22`)
-
-Before any production UI edits, **Task 0b** creates `.ai-factory/specs/ui-compliance-styling-b-scope.md` as the implementation SSOT for this branch. Requirement IDs use the `UIB-01`..`UIB-22` prefix — verified disjoint from every coverage group in `scripts/validate-requirement-coverage.mjs` (`CAT`, `CAP`, `HST`, `ASK`, `CBK`..`CBX`, `PKN`, `PKD`, `UX`, `CPC`, `OPA`, `OPR`, `OPL`, `APR`, `STG`, `ATN`, `NAV`, `NTF`) so CI coverage gates remain strictly green.
-
-### Requirement Traceability Matrix (`UIB-01`..`UIB-22`)
-
-| ID | Audit | Normative Requirement (MUST hold) | Owning Task(s) | Primary RED → GREEN Evidence | Spec / Screen / Analytics Doc |
-| --- | --- | --- | --- | --- | --- |
-| `UIB-01` | Guard | Mutation-proven static scanner (`b-scope-compliance.test.ts`) rejects bare `@heroui/react` `Button`/`Select`/`Input`/`TextArea`/`Checkbox`/`Switch`/`Modal`/`Chip`, raw `<button`/`<select`/`<textarea`/`<input type="checkbox"`, `text-white` on `bg-amber`/`bg-danger`, `useModalFocusTrap`, and `AutoCloseDetails` across every file listed in `MIGRATED_B_SCOPE_FILES`, using narrow call-site exemptions (never whole-file exemptions for migrated files). | Task 0a (extended Tasks 1–17) | `web/components/ui/__tests__/b-scope-compliance.test.ts` (mutation proofs + growing manifest) | `.ai-factory/specs/ui-compliance-styling-b-scope.md` |
-| `UIB-02` | Primitives (`TextField`) | `TextField` supports `type="datetime-local" \| "date"`, numeric `min`/`max`/`step`, `inputRef`/`autoFocus`, and `startContent`/`endContent` adornment slots with focus-within amber/danger ring and linked `Label`/`FieldError` without regressing existing `TextField` callers. | Task 0c | `web/components/ui/__tests__/text-field.dom.test.ts` | `docs/screens/components.md` |
-| `UIB-03` | Primitives (`ModalSurface`, `Tabs`, `CheckboxField`, `PopoverSurface`) | `ModalSurface` exposes `size: "sm" \| "md" \| "lg" \| "xl"` (`440/560/680/820px`) with viewport-safe `max-h-[85vh]` flex-scrollable `Modal.Body`; `Tabs` supports `disabled` preserving `aria-disabled`/non-invocation; `CheckboxField` reconciles external `defaultSelected` prop changes for uncontrolled GET forms; `PopoverSurface` wraps HeroUI v3 `Popover` with forest tokens, neutralized blue ring bleed, and layered z-index (`top-nav: z-[60]`, `rail: z-[130]`, below `z-[200]` modals). | Task 0d | `modal.dom.test.ts`, `tabs.test.ts`, `checkbox-field.dom.test.ts`, `popover-surface.dom.test.ts` | `docs/screens/components.md` |
-| `UIB-04` | E2E Helper | Shared Playwright helper `web/e2e/_seed/select-field.ts` (`chooseSelectOption`) standardizes `SelectField` interaction across all 20 migrated E2E specs with zero duplicated locator boilerplate. | Task 0e | Verified by every E2E spec in Tasks 1, 8a–17 | `docs/screens/components.md` |
-| `UIB-05` | B14 | Admin reference screens (`users-table`, `user-create-modal`, `user-edit-modal`, `scheduler-jobs-table`, `scheduler-job-edit-modal`, `schedules/schedule-edit-modal` + siblings) use `Button`, `SearchField`, `TextField`, `SelectField`, `CheckboxField`, `StatusChip`, and `ModalSurface` with zero raw controls, zero `text-white` on `bg-amber`/`bg-danger`, and preserved `role="alert"` banners. | Task 1 | `users-table.dom.test.ts`, `user-create-modal.dom.test.ts`, `user-edit-modal.dom.test.ts`, `scheduler-*.test.ts`, `schedules/*.test.ts`, `e2e/admin-users.spec.ts`, `e2e/run-schedules.spec.ts` | `docs/screens/admin-scheduler.md`, `web/CLAUDE.md` |
-| `UIB-06` | B1 | Every TopNav control (`MobileRailDrawer` toggle, `HomeSwitch`, `WorkspaceSwitch`, `LibrarianTrigger`, `LangSwitch`, `ThemeSwitch`, `UserMenu` trigger) computes exact `36px` (`h-9`) height; `UserMenu`, collapsed `LeftRail` flyouts, and `RunnersReadinessRail` use `PopoverSurface` fed by RSC `getTranslations` (zero growth in `CLIENT_NAMESPACES`); `WorkspaceSwitch` uses `Tabs disabled={pending}`; `auto-close-details.tsx` is deleted; Unicode `→`/`↗` replaced with Heroicons. | Task 2 | `user-menu-popover.dom.test.ts`, `collapsed-rail-flyout.dom.test.ts`, `runners-readiness-rail.dom.test.ts`, `i18n-client-namespaces.test.ts`, `e2e/i18n-theme.spec.ts`, `e2e/product-workspace.spec.ts`, live `36px` check | `docs/screens/chrome/{top-nav,left-rail,status-bar,launch-dialog}.md` |
-| `UIB-07` | B2 | `/login` and `/change-password` (`auth-card.tsx`, `change-password-form.tsx`) use uniform `TextField` (with `startContent`/`endContent`) and `Button` (`text-on-amber`), announce errors via `role="alert"` and registration pending via `role="status"`, and preserve A-scope `Tabs` and `CheckboxField` keyboard a11y. | Task 3 | `auth-card.dom.test.ts`, `change-password-form.dom.test.ts`, `e2e/auth.spec.ts`, `e2e/auth-lifecycle.spec.ts` | `docs/screens/components.md` |
-| `UIB-08` | B3 | Desk (`/`) and Inbox (`/inbox`) controls (`hitl-panel`, `hitl-card`, `decision-card`, `proposal-reviews`, `portfolio/inbox-panel`) eliminate all 15 bare HeroUI `<Button>`s, 2 bare `<Input>`s, bare `<Modal>`, raw batch checkbox, and raw action buttons in favor of `@/components/ui/*` + `buttonRecipe`, preserving A-scope `Tabs` and `ClearFiltersButton`. | Task 4 | `hitl-panel.dom.test.ts`, `proposal-reviews.dom.test.ts`, `inbox-panel.test.ts`, `e2e/desk.spec.ts`, `e2e/inbox.spec.ts` | `docs/screens/{desk,inbox}.md` |
-| `UIB-09` | B4 | `/projects` and `/projects/new` (`new-project-form`, `new-project-tile`, `project-card`, `empty-state`, `decisions-summary`, `projects/page.tsx`) use `TextField`, `Button`/`buttonRecipe`, `StatusChip`, Heroicons, `text-on-amber`, and accessible validation alerts, leaving compliant `density-toggle.tsx` untouched. | Task 5 | `new-project-form*.test.ts`, `clone-error-focus.dom.test.ts`, `project-card-auto-promoted.test.ts`, `e2e/portfolio-board.spec.ts`, `e2e/project-registration.spec.ts` | `docs/screens/projects/add-project.md` |
-| `UIB-10` | B16 | `/account` and `/account/password` (`personal-tokens-panel`, `profile-form`, `password-form`, `notifications-panel`, both route pages) use `PageHeader`, `ModalSurface` (retiring both `useModalA11y` token dialogs), `Button`, `TextField` (incl. `datetime-local`), `CheckboxField`, `text-good`, and `role="alert"` / `role="status"`. | Task 6 | `personal-tokens-panel.dom.test.ts`, `profile-form.dom.test.ts`, `password-form.dom.test.ts`, `e2e/push-notifications.spec.ts` | `docs/screens/account.md` |
-| `UIB-11` | B17 | `/work` and `/activity` non-filter controls (`work-table` saved views + submit, `activity-feed` `mine` checkbox + submit + `markRead`, `work/page.tsx` link) use `TextField size="sm"`, `Button`, `CheckboxField` (`name="mine" value="1"`), and `buttonRecipe`, preserving native GET-form submission until C1/C2. | Task 7 | `work-table.dom.test.ts`, `activity-feed.dom.test.ts`, `e2e/work-table.spec.ts`, `e2e/activity-feed.spec.ts` | `docs/screens/{work,activity}.md` |
-| `UIB-12` | B5a | `/projects/[slug]` board, HITL, token, and config-persist surfaces (`hitl-decision-controls`, `token-actions`, `config-persist-{dialog,control}`, `new-task-modal`, `run-hitl-response`, `run-takeover-actions`, `task-launch-*`, `assignment-actions`, `task-queue-controls`, `board-tools`) eliminate all `4px`/`8px`/`18px` HeroUI button radius drift, `text-white` contrast defects, local button constants, and `token-actions` `useModalA11y` modal. | Task 8a | `board/__tests__/*`, `e2e/m11b-takeover.spec.ts`, `e2e/m17-hitl-hybrid.spec.ts`, `e2e/social-board.spec.ts`, live board radius check | `docs/screens/projects/project-board.md` |
-| `UIB-13` | B5b | `/projects/[slug]` tabs & modals (`project-members-panel`, `automations-panel`, `mcp-panel`, `agents-attach-edit-modal`, `project-git-settings-control`, `dependency-declarations`, `mcp-modal`, `mcp-bind-dialogs`, `auto-promotion-lane-modal` + panel siblings) migrate all 8 hand-rolled modals to `ModalSurface`, unify mixed HeroUI/raw selects, preserve native radio at `mcp-bind-dialogs.tsx:242`, and update stale `useModalFocusTrap` ref in `project-settings-agents.md:86`. | Task 8b | `project-members-panel.dom.test.ts`, `board/panels/__tests__/*`, `automations/__tests__/*`, `e2e/{project-members,project-automations,mcp-hub,package-management,forked-package-loop}.spec.ts` | `docs/screens/projects/{project-automations,project-mcps-hub,project-settings-agents,project-settings-git}.md` |
-| `UIB-14` | B6 | `/projects/[slug]/tasks/[number]` (`task-card-editing` with `ModalSurface disableTransform`, `launch-popover` `ModalSurface` + unified `SelectField`, `task-agent-launch-control`, `task-agent-actions`, `task-user-clarifications`, `task-qualification-control`, and `social/` actions) eliminate mixed selects, `useModalFocusTrap`, and local button constants while preserving `TaskMarkdownEditor` caret popovers. | Task 9 | `board/__tests__/{task-card-editing,launch-popover*,task-user-clarifications}.test.ts`, `social/__tests__/*`, `e2e/{task-detail-states,task-edit-fields-scroll,task-clarification,task-launch-gating,agent-mentions}.spec.ts` | `docs/screens/projects/task-detail.md` |
-| `UIB-15` | B7 | `/projects/[slug]/agents/[agentId]` eliminates all remaining 4 `const button` copies (`agent-retry-control`, `agent-retry-batch-control`, `agent-incident-card`, `human-assessment-form`), migrates `agent-history` GET selects, `agent-retry-history-selection`, route `PageHeader`/`Tabs`, and memory/definition bare HeroUI controls (`ModalSurface` for edit/redact modals). | Task 10 | `agents/__tests__/*`, `agent-retry-batch-control.dom.test.ts`, `agent-retry-history-selection.dom.test.ts`, `e2e/platform-agents-{activity,operational,quarantine,memory}.spec.ts` | `docs/screens/projects/project-agent-history.md` |
-| `UIB-16` | B8 | Evaluations & `/settings/evaluations` (`study-list`, `study-lab`, `controlled-launch`, `standardization-panel`, `evaluations-settings`, `judge-panel-modal`, `profile-modal`, route `PageHeader`) migrate all 4 modals (incl. 3 `useModalFocusTrap` callers) to `ModalSurface`, preserve native radio at `study-lab.tsx:601`, and fix `text-white` on `bg-danger`. | Task 11 | `evaluations/__tests__/*`, `study-list.dom.test.ts`, `judge-panel-modal.dom.test.ts`, `profile-modal.dom.test.ts`, `e2e/evaluation-lab.spec.ts` | `docs/screens/projects/project-evaluations.md` |
-| `UIB-17` | B9 | `/runs/[runId]`, evidence graph, and Scratch (`run-recover-actions` keeping native radios, `run-peek-panel` inner buttons keeping documented split-pane shell, `node-interrupt-*`, `run-continuation-actions`, `review-panel` replacing `<Input type="hidden">` with native hidden input, `run-transcript-history`, `evidence-graph` `ModalSurface`, `scratch-*` keeping native `type="file"` + Claude `#f27f4c`, and adjacent `runs/` controls) eliminate all bare HeroUI pill buttons and `buttonBase` duplicates. | Task 12 | `runs/__tests__/*`, `scratch/__tests__/*`, `evidence-graph-modal.dom.test.ts`, `scratch-launcher.dom.test.ts`, `e2e/{adr161-node-interrupt,adr160-rework-claim,child-run-peek,run-transcript-history,m12-evidence-graph,scratch-launch,scratch-composer,scratch-detail,flow-waits}.spec.ts` | `docs/screens/runs/{flow-run,scratch-run,workbench,child-run-peek}.md` |
-| `UIB-18` | B10 | Knowledge (`#23–#32`), Project Brain, Company Grants, and Librarian (`app/(app)/knowledge/*.tsx`, `settings/company-grants/*`, `brain/*`, `librarian/{librarian-panel,librarian-memory-dialog,librarian-work,librarian-question}.tsx`) eliminate Brain style C, mixed raw select + pill `Search` button, and `librarian-memory-dialog` `useModalA11y` modal (keeping `librarian-panel` responsive drawer shell as documented exception and updating `LUI-05` in `docs/system-analytics/librarian-surface.md:142` + `docs/screens/chrome/librarian-panel.md:88`). | Task 13 | `brain/__tests__/*`, `librarian/__tests__/panel.dom.test.ts`, `librarian-memory-dialog.dom.test.ts`, `knowledge-proposal-form.dom.test.ts`, `e2e/{company-brain,inbox,librarian-panel}.spec.ts` | `docs/screens/{company-brain,projects/project-brain,chrome/librarian-panel}.md`, `docs/system-analytics/librarian-surface.md` |
-| `UIB-19` | B11a, B11b | Flow Studio, Packages, and Package Sources (`studio/*`, `flows/package-files-editor.tsx`, `settings/package-source*`, `app/(app)/studio/**` `PageHeader`) migrate all 9 hand-rolled Studio/Source modals to `ModalSurface` (keeping native `type="file"` / `webkitdirectory` in `import-dialog.tsx`), remove bare HeroUI imports in `package-composition` & `catalog-import-panel`, and unify action buttons. | Tasks 14a, 14b | 18 Studio unit/DOM suites, `package-files-editor.test.ts`, `package-sources-panel.test.ts`, `e2e/{studio,studio-local-edit,studio-import,studio-diff,studio-package-viewer,package-management}.spec.ts` | `docs/screens/studio/{README,local-workspace,editor,package-viewer,sources}.md` |
-| `UIB-20` | B12 | Flow Graph Editor, Node Forms & Artifact Editors (`flow-graph-editor`, `edge-connect-modal` `ModalSurface`, `node-form/*` preserving `<input type="color">` at `node-side-form.tsx:1679`, `artifact-editors/*`, and flow siblings) migrate all raw controls while preserving documented exceptions (`code-editor-inner`, `multi-select-field`, `editor-top-bar`). | Task 15 | 22 `components/flows/**/__tests__/*` suites, `e2e/{flow-editor,m27-flow-editor,flows-authoring,flow-studio-artifacts,flow-waits}.spec.ts` | `docs/screens/studio/editor.md` |
-| `UIB-21` | B13, B15 | Platform Agents, MCPs, Settings, Project Settings Controls, Webhooks (`B13`) and Specialist Assignments + `/settings/specialists` (`B15`) migrate all remaining modals (`mcp-server-modal`, `acp-runner-modal`, `subscription-modal`) to `ModalSurface`, eliminate all bare HeroUI imports and raw controls, and adopt `PageHeader` on `agents`, `mcps`, `settings`, and `settings/specialists`. | Tasks 16, 17 | 27 settings/panels/webhooks tests, 3+2 specialist-assignments DOM tests, `e2e/{platform-agents-page,platform-acp-runners,model-suggestions,mcps,m27-platform-mcp,outbound-webhooks,auto-promotion,specialist-assignments}.spec.ts` | `docs/screens/{mcps,settings-acp-runners,settings-brain,projects/project-settings-brain,specialist-assignments,settings-specialists}.md` |
-| `UIB-22` | Cleanup / CI | `use-modal-focus-trap.ts` and `auto-close-details.tsx` have zero callers and are deleted; `useModalA11y` remains ONLY on the 4 documented dual-mode responsive drawers; all `Designed` tags flip to `Implemented`; all 8 CI-parity & live Chrome DevTools gates pass with zero console errors. | Task 18 | Full verification matrix (`validate:docs:all`, `validate:contracts`, `typecheck`, `eslint`, `test:unit`, source sentinels, `build`, live Chrome) | All updated docs + `.ai-factory/specs/ui-compliance-styling-b-scope.md` |
-
-### Presentation State Boundaries (Frozen in `.ai-factory/specs/ui-compliance-styling-b-scope.md`)
-
-All three lifecycles below are client presentation only and never mutate persisted DB rows, run statuses, or API wire contracts.
-
-#### 1. `PopoverSurface` Overlay Lifecycle (`UIB-03`, `UIB-06`)
-
-```mermaid
-stateDiagram-v2
-    [*] --> Closed
-    Closed --> Open: trigger click / Enter / Space (mounts portal at z-[60] top-nav or z-[130] rail)
-    Open --> Closed: Escape, outside pointer-down, or route link navigation (focus returns to trigger)
-    Open --> Closed: higher-layer ModalSurface (z-[200]) opens (popover dismisses, never overlaps modal)
-```
-
-#### 2. `ModalSurface` Scrollable-Form & Busy-Lock Lifecycle (`UIB-03`, `UIB-05`, `UIB-12`..`UIB-21`)
-
-```mermaid
-stateDiagram-v2
-    [*] --> Unmounted
-    Unmounted --> Open: caller mounts sized ModalSurface (sm/md/lg/xl, max-h-[85vh] flex-scroll body, focus trapped)
-    Open --> Open: Tab cycles inside modal; tall form scrolls inside Modal.Body while header/footer stay pinned
-    Open --> BusyLocked: form submit / destructive mutation sets busy=true (Escape, backdrop, close disabled)
-    BusyLocked --> Open: mutation failed (busy=false, localized error announced in role="alert")
-    BusyLocked --> Unmounted: mutation succeeded (caller unmounts, focus restored to opener, scroll unlocked)
-    Open --> Unmounted: Escape / backdrop / XMarkIcon while busy=false (focus restored even if focus was inside)
-```
-
-#### 3. `TextField` Adornment & Invalid Lifecycle (`UIB-02`, `UIB-07`)
-
-```mermaid
-stateDiagram-v2
-    [*] --> Idle
-    Idle --> Focused: input focus (amber border + --amber-soft ring on input or adornment group)
-    Focused --> Idle: blur with valid state
-    Idle --> Invalid: errorMessage / invalid / isInvalid set (danger border + FieldError rendered)
-    Focused --> Invalid: validation fails (danger ring and accessible error)
-    Invalid --> Idle: error cleared (FieldError unmounts)
-    Idle --> Idle: endContent action clicked (e.g. password visibility toggle stays keyboard-reachable)
-```
-
-### Accessibility & Dark-Mode Contrast Contract
-
-| Primitive / Surface | Semantic & ARIA Contract | Keyboard / Focus Contract | Light & Dark Contrast Contract |
-| --- | --- | --- | --- |
-| `Button` / `buttonRecipe` | `type="button"` default; `isIconOnly` MUST carry `aria-label`; anchors stay `<Link>`/`<a>` styled via `buttonRecipe` | Visible amber focus ring; `isDisabled`/`isPending` blocks activation | `primary` uses `text-on-amber`, `danger` uses `text-on-danger` (never `text-white` on `bg-amber`/`bg-danger`) |
-| `SelectField` | `<Label>` or `aria-label`; `ListBox` roles; hidden `<input name>` in GET-form mode; explicit JS validation + `errorMessage` where `<select required>` existed | Arrow keys + Enter/Space + Escape; `""` sentinel never traps `"All"` | `fieldRecipe` forest tokens (`32px/6px` `sm`, `36px/10px` `md`) |
-| `TextField` / `SearchField` / `TextareaField` | `<Label>`, `aria-invalid`, `FieldError` (enabled automatically by `errorMessage`), `min`/`max`/`step`, `list`, `startContent`/`endContent` | Adornment buttons keyboard-tabbable; `TextareaField` keeps `multiline: true` (`min-h-[72px]`) | Forest `paper`/`ivory` surfaces; zero HeroUI blue `--focus` bleed |
-| `CheckboxField` / `SwitchField` | Real visually-hidden `<input>` via mandatory `*.Content`; uncontrolled GET-form `defaultSelected` reconciles on prop change | Reachable via `Tab`, toggled via `Space` | `before:hidden`, `ms-0`, `text-on-amber` indicator mark |
-| `Tabs` | Closed 4-mode ARIA adapter (`tabs \| nav \| radio \| group`); `disabled` sets HTML `disabled` / `aria-disabled` and blocks `onSelect` | Roving focus in `tabs`/`radio`; normal tab order in `nav`/`group`; disabled ignores clicks & arrows | `tabsRecipe` via `tv()` (`tailwind-merge`), `36px` at `size="md"` |
-| `PopoverSurface` | `Popover.Dialog` with `aria-label` or `Popover.Heading`; interactive links/forms stay inside `Popover` (never `Tooltip`) | Click/Enter/Space open; Escape/outside-click close; focus returns to trigger | `border-line bg-paper shadow-[var(--shadow-lg)]`; `z-[60]` nav / `z-[130]` rail (< `z-[200]` modal) |
-| `ModalSurface` | `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, `XMarkIcon` close trigger (`aria-label`) | Focus trap, scroll lock, render-ordered topmost Escape, busy lock, focus restore from inner element; `disableTransform` for caret popovers | `bg-paper`, `border-line`, `max-h-[85vh]` flex-scrollable `Modal.Body` |
-| Native `<input type="radio">` | Semantic radio group (`<fieldset>`/`<legend>` or labelled group) kept in `run-recover-actions`, `mcp-bind-dialogs`, `study-lab` | Arrow-key native radio navigation preserved | Styled with `accent-amber` + forest focus ring |
-
----
+The [B-scope specification](../specs/ui-compliance-styling-b-scope.md) owns the
+contract decisions, requirement matrix, overlay and field lifecycles, and
+accessibility and contrast rules.
 
 ## TDD Execution Contract (`RED → GREEN → Refactor`)
 
@@ -144,31 +45,34 @@ Every behavioral task (**Tasks 0a, 0c–0e, 1–17**) MUST execute in strict **R
 
 ---
 
-## E2E Assertion Migration Map (20 Verified Specs Using Native `<select>`)
+## E2E select migration inventory
 
-Migrating raw `<select>` controls to `SelectField` invalidates native Playwright `.selectOption(...)` / `select[name=...]` calls in 20 existing E2E specs (verified via `rg`). **Task 0e** creates `web/e2e/_seed/select-field.ts` (`chooseSelectOption`), and each owning task migrates its exact specs in the same PR:
+The migration covers 21 Playwright specs and one setup helper. Twenty specs and the setup helper use `chooseSelectOption` or `expectSelectedOption`. The `adr161-node-interrupt` spec verifies the button trigger directly. Migrated selectors include native `.selectOption()`, `select[name=...]`, and role `combobox` assertions.
 
-| Owning Task | E2E Spec File & Verified Line Numbers | Migrated Control(s) |
+| Owning Task | Playwright spec or helper | Migrated Control(s) |
 | --- | --- | --- |
-| Task 1 (`B14`) | `web/e2e/admin-users.spec.ts:29,30,70,71` | `UserCreateModal` / `UserEditModal` Role & Status selects |
-| Task 1 (`B14`) | `web/e2e/run-schedules.spec.ts:54,60` | `ScheduleEditModal` Task & Timezone selects |
-| Task 8b (`B5b`) | `web/e2e/mcp-hub.spec.ts:49` | `McpPanel` `mcp-connect-select` |
-| Task 8b (`B5b`) | `web/e2e/project-members.spec.ts:45,94` | `ProjectMembersPanel` Role select |
-| Task 8b (`B5b`) | `web/e2e/package-management.spec.ts:285` | `ProjectPackagesSection` package version select |
-| Task 8b (`B5b`) | `web/e2e/forked-package-loop.spec.ts:428,429,478,508,570` | `ProjectPackagesSection` & `UpstreamSyncControls` selects (coordinate with `B11a` if `upstream-sync` is L570) |
-| Task 9 (`B6`) | `web/e2e/task-launch-gating.spec.ts:398` | `LaunchPopover` flow select |
-| Task 9 (`B6`) | `web/e2e/_seed/task-agent-launch.ts:49` | `TaskAgentLaunchControl` agent picker |
-| Task 10 (`B7`) | `web/e2e/platform-agents-activity.spec.ts:512,623,797,798,827` | `AgentRetryControl` / `HumanAssessmentForm` decision, evidence & rubric selects |
-| Task 11 (`B8`) | `web/e2e/evaluation-lab.spec.ts:278` | `StudyLab` Outcome select |
-| Task 12 (`B9`) | `web/e2e/scratch-launch.spec.ts:62,63` | `ScratchLauncher` Work mode & Reasoning effort selects |
-| Task 12 (`B9`) | `web/e2e/flow-waits.spec.ts:140,146` | `RunWaitCard` wait action select |
-| Task 12 (`B9`) | `web/e2e/child-run-peek.spec.ts:1443` | `RunPeek` / `ScratchLauncher` select |
-| Task 13 (`B10`) | `web/e2e/company-brain.spec.ts:295,564,593` | `KnowledgeProposalForm` evidence relation & `/knowledge/reviews` owner selects |
-| Task 13 (`B10`) | `web/e2e/inbox.spec.ts:288` | Brain/vault proposal target select |
-| Task 15 (`B12`) | `web/e2e/flow-studio-artifacts.spec.ts:71,72,73` | `WaitFields` Target for passed / timeout / cancelled selects |
-| Task 16 (`B13`) | `web/e2e/platform-acp-runners.spec.ts:101` | `AcpRunnerModal` Provider select |
-| Task 17 (`B15`) | `web/e2e/specialist-assignments.spec.ts:160` | `/specialist-assignments` `select[name="status"]` |
-| Task 17 (`B15`) | `web/e2e/live-stand-specialists.spec.ts:880,883,1771,1774` | `AssignmentForm` & `StandInspectionScheduleForm` coordinator/stand selects |
+| Task 1 (`B14`) | `web/e2e/admin-users.spec.ts` | `UserCreateModal` / `UserEditModal` Role & Status selects |
+| Task 1 (`B14`) | `web/e2e/run-schedules.spec.ts` | `ScheduleEditModal` Task & Timezone selects |
+| Task 8b (`B5b`) | `web/e2e/mcp-hub.spec.ts` | `McpPanel` `mcp-connect-select` |
+| Task 8b (`B5b`) | `web/e2e/project-members.spec.ts` | `ProjectMembersPanel` Role select |
+| Task 8b (`B5b`) | `web/e2e/package-management.spec.ts` | `ProjectPackagesSection` package version select |
+| Task 8b (`B5b`) | `web/e2e/forked-package-loop.spec.ts` | `ProjectPackagesSection` & `UpstreamSyncControls` selects |
+| Task 9 (`B6`) | `web/e2e/task-launch-gating.spec.ts` | `LaunchPopover` flow select |
+| Task 9 (`B6`) | `web/e2e/_seed/task-agent-launch.ts` | `TaskAgentLaunchControl` agent picker |
+| Task 10 (`B7`) | `web/e2e/platform-agents-activity.spec.ts` | `AgentRetryControl` / `HumanAssessmentForm` decision, evidence & rubric selects |
+| Task 11 (`B8`) | `web/e2e/evaluation-lab.spec.ts` | `StudyLab` Outcome select |
+| Task 12 (`B9`) | `web/e2e/adr161-node-interrupt.spec.ts` | Target node button-role assertion |
+| Task 12 (`B9`) | `web/e2e/m12-evidence-graph.spec.ts` | Evidence kind/state pickers and button-role assertion |
+| Task 12 (`B9`) | `web/e2e/scratch-composer.spec.ts` | Scratch project picker |
+| Task 12 (`B9`) | `web/e2e/scratch-launch.spec.ts` | `ScratchLauncher` Work mode & Reasoning effort selects |
+| Task 12 (`B9`) | `web/e2e/flow-waits.spec.ts` | `RunWaitCard` action picker and button-role assertions |
+| Task 12 (`B9`) | `web/e2e/child-run-peek.spec.ts` | `RunPeek` / `ScratchLauncher` select |
+| Task 13 (`B10`) | `web/e2e/company-brain.spec.ts` | `KnowledgeProposalForm` evidence relation & `/knowledge/reviews` owner selects |
+| Task 13 (`B10`) | `web/e2e/inbox.spec.ts` | Brain/vault proposal target select |
+| Task 15 (`B12`) | `web/e2e/flow-studio-artifacts.spec.ts` | `WaitFields` Target for passed / timeout / cancelled selects |
+| Task 16 (`B13`) | `web/e2e/platform-acp-runners.spec.ts` | `AcpRunnerModal` Provider picker and button-role assertions |
+| Task 17 (`B15`) | `web/e2e/specialist-assignments.spec.ts` | `/specialist-assignments` `select[name="status"]` |
+| Task 17 (`B15`) | `web/e2e/live-stand-specialists.spec.ts` | `AssignmentForm` & `StandInspectionScheduleForm` coordinator/stand selects |
 
 *(Note: `web/e2e/m23-observatory.spec.ts:185` targets `observatory-filter-bar.tsx`, which belongs to C-scope `C15` and is untouched by B-scope.)*
 
@@ -182,7 +86,7 @@ Migrating raw `<select>` controls to `SelectField` invalidates native Playwright
 ### Explicit Scope Boundaries & Documented Exceptions
 1. **B-scope vs. C-scope:** B-scope upgrades GET-form controls **in place** (`SelectField` with `name` + `defaultValue`, `SearchField`/`TextField`, `CheckboxField` with `name` + `value`, `Button type="submit"`). Auto-apply `FilterBar` and server pagination belong to C-scope (`C1–C21`).
 2. **Pre-existing documented exceptions (`docs/screens/components.md`):** `workbench/lifecycle-actions.tsx`, `mcp/mcp-select.tsx`, `workbench/branch-select.tsx`, `flows/node-form/multi-select-field.tsx`, `flows/editor/editor-top-bar.tsx`, `flows/code-editor-inner.tsx`, `scratch/scratch-launcher.tsx:273` (Claude brand orange `#f27f4c`), `flows/node-form/node-side-form.tsx:1679` (`<input type="color">`).
-3. **Native HTML inputs that MUST stay native:** `<input type="hidden">`, `<input type="file">` (incl. `webkitdirectory` in `studio/import-dialog.tsx` and attachments in `scratch-launcher.tsx`/`scratch-composer.tsx`), and the 3 semantic native `<input type="radio">` groups (`run-recover-actions.tsx:320,330`, `mcp-bind-dialogs.tsx:242`, `study-lab.tsx:601`, styled with `accent-amber` and verified by existing unit tests).
+3. **Native HTML inputs that MUST stay native:** `<input type="hidden">`, `<input type="file">` (incl. `webkitdirectory` in `studio/import-dialog.tsx` and attachments in `scratch-launcher.tsx`/`scratch-composer.tsx`), and the 3 semantic native `<input type="radio">` groups (`run-recover-actions.tsx`, `mcp-bind-dialogs.tsx`, `study-lab.tsx`) use `NATIVE_RADIO_CLASS` for the amber accent and keyboard focus ring.
 4. **Responsive dual-mode split-pane drawers:** `librarian/librarian-panel.tsx`, `runs/run-peek-panel.tsx`, `runs/run-shell.tsx`, and `runs/flow-run-center.tsx` toggle between inline `complementary` split-panes and fixed overlay `dialog` drawers via `useModalA11y` + `useInertSiblings` without unmounting. Migrate all inner controls to `@/components/ui/*` while keeping their dual-mode drawer shell documented in `docs/screens/components.md`.
 5. **Specialized editors & semantic non-button disclosures:** `social/task-markdown-editor.tsx`, `social/task-markdown-toolbar.tsx`, `social/comment-composer.tsx` mention-combobox `<textarea>` (styled via `fieldRecipe({ multiline: true })`), `inbox/hitl-card.tsx:111` full-card `<button>` disclosure header, and `status-bar.tsx` GitHub brand mark SVG.
 6. **Clean File Ownership (Zero Overlap Across PRs):**
@@ -232,7 +136,7 @@ Migrating raw `<select>` controls to `SelectField` invalidates native Playwright
   - **Evidence:** Baseline discovery listed 8,215 unit discovery entries. Baseline ESLint over 4,618 files reported 4,661 warnings and 3 errors. The guard produced 16 expected RED failures, then passed all 18 tests. Vitest discovers the file and focused ESLint reports zero warnings.
 
 - [x] **Task 0b (`UIB-01`..`UIB-22`): Docs-first SDD spec freeze & `docs/screens/components.md` update** (depends on 0a)
-  - **Deliverable:** Create `.ai-factory/specs/ui-compliance-styling-b-scope.md` containing the full `UIB-01`..`UIB-22` matrix, Contract-Surface Decision Record, 3 Mermaid `stateDiagram-v2` presentation diagrams, Accessibility & Contrast Contract, and Completion Source Sentinels (`Designed`). Update `docs/screens/components.md` (`Designed` tags) documenting: `TextField` extensions, `ModalSurface` `size` + viewport-safe scrollable body, `Tabs` `disabled`, `CheckboxField` `defaultSelected` reconciliation, `PopoverSurface` overlay primitive (`z-[60]`/`z-[130]`), native radio styling, and the 4 responsive dual-mode split-pane drawer exceptions (`librarian-panel`, `run-peek-panel`, `run-shell`, `flow-run-center`).
+  - **Deliverable:** Create `.ai-factory/specs/ui-compliance-styling-b-scope.md` containing the full `UIB-01`..`UIB-22` matrix, Contract-Surface Decision Record, 3 Mermaid `stateDiagram-v2` presentation diagrams, Accessibility & Contrast Contract, and completion source checks. Update `docs/screens/components.md` documenting: `TextField` extensions, `ModalSurface` `size` + viewport-safe scrollable body, `Tabs` `disabled`, `CheckboxField` `defaultSelected` reconciliation, `PopoverSurface` overlay primitive (`z-[60]`/`z-[130]`), native radio styling, and the 4 responsive dual-mode split-pane drawer exceptions (`librarian-panel`, `run-peek-panel`, `run-shell`, `flow-run-center`).
   - **Files:** Create `.ai-factory/specs/ui-compliance-styling-b-scope.md`; modify `docs/screens/components.md`.
   - **Logging & Diagnostics:** No runtime code; validate all Markdown links and Mermaid syntax via `CI=true pnpm validate:docs:all`.
   - **Verification:** `CI=true pnpm validate:docs:all` exits `0`.
@@ -260,7 +164,7 @@ Migrating raw `<select>` controls to `SelectField` invalidates native Playwright
   - **Verification:** `vitest list --project unit` discovers `popover-surface.dom.test.ts`; all 5 unit/DOM suites green; `eslint` 0 warnings; `typecheck` 0 errors.
 
 - [x] **Task 0e (`UIB-04`): Create shared DRY Playwright `SelectField` helper** (depends on 0a)
-  - **Deliverable:** Extract the proven `SelectField` interaction pattern from `web/e2e/work-table.spec.ts:90-95` into `web/e2e/_seed/select-field.ts` (`chooseSelectOption(scope, triggerNameOrLocator, optionNameOrValue)`), supporting label regex/string, `data-testid`, and exact option-label matching so all 20 E2E spec migrations stay one-line, consistent, and race-free.
+  - **Deliverable:** Extract the proven `SelectField` interaction pattern from `web/e2e/work-table.spec.ts:90-95` into `web/e2e/_seed/select-field.ts` (`chooseSelectOption(scope, triggerNameOrLocator, optionNameOrValue)`), supporting label regex/string, `data-testid`, and exact option-label matching for the 20 specs and the shared setup helper in the migration inventory.
   - **Files:** Create `web/e2e/_seed/select-field.ts`.
   - **Logging & Diagnostics:** Clear Playwright locator timeout messages naming the trigger and option sought; zero `console.*`.
   - **Verification:** `typecheck` 0 errors; `eslint` 0 warnings.
@@ -287,7 +191,7 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
   - **Files:** `web/components/admin/{users-table,user-create-modal,user-edit-modal,scheduler-jobs-table,scheduler-job-edit-modal,scheduler-brain-index-queue,scheduler-run-schedules-overview}.tsx`, `web/components/schedules/{schedule-edit-modal,schedules-panel,schedules-table}.tsx`, tests, E2E specs above, `b-scope-compliance.test.ts`, `docs/screens/admin-scheduler.md`.
   - **Logging & Diagnostics:** Zero `console.*`; preserve `role="alert"` on all create/edit/delete errors and `ModalSurface` `busy` lock during async mutations.
   - **Verification:** `vitest` (`components/admin`, `components/schedules`, `b-scope-compliance.test.ts`); `eslint` 0 warnings; `typecheck` 0 errors; targeted E2E `e2e/admin-users.spec.ts e2e/admin-scheduler.spec.ts e2e/run-schedules.spec.ts`.
-  - **Evidence:** The RED guard flagged 65 violations, and two new account tests reproduced the missing select triggers. The focused run passed 64 tests in 14 files. Web typecheck, touched-file lint and screen docs validation passed. All eight Playwright cases passed against a production build after matching the select triggers by their accessible label suffix. The fixture sweep reported zero leaks.
+  - **Evidence:** The RED guard flagged 65 violations and two account tests reproduced the missing select triggers. The original Playwright run executed seven scenarios across `admin-users.spec.ts`, `admin-scheduler.spec.ts`, and `run-schedules.spec.ts`, plus one auth setup. The fixture sweep reported zero leaks. See the review verification below for the reproducible focused run.
 <!-- Commit checkpoint: PR #1 (B14 Admin reference) -->
 
 - [x] **Task 2 (`B1` / `UIB-06`): Unify Global Shell / Chrome (`TopNav` 36px alignment, `PopoverSurface` overlays, `Tabs`)** (depends on 0d)
@@ -665,6 +569,42 @@ Phase 0 verification: TextField produced two expected RED failures and the modal
 
 ---
 
+## Review verification
+
+- [x] Restore localized Users refusal reasons and verify the API and account forms.
+- [x] Confirm destructive actions in Users, Scheduler, and Schedules. Verify
+  cancellation, focus restoration, mutation payloads, and Disable instead.
+- [x] Verify invalid-field styling, horizontal dialog headers, native radio
+  focus, and popover dismissal when opening a modal.
+- [x] Reconcile the E2E inventory, screen docs, and roadmap. Enforce UIB
+  ownership and primary test evidence in CI.
+
+The focused run passed 177 checks in 30 files with:
+
+```sh
+pnpm --filter maister-web test:unit components/admin components/schedules components/ui components/feedback lib/__tests__/api-error.test.ts app/api/admin/users lib/__tests__/i18n-client-namespaces.test.ts
+```
+
+The full web unit and DOM suite passed 9,799 tests in 972 files. The Users
+PostgreSQL integration suite passed 23 tests. The browser Admin run passed
+seven scenarios and the authentication setup:
+
+```sh
+pnpm --filter maister-web test:e2e admin-users.spec.ts admin-scheduler.spec.ts run-schedules.spec.ts --workers=1 --timeout=90000
+```
+
+The four cited select-migration specs also passed eight scenarios and their
+authentication setup. The run covered `adr161-node-interrupt`,
+`platform-acp-runners`, `m12-evidence-graph`, and `flow-waits`. The C05
+completion case activates the shared checkbox with Space and verifies
+its checked state.
+
+Chromium measured a horizontal modal header, a single focus ring for invalid
+fields, and the native radio accent and focus treatment against the
+production stylesheet. The documentation and API contract gates passed.
+The UIB coverage gate resolved 22 requirements, 24 owning tasks, and 55
+primary test files.
+
 ## Re-plan Triggers
 
 Halt implementation and run `/aif-plan` or `/aif-improve` before proceeding if ANY of the following occur:
@@ -684,7 +624,7 @@ Halt implementation and run `/aif-plan` or `/aif-improve` before proceeding if A
 2. **`RunnersReadinessRail` SSR test breakage (`B1`):** `runners-readiness-rail.test.ts` runs 9 `renderToStaticMarkup` assertions on inline hover-tooltip HTML (`role="tooltip"`, `aria-describedby`, `invisible`, runner rows). Switching to portaled `PopoverSurface` requires migrating all 9 invariants into jsdom `runners-readiness-rail.dom.test.ts` — never delete assertions to turn tests green.
 3. **HeroUI `Dropdown.Trigger` vs. `Popover` nesting trap (`B1`):** `Dropdown.Trigger` renders its own React Aria `<button>`; nesting `<Button>` inside it yields invalid `<button><button>`. Use `PopoverSurface` for `UserMenu` (which also contains a rich header + `<Link>`s + `<form action={signOutUser}>`).
 4. **`WorkspaceSwitch` pending double-click guard (`B1`):** Migrating `workspace-switch.tsx` to `Tabs` without first adding `disabled?: boolean` to `Tabs` (Task 0d) silently removes `isDisabled={pending}` during Server Action transitions.
-5. **20 Playwright E2E specs calling `.selectOption()`:** Every raw `<select>` → `SelectField` migration replaces a native `<select>` with a React Aria button trigger + portaled `ListBox` + hidden `<input>`. Failing to update the enumerated specs in the same PR leaves silent E2E breakage.
+5. **Migrated Playwright select triggers:** Every raw `<select>` → `SelectField` migration replaces a native `<select>` with a React Aria button trigger + portaled `ListBox` + hidden `<input>`. Failing to update the enumerated specs in the same PR leaves silent E2E breakage.
 6. **Tall modals overflowing viewport without `ModalSurface` scroll (`B5b`, `B8`, `B11`, `B13`, `B14`):** `modalRecipe` currently lacks `max-h-[85vh]` and `overflow-y-auto` on `Modal.Body`; Task 0d fixes this once for all 20+ modals.
 7. **Caret-anchored popovers inside `ModalSurface` (`B6`):** `board/task-card-editing.tsx` hosts `TaskMarkdownEditor`; omitting `disableTransform={true}` displaces `position: fixed` caret popovers.
 8. **Native `<input type="radio">` & `<input type="file">` preservation:** Do not force `run-recover-actions.tsx:320,330`, `mcp-bind-dialogs.tsx:242`, `study-lab.tsx:601`, or file pickers (`import-dialog.tsx`, `scratch-launcher.tsx`, `scratch-composer.tsx`) into `CheckboxField`/`TextField`.

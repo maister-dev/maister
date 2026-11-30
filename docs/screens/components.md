@@ -38,13 +38,13 @@ expressed in those tokens — never raw hex.
 
 | Primitive or surface | Contract |
 | --- | --- |
-| `TextField` | Accepts native `date` and `datetime-local` types, `min`/`max`/`step`, an input ref and autofocus. Optional start and end adornments share the focus-within amber or danger ring. The label and error stay linked to the input. |
-| `ModalSurface` | `size` sets the dialog width to 440 (`sm`), 560 (`md`), 680 (`lg`) or 820px (`xl`) subject to the viewport. A dialog capped at `85vh` scrolls its body while the header and footer stay visible. |
+| `TextField` | Accepts native `date` and `datetime-local` types, `min`/`max`/`step`, an input ref and autofocus. Optional start and end adornments share the focus-within amber or danger ring. The label and error stay linked to the input. An invalid field has a danger border at rest and a single danger ring while focused. |
+| `ModalSurface` | `size` sets the dialog width to 440 (`sm`), 560 (`md`), 680 (`lg`) or 820px (`xl`) subject to the viewport. A dialog capped at `85vh` scrolls its body while the header and footer stay visible. The close button sits beside the title. |
 | `Tabs` | `disabled` makes the whole control inert during a pending action. Buttons are disabled and links have no active destination. |
 | `CheckboxField` | An uncontrolled checkbox reconciles changes in `defaultSelected` when its GET form receives new URL state. Its native input submits the configured name and value when checked. |
-| `PopoverSurface` | HeroUI popover with a labeled interactive dialog, forest tokens, and Escape/outside-pointer dismissal. Focus returns to the trigger. The top nav uses `z-[60]` and the rail uses `z-[130]`. Modals use `z-[200]`. |
+| `PopoverSurface` | HeroUI popover with a labeled interactive dialog, forest tokens, and Escape/outside-pointer dismissal. Escape returns focus to the trigger. Opening a modal dismisses the popover and transfers focus into the modal. The top nav uses `z-[60]` and the rail uses `z-[130]`. Modals use `z-[200]`. |
 
-Native radio groups in run recovery, MCP binding and evaluation studies keep their browser keyboard behavior with `accent-amber` and the forest focus ring. The Librarian panel, Run peek panel, Run shell and Flow run center keep the responsive split-pane shell so they can switch between inline complementary content and an overlay dialog without losing mounted state.
+Native radio groups in run recovery, MCP binding and evaluation studies keep their browser keyboard behavior with `NATIVE_RADIO_CLASS`, which applies `accent-amber` and the forest focus ring. The Librarian panel, Run peek panel, Run shell and Flow run center keep the responsive split-pane shell so they can switch between inline complementary content and an overlay dialog without losing mounted state.
 
 The sign-in, registration and forced password-change forms use shared fields and submit buttons. The password visibility control sits inside the field and accepts keyboard activation. Form errors use localized alerts, and a status message announces that a newly registered account awaits administrator activation.
 
@@ -116,6 +116,7 @@ interface TabsProps {
   size?: "sm" | "md";                        // sm = min-h-6 (24px target), md default
   tone?: "mono" | "sans";                    // mono uppercase (default) | sans 12px
   ariaLabel?: string;
+  disabled?: boolean;                        // disables buttons, link destinations, and selection
   className?: string;                        // outer spacing or responsive display only
   testId?: string;                           // data-testid on the track
 }

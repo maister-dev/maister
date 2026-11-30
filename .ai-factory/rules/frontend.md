@@ -34,4 +34,4 @@
   `screens/*` doc when you change a screen.
 - `docs/system-analytics/<domain>.md` — behavior contracts the UI surfaces.
 
-- B-scope controls use 32px height and 6px radius at `sm`, and 36px height and 10px radius at `md`. PopoverSurface restores focus and uses the documented top-navigation and rail layers. Responsive Librarian, Run Peek, Run Shell, and Flow Run Center keep their dual-mode drawer shells. See [shared UI components](../../docs/screens/components.md).
+- B-scope controls use 32px height and 6px radius at `sm`, and 36px height and 10px radius at `md`. PopoverSurface restores focus on Escape, closes when a ModalSurface opens, and uses the documented top-navigation and rail layers. Responsive Librarian, Run Peek, Run Shell, and Flow Run Center keep their dual-mode drawer shells. See [shared UI components](../../docs/screens/components.md).

@@ -2,6 +2,8 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect } from "@playwright/test";
 
+import { selectOptionKey } from "../../components/ui/select-field-key";
+
 type Trigger = string | RegExp | Locator | { testId: string };
 type Option = string | { value: string };
 
@@ -31,7 +33,7 @@ async function openListbox(
 }
 
 function optionForValue(listbox: Locator, value: string): Locator {
-  const key = value === "" ? "__maister_select_empty__" : `v:${value}`;
+  const key = selectOptionKey(value);
 
   return listbox
     .getByRole("option")

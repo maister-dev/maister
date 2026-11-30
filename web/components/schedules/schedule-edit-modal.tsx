@@ -13,6 +13,7 @@ import {
   RUN_SCHEDULE_PRESETS,
   type RunSchedulePresetId,
 } from "@/lib/run-schedules/presets";
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { ModalSurface } from "@/components/ui/modal";
@@ -121,6 +122,7 @@ export function ScheduleEditModal({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // No task, no runners to offer.
   if (!taskId && runners.length > 0) setRunners([]);
@@ -263,7 +265,7 @@ export function ScheduleEditModal({
     if (!schedule) return;
 
     setBusy(true);
-    setError(null);
+    setDeleteError(null);
 
     try {
       const res = await fetch(
@@ -274,7 +276,7 @@ export function ScheduleEditModal({
       );
 
       if (!res.ok) {
-        setError(await readApiError(res, tApiErrors));
+        setDeleteError(await readApiError(res, tApiErrors));
 
         return;
       }
@@ -282,211 +284,203 @@ export function ScheduleEditModal({
       onSaved();
       onClose();
     } catch {
-      setError(tApiErrors("requestFailed"));
+      setDeleteError(tApiErrors("requestFailed"));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <ModalSurface
-      isOpen
-      busy={busy}
-      closeLabel={t("modal.cancel")}
-      footer={
-        <div className="flex w-full items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            {!isCreate && !confirmingDelete ? (
-              <Button
-                disabled={busy}
-                type="button"
-                variant="danger-soft"
-                onClick={() => setConfirmingDelete(true)}
-              >
-                {t("modal.delete")}
-              </Button>
-            ) : null}
-            {!isCreate && confirmingDelete ? (
-              <>
-                <span className="font-mono text-[11px] font-semibold text-danger">
-                  {t("modal.deleteConfirm")}
-                </span>
+    <>
+      <ModalSurface
+        isOpen
+        busy={busy}
+        closeLabel={t("modal.cancel")}
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {!isCreate ? (
                 <Button
                   disabled={busy}
                   type="button"
                   variant="danger-soft"
-                  onClick={() => void remove()}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setConfirmingDelete(true);
+                  }}
                 >
-                  {t("modal.deleteConfirmYes")}
+                  {t("modal.delete")}
                 </Button>
-                <Button
-                  disabled={busy}
-                  type="button"
-                  onClick={() => setConfirmingDelete(false)}
-                >
-                  {t("modal.deleteConfirmNo")}
-                </Button>
-              </>
-            ) : null}
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button disabled={busy} type="button" onClick={onClose}>
+                {t("modal.cancel")}
+              </Button>
+              <Button
+                disabled={busy}
+                type="button"
+                variant="primary"
+                onClick={() => void save()}
+              >
+                {busy ? t("modal.saving") : t("modal.save")}
+              </Button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button disabled={busy} type="button" onClick={onClose}>
-              {t("modal.cancel")}
-            </Button>
-            <Button
-              disabled={busy}
-              type="button"
-              variant="primary"
-              onClick={() => void save()}
-            >
-              {busy ? (
-                <span role="status">{t("modal.saving")}</span>
-              ) : (
-                t("modal.save")
-              )}
-            </Button>
-          </div>
-        </div>
-      }
-      size="lg"
-      subtitle={isCreate ? undefined : schedule.name}
-      title={isCreate ? t("modal.createTitle") : t("modal.editTitle")}
-      onClose={onClose}
-    >
-      <div className="flex flex-col gap-4">
-        <TextField
-          disabled={busy}
-          label={t("modal.nameLabel")}
-          spellCheck={false}
-          value={name}
-          onChange={setName}
-        />
-
-        <div className="flex flex-col gap-1.5">
-          {isCreate ? (
-            <SelectField
-              disabled={busy}
-              label={t("modal.taskLabel")}
-              options={[
-                { label: t("modal.taskPlaceholder"), value: "" },
-                ...schedulableTasks.map((task) => ({
-                  label: `${task.title} (${task.status})`,
-                  value: task.id,
-                })),
-              ]}
-              value={taskId}
-              onChange={setTaskId}
-            />
-          ) : (
-            <SelectField
-              disabled
-              label={t("modal.taskLabel")}
-              options={[
-                {
-                  label: schedule.taskTitle ?? schedule.taskId,
-                  value: schedule.taskId,
-                },
-              ]}
-              value={schedule.taskId}
-            />
-          )}
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <SelectField
-            disabled={busy}
-            label={t("modal.presetLabel")}
-            options={RUN_SCHEDULE_PRESETS.map((item) => ({
-              label: t(`modal.presets.${item.id}`),
-              value: item.id,
-            }))}
-            value={preset}
-            onChange={(nextValue) =>
-              applyPreset(nextValue as RunSchedulePresetId)
-            }
-          />
-
+        }
+        size="lg"
+        subtitle={isCreate ? undefined : schedule.name}
+        title={isCreate ? t("modal.createTitle") : t("modal.editTitle")}
+        onClose={onClose}
+      >
+        <div className="flex flex-col gap-4">
           <TextField
             disabled={busy}
-            label={t("modal.cronLabel")}
-            placeholder="0 9 * * 1-5"
+            label={t("modal.nameLabel")}
             spellCheck={false}
-            value={cronExpr}
-            onChange={updateCronExpr}
+            value={name}
+            onChange={setName}
           />
 
-          <div className="col-span-2 font-mono text-[10px] text-mute">
-            {t("modal.cronPreview")}: {cronExpr || "—"}
+          <div className="flex flex-col gap-1.5">
+            {isCreate ? (
+              <SelectField
+                disabled={busy}
+                label={t("modal.taskLabel")}
+                options={[
+                  { label: t("modal.taskPlaceholder"), value: "" },
+                  ...schedulableTasks.map((task) => ({
+                    label: `${task.title} (${task.status})`,
+                    value: task.id,
+                  })),
+                ]}
+                value={taskId}
+                onChange={setTaskId}
+              />
+            ) : (
+              <SelectField
+                disabled
+                label={t("modal.taskLabel")}
+                options={[
+                  {
+                    label: schedule.taskTitle ?? schedule.taskId,
+                    value: schedule.taskId,
+                  },
+                ]}
+                value={schedule.taskId}
+              />
+            )}
           </div>
-        </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <SelectField
+          <div className="grid grid-cols-2 gap-3">
+            <SelectField
+              disabled={busy}
+              label={t("modal.presetLabel")}
+              options={RUN_SCHEDULE_PRESETS.map((item) => ({
+                label: t(`modal.presets.${item.id}`),
+                value: item.id,
+              }))}
+              value={preset}
+              onChange={(nextValue) =>
+                applyPreset(nextValue as RunSchedulePresetId)
+              }
+            />
+
+            <TextField
+              disabled={busy}
+              label={t("modal.cronLabel")}
+              placeholder="0 9 * * 1-5"
+              spellCheck={false}
+              value={cronExpr}
+              onChange={updateCronExpr}
+            />
+
+            <div className="col-span-2 font-mono text-[10px] text-mute">
+              {t("modal.cronPreview")}: {cronExpr || "—"}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <SelectField
+              disabled={busy}
+              label={t("modal.timezoneLabel")}
+              options={[
+                "UTC",
+                ...Intl.supportedValuesOf("timeZone").filter(
+                  (zone) => zone !== "UTC",
+                ),
+              ].map((zone) => ({ label: zone, value: zone }))}
+              value={timezone}
+              onChange={setTimezone}
+            />
+
+            <SelectField
+              disabled={busy}
+              label={t("modal.runnerLabel")}
+              options={[
+                { label: t("modal.runnerDefault"), value: "" },
+                ...runnerOptions.map((runner) => ({
+                  label: runner.model
+                    ? `${runner.id} · ${runner.model}`
+                    : runner.id,
+                  value: runner.id,
+                })),
+              ]}
+              value={runnerId ?? ""}
+              onChange={(nextValue) => setRunnerId(nextValue || null)}
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <SelectField
+              disabled={busy}
+              label={t("modal.overlapLabel")}
+              options={OVERLAP_POLICIES.map((policy) => ({
+                label: t(`overlap.${policy}`),
+                value: policy,
+              }))}
+              value={overlapPolicy}
+              onChange={(nextValue) =>
+                setOverlapPolicy(nextValue as RunScheduleOverlapPolicy)
+              }
+            />
+            <span className="font-mono text-[10px] text-mute">
+              {t(`modal.overlapHint.${overlapPolicy}`)}
+            </span>
+          </div>
+
+          <CheckboxField
             disabled={busy}
-            label={t("modal.timezoneLabel")}
-            options={[
-              "UTC",
-              ...Intl.supportedValuesOf("timeZone").filter(
-                (zone) => zone !== "UTC",
-              ),
-            ].map((zone) => ({ label: zone, value: zone }))}
-            value={timezone}
-            onChange={setTimezone}
-          />
-
-          <SelectField
-            disabled={busy}
-            label={t("modal.runnerLabel")}
-            options={[
-              { label: t("modal.runnerDefault"), value: "" },
-              ...runnerOptions.map((runner) => ({
-                label: runner.model
-                  ? `${runner.id} · ${runner.model}`
-                  : runner.id,
-                value: runner.id,
-              })),
-            ]}
-            value={runnerId ?? ""}
-            onChange={(nextValue) => setRunnerId(nextValue || null)}
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <SelectField
-            disabled={busy}
-            label={t("modal.overlapLabel")}
-            options={OVERLAP_POLICIES.map((policy) => ({
-              label: t(`overlap.${policy}`),
-              value: policy,
-            }))}
-            value={overlapPolicy}
-            onChange={(nextValue) =>
-              setOverlapPolicy(nextValue as RunScheduleOverlapPolicy)
-            }
-          />
-          <span className="font-mono text-[10px] text-mute">
-            {t(`modal.overlapHint.${overlapPolicy}`)}
-          </span>
-        </div>
-
-        <CheckboxField
-          disabled={busy}
-          isSelected={enabled}
-          onChange={setEnabled}
-        >
-          {t("modal.enabledLabel")}
-        </CheckboxField>
-
-        {error ? (
-          <div
-            aria-live="assertive"
-            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
-            role="alert"
+            isSelected={enabled}
+            onChange={setEnabled}
           >
-            {error}
-          </div>
-        ) : null}
-      </div>
-    </ModalSurface>
+            {t("modal.enabledLabel")}
+          </CheckboxField>
+
+          {error ? (
+            <div
+              aria-live="assertive"
+              className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+              role="alert"
+            >
+              {error}
+            </div>
+          ) : null}
+        </div>
+      </ModalSurface>
+      {confirmingDelete ? (
+        <ConfirmDeleteDialog
+          body={t("modal.deleteConfirm")}
+          busy={busy}
+          cancelLabel={t("modal.deleteConfirmNo")}
+          confirmLabel={t("modal.deleteConfirmYes")}
+          error={deleteError}
+          testId="run-schedule-delete-confirm"
+          title={t("modal.delete")}
+          onClose={() => setConfirmingDelete(false)}
+          onConfirm={() => void remove()}
+        />
+      ) : null}
+    </>
   );
 }

@@ -96,6 +96,7 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
     expect(ivory).toContain("bg-ivory");
     expect(sans).toContain("font-sans");
     expect(invalid).toContain("border-danger");
+    expect(invalid).toContain("ring-offset-0");
     expect(multiline).toContain("h-auto");
     expect(multiline).toContain("min-h-[72px]");
 
@@ -185,6 +186,8 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
 
   it("enforces placement slots and disableTransform in modalRecipe", () => {
     const center = modalRecipe({ placement: "center" });
+
+    expect(center.header()).toContain("flex-row");
     const top = modalRecipe({ placement: "top", disableTransform: true });
     const drawer = modalRecipe({ placement: "left-drawer" });
 

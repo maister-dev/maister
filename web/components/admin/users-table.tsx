@@ -242,10 +242,8 @@ export function AdminUsersTable({
             size="sm"
             value={projectId}
             onChange={(nextValue) => {
-              const next = nextValue;
-
-              setProjectId(next);
-              syncUrl({ projectId: next, q, role, status });
+              setProjectId(nextValue);
+              syncUrl({ projectId: nextValue, q, role, status });
             }}
           />
         </div>

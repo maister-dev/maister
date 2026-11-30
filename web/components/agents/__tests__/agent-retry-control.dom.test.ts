@@ -17,6 +17,7 @@ import {
   AgentsAttachPanel,
   type AttachedAgentRow,
 } from "@/components/board/panels/agents-attach-panel";
+import { selectOptionKey } from "@/components/ui/select-field-key";
 
 const options = {
   eligible: true,
@@ -67,7 +68,7 @@ async function chooseRunner(
   value: string,
 ): Promise<void> {
   await act(async () => trigger.click());
-  const key = value === "" ? "__maister_select_empty__" : `v:${value}`;
+  const key = selectOptionKey(value);
   const option = document.querySelector<HTMLElement>(
     `[role="option"][data-key=${JSON.stringify(key)}]`,
   );

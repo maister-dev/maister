@@ -4709,6 +4709,8 @@
     "generatePassword": "Generate",
     "passwordBlankHint": "Leave blank to let the server generate a password.",
     "delete": "Delete",
+    "deleteConfirmTitle": "Delete user?",
+    "deleteConfirmBody": "Permanently delete {email}? This cannot be undone.",
     "deleteBlocked": "Only unused pending accounts can be deleted. Disable this account instead.",
     "offerDisable": "Disable instead",
     "pagePrev": "Prev",
@@ -5916,6 +5918,14 @@
     }
   },
   "apiErrors": {
+    "adminUserEmailInUse": "This email address is already in use.",
+    "adminUserSelfDisable": "Administrators cannot disable their own account.",
+    "adminUserSelfDemote": "Administrators cannot change their own role.",
+    "adminUserLastActiveAdmin": "The last active administrator must retain access.",
+    "adminUserMissing": "This account no longer exists.",
+    "adminUserSelfDelete": "Administrators cannot delete their own account.",
+    "adminUserDeleteIneligible": "Only unused pending accounts can be deleted. Disable this account instead.",
+    "adminUserDeleteReferenced": "Records still reference this account. Disable this account instead.",
     "CONFIG": "Invalid input",
     "PRECONDITION": "Precondition failed",
     "CONFLICT": "Operation already in progress",

@@ -5,8 +5,10 @@ import { tv } from "tailwind-variants";
 const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/40 focus-visible:ring-offset-1 focus-visible:ring-offset-paper";
 
+export const NATIVE_RADIO_CLASS = `accent-amber ${FOCUS_RING}`;
+
 const FIELD_FOCUS =
-  "outline-none ring-0 transition-colors focus:border-amber focus:ring-0 focus-visible:ring-0 focus-within:ring-0 focus:shadow-[0_0_0_3px_var(--amber-soft)]";
+  "outline-none ring-0 ring-offset-0 transition-colors focus:border-amber focus:ring-0 focus-visible:ring-0 focus-within:ring-0 focus:shadow-[0_0_0_3px_var(--amber-soft)]";
 
 export const FIELD_LABEL_CLASS =
   "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
@@ -80,7 +82,7 @@ export const fieldRecipe = tv({
     tone: {
       default: "border-line",
       invalid:
-        "border-danger focus:border-danger focus:shadow-[0_0_0_3px_var(--danger-soft)]",
+        "border-danger data-[invalid=true]:border-danger data-[invalid=true]:ring-offset-0 focus:border-danger focus:shadow-[0_0_0_3px_var(--danger-soft)]",
     },
     multiline: {
       true: "h-auto min-h-[72px] py-2 leading-relaxed",
@@ -230,7 +232,7 @@ export const modalRecipe = tv({
     dialog:
       "pointer-events-auto relative flex flex-col border border-line bg-paper p-0 text-ink shadow-[var(--shadow-lg)] outline-none",
     header:
-      "flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4",
+      "flex shrink-0 flex-row items-start justify-between gap-3 border-b border-line px-5 py-4",
     heading:
       "m-0 font-sans text-[15px] font-semibold tracking-[-0.01em] text-ink",
     body: "m-0 mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4",

@@ -10,6 +10,7 @@ import { useTranslations } from "next-intl";
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
 
 import { Button } from "@/components/ui/button";
+import { NATIVE_RADIO_CLASS } from "@/components/ui/primitives";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { recoverHttpToUiState } from "@/lib/runs/recover-ui";
@@ -318,7 +319,7 @@ export function RunRecoverActions({
               <label className="flex items-start gap-2 text-sm">
                 <input
                   checked={choice.kind === "keep"}
-                  className="accent-amber"
+                  className={NATIVE_RADIO_CLASS}
                   name="restart-workspace"
                   type="radio"
                   onChange={keepWorkspace}
@@ -328,7 +329,7 @@ export function RunRecoverActions({
               <label className="flex items-start gap-2 text-sm">
                 <input
                   checked={choice.kind !== "keep"}
-                  className="accent-amber"
+                  className={NATIVE_RADIO_CLASS}
                   disabled={!checkpointAvailable}
                   name="restart-workspace"
                   type="radio"

@@ -189,6 +189,12 @@ describe("UIA-06 web/components/ui/text-field.tsx", () => {
     expect(input.parentElement?.className).toContain(
       "focus-within:border-danger",
     );
+    expect(input.classList.contains("data-[invalid=true]:outline-none")).toBe(
+      true,
+    );
+    expect(input.classList.contains("data-[invalid=true]:ring-offset-0")).toBe(
+      true,
+    );
 
     const toggle = host.querySelector("button")!;
 
@@ -263,7 +269,9 @@ describe("UIA-06 web/components/ui/text-field.tsx", () => {
     expect(textarea.className).toContain("min-h-[72px]");
     expect(textarea.className).toContain("border-danger");
     expect(textarea.getAttribute("aria-invalid")).toBe("true");
-    expect(host.textContent).toContain("Required notes");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "Required notes",
+    );
 
     setInputValue(textarea, "updated");
     expect(onChange).toHaveBeenCalledWith("updated");
@@ -282,7 +290,9 @@ describe("UIA-06 web/components/ui/text-field.tsx", () => {
 
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(input.className).toContain("border-danger");
-    expect(host.textContent).toContain("Slug already taken");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "Slug already taken",
+    );
   });
 
   it("uncontrolled typing submits the typed value", () => {

@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { AdminUserErrorReason } from "@/lib/admin-user-error";
 import type { AccountStatus, GlobalRole, ProjectRole } from "@/lib/db/schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
@@ -353,11 +354,19 @@ export async function updateAdminUser(
   const isSelf = adminUserId === targetUserId;
 
   if (isSelf && input.status === "disabled") {
-    throw new MaisterError("PRECONDITION", "Admins cannot disable themselves");
+    throw new MaisterError("PRECONDITION", "Admins cannot disable themselves", {
+      details: {
+        reason: "admin_user_self_disable" satisfies AdminUserErrorReason,
+      },
+    });
   }
 
   if (isSelf && input.role !== undefined && input.role !== "admin") {
-    throw new MaisterError("PRECONDITION", "Admins cannot demote themselves");
+    throw new MaisterError("PRECONDITION", "Admins cannot demote themselves", {
+      details: {
+        reason: "admin_user_self_demote" satisfies AdminUserErrorReason,
+      },
+    });
   }
 
   const passwordHash =
@@ -373,7 +382,15 @@ export async function updateAdminUser(
     const target = rows[0];
 
     if (!target) {
-      throw new MaisterError("PRECONDITION", `User not found: ${targetUserId}`);
+      throw new MaisterError(
+        "PRECONDITION",
+        `User not found: ${targetUserId}`,
+        {
+          details: {
+            reason: "admin_user_missing" satisfies AdminUserErrorReason,
+          },
+        },
+      );
     }
 
     const isActiveAdmin =
@@ -393,6 +410,12 @@ export async function updateAdminUser(
         throw new MaisterError(
           "PRECONDITION",
           "Cannot remove access from the last active admin",
+          {
+            details: {
+              reason:
+                "admin_user_last_active_admin" satisfies AdminUserErrorReason,
+            },
+          },
         );
       }
     }
@@ -440,10 +463,15 @@ export async function updateAdminUser(
         );
       }
     } catch (err) {
-      if (isUniqueViolation(err)) {
+      if (isUniqueViolation(err, "users_email_unique")) {
         throw new MaisterError(
           "CONFLICT",
           `Email already in use: ${patch.email}`,
+          {
+            details: {
+              reason: "admin_user_email_in_use" satisfies AdminUserErrorReason,
+            },
+          },
         );
       }
 
@@ -483,8 +511,12 @@ export async function createAdminUser(
       createdBy: input.adminUserId,
     });
   } catch (err) {
-    if (isUniqueViolation(err)) {
-      throw new MaisterError("CONFLICT", `User already exists: ${email}`);
+    if (isUniqueViolation(err, "users_email_unique")) {
+      throw new MaisterError("CONFLICT", `User already exists: ${email}`, {
+        details: {
+          reason: "admin_user_email_in_use" satisfies AdminUserErrorReason,
+        },
+      });
     }
 
     throw err;
@@ -510,7 +542,11 @@ export async function hardDeleteAdminUser(
   const { adminUserId, targetUserId } = input;
 
   if (adminUserId === targetUserId) {
-    throw new MaisterError("PRECONDITION", "Admins cannot delete themselves");
+    throw new MaisterError("PRECONDITION", "Admins cannot delete themselves", {
+      details: {
+        reason: "admin_user_self_delete" satisfies AdminUserErrorReason,
+      },
+    });
   }
 
   await db().transaction(async (tx) => {
@@ -526,13 +562,27 @@ export async function hardDeleteAdminUser(
     const target = rows[0];
 
     if (!target) {
-      throw new MaisterError("PRECONDITION", `User not found: ${targetUserId}`);
+      throw new MaisterError(
+        "PRECONDITION",
+        `User not found: ${targetUserId}`,
+        {
+          details: {
+            reason: "admin_user_missing" satisfies AdminUserErrorReason,
+          },
+        },
+      );
     }
 
     if (target.accountStatus !== "pending" || target.lastLoginAt !== null) {
       throw new MaisterError(
         "PRECONDITION",
         "Only unused pending accounts can be hard-deleted; disable instead",
+        {
+          details: {
+            reason:
+              "admin_user_delete_ineligible" satisfies AdminUserErrorReason,
+          },
+        },
       );
     }
 
@@ -561,6 +611,12 @@ export async function hardDeleteAdminUser(
         throw new MaisterError(
           "PRECONDITION",
           "User has referenced records; disable instead",
+          {
+            details: {
+              reason:
+                "admin_user_delete_referenced" satisfies AdminUserErrorReason,
+            },
+          },
         );
       }
     }

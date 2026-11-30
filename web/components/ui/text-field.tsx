@@ -142,7 +142,7 @@ export function TextField({
       className={
         hasAdornments
           ? clsx(
-              "min-w-0 flex-1 border-0 bg-transparent p-0 font-[inherit] text-[inherit] text-ink shadow-none ring-0 placeholder:text-mute hover:bg-transparent focus:bg-transparent focus:shadow-none focus:ring-0 focus-visible:ring-0 data-[invalid=true]:bg-transparent",
+              "min-w-0 flex-1 border-0 bg-transparent p-0 font-[inherit] text-[inherit] text-ink shadow-none outline-none ring-0 ring-offset-0 placeholder:text-mute hover:bg-transparent focus:bg-transparent focus:shadow-none focus:ring-0 focus-visible:ring-0 data-[invalid=true]:bg-transparent data-[invalid=true]:shadow-none data-[invalid=true]:outline-none data-[invalid=true]:ring-offset-0",
               inputClassName,
             )
           : fieldRecipe({
@@ -330,7 +330,9 @@ export function SearchField({
         <Description className={DESCRIPTION_CLASS}>{description}</Description>
       ) : null}
       {errorMessage ? (
-        <FieldError className={ERROR_CLASS}>{errorMessage}</FieldError>
+        <FieldError className={ERROR_CLASS}>
+          <span role="alert">{errorMessage}</span>
+        </FieldError>
       ) : null}
     </HeroUISearchField>
   );
@@ -420,7 +422,9 @@ export function TextareaField({
         <Description className={DESCRIPTION_CLASS}>{description}</Description>
       ) : null}
       {errorMessage ? (
-        <FieldError className={ERROR_CLASS}>{errorMessage}</FieldError>
+        <FieldError className={ERROR_CLASS}>
+          <span role="alert">{errorMessage}</span>
+        </FieldError>
       ) : null}
     </HeroUITextField>
   );

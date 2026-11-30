@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { AdminUserRow } from "@/components/admin/users-table";
 import type { Root } from "react-dom/client";
 
 import { NextIntlClientProvider } from "next-intl";
@@ -79,12 +80,30 @@ async function choose(
   await act(async () => entry!.click());
 }
 
+const user: AdminUserRow = {
+  createdAt: "2026-01-01T00:00:00Z",
+  email: "member@example.test",
+  id: "account-1",
+  lastLoginAt: null,
+  mustChangePassword: false,
+  name: "Member",
+  projects: [],
+  role: "member",
+  status: "active",
+  statusUpdatedAt: null,
+  statusUpdatedBy: null,
+};
+
 it("submits changed account fields and announces a localized API error", async () => {
   const text = messages.adminUsers;
   const request = vi.fn<typeof fetch>(() =>
     Promise.resolve(
       Response.json(
-        { code: "CONFLICT", message: "Opaque server diagnostic" },
+        {
+          code: "CONFLICT",
+          message: "Opaque server diagnostic",
+          details: { reason: "admin_user_email_in_use" },
+        },
         { status: 409 },
       ),
     ),
@@ -95,33 +114,103 @@ it("submits changed account fields and announces a localized API error", async (
     createElement(UserEditModal, {
       onClose: vi.fn(),
       onSaved: vi.fn(),
-      user: {
-        createdAt: "2026-01-01T00:00:00Z",
-        email: "member@example.test",
-        id: "account-1",
-        lastLoginAt: null,
-        mustChangePassword: false,
-        name: "Member",
-        projects: [],
-        role: "member",
-        status: "active",
-        statusUpdatedAt: null,
-        statusUpdatedBy: null,
-      },
+      user,
     }),
   );
 
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
 
+  const save = button(dialog, text.save);
+
+  expect(save.disabled).toBe(true);
+
   await choose(dialog, text.roleLabel, text.role.admin);
   await choose(dialog, text.statusLabel, text.status.disabled);
-  await act(async () => button(dialog, text.save).click());
+  const password = dialog.querySelector<HTMLInputElement>(
+    'input[name="new-password"]',
+  )!;
+  const setValue = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  function fill(value: string): void {
+    act(() => {
+      setValue.call(password, value);
+      password.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  fill("short");
+  expect(save.disabled).toBe(true);
+  await act(async () => save.click());
+  expect(request).not.toHaveBeenCalled();
+
+  fill("");
+  expect(save.disabled).toBe(false);
+  await act(async () => save.click());
   expect(request.mock.calls[0]?.[0]).toBe("/api/admin/users/account-1");
   expect(JSON.parse(request.mock.calls[0]![1]!.body as string)).toEqual({
     role: "admin",
     status: "disabled",
   });
   expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
-    messages.apiErrors.CONFLICT,
+    "This email address is already in use.",
   );
+});
+
+it("confirms hard deletion and offers an exact disable patch when references block it", async () => {
+  const text = messages.adminUsers;
+  const request = vi.fn<typeof fetch>(async (_url, init) =>
+    init?.method === "DELETE"
+      ? Response.json(
+          {
+            code: "PRECONDITION",
+            details: { reason: "admin_user_delete_referenced" },
+          },
+          { status: 409 },
+        )
+      : Response.json({ ok: true }),
+  );
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+
+  vi.stubGlobal("fetch", request);
+  render(
+    createElement(UserEditModal, {
+      onClose,
+      onSaved,
+      user: { ...user, status: "pending" },
+    }),
+  );
+
+  const editDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const deleteButton = button(editDialog, text.delete);
+
+  act(() => deleteButton.focus());
+  await act(async () => deleteButton.click());
+
+  const confirmation = document.querySelector<HTMLElement>(
+    '[data-testid="admin-user-delete-confirm"]',
+  )!;
+
+  expect(confirmation).not.toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => button(confirmation, text.delete).click());
+
+  expect(request).toHaveBeenNthCalledWith(1, "/api/admin/users/account-1", {
+    method: "DELETE",
+  });
+  expect(confirmation.isConnected).toBe(false);
+  expect(editDialog.querySelector('[role="alert"]')?.textContent).toContain(
+    messages.apiErrors.adminUserDeleteReferenced,
+  );
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => button(editDialog, text.offerDisable).click());
+  expect(request).toHaveBeenNthCalledWith(2, "/api/admin/users/account-1", {
+    body: JSON.stringify({ status: "disabled" }),
+    headers: { "content-type": "application/json" },
+    method: "PATCH",
+  });
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
 });
