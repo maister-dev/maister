@@ -13,10 +13,12 @@ import {
   MagnifyingGlassIcon,
 } from "@heroicons/react/24/outline";
 import { useRef, useState } from "react";
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextareaField } from "@/components/ui/text-field";
 import {
   knowledgeClientErrorKey,
   knowledgeDeliveryKey,
@@ -283,35 +285,31 @@ export function StandOperationControls({
             </p>
           ) : null}
           {confirming === "successor" ? (
-            <label className="block text-sm">
-              {t("successor")}
-              <select
-                className="mt-1 block w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm"
-                disabled={pending !== null}
-                value={successorId}
-                onChange={(event) => setSuccessorId(event.target.value)}
-              >
-                <option value="">{t("selectSuccessor")}</option>
-                {successorChoices.map((choice) => (
-                  <option key={choice.id} value={choice.id}>
-                    {choice.objective}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
-          <label className="block text-sm">
-            {t("reason")}
-            <textarea
-              required
-              className="mt-1 block w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm"
+            <SelectField
               disabled={pending !== null}
-              maxLength={2000}
-              rows={3}
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
+              label={t("successor")}
+              options={[
+                { value: "", label: t("selectSuccessor") },
+                ...successorChoices.map((choice) => ({
+                  value: String(choice.id),
+                  label: choice.objective,
+                })),
+              ]}
+              size="sm"
+              value={successorId}
+              onChange={(nextValue) => setSuccessorId(nextValue)}
             />
-          </label>
+          ) : null}
+          <TextareaField
+            required
+            disabled={pending !== null}
+            label={t("reason")}
+            maxLength={2000}
+            rows={3}
+            size="sm"
+            value={reason}
+            onChange={(nextValue) => setReason(nextValue)}
+          />
           {error ? (
             <p className="text-sm text-danger" role="alert">
               {error}

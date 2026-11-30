@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { singleValue, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -28,7 +29,10 @@ test.describe("member lifecycle", () => {
 
     await page.getByRole("button", { name: "Add member" }).click();
 
-    const dialog = page.getByRole("dialog");
+    const dialog = page.getByRole("dialog", {
+      name: "Add member",
+      exact: true,
+    });
 
     await expect(dialog).toBeVisible();
 
@@ -42,7 +46,7 @@ test.describe("member lifecycle", () => {
     await dialog.getByText(users.memberCandidate.email).click();
 
     // Choose role member.
-    await dialog.getByLabel("Role").selectOption("member");
+    await chooseSelectOption(dialog, /Role$/u, { value: "member" });
 
     // Save.
     await dialog.getByRole("button", { name: "Add member" }).click();
@@ -84,14 +88,17 @@ test.describe("member lifecycle", () => {
       })
       .click();
 
-    const dialog = page.getByRole("dialog");
+    const dialog = page.getByRole("dialog", {
+      name: "Change role",
+      exact: true,
+    });
 
     await expect(dialog).toBeVisible();
     await expect(
       dialog.getByRole("heading", { name: "Change role" }),
     ).toBeVisible();
 
-    await dialog.getByLabel("Role").selectOption("admin");
+    await chooseSelectOption(dialog, /Role$/u, { value: "admin" });
     await dialog.getByRole("button", { name: "Save" }).click();
     await expect(dialog).toBeHidden();
 
@@ -131,7 +138,7 @@ test.describe("member lifecycle", () => {
       })
       .click();
 
-    const dialog = page.getByRole("dialog");
+    const dialog = page.getByRole("dialog", { name: "Remove", exact: true });
 
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("heading", { name: "Remove" })).toBeVisible();

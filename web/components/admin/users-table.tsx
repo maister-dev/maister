@@ -11,7 +11,10 @@ import clsx from "clsx";
 import { UserCreateModal } from "@/components/admin/user-create-modal";
 import { UserEditModal } from "@/components/admin/user-edit-modal";
 import { NumberedPagination } from "@/components/navigation/numbered-pagination";
-import { fieldRecipe } from "@/components/ui/primitives";
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { SearchField } from "@/components/ui/text-field";
+import { StatusChip } from "@/components/ui/status-chip";
 
 export interface AdminUserProjectRow {
   id: string;
@@ -54,11 +57,6 @@ export interface AdminUsersTableProps {
   total: number;
   users: AdminUserRow[];
 }
-
-const inputClass = fieldRecipe({ className: "w-auto", size: "sm" });
-
-const badgeBase =
-  "rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em]";
 
 function formatDate(iso: string | null, fallback: string): string {
   if (!iso) return fallback;
@@ -178,77 +176,76 @@ export function AdminUsersTable({
               {t("tableSub")}
             </p>
           </div>
-          <button
-            className="shrink-0 touch-manipulation rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-white hover:bg-amber-2"
+          <Button
+            className="shrink-0"
             type="button"
+            variant="primary"
             onClick={() => setCreating(true)}
           >
             {t("newUser")}
-          </button>
+          </Button>
         </div>
 
         <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
-          <input
+          <SearchField
             aria-label={t("searchPlaceholder")}
             autoComplete="off"
-            className={clsx(inputClass, "touch-manipulation md:w-[240px]")}
+            className="md:w-[240px]"
+            clearLabel={t("clearSearch")}
             name="user-search"
             placeholder={t("searchPlaceholder")}
+            size="sm"
             spellCheck={false}
-            type="search"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={setQ}
           />
-          <select
+          <SelectField
             aria-label={t("filterRoleAll")}
-            className={inputClass}
+            options={[
+              { label: t("filterRoleAll"), value: "all" },
+              { label: t("role.viewer"), value: "viewer" },
+              { label: t("role.member"), value: "member" },
+              { label: t("role.admin"), value: "admin" },
+            ]}
+            size="sm"
             value={role}
-            onChange={(e) => {
-              const next = e.target.value as GlobalRole | "all";
+            onChange={(nextValue) => {
+              const next = nextValue as GlobalRole | "all";
 
               setRole(next);
               syncUrl({ projectId, q, role: next, status });
             }}
-          >
-            <option value="all">{t("filterRoleAll")}</option>
-            <option value="viewer">{t("role.viewer")}</option>
-            <option value="member">{t("role.member")}</option>
-            <option value="admin">{t("role.admin")}</option>
-          </select>
-          <select
+          />
+          <SelectField
             aria-label={t("filterAll")}
-            className={inputClass}
+            options={[
+              { label: t("filterAll"), value: "all" },
+              { label: t("status.pending"), value: "pending" },
+              { label: t("status.active"), value: "active" },
+              { label: t("status.disabled"), value: "disabled" },
+            ]}
+            size="sm"
             value={status}
-            onChange={(e) => {
-              const next = e.target.value as AccountStatus | "all";
+            onChange={(nextValue) => {
+              const next = nextValue as AccountStatus | "all";
 
               setStatus(next);
               syncUrl({ projectId, q, role, status: next });
             }}
-          >
-            <option value="all">{t("filterAll")}</option>
-            <option value="pending">{t("status.pending")}</option>
-            <option value="active">{t("status.active")}</option>
-            <option value="disabled">{t("status.disabled")}</option>
-          </select>
-          <select
+          />
+          <SelectField
             aria-label={t("filterProjectAll")}
-            className={inputClass}
+            options={[
+              { label: t("filterProjectAll"), value: "all" },
+              ...projectOptions.map((p) => ({ label: p.name, value: p.id })),
+            ]}
+            size="sm"
             value={projectId}
-            onChange={(e) => {
-              const next = e.target.value;
-
-              setProjectId(next);
-              syncUrl({ projectId: next, q, role, status });
+            onChange={(nextValue) => {
+              setProjectId(nextValue);
+              syncUrl({ projectId: nextValue, q, role, status });
             }}
-          >
-            <option value="all">{t("filterProjectAll")}</option>
-            {projectOptions.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          />
         </div>
       </div>
 
@@ -360,23 +357,20 @@ function UserRow({
         </div>
       </td>
       <td className="px-4 py-3.5">
-        <span
-          className={clsx(
-            badgeBase,
-            user.status === "active" &&
-              "border-[color-mix(in_oklab,var(--good)_35%,var(--line))] bg-[color-mix(in_oklab,var(--good)_12%,transparent)] text-good",
-            user.status === "pending" &&
-              "border-amber-line bg-amber-soft text-amber",
-            user.status === "disabled" && "border-line bg-ivory text-mute",
-          )}
+        <StatusChip
+          tone={
+            user.status === "active"
+              ? "good"
+              : user.status === "pending"
+                ? "attention"
+                : "muted"
+          }
         >
           {statusLabel}
-        </span>
+        </StatusChip>
       </td>
       <td className="px-4 py-3.5">
-        <span className={clsx(badgeBase, "border-line bg-ivory text-ink-2")}>
-          {roleLabel}
-        </span>
+        <StatusChip tone="muted">{roleLabel}</StatusChip>
       </td>
       <td className="px-4 py-3.5">
         {user.projects.length === 0 ? (
@@ -419,14 +413,14 @@ function UserRow({
         {formatDateShort(user.createdAt, "—")}
       </td>
       <td className="px-5 py-3.5 text-right">
-        <button
+        <Button
           aria-label={`${editLabel} · ${user.name ?? user.email}`}
-          className="touch-manipulation rounded-md border border-line bg-paper px-3 py-1.5 font-mono text-[10.5px] font-semibold tracking-[0.03em] text-ink-2 transition-colors hover:border-mute hover:text-ink"
+          size="sm"
           type="button"
           onClick={onEdit}
         >
           {editLabel}
-        </button>
+        </Button>
       </td>
     </tr>
   );

@@ -4,7 +4,6 @@ import type { ReactElement } from "react";
 import type { KnowledgeDelivery } from "./knowledge-client";
 import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
 
-import { Button } from "@heroui/react";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -15,17 +14,12 @@ import {
   knowledgeClientErrorKey,
 } from "./knowledge-client";
 
+import { TextareaField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { knowledgeMutationReceiptSchema } from "@/lib/brain/knowledge-write-types";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
-import { fieldRecipe } from "@/components/ui/primitives";
-
-const fieldClass = fieldRecipe({
-  className: "block",
-  font: "sans",
-  multiline: true,
-  size: "md",
-});
 
 export function KnowledgeConfirmation({
   record,
@@ -89,40 +83,37 @@ export function KnowledgeConfirmation({
           {t("confirmationEvidence")}
         </legend>
         {supporting.map((witness) => (
-          <label key={witness.id} className="flex items-start gap-2 text-sm">
-            <input
-              checked={selected.includes(witness.id)}
-              type="checkbox"
-              onChange={(event) =>
-                setSelected((current) =>
-                  event.target.checked
-                    ? [...current, witness.id]
-                    : current.filter((id) => id !== witness.id),
-                )
-              }
-            />
+          <CheckboxField
+            key={witness.id}
+            isSelected={selected.includes(witness.id)}
+
+            onChange={(checked) =>
+              setSelected((current) =>
+                checked
+                  ? [...current, witness.id]
+                  : current.filter((id) => id !== witness.id),
+              )
+            }
+          >
             <span>
               {t("useWitness")}
               <span className="block break-all font-mono text-xs text-mute">
                 {witness.sourceVersion} · {witness.id}
               </span>
             </span>
-          </label>
+          </CheckboxField>
         ))}
       </fieldset>
-      <label className="block text-sm">
-        {t("confirmationReason")}
-        <textarea
-          required
-          aria-label={t("confirmationReason")}
-          className={`${fieldClass} mt-1`}
-          disabled={busy}
-          maxLength={2000}
-          rows={3}
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-        />
-      </label>
+      <TextareaField
+        required
+        aria-label={t("confirmationReason")}
+        disabled={busy}
+        maxLength={2000}
+        rows={3}
+        size="sm"
+        value={reason}
+        onChange={(nextValue) => setReason(nextValue)}
+      />
       {record.confirmation.state === "confirmed" ? (
         <Button
           isDisabled={busy || !reason.trim()}

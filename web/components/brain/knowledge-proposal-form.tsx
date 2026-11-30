@@ -9,7 +9,6 @@ import type {
 } from "@/lib/brain/knowledge-read-types";
 import type { KnowledgeDelivery } from "./knowledge-client";
 
-import { Button, Input } from "@heroui/react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -21,6 +20,10 @@ import {
   knowledgeClientErrorKey,
 } from "./knowledge-client";
 
+import { SelectField } from "@/components/ui/select-field";
+import { TextField, TextareaField } from "@/components/ui/text-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
 import { knowledgeOwnerSelection } from "@/lib/brain/knowledge-owner-selection";
 import { KNOWLEDGE_KINDS } from "@/lib/brain/record-types";
 import {
@@ -30,20 +33,7 @@ import {
 import { knowledgeWitnessSchema } from "@/lib/brain/knowledge-read-types";
 import { MaisterError } from "@/lib/errors-core";
 import { useFeedback } from "@/components/feedback/feedback-provider";
-import { fieldRecipe } from "@/components/ui/primitives";
 import { useIsClient } from "@/lib/use-is-client";
-
-const fieldClass = fieldRecipe({
-  className: "block",
-  font: "sans",
-  size: "md",
-});
-const textareaClass = fieldRecipe({
-  className: "block",
-  font: "sans",
-  multiline: true,
-  size: "md",
-});
 
 type WitnessLink = Readonly<{
   relation: KnowledgeDraft["evidence"][number]["relation"];
@@ -96,6 +86,7 @@ export function KnowledgeProposalForm({
   const proposalDelivery = useRef<KnowledgeDelivery | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ownerError, setOwnerError] = useState(false);
   const [selectedOwner, setSelectedOwner] = useState("");
   const [witnessId, setWitnessId] = useState("");
   const [witness, setWitness] = useState<KnowledgeWitnessDto | null>(null);
@@ -136,18 +127,26 @@ export function KnowledgeProposalForm({
     if (busy || needsWitnessInspection) return;
     const form = new FormData(event.currentTarget);
 
+    const ownerValue = String(form.get("owner") ?? "");
+    const owner =
+      record?.owner ??
+      inheritedOwner?.owner ??
+      (owners.some((option) => option.value === ownerValue)
+        ? knowledgeOwnerSelection(ownerValue)
+        : null);
+
+    if (!owner) {
+      setOwnerError(true);
+
+      return;
+    }
+
     setBusy(true);
     setError(null);
+    setOwnerError(false);
     let mutationId = "knowledge-proposal-input";
 
     try {
-      const owner =
-        record?.owner ??
-        inheritedOwner?.owner ??
-        knowledgeOwnerSelection(String(form.get("owner") ?? ""));
-
-      if (!owner)
-        throw new MaisterError("CONFIG", "Select the knowledge owner");
       const sourceText = String(form.get("sourceText") ?? "");
       const sourceTitle = String(form.get("sourceTitle") ?? "");
       const links =
@@ -267,94 +266,80 @@ export function KnowledgeProposalForm({
             {inheritedOwner.projectName}
           </p>
         ) : (
-          <label className="block text-sm">
-            {t("owner")}
-            <select
-              required
-              aria-label={t("owner")}
-              className={`${fieldClass} mt-1`}
-              name="owner"
-              value={selectedOwner}
-              onChange={(event) => setSelectedOwner(event.target.value)}
-            >
-              <option disabled value="">
-                {t("chooseOwner")}
-              </option>
-              {owners.map((owner) => (
-                <option key={owner.value} value={owner.value}>
-                  {owner.projectName ?? t("company")}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectField
+            required
+            aria-label={t("owner")}
+            errorMessage={ownerError ? t("chooseOwner") : undefined}
+            name="owner"
+            options={[
+              { value: "", label: t("chooseOwner"), disabled: true },
+              ...owners.map((owner) => ({
+                value: String(owner.value),
+                label: owner.projectName ?? t("company"),
+              })),
+            ]}
+            size="sm"
+            value={selectedOwner}
+            onChange={(nextValue) => {
+              setOwnerError(false);
+              setSelectedOwner(nextValue);
+            }}
+          />
         )}
-        <label className="block text-sm">
-          {t("titleLabel")}
-          <Input
-            required
-            defaultValue={record?.title ?? ""}
-            maxLength={256}
-            name="title"
-          />
-        </label>
+        <TextField
+          required
+          defaultValue={record?.title ?? ""}
+          label={t("titleLabel")}
+          maxLength={256}
+          name="title"
+        />
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className="block text-sm">
-            {t("kind")}
-            <select
-              aria-label={t("kind")}
-              className={`${fieldClass} mt-1`}
-              defaultValue={record?.kind ?? "assertion"}
-              name="kind"
-            >
-              {KNOWLEDGE_KINDS.map((kind) => (
-                <option key={kind} value={kind}>
-                  {t(`kindValue.${kind}`)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm">
-            {t("basis")}
-            <select
-              aria-label={t("basis")}
-              className={`${fieldClass} mt-1`}
-              defaultValue={record?.basis ?? "inferred"}
-              name="basis"
-            >
-              {["inferred", "observed", "unknown"].map((basis) => (
-                <option key={basis} value={basis}>
-                  {t(`state.${basis}`)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <label className="block text-sm">
-          {t("assertion")}
-          <textarea
-            required
-            aria-label={t("assertion")}
-            className={`${textareaClass} mt-1`}
-            defaultValue={record?.assertion ?? ""}
-            maxLength={32000}
-            name="assertion"
-            rows={7}
+          <SelectField
+            aria-label={t("kind")}
+            defaultValue={record?.kind ?? "assertion"}
+            name="kind"
+            options={[
+              ...KNOWLEDGE_KINDS.map((kind) => ({
+                value: String(kind),
+                label: t(`kindValue.${kind}`),
+              })),
+            ]}
+            size="sm"
           />
-        </label>
+          <SelectField
+            aria-label={t("basis")}
+            defaultValue={record?.basis ?? "inferred"}
+            name="basis"
+            options={[
+              ...["inferred", "observed", "unknown"].map((basis) => ({
+                value: String(basis),
+                label: t(`state.${basis}`),
+              })),
+            ]}
+            size="sm"
+          />
+        </div>
+        <TextareaField
+          required
+          aria-label={t("assertion")}
+          defaultValue={record?.assertion ?? ""}
+          maxLength={32000}
+          name="assertion"
+          rows={7}
+          size="sm"
+        />
         <div className="space-y-2 rounded-lg border border-line p-3">
-          <label className="block text-sm">
-            {t("witnessReference")}
-            <Input
-              disabled={witnessStatus === "loading"}
-              maxLength={128}
-              value={witnessId}
-              onChange={(event) => {
-                setWitnessId(event.target.value);
-                setWitness(null);
-                setWitnessStatus("idle");
-              }}
-            />
-          </label>
+          <TextField
+            disabled={witnessStatus === "loading"}
+            label={t("witnessReference")}
+            maxLength={128}
+            value={witnessId}
+            onChange={(value) => {
+              setWitnessId(value);
+              setWitness(null);
+              setWitnessStatus("idle");
+            }}
+          />
           <Button
             isDisabled={!witnessId.trim()}
             isPending={witnessStatus === "loading"}
@@ -380,86 +365,63 @@ export function KnowledgeProposalForm({
               >
                 {witness.sourceVersion ?? witness.id}
               </Link>
-              <label className="block">
-                {t("evidenceRelation")}
-                <select className={fieldClass} name="witnessRelation">
-                  <option value="derived_from">
-                    {t("relation.derived_from")}
-                  </option>
-                  <option value="supports">{t("relation.supports")}</option>
-                </select>
-              </label>
+              <SelectField
+                defaultValue="derived_from"
+                label={t("evidenceRelation")}
+                name="witnessRelation"
+                options={[
+                  { value: "derived_from", label: t("relation.derived_from") },
+                  { value: "supports", label: t("relation.supports") },
+                ]}
+                size="sm"
+              />
             </div>
           ) : null}
         </div>
         <p className="text-sm text-mute">{t("capturedHint")}</p>
-        <label className="block text-sm">
-          {t("sourceTitle")}
-          <Input maxLength={256} name="sourceTitle" />
-        </label>
-        <label className="block text-sm">
-          {t("sourceText")}
-          <textarea
-            aria-label={t("sourceText")}
-            className={`${textareaClass} mt-1`}
-            maxLength={32000}
-            name="sourceText"
-            rows={5}
-          />
-        </label>
+        <TextField
+          label={t("sourceTitle")}
+          maxLength={256}
+          name="sourceTitle"
+        />
+        <TextareaField
+          aria-label={t("sourceText")}
+          maxLength={32000}
+          name="sourceText"
+          rows={5}
+          size="sm"
+        />
         <p className="text-sm text-mute">{t("missingHint")}</p>
-        <label className="block text-sm">
-          {t("missingReason")}
-          <textarea
-            aria-label={t("missingReason")}
-            className={`${textareaClass} mt-1`}
-            maxLength={1000}
-            name="missingReason"
-            rows={2}
-          />
-        </label>
+        <TextareaField
+          aria-label={t("missingReason")}
+          maxLength={1000}
+          name="missingReason"
+          rows={2}
+          size="sm"
+        />
         {record?.missingEvidence.map((entry, index) => (
-          <label
+          <CheckboxField
             key={`missing:${index}`}
-            className="flex items-start gap-2 text-sm"
-          >
-            <input
-              defaultChecked
-              name="retainedMissing"
-              type="checkbox"
-              value={index}
-            />
-            <span>
-              {t("retainMissing")}: {entry.reason}
-            </span>
-          </label>
+            defaultSelected
+            name="retainedMissing"
+            value={String(index)}
+          >{`${t("retainMissing")}: ${entry.reason}`}</CheckboxField>
         ))}
         {record?.limitations.map((entry, index) => (
-          <label
+          <CheckboxField
             key={`limitation:${index}`}
-            className="flex items-start gap-2 text-sm"
-          >
-            <input
-              defaultChecked
-              name="retainedLimitations"
-              type="checkbox"
-              value={index}
-            />
-            <span>
-              {t("retainLimitation")}: {entry}
-            </span>
-          </label>
+            defaultSelected
+            name="retainedLimitations"
+            value={String(index)}
+          >{`${t("retainLimitation")}: ${entry}`}</CheckboxField>
         ))}
-        <label className="block text-sm">
-          {t("limitationsInput")}
-          <textarea
-            aria-label={t("limitations")}
-            className={`${textareaClass} mt-1`}
-            maxLength={1000}
-            name="limitations"
-            rows={3}
-          />
-        </label>
+        <TextareaField
+          aria-label={t("limitations")}
+          maxLength={1000}
+          name="limitations"
+          rows={3}
+          size="sm"
+        />
       </fieldset>
       {error ? (
         <p className="text-sm text-danger" role="alert">

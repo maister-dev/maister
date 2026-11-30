@@ -2680,12 +2680,15 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Scheduler job id already exists.
+          description: Duplicate job ID with reason `scheduler_job_id_in_use`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Invalid body or per-kind target.
+          description: |
+            Invalid body or per-kind target. Service validation can return
+            `scheduler_job_target_invalid` or `scheduler_job_cadence_invalid`
+            in `details.reason`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -2733,12 +2736,15 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Scheduler job not found.
+          description: Job missing with reason `scheduler_job_missing`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Invalid body or per-kind target.
+          description: |
+            Invalid body or per-kind target. Service validation can return
+            `scheduler_job_target_invalid` or `scheduler_job_cadence_invalid`
+            in `details.reason`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -2747,9 +2753,9 @@ paths:
       summary: (M24) Delete a scheduler job
       description: |
         Admin-only. Deletes the job and cascades its attempt ledger. The
-        default seeded jobs are re-seeded on the next tick. The designed
-        `/admin/scheduler` UI hides delete on seeded singleton rows and
-        confirmation-gates delete for custom jobs.
+        service refuses all system-managed job kinds. The `/admin/scheduler`
+        editor hides Delete for system-managed jobs and seeded singleton rows.
+        It confirms deletion for eligible jobs.
       operationId: deleteAdminSchedulerJob
       parameters:
         - name: jobId
@@ -2769,7 +2775,9 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Scheduler job not found.
+          description: |
+            Job missing (`scheduler_job_missing`) or system managed
+            (`scheduler_job_system_managed`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7929,7 +7937,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Email already registered (`CONFLICT`).
+          description: Email already registered (`CONFLICT` with reason `admin_user_email_in_use`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7974,8 +7982,10 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
           description: |
-            Duplicate email (`CONFLICT`), or self-disable / self-demote /
-            last-active-admin invariant violated (`PRECONDITION`).
+            Duplicate email returns `CONFLICT` with `admin_user_email_in_use`
+            in `details.reason`. The `PRECONDITION` reasons are
+            `admin_user_self_disable`, `admin_user_self_demote`,
+            `admin_user_last_active_admin`, and `admin_user_missing`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7990,10 +8000,11 @@ paths:
       description: |
         Admin-only (`requireGlobalRole("admin")`). Permanently removes the
         account. Eligible accounts are those that are `pending`, have never
-        signed in, and have no content references (runs, tasks, assignments,
-        project memberships, token ownership/creation metadata). Accounts that
-        do not meet this predicate should be disabled instead. The route
-        prevents self-delete (`PRECONDITION`).
+        signed in, and have no protected references as creators of runs,
+        scratch runs or tasks, owners of node attempts or workspace promotions,
+        actor identities, or owners or creators of project tokens. Project
+        memberships, sessions, and sign-in accounts cascade on deletion.
+        The route prevents self-delete (`PRECONDITION`).
       operationId: deleteAdminUser
       parameters:
         - name: userId
@@ -8014,10 +8025,10 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
           description: |
-            Account is not eligible for hard-delete — it is not `pending`,
-            has signed in, or has content references (`PRECONDITION`); or
-            the caller is attempting to self-delete (`PRECONDITION`). Use
-            the aggregating PATCH to disable instead.
+            `PRECONDITION` with `details.reason` of
+            `admin_user_delete_ineligible`, `admin_user_delete_referenced`,
+            `admin_user_self_delete`, or `admin_user_missing`. The aggregating
+            PATCH can disable an ineligible or referenced account.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }

@@ -27,7 +27,7 @@ export async function prepareKnowledgeReview(
   const labels = reviewLabels[locale];
 
   await page.getByRole("link", { name: labels.link, exact: true }).click();
-  const preview = page.getByRole("dialog", { name: title, exact: true });
+  const preview = page.getByRole("region", { name: title, exact: true });
 
   await expect(preview).toBeVisible();
   if (expectedAssertion !== undefined) {
@@ -40,7 +40,10 @@ export async function prepareKnowledgeReview(
     .click();
   const reviews = page.getByRole("region", { name: labels.group, exact: true });
 
-  await reviews.getByRole("checkbox", { name: title, exact: true }).check();
+  const selected = reviews.getByRole("checkbox", { name: title, exact: true });
+
+  if (!(await selected.isChecked())) await selected.press("Space");
+  await expect(selected).toBeChecked();
   await reviews.getByLabel(labels.reason, { exact: true }).fill(reason);
 
   return reviews;

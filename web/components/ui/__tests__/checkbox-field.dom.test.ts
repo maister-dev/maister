@@ -36,6 +36,46 @@ function mount(element: React.ReactElement): HTMLElement {
 }
 
 describe("UIA-07 web/components/ui/checkbox-field.tsx", () => {
+  it("UT-UIB-03 reconciles GET-form defaults without replacing the native input", () => {
+    const host = document.createElement("div");
+
+    document.body.append(host);
+
+    const root = createRoot(host);
+    const onChange = vi.fn();
+
+    roots.push(root);
+
+    function render(defaultSelected: boolean): void {
+      act(() =>
+        root.render(
+          createElement(
+            "form",
+            null,
+            createElement(
+              CheckboxField,
+              { defaultSelected, name: "mine", onChange, value: "1" },
+              "Mine",
+            ),
+          ),
+        ),
+      );
+    }
+
+    render(true);
+
+    const form = host.querySelector("form")!;
+    const input = form.querySelector("input")!;
+
+    expect(new FormData(form).get("mine")).toBe("1");
+    render(false);
+    expect(new FormData(form).has("mine")).toBe(false);
+    render(true);
+    expect(new FormData(form).get("mine")).toBe("1");
+    expect(form.querySelector("input")).toBe(input);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("renders CheckboxField with an accessible input (display !== none), toggles on click, and honors name/value/indeterminate/disabled", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const onChange = vi.fn();

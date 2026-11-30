@@ -34,6 +34,7 @@ export interface TabsProps {
   tone?: TabsTone;
   ariaLabel?: string;
   className?: string;
+  disabled?: boolean;
   testId?: string;
 }
 
@@ -126,6 +127,7 @@ export function Tabs({
   activeKey,
   ariaLabel,
   className,
+  disabled = false,
   items,
   layout = "inline",
   mode = "tabs",
@@ -134,7 +136,7 @@ export function Tabs({
   testId,
   tone = "mono",
 }: TabsProps): ReactElement {
-  const adapter = ARIA_MODE_ADAPTERS[mode];
+  const adapter: ModeAdapter = ARIA_MODE_ADAPTERS[mode];
   const Container = adapter.containerTag;
   const trackSlots = tabsRecipe({ layout, size, tone });
   const activeSlots = tabsRecipe({ active: true, layout, size, tone });
@@ -162,6 +164,21 @@ export function Tabs({
           </>
         );
 
+        if (item.href !== undefined && disabled) {
+          return (
+            <span
+              key={item.key}
+              {...itemAria}
+              aria-disabled
+              className={itemSlots.tab({ className: "opacity-50" })}
+              data-testid={item.testId}
+              role={itemAria.role ?? "link"}
+            >
+              {inner}
+            </span>
+          );
+        }
+
         if (item.href !== undefined) {
           return (
             <Link
@@ -178,7 +195,9 @@ export function Tabs({
           );
         }
 
-        const useRoving = Boolean(adapter.rovingKeyboard && onSelect);
+        const useRoving = Boolean(
+          !disabled && adapter.rovingKeyboard && onSelect,
+        );
         const rovingTabIndex = useRoving
           ? isActive || (!hasActiveMatch && index === 0)
             ? 0
@@ -191,9 +210,12 @@ export function Tabs({
             {...itemAria}
             className={itemSlots.tab()}
             data-testid={item.testId}
+            disabled={disabled}
             tabIndex={rovingTabIndex}
             type="button"
-            onClick={onSelect ? () => onSelect(item.key) : undefined}
+            onClick={
+              disabled || !onSelect ? undefined : () => onSelect(item.key)
+            }
             onKeyDown={
               useRoving && onSelect
                 ? (event) => handleRovingKeyDown(event, index, items, onSelect)

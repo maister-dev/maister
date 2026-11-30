@@ -81,7 +81,7 @@ async function scheduleFromLaunchDialog(input: {
   return body.intent.id;
 }
 
-test("Automations: schedule, inspect overdue recovery, cancel, and show a safe terminal refusal", async ({
+test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and show a safe terminal refusal", async ({
   page,
 }) => {
   const fx = loadFixtures().byKey.board;

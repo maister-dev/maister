@@ -8,7 +8,6 @@ import {
   NoSymbolIcon,
   PencilSquareIcon,
   TrashIcon,
-  XMarkIcon,
 } from "@heroicons/react/24/outline";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
@@ -16,6 +15,10 @@ import { useTranslations } from "next-intl";
 
 import { claudeContextWindow } from "../../../runtime/acp-context";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { apiErrorText, readApiError, readApiErrorBody } from "@/lib/api-error";
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import {
   AcpRunnerModal,
   type PresetRow as ModalPresetRow,
@@ -81,20 +84,12 @@ function statusDot(runner: RunnerRow, labels: ReadinessLabels): ReactElement {
   );
 }
 
-async function patchJson(url: string, body: unknown): Promise<void> {
-  const response = await fetch(url, {
+function patchJson(url: string, body: object): Promise<Response> {
+  return fetch(url, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as {
-      message?: string;
-    } | null;
-
-    throw new Error(payload?.message ?? `request failed: ${response.status}`);
-  }
 }
 
 export function AcpRunnersPanel({
@@ -104,6 +99,7 @@ export function AcpRunnersPanel({
   unavailableAdapters,
 }: Props): ReactElement {
   const t = useTranslations("settings");
+  const tApi = useTranslations("apiErrors");
   const contextText = useTranslations("contextUsage");
   const router = useRouter();
   const [, startTransition] = useTransition();
@@ -129,6 +125,8 @@ export function AcpRunnersPanel({
     null,
   );
 
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
   const refresh = (): void => startTransition(() => router.refresh());
   const defaultRunner = runners.find(
     (runner) => runner.id === selectedDefaultRunnerId,
@@ -144,12 +142,19 @@ export function AcpRunnersPanel({
     setPending("default");
     setError(null);
     try {
-      await patchJson("/api/admin/acp-runners", {
+      const res = await patchJson("/api/admin/acp-runners", {
         defaultRunnerId: selectedDefaultRunnerId,
       });
+
+      if (!res.ok) {
+        setError(await readApiError(res, tApi));
+
+        return;
+      }
+
       refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError(tApi("requestFailed"));
     } finally {
       setPending(null);
     }
@@ -162,45 +167,61 @@ export function AcpRunnersPanel({
     setPending(runnerId);
     setError(null);
     try {
-      await patchJson(`/api/admin/acp-runners/${runnerId}`, { enabled });
+      const res = await patchJson(
+        `/api/admin/acp-runners/${encodeURIComponent(runnerId)}`,
+        { enabled },
+      );
+
+      if (!res.ok) {
+        const failure = await readApiErrorBody(res);
+
+        setError(
+          failure?.code === "CONFLICT" && !enabled
+            ? t("runnerDisableReferenced")
+            : apiErrorText(failure, tApi),
+        );
+
+        return;
+      }
+
       refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError(tApi("requestFailed"));
     } finally {
       setPending(null);
     }
   }
 
   async function deleteRunner(runnerId: string): Promise<void> {
-    setPending(runnerId);
-    setError(null);
-    try {
-      const res = await fetch(`/api/admin/acp-runners/${runnerId}`, {
-        method: "DELETE",
-      });
+    if (pending !== null) return;
 
-      if (res.status === 204) {
-        setConfirmingDeleteId(null);
-        refresh();
+    setPending(runnerId);
+    setDeleteError(null);
+
+    try {
+      const res = await fetch(
+        `/api/admin/acp-runners/${encodeURIComponent(runnerId)}`,
+        {
+          method: "DELETE",
+        },
+      );
+
+      if (!res.ok) {
+        const failure = await readApiErrorBody(res);
+
+        setDeleteError(
+          failure?.code === "CONFLICT"
+            ? t("runnerDeleteReferenced")
+            : apiErrorText(failure, tApi),
+        );
 
         return;
       }
 
-      const payload = (await res.json().catch(() => null)) as {
-        code?: string;
-        message?: string;
-      } | null;
-
-      // The DELETE usage-guard returns 409 CONFLICT when the runner is still
-      // referenced (platform/project/flow default, active run, …) — surface the
-      // same explanation the edit-modal delete shows.
-      setError(
-        payload?.code === "CONFLICT"
-          ? `${t("deleteBlockedTitle")}: ${payload.message ?? t("deleteBlockedIntro")}`
-          : (payload?.message ?? `request failed: ${res.status}`),
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setConfirmingDeleteId(null);
+      refresh();
+    } catch {
+      setDeleteError(tApi("requestFailed"));
     } finally {
       setPending(null);
     }
@@ -210,37 +231,30 @@ export function AcpRunnersPanel({
     <section className="mt-8 first:mt-0">
       <div className="mb-4 flex flex-col gap-3">
         <div className="flex flex-wrap items-end gap-3">
-          <label className="flex min-w-[260px] flex-1 flex-col gap-1.5">
-            <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-              {t("platformDefaultRunner")}
-            </span>
-            <select
-              className="h-10 rounded-[8px] border border-line bg-paper px-3 text-[13px] text-ink outline-none"
-              value={selectedDefaultRunnerId}
-              onChange={(event) =>
-                setSelectedDefaultRunnerId(event.target.value)
-              }
-            >
-              {defaultRunnerId ? null : (
-                <option disabled value="">
-                  {t("platformDefaultUnset")}
-                </option>
-              )}
-              {runners.map((runner) => (
-                <option
-                  key={runner.id}
-                  disabled={
-                    !runner.enabled || runner.readinessStatus !== "Ready"
-                  }
-                  value={runner.id}
-                >
-                  {runner.id}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className="h-10 rounded-[8px] border border-line bg-ink px-4 text-[13px] font-semibold text-paper disabled:opacity-50"
+          <SelectField
+            className="min-w-[260px] flex-1"
+            label={t("platformDefaultRunner")}
+            options={[
+              ...(!defaultRunnerId
+                ? [
+                    {
+                      value: "",
+                      label: t("platformDefaultUnset"),
+                      disabled: true,
+                    },
+                  ]
+                : []),
+              ...runners.map((runner) => ({
+                value: runner.id,
+                label: runner.id,
+                disabled: !runner.enabled || runner.readinessStatus !== "Ready",
+              })),
+            ]}
+            size="sm"
+            value={selectedDefaultRunnerId}
+            onChange={setSelectedDefaultRunnerId}
+          />
+          <Button
             disabled={
               pending !== null ||
               !defaultRunner ||
@@ -248,11 +262,13 @@ export function AcpRunnersPanel({
               defaultRunner.readinessStatus !== "Ready" ||
               selectedDefaultRunnerId === defaultRunnerId
             }
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => void saveDefaultRunner()}
           >
             {t("save")}
-          </button>
+          </Button>
           <AddButton
             label={t("addRunner")}
             onClick={() => {
@@ -317,80 +333,58 @@ export function AcpRunnersPanel({
                 </td>
                 <td className="px-4 py-3">
                   <div className="flex items-center justify-end gap-1.5">
-                    {confirmingDeleteId === runner.id ? (
-                      <>
-                        <button
-                          aria-label={t("deleteConfirm")}
-                          className="grid h-8 w-8 place-items-center rounded-[8px] border border-danger bg-danger text-white disabled:opacity-50"
-                          disabled={pending !== null}
-                          title={t("deleteConfirm")}
-                          type="button"
-                          onClick={() => void deleteRunner(runner.id)}
-                        >
-                          <TrashIcon aria-hidden="true" className="h-4 w-4" />
-                        </button>
-                        <button
-                          aria-label={t("cancel")}
-                          className="grid h-8 w-8 place-items-center rounded-[8px] border border-line text-mute hover:text-ink disabled:opacity-50"
-                          disabled={pending !== null}
-                          title={t("cancel")}
-                          type="button"
-                          onClick={() => setConfirmingDeleteId(null)}
-                        >
-                          <XMarkIcon aria-hidden="true" className="h-4 w-4" />
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          aria-label={t("editAction")}
-                          className="grid h-8 w-8 place-items-center rounded-[8px] border border-line text-ink hover:border-mute disabled:opacity-50"
-                          disabled={pending !== null}
-                          title={t("editAction")}
-                          type="button"
-                          onClick={() => setEditing(runner)}
-                        >
-                          <PencilSquareIcon
-                            aria-hidden="true"
-                            className="h-4 w-4"
-                          />
-                        </button>
-                        <button
-                          className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line px-2.5 text-[12px] font-semibold text-ink hover:border-mute disabled:opacity-50"
-                          disabled={
-                            pending !== null ||
-                            (runner.id === defaultRunnerId && runner.enabled)
-                          }
-                          type="button"
-                          onClick={() =>
-                            void setRunnerEnabled(runner.id, !runner.enabled)
-                          }
-                        >
-                          {runner.enabled ? (
-                            <NoSymbolIcon
-                              aria-hidden="true"
-                              className="h-4 w-4"
-                            />
-                          ) : (
-                            <CheckCircleIcon
-                              aria-hidden="true"
-                              className="h-4 w-4"
-                            />
-                          )}
-                          {runner.enabled ? t("disable") : t("enable")}
-                        </button>
-                        <button
-                          aria-label={t("deleteRunner")}
-                          className="grid h-8 w-8 place-items-center rounded-[8px] border border-danger/40 text-danger hover:border-danger hover:bg-danger-soft disabled:opacity-50"
-                          disabled={pending !== null}
-                          title={t("deleteRunner")}
-                          type="button"
-                          onClick={() => setConfirmingDeleteId(runner.id)}
-                        >
-                          <TrashIcon aria-hidden="true" className="h-4 w-4" />
-                        </button>
-                      </>
-                    )}
+                    <Button
+                      isIconOnly
+                      aria-label={t("editAction")}
+                      disabled={pending !== null}
+                      size="sm"
+                      title={t("editAction")}
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setEditing(runner)}
+                    >
+                      <PencilSquareIcon
+                        aria-hidden="true"
+                        className="h-4 w-4"
+                      />
+                    </Button>
+                    <Button
+                      disabled={
+                        pending !== null ||
+                        (runner.id === defaultRunnerId && runner.enabled)
+                      }
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={() =>
+                        void setRunnerEnabled(runner.id, !runner.enabled)
+                      }
+                    >
+                      {runner.enabled ? (
+                        <NoSymbolIcon aria-hidden="true" className="h-4 w-4" />
+                      ) : (
+                        <CheckCircleIcon
+                          aria-hidden="true"
+                          className="h-4 w-4"
+                        />
+                      )}
+                      {runner.enabled ? t("disable") : t("enable")}
+                    </Button>
+                    <Button
+                      isIconOnly
+                      aria-label={t("deleteRunner")}
+                      disabled={pending !== null}
+                      size="sm"
+                      title={t("deleteRunner")}
+                      type="button"
+                      variant="danger-soft"
+                      onClick={() => {
+                        setDeleteError(null);
+                        setConfirmingDeleteId(runner.id);
+                      }}
+                    >
+                      <TrashIcon aria-hidden="true" className="h-4 w-4" />
+                    </Button>
                   </div>
                 </td>
               </tr>
@@ -420,21 +414,36 @@ export function AcpRunnersPanel({
                     : ""}
                 </div>
               </div>
-              <button
-                className="h-8 shrink-0 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink hover:border-mute"
+              <Button
+                className="shrink-0"
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => {
                   setUsePresetId(preset.id);
                   setCreating(true);
                 }}
               >
                 {t("usePreset")}
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
       </details>
 
+      {confirmingDeleteId ? (
+        <ConfirmDeleteDialog
+          body={t("deleteConfirm", { id: confirmingDeleteId })}
+          busy={pending !== null}
+          cancelLabel={t("cancel")}
+          confirmLabel={t("deleteRunner")}
+          error={deleteError}
+          testId="runner-row-delete-confirm"
+          title={t("deleteRunnerTitle")}
+          onClose={() => setConfirmingDeleteId(null)}
+          onConfirm={() => void deleteRunner(confirmingDeleteId)}
+        />
+      ) : null}
       {creating || editing ? (
         <AcpRunnerModal
           initialPresetId={usePresetId ?? undefined}

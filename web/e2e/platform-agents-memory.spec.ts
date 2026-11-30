@@ -79,7 +79,7 @@ test("AV-17 edits Markdown through Memory and restores a revision on a narrow sc
   await source.fill("# Updated note");
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(
-    memory.getByText("# Updated note", { exact: true }),
+    memory.getByRole("heading", { name: "Updated note", exact: true }),
   ).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await context.addCookies([

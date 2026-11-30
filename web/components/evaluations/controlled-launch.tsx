@@ -5,9 +5,13 @@ import type { ReactElement } from "react";
 
 import { PlayIcon, PlusIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useTranslations } from "next-intl";
 
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { SelectField } from "@/components/ui/select-field";
+import { ModalSurface } from "@/components/ui/modal";
 import { evalErrorKey, evalRequest } from "@/components/evaluations/api-error";
 import {
   PreflightVerdict,
@@ -280,22 +284,19 @@ function OverlayInputs({
           className="col-span-2 grid grid-cols-2 gap-2 border-0 p-0"
         >
           {(["add", "remove"] as const).map((dir) => (
-            <label key={dir} className="flex flex-col gap-1">
-              <span className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.08em] text-mute">
-                {t(`launch.overlay.${cls}.${dir}`)}
-              </span>
-              <input
-                className="rounded-md border border-line bg-paper px-2 py-1.5 font-mono text-[11px] text-ink"
-                list={`${listId}-${cls}`}
-                value={variant.overlay[cls][dir]}
-                onChange={(e) =>
-                  onChange({
-                    ...variant.overlay,
-                    [cls]: { ...variant.overlay[cls], [dir]: e.target.value },
-                  })
-                }
-              />
-            </label>
+            <TextField
+              key={dir}
+              label={t(`launch.overlay.${cls}.${dir}`)}
+              list={`${listId}-${cls}`}
+              size="sm"
+              value={variant.overlay[cls][dir]}
+              onChange={(nextValue) =>
+                onChange({
+                  ...variant.overlay,
+                  [cls]: { ...variant.overlay[cls], [dir]: nextValue },
+                })
+              }
+            />
           ))}
           <datalist id={`${listId}-${cls}`}>
             {overlayCatalog[cls].map((ref) => (
@@ -332,21 +333,23 @@ export function VariantEditorFields({
   return (
     <fieldset className="rounded-[10px] border border-line bg-ivory p-3">
       <legend className="flex items-center gap-2 px-1">
-        <input
+        <TextField
           aria-label={t("launch.variantLabel")}
-          className="rounded-md border border-line bg-paper px-2 py-1 text-[12px] font-semibold text-ink"
+          size="sm"
           value={variant.label}
-          onChange={(e) => onChange({ ...variant, label: e.target.value })}
+          onChange={(nextValue) => onChange({ ...variant, label: nextValue })}
         />
         {canRemove ? (
-          <button
+          <Button
+            isIconOnly
             aria-label={t("launch.removeVariant")}
-            className="inline-flex h-6 w-6 items-center justify-center rounded border border-line bg-paper text-mute hover:text-danger"
+            size="sm"
             type="button"
+            variant="danger-soft"
             onClick={onRemove}
           >
             <XMarkIcon aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         ) : null}
       </legend>
 
@@ -355,106 +358,78 @@ export function VariantEditorFields({
           <p className="text-[11px] text-mute">{t("launch.noSlots")}</p>
         ) : (
           scaffold.slotKeys.map((slotKey) => (
-            <label key={slotKey} className="flex flex-col gap-1">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-                {t("launch.runnerFor", { slot: slotKey })}
-              </span>
-              <select
-                className="rounded-md border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink"
-                value={variant.slotRunners[slotKey] ?? ""}
-                onChange={(e) =>
-                  onChange({
-                    ...variant,
-                    slotRunners: {
-                      ...variant.slotRunners,
-                      [slotKey]: e.target.value,
-                    },
-                  })
-                }
-              >
-                <option value="">{t("launch.runnerDefault")}</option>
-                {runnerOptions.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.model} · {r.capabilityAgent}
-                    {r.ready ? "" : ` (${t("launch.runnerNotReady")})`}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))
-        )}
-
-        <label className="flex flex-col gap-1">
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-            {t("launch.packagePin")}
-          </span>
-          <select
-            className="rounded-md border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink disabled:opacity-50"
-            disabled={pinOptions.length === 0}
-            value={variant.packageInstallId}
-            onChange={(e) =>
-              onChange({ ...variant, packageInstallId: e.target.value })
-            }
-          >
-            <option value="">{t("launch.packagePinNone")}</option>
-            {pinOptions.map((option) => (
-              <option
-                key={option.packageInstallId}
-                value={option.packageInstallId}
-              >
-                {option.packageName} · {option.versionLabel} (
-                {option.kind === "local_cut"
-                  ? t("launch.pinLocalCut")
-                  : t("launch.pinUpstream")}
-                )
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <div className="grid grid-cols-2 gap-2">
-          <label className="flex flex-col gap-1">
-            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-              {t("launch.policy")}
-            </span>
-            <select
-              className="rounded-md border border-line bg-paper px-2 py-1.5 text-[12px] text-ink"
-              value={variant.policyPreset}
-              onChange={(e) =>
+            <SelectField
+              key={slotKey}
+              label={t("launch.runnerFor", { slot: slotKey })}
+              options={[
+                { value: "", label: t("launch.runnerDefault") },
+                ...runnerOptions.map((runner) => ({
+                  value: runner.id,
+                  label: `${runner.model} · ${runner.capabilityAgent}${runner.ready ? "" : ` (${t("launch.runnerNotReady")})`}`,
+                })),
+              ]}
+              value={variant.slotRunners[slotKey] ?? ""}
+              onChange={(value) =>
                 onChange({
                   ...variant,
-                  policyPreset: e.target.value as ExecutionPreset,
-                })
-              }
-            >
-              {EXECUTION_PRESETS.map((preset) => (
-                <option key={preset} value={preset}>
-                  {t(`policy.${preset}`)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-              {t("launch.replicates")}
-            </span>
-            <input
-              className="rounded-md border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink"
-              max={32}
-              min={1}
-              type="number"
-              value={variant.replicateCount}
-              onChange={(e) =>
-                onChange({
-                  ...variant,
-                  replicateCount: Math.max(
-                    1,
-                    Math.min(32, Number(e.target.value) || 1),
-                  ),
+                  slotRunners: { ...variant.slotRunners, [slotKey]: value },
                 })
               }
             />
-          </label>
+          ))
+        )}
+
+        <SelectField
+          disabled={pinOptions.length === 0}
+          label={t("launch.packagePin")}
+          options={[
+            { value: "", label: t("launch.packagePinNone") },
+            ...pinOptions.map((option) => ({
+              value: option.packageInstallId,
+              label: `${option.packageName} · ${option.versionLabel} (${t(option.kind === "local_cut" ? "launch.pinLocalCut" : "launch.pinUpstream")})`,
+            })),
+          ]}
+          value={variant.packageInstallId}
+          onChange={(value) =>
+            onChange({ ...variant, packageInstallId: value })
+          }
+        />
+
+        <div className="grid grid-cols-2 gap-2">
+          <SelectField
+            label={t("launch.policy")}
+            options={[
+              ...EXECUTION_PRESETS.map((preset) => ({
+                value: preset,
+                label: t(`policy.${preset}`),
+              })),
+            ]}
+            size="sm"
+            value={variant.policyPreset}
+            onChange={(nextValue) =>
+              onChange({
+                ...variant,
+                policyPreset: nextValue as ExecutionPreset,
+              })
+            }
+          />
+          <TextField
+            label={t("launch.replicates")}
+            max={32}
+            min={1}
+            size="sm"
+            type="number"
+            value={String(variant.replicateCount)}
+            onChange={(nextValue) =>
+              onChange({
+                ...variant,
+                replicateCount: Math.max(
+                  1,
+                  Math.min(32, Number(nextValue) || 1),
+                ),
+              })
+            }
+          />
         </div>
 
         <OverlayInputs
@@ -538,103 +513,22 @@ export function BatchStatusStrip({
         ))}
       </ul>
       {hasFailed ? (
-        <button
-          className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
+        <Button
+          className="mt-2"
           disabled={retrying}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={onRetry}
         >
           {retrying ? t("launch.retrying") : t("launch.retry")}
-        </button>
+        </Button>
       ) : null}
     </section>
   );
 }
 
 // ── Modal shell (portal to body, focus trap/restore, Escape, scroll-lock) ─────
-
-function LaunchModal({
-  titleId,
-  onClose,
-  children,
-}: {
-  titleId: string;
-  onClose: () => void;
-  children: React.ReactNode;
-}): ReactElement | null {
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const restoreRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    restoreRef.current = document.activeElement as HTMLElement | null;
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-    // Initial focus on the panel so the focus trap has an anchor.
-    panelRef.current?.focus();
-
-    function onKeyDown(e: KeyboardEvent): void {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-
-        return;
-      }
-      if (e.key !== "Tab" || !panelRef.current) return;
-
-      const focusable = panelRef.current.querySelectorAll<HTMLElement>(
-        'a[href],button:not([disabled]),textarea,input,select,[tabindex]:not([tabindex="-1"])',
-      );
-
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      restoreRef.current?.focus();
-    };
-  }, [onClose]);
-
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <button
-        aria-hidden="true"
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.45)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={panelRef}
-        aria-labelledby={titleId}
-        aria-modal="true"
-        className="relative flex max-h-[85vh] w-full max-w-[880px] flex-col overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]"
-        role="dialog"
-        tabIndex={-1}
-      >
-        {children}
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
-// ── Stateful shell ────────────────────────────────────────────────────────────
 
 export function ControlledLaunch({
   slug,
@@ -840,16 +734,17 @@ export function ControlledLaunch({
         <h2 className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
           {t("launch.section")}
         </h2>
-        <button
-          className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line bg-paper px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
+        <Button
           disabled={launchDisabled}
+          size="sm"
           title={launchDisabled ? t(disabledReasonKey) : undefined}
           type="button"
+          variant="secondary"
           onClick={openDialog}
         >
           <PlayIcon aria-hidden="true" className="h-4 w-4" />
           {t("launch.trigger")}
-        </button>
+        </Button>
       </div>
 
       {launchDisabled ? (
@@ -865,144 +760,144 @@ export function ControlledLaunch({
       ) : null}
 
       {open && scaffold ? (
-        <LaunchModal titleId={titleId} onClose={() => setOpen(false)}>
-          <header className="flex items-center justify-between border-b border-line px-5 py-4">
-            <h2 className="m-0 text-base font-bold text-ink" id={titleId}>
-              {t("launch.title")}
-            </h2>
-            <button
-              aria-label={t("launch.close")}
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-mute hover:text-ink"
-              type="button"
-              onClick={() => setOpen(false)}
-            >
-              <XMarkIcon aria-hidden="true" className="h-4 w-4" />
-            </button>
-          </header>
-
-          <div className="flex-1 space-y-4 overflow-auto px-5 py-5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-                {t("launch.variants")} ({variants.length})
-              </h3>
-              <button
-                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line bg-paper px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
-                disabled={variants.length >= 12}
+        <ModalSurface
+          isOpen
+          bodyClassName="space-y-4"
+          busy={busy !== null}
+          closeLabel={t("launch.cancel")}
+          footer={
+            <>
+              <Button
+                disabled={busy !== null}
+                size="sm"
                 type="button"
-                onClick={() => {
-                  const seed = seedRef.current;
-
-                  seedRef.current += 1;
-                  setVariants((cur) => [
-                    ...cur,
-                    makeVariant(seed, `Variant ${cur.length + 1}`),
-                  ]);
-                }}
+                variant="secondary"
+                onClick={() => setOpen(false)}
               >
-                <PlusIcon aria-hidden="true" className="h-4 w-4" />
-                {t("launch.addVariant")}
-              </button>
-            </div>
+                {t("launch.cancel")}
+              </Button>
+              <Button
+                disabled={busy !== null}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => void preview()}
+              >
+                {busy === "preview"
+                  ? t("launch.previewing")
+                  : t("launch.preview")}
+              </Button>
+              <Button
+                disabled={busy !== null}
+                size="sm"
+                type="button"
+                variant="primary"
+                onClick={() => void launch()}
+              >
+                <PlayIcon aria-hidden="true" className="h-4 w-4" />
+                {busy === "launch"
+                  ? t("launch.launching")
+                  : t("launch.confirm")}
+              </Button>
+            </>
+          }
+          size="xl"
+          title={t("launch.title")}
+          titleId={titleId}
+          onClose={() => setOpen(false)}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
+              {t("launch.variants")} ({variants.length})
+            </h3>
+            <Button
+              disabled={variants.length >= 12}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                const seed = seedRef.current;
 
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {variants.map((variant) => (
-                <VariantEditorFields
-                  key={variant.id}
-                  canRemove={variants.length > 1}
-                  overlayCatalog={context.overlayCatalog}
-                  pinOptions={pinOptions}
-                  runnerOptions={context.runnerOptions}
-                  scaffold={scaffold}
-                  variant={variant}
-                  onChange={(next) =>
-                    setVariants((cur) =>
-                      cur.map((v) => (v.id === variant.id ? next : v)),
-                    )
-                  }
-                  onRemove={() =>
-                    setVariants((cur) => cur.filter((v) => v.id !== variant.id))
-                  }
-                />
-              ))}
-            </div>
-
-            {context.existingRecipes.length > 0 ? (
-              <details className="rounded-[10px] border border-line bg-ivory p-3">
-                <summary className="cursor-pointer font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
-                  {t("launch.reuse")}
-                </summary>
-                <ul className="mt-2 grid list-none gap-1 p-0">
-                  {context.existingRecipes.map((recipe) => (
-                    <li key={recipe.id}>
-                      <label className="flex items-center gap-2 text-[12px] text-ink">
-                        <input
-                          checked={selectedRecipes.has(recipe.id)}
-                          type="checkbox"
-                          onChange={(e) =>
-                            setSelectedRecipes((prev) => {
-                              const next = new Set(prev);
-
-                              if (e.target.checked) next.add(recipe.id);
-                              else next.delete(recipe.id);
-
-                              return next;
-                            })
-                          }
-                        />
-                        <span className="font-semibold">{recipe.label}</span>
-                        <span className="font-mono text-[11px] text-mute">
-                          {recipe.key}
-                        </span>
-                      </label>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            ) : null}
-
-            {verdicts ? (
-              <PreflightPreviewList
-                labels={variants.map((v) => v.label)}
-                verdicts={verdicts}
-              />
-            ) : null}
-
-            {error ? (
-              <p className="text-[12px] text-danger" role="alert">
-                {error}
-              </p>
-            ) : null}
+                seedRef.current += 1;
+                setVariants((cur) => [
+                  ...cur,
+                  makeVariant(seed, `Variant ${cur.length + 1}`),
+                ]);
+              }}
+            >
+              <PlusIcon aria-hidden="true" className="h-4 w-4" />
+              {t("launch.addVariant")}
+            </Button>
           </div>
 
-          <footer className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">
-            <button
-              className="inline-flex h-9 items-center rounded-[8px] border border-line bg-paper px-3 text-[12px] font-semibold text-mute hover:text-ink"
-              type="button"
-              onClick={() => setOpen(false)}
-            >
-              {t("launch.cancel")}
-            </button>
-            <button
-              className="inline-flex h-9 items-center rounded-[8px] border border-line bg-paper px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
-              disabled={busy !== null}
-              type="button"
-              onClick={() => void preview()}
-            >
-              {busy === "preview"
-                ? t("launch.previewing")
-                : t("launch.preview")}
-            </button>
-            <button
-              className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line bg-ink px-4 text-[12px] font-semibold text-paper disabled:opacity-50"
-              disabled={busy !== null}
-              type="button"
-              onClick={() => void launch()}
-            >
-              <PlayIcon aria-hidden="true" className="h-4 w-4" />
-              {busy === "launch" ? t("launch.launching") : t("launch.confirm")}
-            </button>
-          </footer>
-        </LaunchModal>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {variants.map((variant) => (
+              <VariantEditorFields
+                key={variant.id}
+                canRemove={variants.length > 1}
+                overlayCatalog={context.overlayCatalog}
+                pinOptions={pinOptions}
+                runnerOptions={context.runnerOptions}
+                scaffold={scaffold}
+                variant={variant}
+                onChange={(next) =>
+                  setVariants((cur) =>
+                    cur.map((v) => (v.id === variant.id ? next : v)),
+                  )
+                }
+                onRemove={() =>
+                  setVariants((cur) => cur.filter((v) => v.id !== variant.id))
+                }
+              />
+            ))}
+          </div>
+
+          {context.existingRecipes.length > 0 ? (
+            <details className="rounded-[10px] border border-line bg-ivory p-3">
+              <summary className="cursor-pointer font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">
+                {t("launch.reuse")}
+              </summary>
+              <ul className="mt-2 grid list-none gap-1 p-0">
+                {context.existingRecipes.map((recipe) => (
+                  <li key={recipe.id}>
+                    <CheckboxField
+                      isSelected={selectedRecipes.has(recipe.id)}
+
+                      onChange={(checked) =>
+                        setSelectedRecipes((prev) => {
+                          const next = new Set(prev);
+
+                          if (checked) next.add(recipe.id);
+                          else next.delete(recipe.id);
+
+                          return next;
+                        })
+                      }
+                    >
+                      <span className="font-semibold">{recipe.label}</span>
+                      <span className="font-mono text-[11px] text-mute">
+                        {recipe.key}
+                      </span>
+                    </CheckboxField>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+
+          {verdicts ? (
+            <PreflightPreviewList
+              labels={variants.map((v) => v.label)}
+              verdicts={verdicts}
+            />
+          ) : null}
+
+          {error ? (
+            <p className="text-[12px] text-danger" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </ModalSurface>
       ) : null}
     </section>
   );

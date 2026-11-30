@@ -9,13 +9,13 @@ import {
   ChevronDownIcon,
   Squares2X2Icon,
 } from "@heroicons/react/24/outline";
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useState } from "react";
 
 import { CreateSpaceTrigger } from "./create-space-modal";
 
+import { Button } from "@/components/ui/button";
 import { resolveSpaceBackNavigation } from "@/lib/product-workspace/navigation";
 
 export interface SpaceOriginBarProps {
@@ -101,12 +101,11 @@ export function SpaceOriginBar({
     >
       <Button
         aria-expanded={chooserOpen}
-        className="inline-flex items-center gap-1.5 rounded-md border border-line bg-paper px-2.5 py-1 text-xs font-medium text-ink hover:bg-ivory"
         data-testid="space-origin-chooser"
         size="sm"
         type="button"
-        variant="outline"
-        onPress={() => setChooserOpen((current) => !current)}
+        variant="secondary"
+        onClick={() => setChooserOpen((current) => !current)}
       >
         <Squares2X2Icon aria-hidden="true" className="size-3.5 text-mute" />
         <span>

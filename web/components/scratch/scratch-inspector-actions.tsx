@@ -7,6 +7,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
 import { WorkbenchLifecycleActions } from "@/components/workbench/lifecycle-actions";
 import { githubPrErrorText } from "@/lib/runs/promotion-operation";
 import { errorText } from "@/lib/scratch-runs/dialog";
@@ -90,35 +92,32 @@ export function ScratchInspectorActions({
         />
       ) : null}
       <div className="flex flex-col gap-1.5 rounded-[6px] border border-line bg-paper p-2">
-        <label className="flex flex-col gap-1">
-          <span className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-            {t("promoteMode")}
-          </span>
-          <select
-            aria-label={t("promoteMode")}
-            className="rounded-[6px] border border-line bg-paper px-2 py-1.5 text-[12px] text-ink outline-none focus:border-amber"
-            data-testid="scratch-promote-mode"
-            disabled={pending}
-            value={mode}
-            onChange={(event) => setMode(event.target.value as PromoteMode)}
-          >
-            <option value="local_merge">{t("promoteModeLocalMerge")}</option>
-            <option value="rebase_merge">{t("promoteModeRebaseMerge")}</option>
-            <option value="pull_request">{t("promoteModePullRequest")}</option>
-          </select>
-        </label>
+        <SelectField
+          aria-label={t("promoteMode")}
+          disabled={pending}
+          options={[
+            { value: "local_merge", label: t("promoteModeLocalMerge") },
+            { value: "rebase_merge", label: t("promoteModeRebaseMerge") },
+            { value: "pull_request", label: t("promoteModePullRequest") },
+          ]}
+          size="sm"
+          testId="scratch-promote-mode"
+          value={mode}
+          onChange={(nextValue) => setMode(nextValue as PromoteMode)}
+        />
         <span className="font-mono text-[10px] text-mute">
           {t("promoteInto", { branch: promoteTargetBranch })}
         </span>
-        <button
-          className="rounded-[6px] border border-line bg-paper px-3 py-2 text-[12px] font-semibold text-ink-2 hover:border-amber hover:text-amber disabled:cursor-not-allowed disabled:opacity-60"
+        <Button
           data-testid="scratch-promote"
           disabled={pending}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => void promote()}
         >
           {pending ? t("pendingAction", { action: "promote" }) : t("promote")}
-        </button>
+        </Button>
       </div>
       {error ? (
         <p className="font-mono text-[10.5px] text-danger" role="alert">

@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 
 import { expect, test } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -351,9 +352,7 @@ test("SPC-REVIEW accepts an independent export sample and reloads the receipt in
     .locator("summary")
     .filter({ hasText: "Attach evidence" })
     .click();
-  await review
-    .getByRole("combobox", { name: "Artifact revision" })
-    .selectOption(artifactId);
+  await chooseSelectOption(review, "Artifact revision", { value: artifactId });
   await review.getByRole("button", { name: "Attach evidence" }).click();
   const initiativeUrl = page.url();
 
@@ -626,4 +625,49 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
   await expect(page).toHaveURL(
     new RegExp(`/product/spaces/${spaceId}/initiatives/${initiativeId}$`),
   );
+});
+
+test("E2E-SDS-06 binds an unbound discussion through the scoped preview", async ({
+  page,
+}) => {
+  const { spaceA } = loadFixtures().byKey.spaces;
+  const created = await page.request.post("/api/space-discussions", {
+    headers: { "Idempotency-Key": randomUUID() },
+    data: {
+      scopeKind: "unbound",
+      title: "Discussion binding from shared controls",
+    },
+  });
+
+  expect(created.status(), await created.text()).toBe(201);
+
+  const { discussion } = (await created.json()) as {
+    discussion: { id: string };
+  };
+  const endpoint = `/api/space-discussions/${discussion.id}`;
+
+  await page.goto(`/product/discussions/${discussion.id}`);
+  const bind = page.getByRole("button", { name: "Bind", exact: true });
+
+  await bind.click();
+  const dialog = page.getByRole("dialog", { name: "Bind discussion" });
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(bind).toBeFocused();
+
+  await bind.click();
+  await chooseSelectOption(dialog, "Target space", { value: spaceA.id });
+  await dialog.getByRole("button", { name: "Preview binding" }).click();
+  await expect(dialog.getByTestId("discussion-bind-preview")).toBeVisible();
+  await dialog.getByRole("button", { name: "Confirm bind" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Discussion bound.")).toBeVisible();
+
+  const detail = await page.request.get(endpoint);
+
+  expect(detail.status(), await detail.text()).toBe(200);
+  expect(await detail.json()).toMatchObject({
+    discussion: { id: discussion.id, scopeKind: "space", spaceId: spaceA.id },
+  });
 });

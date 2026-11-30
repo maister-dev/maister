@@ -5,6 +5,7 @@ import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 
 import { LogoMark } from "@/components/logo";
+import { buttonRecipe } from "@/components/ui/primitives";
 
 export async function EmptyState({
   canCreate,
@@ -33,7 +34,7 @@ export async function EmptyState({
       <div className="flex flex-wrap items-center justify-center gap-2.5">
         {canCreate ? (
           <Link
-            className="inline-flex items-center gap-2 rounded-full bg-amber px-[22px] py-3 text-[13.5px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-transform hover:-translate-y-px hover:bg-amber-2"
+            className={buttonRecipe({ variant: "primary", size: "lg" })}
             href="/projects/new"
           >
             <PlusIcon aria-hidden="true" className="h-4 w-4 shrink-0" />

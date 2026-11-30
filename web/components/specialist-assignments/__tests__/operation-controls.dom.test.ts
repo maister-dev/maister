@@ -82,11 +82,8 @@ async function click(target: HTMLElement): Promise<void> {
   });
 }
 
-function type(field: HTMLTextAreaElement | HTMLSelectElement, value: string) {
-  const prototype =
-    field instanceof HTMLSelectElement
-      ? window.HTMLSelectElement.prototype
-      : window.HTMLTextAreaElement.prototype;
+function type(field: HTMLTextAreaElement, value: string): void {
+  const prototype = window.HTMLTextAreaElement.prototype;
 
   act(() => {
     Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(
@@ -184,7 +181,16 @@ describe("StandOperationControls", () => {
     await click(button("authorizeSuccessor"));
     const dialog = document.querySelector('[role="dialog"]')!;
 
-    type(dialog.querySelector("select") as HTMLSelectElement, "assignment-2");
+    await click(
+      dialog.querySelector<HTMLButtonElement>(
+        'button[aria-haspopup="listbox"]',
+      )!,
+    );
+    await click(
+      document.querySelector<HTMLElement>(
+        '[role="option"][data-key="v:assignment-2"]',
+      )!,
+    );
     type(
       dialog.querySelector("textarea") as HTMLTextAreaElement,
       "Inspected active; authorize a fresh restart.",

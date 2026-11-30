@@ -1,17 +1,77 @@
-import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
+// @vitest-environment jsdom
 
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
+import type { Root } from "react-dom/client";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 
-import {
-  buildUpdateSchedulerJobMutationBody,
-  SchedulerJobEditModal,
-} from "@/components/admin/scheduler-job-edit-modal";
+import { SchedulerJobEditModal } from "@/components/admin/scheduler-job-edit-modal";
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+
+afterEach(() => {
+  if (root) act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+function render(element: React.ReactElement): void {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  root = createRoot(host);
+  act(() => root.render(element));
+}
+
+function action(scope: ParentNode, label: string): HTMLButtonElement {
+  const button = [...scope.querySelectorAll("button")].find(
+    (element) => element.textContent === label,
+  );
+
+  expect(button).toBeDefined();
+
+  return button!;
+}
+
+function fill(input: HTMLInputElement, value: string): void {
+  const setValue = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  act(() => {
+    setValue.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function openOptions(label: string): Promise<void> {
+  const trigger = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    ),
+  ].find(
+    (node) =>
+      node.getAttribute("aria-label") === label ||
+      node
+        .getAttribute("aria-labelledby")
+        ?.split(" ")
+        .some((id) => document.getElementById(id)?.textContent === label),
+  );
+
+  expect(trigger, `Expected "${label}" select trigger`).toBeDefined();
+  await act(async () => trigger!.click());
+}
 
 function job(over: Partial<SchedulerJobRow> = {}): SchedulerJobRow {
   return {
@@ -33,14 +93,17 @@ function job(over: Partial<SchedulerJobRow> = {}): SchedulerJobRow {
 }
 
 describe("SchedulerJobEditModal", () => {
-  it("offers only admin-creatable job kinds in the create kind select", () => {
-    const markup = renderToStaticMarkup(
+  it("offers only admin-creatable job kinds in the create kind select", async () => {
+    render(
       createElement(SchedulerJobEditModal, {
         job: null,
         onClose: () => {},
         onSaved: () => {},
       }),
     );
+
+    await openOptions("kindLabel");
+    const markup = document.body.innerHTML;
 
     expect(markup).toContain("kind.system_sweep");
     expect(markup).toContain("kind.command");
@@ -52,7 +115,7 @@ describe("SchedulerJobEditModal", () => {
   });
 
   it("does not render a raw target JSON textarea", () => {
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobEditModal, {
         job: null,
         onClose: () => {},
@@ -60,12 +123,14 @@ describe("SchedulerJobEditModal", () => {
       }),
     );
 
+    const markup = document.body.innerHTML;
+
     expect(markup).not.toContain("<textarea");
     expect(markup).not.toContain("targetHint.system_sweep");
   });
 
   it("renders typed command target fields", () => {
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobEditModal, {
         job: job({
           id: "ping-1",
@@ -81,6 +146,8 @@ describe("SchedulerJobEditModal", () => {
       }),
     );
 
+    const markup = document.body.innerHTML;
+
     expect(markup).toContain("target.commandKindLabel");
     expect(markup).toContain("target.urlLabel");
     expect(markup).toContain("target.timeoutMsLabel");
@@ -88,7 +155,7 @@ describe("SchedulerJobEditModal", () => {
   });
 
   it("renders typed flow-run target fields", () => {
-    const markup = renderToStaticMarkup(
+    render(
       createElement(SchedulerJobEditModal, {
         job: job({
           id: "flow-run-1",
@@ -105,6 +172,8 @@ describe("SchedulerJobEditModal", () => {
       }),
     );
 
+    const markup = document.body.innerHTML;
+
     expect(markup).toContain("target.taskIdLabel");
     expect(markup).toContain("target.runnerIdLabel");
     expect(markup).toContain("target.baseBranchLabel");
@@ -112,17 +181,153 @@ describe("SchedulerJobEditModal", () => {
     expect(markup).not.toContain("<textarea");
   });
 
-  it("omits target from no-target job updates", () => {
+  it("hides Delete for a system-managed per-project job", () => {
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({ id: "project-scan", jobKind: "repo_delivery_scan" }),
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+
     expect(
-      buildUpdateSchedulerJobMutationBody({
-        cadenceIntervalSeconds: 60,
+      [...document.querySelectorAll("button")].map(
+        (button) => button.textContent,
+      ),
+    ).not.toContain("delete");
+  });
+});
+
+it("blocks invalid saves and submits the edited form values", async () => {
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const request = vi.fn<typeof fetch>(async (_url, init) =>
+    Response.json(init?.method === "PATCH" ? { ok: true } : { runners: [] }),
+  );
+
+  vi.stubGlobal("fetch", request);
+  await act(async () =>
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({ id: "custom-sweep" }),
+        onClose,
+        onSaved,
+      }),
+    ),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const save = action(dialog, "save");
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="number"]',
+  )!;
+
+  fill(input, "0");
+
+  await act(async () => save.click());
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+    "cadenceInvalid",
+  );
+  expect(
+    request.mock.calls.filter(([, init]) => init?.method === "PATCH"),
+  ).toHaveLength(0);
+
+  fill(input, "75");
+  await act(async () => save.click());
+  expect(request).toHaveBeenLastCalledWith(
+    "/api/admin/scheduler-jobs/custom-sweep",
+    {
+      body: JSON.stringify({
+        cadenceIntervalSeconds: 75,
         enabled: true,
         maxFailures: 3,
       }),
-    ).toEqual({
-      cadenceIntervalSeconds: 60,
-      enabled: true,
-      maxFailures: 3,
-    });
-  });
+      headers: { "content-type": "application/json" },
+      method: "PATCH",
+    },
+  );
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("keeps the Delete trigger mounted, restores focus on cancel and confirms the mutation", async () => {
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const request = vi.fn<typeof fetch>(async (_url, init) =>
+    Response.json(init?.method === "DELETE" ? { ok: true } : { runners: [] }),
+  );
+
+  vi.stubGlobal("fetch", request);
+  await act(async () =>
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({ id: "custom-sweep" }),
+        onClose,
+        onSaved,
+      }),
+    ),
+  );
+  const opener = action(document, "delete");
+
+  act(() => opener.focus());
+  await act(async () => opener.click());
+  const confirm = document.querySelector<HTMLElement>(
+    '[data-testid="scheduler-job-delete-confirm"]',
+  )!;
+
+  expect(confirm).not.toBeNull();
+  expect(opener.isConnected).toBe(true);
+  expect(request.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(
+    false,
+  );
+
+  await act(async () => action(confirm, "deleteConfirmNo").click());
+  expect(confirm.isConnected).toBe(false);
+  await act(async () =>
+    vi.waitFor(() => expect(document.activeElement).toBe(opener)),
+  );
+  await act(async () => opener.click());
+  await act(async () =>
+    action(
+      document.querySelector('[data-testid="scheduler-job-delete-confirm"]')!,
+      "deleteConfirmYes",
+    ).click(),
+  );
+  expect(request).toHaveBeenLastCalledWith(
+    "/api/admin/scheduler-jobs/custom-sweep",
+    { method: "DELETE" },
+  );
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("UT-UIB-05 localizes a duplicate scheduler job ID without closing the draft", async () => {
+  const onClose = vi.fn();
+  const request = vi.fn<typeof fetch>(async () =>
+    Response.json(
+      {
+        code: "CONFLICT",
+        message: "scheduler job already exists: repeated",
+        details: { reason: "scheduler_job_id_in_use" },
+      },
+      { status: 409 },
+    ),
+  );
+
+  vi.stubGlobal("fetch", request);
+  render(
+    createElement(SchedulerJobEditModal, {
+      job: null,
+      onClose,
+      onSaved: vi.fn(),
+    }),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+  await act(async () => action(dialog, "save").click());
+
+  expect(request).toHaveBeenCalledOnce();
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+    "schedulerJobIdInUse",
+  );
+  expect(onClose).not.toHaveBeenCalled();
 });

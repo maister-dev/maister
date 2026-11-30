@@ -17,6 +17,7 @@ import {
   AgentsAttachPanel,
   type AttachedAgentRow,
 } from "@/components/board/panels/agents-attach-panel";
+import { selectOptionKey } from "@/components/ui/select-field-key";
 
 const options = {
   eligible: true,
@@ -52,6 +53,30 @@ async function click(label: string): Promise<void> {
   await act(async () => element.click());
 }
 
+function selectTrigger(scope: ParentNode = document): HTMLButtonElement {
+  const trigger = scope.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="listbox"]',
+  );
+
+  if (!trigger) throw new Error("Runner selector is missing");
+
+  return trigger;
+}
+
+async function chooseRunner(
+  trigger: HTMLButtonElement,
+  value: string,
+): Promise<void> {
+  await act(async () => trigger.click());
+  const key = selectOptionKey(value);
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key=${JSON.stringify(key)}]`,
+  );
+
+  if (!option) throw new Error(`Runner option is missing: ${value}`);
+  await act(async () => option.click());
+}
+
 function render(): void {
   const element = document.createElement("div");
 
@@ -85,7 +110,7 @@ it("keeps the current runner visible with actionable refusal and announces an un
   render();
   await click("retry");
 
-  expect(document.querySelector("select")?.value).toBe("current");
+  expect(selectTrigger().textContent).toContain("Current runner");
   expect(document.body.textContent).toContain("refusal.reconciliation");
   expect(
     [...document.querySelectorAll("button")].find(
@@ -124,7 +149,7 @@ it("can prepare a fresh preview after a settled refusal without stale receipt hi
   expect(
     document.querySelector('[data-testid="agent-retry-receipt"]'),
   ).toBeNull();
-  expect(document.querySelector("select")?.value).toBe("current");
+  expect(selectTrigger().textContent).toContain("Current runner");
 });
 
 it("replays an unknown acceptance with exactly the same request and runner", async () => {
@@ -238,7 +263,7 @@ it("offers a newly configured runner for the batch, explicitly qualifies legacy 
       }),
     ),
   );
-  expect(document.querySelector("select")?.value).toBe("current");
+  expect(selectTrigger().textContent).toContain("Current runner");
   expect(document.body.textContent).toContain("qualificationOptIn");
   expect(document.body.textContent).toContain("refusal.duplicateTask");
   expect(bodies).toHaveLength(0);
@@ -343,32 +368,29 @@ it("only offers failed work after successfully saving a changed enabled agent ru
     document.querySelector('[data-testid="agent-retry-batch-dialog"]'),
   ).toBeNull();
   await click("edit");
-  const label = [...document.querySelectorAll("label")].find((item) =>
-    item.textContent?.includes("runnerOverride"),
+  const runner = document.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="listbox"][aria-label="runnerOverride"]',
   );
-  const selector = label?.querySelector("select");
 
-  if (!selector) throw new Error("Missing attachment runner selector");
-  await act(async () => {
-    selector.value = "current";
-    selector.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  if (!runner) throw new Error("Attachment runner selector is missing");
+  await chooseRunner(runner, "current");
   await click("save");
   expect(calls.map((item) => item.method)).toEqual(["PATCH", "PATCH", "GET"]);
   expect(
     document.querySelector('[data-testid="agent-retry-batch-dialog"]'),
   ).not.toBeNull();
   expect(
-    document
-      .querySelector('[data-testid="agent-retry-batch-dialog"] select')
-      ?.getAttribute("disabled"),
-  ).toBeNull();
+    selectTrigger(
+      document.querySelector('[data-testid="agent-retry-batch-dialog"]')!,
+    ).disabled,
+  ).toBe(false);
   expect(document.body.textContent).toContain("runnerChangedRetryOffer");
   expect(calls.some((item) => item.url.endsWith("/retry"))).toBe(false);
 });
 
 it("retains the whole keyed batch request after an unknown response", async () => {
   const bodies: string[] = [];
+  const firstAttempt = Promise.withResolvers<Response>();
 
   vi.stubGlobal(
     "fetch",
@@ -398,7 +420,7 @@ it("retains the whole keyed batch request after an unknown response", async () =
           nextCursor: null,
         });
       bodies.push(String(init.body));
-      if (bodies.length === 1) throw new TypeError("Connection lost");
+      if (bodies.length === 1) return firstAttempt.promise;
 
       return response({
         items: [
@@ -427,6 +449,18 @@ it("retains the whole keyed batch request after an unknown response", async () =
   );
   await click("retryAllFailed");
   await click("confirmBatchRetry");
+  const dialog = document.querySelector(
+    '[data-testid="agent-retry-batch-dialog"]',
+  )!;
+
+  expect(dialog.getAttribute("aria-busy")).toBe("true");
+  act(() =>
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })),
+  );
+  expect(
+    document.querySelector('[data-testid="agent-retry-batch-dialog"]'),
+  ).toBe(dialog);
+  await act(async () => firstAttempt.reject(new TypeError("Connection lost")));
   expect(document.body.textContent).toContain("retryUnknown");
   await click("retrySameRequest");
   expect(bodies).toHaveLength(2);
@@ -613,7 +647,7 @@ it.each([true, false])(
     await click("nextFailedWindow");
     expect(document.body.textContent).toContain("Task 101");
     expect(document.body.textContent).not.toContain("Task 50");
-    expect(document.querySelector("select")?.value).toBe("current");
+    expect(selectTrigger().textContent).toContain("Current runner");
     await click("confirmBatchRetry");
     expect(batches.at(-1)?.[0]).toBe("run-101");
     await click("latestFailedWork");
@@ -791,12 +825,9 @@ it("refreshes the displayed canonical task request when the runner changes and s
   expect(
     document.querySelector('[data-testid="retry-task-preview"]')?.textContent,
   ).toContain("The exact reviewed task input");
-  const select = document.querySelector("select")!;
+  const select = selectTrigger();
 
-  await act(async () => {
-    select.value = "alphabetical";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseRunner(select, "alphabetical");
   expect(
     fetcher.mock.calls.some(([url]) => url.endsWith("?runnerId=alphabetical")),
   ).toBe(true);
@@ -939,37 +970,31 @@ it("keeps the visible paged batch and explicit choices coherent with the selecte
   ).toHaveLength(2);
   const excluded = document
     .querySelector('a[href="/runs/b"]')!
-    .closest("label")!
+    .closest('[data-testid="agent-retry-batch-item"]')!
     .querySelector<HTMLInputElement>("input")!;
   const included = document
     .querySelector('a[href="/runs/a"]')!
-    .closest("label")!
+    .closest('[data-testid="agent-retry-batch-item"]')!
     .querySelector<HTMLInputElement>("input")!;
 
   await act(async () => {
     excluded.click();
     included.click();
   });
-  const selector = document.querySelector("select")!;
+  const selector = selectTrigger();
   const beforeEmptyRunner = fetcher.mock.calls.length;
 
-  await act(async () => {
-    selector.value = "";
-    selector.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseRunner(selector, "");
   expect(fetcher).toHaveBeenCalledTimes(beforeEmptyRunner);
 
-  await act(async () => {
-    selector.value = "alphabetical";
-    selector.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseRunner(selector, "alphabetical");
   expect(pages.at(-1)?.runnerId).toBe("alphabetical");
   expect(
     document.querySelectorAll('input[type="checkbox"]:checked'),
   ).toHaveLength(0);
   const intended = document
     .querySelector('a[href="/runs/a"]')!
-    .closest("label")!
+    .closest('[data-testid="agent-retry-batch-item"]')!
     .querySelector<HTMLInputElement>("input")!;
 
   await act(async () => intended.click());
@@ -977,20 +1002,14 @@ it("keeps the visible paged batch and explicit choices coherent with the selecte
   expect(pages.at(-1)).toEqual({ cursor: "second", runnerId: "alphabetical" });
   expect(document.querySelector('a[href="/runs/page-two"]')).not.toBeNull();
   failRunnerRefresh = true;
-  await act(async () => {
-    selector.value = "current";
-    selector.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseRunner(selector, "current");
   expect(
     [...document.querySelectorAll("button")].find(
       (item) => item.textContent === "confirmBatchRetry",
     )?.disabled,
   ).toBe(true);
   expect(bodies).toHaveLength(0);
-  await act(async () => {
-    selector.value = "alphabetical";
-    selector.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseRunner(selector, "alphabetical");
   expect(document.querySelector('a[href="/runs/page-two"]')).not.toBeNull();
   const lastPreview = fetcher.mock.calls
     .filter(

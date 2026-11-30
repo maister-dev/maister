@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { withPackageInstall } from "@/lib/studio/package-links";
 import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 
@@ -72,15 +73,16 @@ export function ElementForkButton({
 
   return (
     <span className="inline-flex flex-col gap-1">
-      <button
-        className="rounded-[9px] border border-line bg-ivory px-2.5 py-1 text-[12px] font-semibold text-ink transition-colors hover:border-amber disabled:opacity-60"
+      <Button
         data-testid="element-card-fork"
         disabled={busy}
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => void fork()}
       >
         {label}
-      </button>
+      </Button>
       {error ? (
         <span className="font-mono text-[10px] text-danger" role="alert">
           {error}

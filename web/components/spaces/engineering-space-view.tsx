@@ -118,7 +118,7 @@ export async function EngineeringSpaceView({
         {initiatives.length ? (
           <ul className="divide-y divide-line">
             {initiatives.map((initiative) => (
-              <li className="py-2 text-sm" key={initiative.initiativeId}>
+              <li key={initiative.initiativeId} className="py-2 text-sm">
                 <Link
                   className="text-amber"
                   href={`/spaces/${details.spaceId}/initiatives/${initiative.initiativeId}`}

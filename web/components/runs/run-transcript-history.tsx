@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import type { TranscriptPage } from "@/lib/runs/transcript-page";
 import type { TranscriptLabels } from "@/components/run-transcript/transcript-view";
 
-import { Button } from "@heroui/react";
 import {
   useCallback,
   useEffect,
@@ -14,6 +13,7 @@ import {
 } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { TranscriptView } from "@/components/run-transcript/transcript-view";
 import { useRunPeek } from "@/components/runs/run-peek-controller";
 import { ContextUsageMeter } from "@/components/runs/context-usage-meter";
@@ -63,6 +63,7 @@ function rememberProductReadingPosition(
   productReadingPositions.set(key, position);
   if (productReadingPositions.size > 20) {
     const oldest = productReadingPositions.keys().next().value;
+
     if (oldest !== undefined) productReadingPositions.delete(oldest);
   }
 }
@@ -536,6 +537,7 @@ export function RunTranscriptHistory({
               ? productReadingPositions.get(readingKey)
               : undefined;
           let firstPage = latest;
+
           if (
             position &&
             !latest.messages.some(({ id }) => id === position.id)
@@ -559,6 +561,7 @@ export function RunTranscriptHistory({
             if (!valid()) return;
             if (ownedRevision !== revision.current) {
               dirty = true;
+
               return;
             }
           }
@@ -569,6 +572,7 @@ export function RunTranscriptHistory({
             firstPage.messages.some(({ id }) => id === position.id)
               ? { ...position, scroller }
               : null;
+
           seenBoundaries.current.clear();
           following.current = restored === null;
           liveCatchup.current = false;
@@ -1250,10 +1254,12 @@ export function RunTranscriptHistory({
         ) ?? []),
       ].find((item) => item.getBoundingClientRect().bottom > bounds.top);
       const visibleId = visible?.dataset.transcriptMessageId;
+
       if (readingKey) {
         if (atLatest) rememberProductReadingPosition(readingKey, null);
         else if (visible && visibleId) {
           const visibleTop = visible.getBoundingClientRect().top;
+
           if (visibleTop < bounds.bottom)
             rememberProductReadingPosition(readingKey, {
               id: visibleId,
@@ -1364,8 +1370,6 @@ export function RunTranscriptHistory({
     else refreshRef.current();
   };
 
-  const controlClass =
-    "h-7 min-w-0 rounded-md border-line bg-paper px-2.5 text-xs font-medium text-ink hover:border-amber";
   const updateLabel = history.liveUpdate
     ? t("newerMessages")
     : history.newerAvailable
@@ -1389,12 +1393,7 @@ export function RunTranscriptHistory({
                   ? "unavailable"
                   : "error",
           )}{" "}
-          <Button
-            className={controlClass}
-            size="sm"
-            variant="outline"
-            onPress={retry}
-          >
+          <Button size="sm" variant="secondary" onPress={retry}>
             {t(
               error.direction === "earlier"
                 ? "retryEarlier"
@@ -1415,11 +1414,10 @@ export function RunTranscriptHistory({
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               {first?.hasEarlier ? (
                 <Button
-                  className={controlClass}
                   data-testid="transcript-earlier"
                   isDisabled={loading !== null}
                   size="sm"
-                  variant="outline"
+                  variant="secondary"
                   onPress={() => navigateRef.current("earlier")}
                 >
                   {t("earlierMessages")}
@@ -1476,12 +1474,11 @@ export function RunTranscriptHistory({
                 </span>
               ) : null}
               <Button
-                className={controlClass}
                 data-new-messages={history.liveUpdate ? "true" : undefined}
                 data-testid="transcript-jump-latest"
                 isDisabled={loading === "latest"}
                 size="sm"
-                variant="outline"
+                variant="secondary"
                 onPress={() => jumpRef.current()}
               >
                 {t("latestMessages")}
@@ -1499,11 +1496,10 @@ export function RunTranscriptHistory({
       <div ref={end} data-testid="transcript-tail" />
       {last?.hasLater ? (
         <Button
-          className={controlClass}
           data-testid="transcript-later"
           isDisabled={loading !== null}
           size="sm"
-          variant="outline"
+          variant="secondary"
           onPress={() => navigateRef.current("later")}
         >
           {t("laterMessages")}

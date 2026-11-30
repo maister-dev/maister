@@ -50,16 +50,17 @@ async function click(el: Element): Promise<void> {
   });
 }
 
-async function pick(select: HTMLSelectElement, value: string): Promise<void> {
-  const setter = Object.getOwnPropertyDescriptor(
-    HTMLSelectElement.prototype,
-    "value",
-  )?.set;
+async function pick(value: string): Promise<void> {
+  const trigger = document.querySelector<HTMLButtonElement>(
+    '[data-testid="sync-target-select"] button',
+  )!;
 
-  await act(async () => {
-    setter?.call(select, value);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await click(trigger);
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key=${JSON.stringify(`v:${value}`)}]`,
+  )!;
+
+  await click(option);
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -74,6 +75,7 @@ function bodyOf(call: unknown[]): Record<string, unknown> {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -86,6 +88,49 @@ afterEach(() => {
 });
 
 describe("UpstreamSyncButton", () => {
+  it("uses the shared dialog and restores the sync opener after Escape from its picker", async () => {
+    const host = mount(
+      createElement(UpstreamSyncButton, {
+        packageId: "lp1",
+        sessionId: "s1",
+        disabled: false,
+        options: {
+          targets: [{ installId: "inst-2", versionLabel: "local-bbb" }],
+          source: null,
+        },
+      }),
+    );
+    const opener = host.querySelector<HTMLButtonElement>(
+      '[data-testid="local-editor-sync"]',
+    )!;
+
+    opener.focus();
+    await click(opener);
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-slot="modal-dialog"]',
+    );
+
+    expect(dialog).not.toBeNull();
+    const trigger = dialog!.querySelector<HTMLButtonElement>(
+      '[data-testid="sync-target-select"] button',
+    )!;
+
+    act(() => trigger.focus());
+    expect(document.activeElement).toBe(trigger);
+    await act(async () =>
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
   it("installed target → ONE POST /sync with {sessionId, targetInstallId}", async () => {
     fetchMock.mockImplementation(() =>
       Promise.resolve(
@@ -110,11 +155,8 @@ describe("UpstreamSyncButton", () => {
     );
 
     await click(host.querySelector('[data-testid="local-editor-sync"]')!);
-    await pick(
-      host.querySelector('[data-testid="sync-target-select"]')!,
-      "inst-2",
-    );
-    await click(host.querySelector('[data-testid="sync-start"]')!);
+    await pick("inst-2");
+    await click(document.querySelector('[data-testid="sync-start"]')!);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]![0]).toBe(
@@ -124,7 +166,9 @@ describe("UpstreamSyncButton", () => {
       sessionId: "s1",
       targetInstallId: "inst-2",
     });
-    expect(host.querySelector('[data-testid="sync-target-select"]')).toBeNull();
+    expect(
+      document.querySelector('[data-testid="sync-target-select"]'),
+    ).toBeNull();
   });
 
   it("discovered tag → install THEN sync with the fresh install id", async () => {
@@ -155,11 +199,8 @@ describe("UpstreamSyncButton", () => {
     );
 
     await click(host.querySelector('[data-testid="local-editor-sync"]')!);
-    await pick(
-      host.querySelector('[data-testid="sync-target-select"]')!,
-      "install:pkg/v2.0.0",
-    );
-    await click(host.querySelector('[data-testid="sync-start"]')!);
+    await pick("install:pkg/v2.0.0");
+    await click(document.querySelector('[data-testid="sync-start"]')!);
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0]![0]).toBe("/api/admin/package-installs");
@@ -205,7 +246,7 @@ describe("UpstreamSyncBanner", () => {
     ).toHaveLength(1);
 
     const input = host.querySelector(
-      '[data-testid="sync-resolve-message"]',
+      '[data-testid="sync-resolve-message"] input',
     ) as HTMLInputElement;
     const setter = Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,

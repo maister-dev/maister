@@ -6,7 +6,6 @@ import type {
 } from "@/lib/agent-memory-vault/index-queries";
 import type { searchMemory } from "@/lib/agent-memory-vault/search";
 
-import { Button, Input } from "@heroui/react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -17,6 +16,9 @@ import {
   vaultRequest,
   type Issue,
 } from "./agent-memory-requests";
+
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 
 type Tags = Awaited<ReturnType<typeof listMemoryTags>>;
 type Results = Awaited<ReturnType<typeof searchMemory>>;
@@ -124,7 +126,7 @@ export function AgentMemoryNavigation({
           );
         }}
       >
-        <Input
+        <TextField
           key={q}
           aria-label={t("searchNotes")}
           defaultValue={q}

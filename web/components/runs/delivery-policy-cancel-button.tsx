@@ -2,9 +2,10 @@
 
 import type { ReactElement } from "react";
 
-import { Button } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+
+import { Button } from "@/components/ui/button";
 
 type Props = {
   runId: string;
@@ -59,7 +60,7 @@ export function DeliveryPolicyCancelButton({
         isDisabled={busy || pending}
         size="sm"
         type="button"
-        variant="outline"
+        variant="secondary"
         onClick={() => void cancel()}
       >
         {busy || pending ? labels.cancelling : labels.cancel}

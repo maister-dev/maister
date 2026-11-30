@@ -59,13 +59,15 @@ another push. Fresh local configuration review remains available independently.
 
 ## Other Git settings
 
-Remotes list credential-redacted URLs. Existing add/edit/remove modals update
+Remotes list credential-redacted URLs. Removing a remote requires confirmation for the named remote. Cancel restores focus to Remove. Existing add/edit/remove modals update
 origin metadata. Generic remote push/fetch retains its contract; configuration
 publication uses the separately reviewed recorded SHA.
 
 Branch-sync defaults select rebase/merge and an optional resolver runner through
 the aggregate settings PATCH. They remain DB-only; see
 [branch sync](../../system-analytics/branch-sync.md).
+
+Branch synchronization uses shared strategy and runner selects. The remote editor restores focus when it closes, and an in-progress change keeps its actions and dismissal unavailable.
 
 ## Contracts and copy
 

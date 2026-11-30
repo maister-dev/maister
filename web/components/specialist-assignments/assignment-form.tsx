@@ -4,10 +4,12 @@ import type { FormEvent, ReactElement } from "react";
 import type { SpecialistChoice } from "@/lib/specialist-assignments/workspace-view";
 
 import { useRef, useState } from "react";
-import { Button } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField, TextareaField } from "@/components/ui/text-field";
 import {
   knowledgeClientErrorKey,
   knowledgeDeliveryKey,
@@ -15,9 +17,6 @@ import {
   type KnowledgeDelivery,
 } from "@/components/brain/knowledge-client";
 import { specialistAssignmentSchema } from "@/lib/specialist-assignments/types";
-
-const field =
-  "mt-1 block w-full rounded-lg border border-line bg-paper px-3 py-2 text-ink";
 
 export function SpecialistAssignmentForm({
   choices,
@@ -102,52 +101,59 @@ export function SpecialistAssignmentForm({
       className="grid gap-4 rounded-xl border border-line bg-paper p-5 sm:grid-cols-2"
       onSubmit={submit}
     >
-      <label className="text-sm">
-        {t("specialist")}
-        <select
-          required
-          className={field}
-          name="specialist"
-          value={selection}
-          onChange={(event) => setSelection(event.target.value)}
-        >
-          <option disabled value="">
-            {t("selectSpecialist")}
-          </option>
-          {choices.map(({ id, name }) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <SelectField
+        required
+        label={t("specialist")}
+        name="specialist"
+        options={[
+          { value: "", label: t("selectSpecialist"), disabled: true },
+          ...choices.map(({ id, name }) => ({
+            value: String(id),
+            label: name,
+          })),
+        ]}
+        size="sm"
+        value={selection}
+        onChange={(nextValue) => setSelection(nextValue)}
+      />
       {selectedSpecialist?.supportsStand && targets.length ? (
-        <label className="text-sm">
-          {t("target")}
-          <select className={field} name="component">
-            <option value="">{t("noTarget")}</option>
-            {targets.flatMap(({ id, componentIds }) =>
-              componentIds.map((component) => (
-                <option key={`${id}/${component}`} value={`${id}/${component}`}>
-                  {component} · {id}
-                </option>
-              )),
-            )}
-          </select>
-        </label>
+        <SelectField
+          defaultValue=""
+          label={t("target")}
+          name="component"
+          options={[
+            { value: "", label: t("noTarget") },
+            ...targets.flatMap(({ id, componentIds }) =>
+              componentIds.map((component) => ({
+                value: `${id}/${component}`,
+                label: `${component} · ${id}`,
+              })),
+            ),
+          ]}
+          size="sm"
+        />
       ) : null}
-      <label className="text-sm sm:col-span-2">
-        {t("objective")}
-        <input required className={field} maxLength={8000} name="objective" />
-      </label>
-      <label className="text-sm sm:col-span-2">
-        {t("expectedOutcome")}
-        <input required className={field} maxLength={4000} name="outcome" />
-      </label>
-      <label className="text-sm sm:col-span-2">
-        {t("input")}
-        <textarea className={field} maxLength={7700} name="input" rows={3} />
-      </label>
+      <TextField
+        required
+        label={t("objective")}
+        maxLength={8000}
+        name="objective"
+        size="sm"
+      />
+      <TextField
+        required
+        label={t("expectedOutcome")}
+        maxLength={4000}
+        name="outcome"
+        size="sm"
+      />
+      <TextareaField
+        label={t("input")}
+        maxLength={7700}
+        name="input"
+        rows={3}
+        size="sm"
+      />
       {error ? (
         <p className="text-sm text-danger sm:col-span-2" role="alert">
           {error}

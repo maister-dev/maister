@@ -5,8 +5,9 @@ import type { ReactElement } from "react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import { CheckoutContext } from "@/components/runs/checkout-context";
 import { readApiError } from "@/lib/api-error";
 
@@ -71,19 +72,20 @@ export function RunTakeoverActions({
   if (mode === "claimable") {
     return (
       <div className="flex flex-col gap-2">
-        <button
-          className={clsx(
-            "inline-flex w-max items-center rounded-lg border border-accent-4 bg-accent-4-soft px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-accent-4 hover:bg-[color-mix(in_oklab,var(--accent-4-soft)_70%,var(--paper))]",
-            disabled && "opacity-60",
-          )}
+        <Button
+          className="w-max border-accent-4 bg-accent-4-soft text-accent-4"
           disabled={disabled}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => void post("claim")}
         >
           {t("takeOver")}
-        </button>
+        </Button>
         {error ? (
-          <p className="font-mono text-[12px] text-danger">{error}</p>
+          <p className="font-mono text-[12px] text-danger" role="alert">
+            {error}
+          </p>
         ) : null}
       </div>
     );
@@ -96,15 +98,13 @@ export function RunTakeoverActions({
           <p className="text-sm font-medium text-ink">
             {t("takeoverSupervisor", { name: addressedCheckout.hostName })}
           </p>
-          <label className="flex min-w-0 flex-col gap-1 text-xs text-mute">
-            {t("takeoverWorkspaceHandle")}
-            <input
-              readOnly
-              className="min-w-0 rounded-md border border-line-soft bg-paper px-2 py-1 font-mono text-xs text-ink"
-              value={addressedCheckout.handle}
-              onFocus={(event) => event.currentTarget.select()}
-            />
-          </label>
+          <TextField
+            readOnly
+            label={t("takeoverWorkspaceHandle")}
+            size="sm"
+            value={addressedCheckout.handle}
+            onFocus={(event) => event.currentTarget.select()}
+          />
           <p className="text-xs text-mute">{t("takeoverCommitOnSupervisor")}</p>
         </div>
       ) : (
@@ -116,17 +116,16 @@ export function RunTakeoverActions({
       )}
 
       {isOwner ? (
-        <button
-          className={clsx(
-            "inline-flex w-max items-center rounded-lg border border-amber bg-amber px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-            disabled && "opacity-60",
-          )}
+        <Button
+          className="w-max"
           disabled={disabled}
+          size="sm"
           type="button"
+          variant="primary"
           onClick={() => void post("return")}
         >
           {t("return")}
-        </button>
+        </Button>
       ) : (
         <p className="font-mono text-[11px] text-mute">{t("returnNotOwner")}</p>
       )}

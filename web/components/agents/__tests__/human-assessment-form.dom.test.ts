@@ -39,25 +39,33 @@ async function click(text: string): Promise<void> {
   await act(async () => button.click());
 }
 
-async function change(
-  element: HTMLTextAreaElement | HTMLSelectElement,
+const SELECT_TRIGGER = 'button[aria-haspopup="listbox"]';
+
+async function choose(
+  trigger: HTMLButtonElement,
   value: string,
 ): Promise<void> {
-  const prototype =
-    element instanceof HTMLSelectElement
-      ? HTMLSelectElement.prototype
-      : HTMLTextAreaElement.prototype;
+  await act(async () => trigger.click());
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key=${JSON.stringify(`v:${value}`)}]`,
+  );
+
+  if (!option) throw new Error(`Assessment option is missing: ${value}`);
+  await act(async () => option.click());
+}
+
+async function change(
+  element: HTMLTextAreaElement,
+  value: string,
+): Promise<void> {
+  const setValue = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    "value",
+  )?.set;
 
   await act(async () => {
-    Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(
-      element,
-      value,
-    );
-    element.dispatchEvent(
-      new Event(element instanceof HTMLSelectElement ? "change" : "input", {
-        bubbles: true,
-      }),
-    );
+    setValue?.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
 
@@ -164,10 +172,10 @@ it("keeps an unfinished assessment and selected evidence when closed and reopene
   );
   renderAuthoringControl();
   await click("humanAssessment");
-  const selects = document.querySelectorAll("select");
+  const selects = document.querySelectorAll<HTMLButtonElement>(SELECT_TRIGGER);
 
-  await change(selects[0], "bug");
-  await change(selects[2], "task-1");
+  await choose(selects[0], "bug");
+  await choose(selects[2], "task-1");
   await click("authoring.addTask");
   await change(document.querySelector("textarea")!, "Unfinished analysis");
   await act(async () =>
@@ -175,7 +183,9 @@ it("keeps an unfinished assessment and selected evidence when closed and reopene
   );
   await closeWithEscape();
   await click("humanAssessment");
-  expect(document.querySelector("select")?.value).toBe("bug");
+  expect(document.querySelector(SELECT_TRIGGER)?.textContent).toContain(
+    "type.bug",
+  );
   expect(document.querySelector("textarea")?.value).toBe("Unfinished analysis");
   expect(
     document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked,
@@ -221,9 +231,9 @@ it("LA11 opens optional authoring only on request and recovers the exact held su
   );
   expect(document.activeElement).toBe(document.querySelector("textarea"));
   expect(posts).toHaveLength(0);
-  const selects = document.querySelectorAll("select");
+  const selects = document.querySelectorAll<HTMLButtonElement>(SELECT_TRIGGER);
 
-  await change(selects[2], "task-1");
+  await choose(selects[2], "task-1");
   await click("authoring.addTask");
   for (const checkbox of document.querySelectorAll<HTMLInputElement>(
     'input[type="checkbox"]',
@@ -296,14 +306,17 @@ it("LA11 explains missing repository relevance and browses tracked files with a 
       onSaved: saved,
     }),
   );
-  await change(document.querySelectorAll("select")[1], "ready");
+  await choose(
+    document.querySelectorAll<HTMLButtonElement>(SELECT_TRIGGER)[1],
+    "ready",
+  );
   const checkFields = [...document.querySelectorAll("fieldset")].filter(
     (item) => item.querySelector(":scope > legend"),
   );
 
   for (const [index, field] of checkFields.entries()) {
-    await change(
-      field.querySelector("select")!,
+    await choose(
+      field.querySelector<HTMLButtonElement>(SELECT_TRIGGER)!,
       index === 6 ? "not_applicable" : "pass",
     );
     await change(

@@ -9,6 +9,8 @@ import { PersonalTokensPanel } from "@/components/account/personal-tokens-panel"
 import { ProfileForm } from "@/components/account/profile-form";
 import { countPushEndpoints } from "@/lib/notifications/subscriptions";
 import { publicVapidKey } from "@/lib/notifications/vapid";
+import { PageHeader } from "@/components/ui/page-header";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { requireActiveSession } from "@/lib/authz";
 import { listOwnerTokens } from "@/lib/tokens/list";
 
@@ -42,27 +44,19 @@ export default async function AccountPage(): Promise<ReactElement> {
 
   return (
     <div className="flex w-full flex-col gap-6">
-      <header className="flex flex-col gap-2">
-        <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute">
-          {t("eyebrow")}
-        </div>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 className="m-0 text-[30px] font-semibold tracking-[-0.03em] text-ink">
-              {t("title")}
-            </h1>
-            <p className="mt-2 max-w-[560px] text-[13.5px] leading-[1.55] text-mute">
-              {t("sub")}
-            </p>
-          </div>
+      <PageHeader
+        actions={
           <Link
-            className="inline-flex w-max items-center rounded-full border border-line bg-paper px-4 py-2.5 font-mono text-[11px] font-semibold tracking-[0.04em] text-ink-2 transition-colors hover:border-mute hover:text-ink"
+            className={buttonRecipe({ size: "md", variant: "secondary" })}
             href="/account/password"
           >
             {t("passwordLink")}
           </Link>
-        </div>
-      </header>
+        }
+        eyebrow={t("eyebrow")}
+        subtitle={t("sub")}
+        title={t("title")}
+      />
 
       <NotificationsPanel
         labels={{

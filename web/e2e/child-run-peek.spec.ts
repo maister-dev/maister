@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -396,9 +397,10 @@ for (const width of [1536, 1024, 767, 320]) {
 test("E2E-PKN-02 E2E-PKN-11: Russian entry labels, result availability and controls retain parity", async ({
   page,
   context,
+  baseURL,
 }) => {
   await context.addCookies([
-    { name: "NEXT_LOCALE", value: "ru", domain: "localhost", path: "/" },
+    { name: "NEXT_LOCALE", value: "ru", url: baseURL! },
   ]);
   await page.setViewportSize({ width: 767, height: 900 });
   await page.goto(`/runs/${fixture.anchor}?inspector=open`);
@@ -1425,9 +1427,9 @@ test("E2E-PKN-09 E2E-PKN-10: modal background is inert and handled inner Escape 
     await page.goto(
       `/runs/${fixture.anchor}?peek=${fixture.child}&peekView=execution&peekNode=other`,
     );
-    const picker = peek(page).getByRole("combobox", { name: "Node" });
+    const picker = peek(page).getByRole("button", { name: /Node$/u });
 
-    await expect(picker).toHaveValue("other");
+    await expectSelectedOption(peek(page), picker, "other");
     const main = await peek(page)
       .locator("..")
       .locator(':scope > [data-testid="run-shell-main"]')
@@ -1440,13 +1442,13 @@ test("E2E-PKN-09 E2E-PKN-10: modal background is inert and handled inner Escape 
     await expect(peek(page)).toContainText(
       "No conversation has been recorded.",
     );
-    await picker.selectOption("work");
+    await chooseSelectOption(peek(page), picker, { value: "work" });
     await expect(page).toHaveURL(/peekNode=work/);
     await picker.focus();
     await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(peek(page)).toHaveAttribute("data-modal", "false");
     await expect(picker).toBeFocused();
-    await expect(picker).toHaveValue("work");
+    await expectSelectedOption(peek(page), picker, "work");
     await page.setViewportSize({ width: 1024, height: 900 });
     await expect(peek(page)).toHaveAttribute("aria-modal", "true");
     await picker.evaluate((element) =>

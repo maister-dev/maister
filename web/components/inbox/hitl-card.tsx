@@ -1,5 +1,6 @@
 "use client";
 
+import type { StatusChipTone } from "@/components/ui/status-chip";
 import type { HitlItem } from "@/lib/queries/hitl";
 import type { ReactElement } from "react";
 
@@ -26,14 +27,14 @@ import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
 
 // A request whose run session carries no recorded adapter keeps its card and
 // renders a muted avatar (queries/runner-agent.ts).
-const AVATAR_UNKNOWN = "bg-mute";
+const AVATAR_UNKNOWN = "bg-mute text-paper";
 
 const AVATAR: Record<NonNullable<HitlItem["agent"]>, string> = {
-  claude: "bg-amber",
-  codex: "bg-accent-3",
-  gemini: "bg-accent-2",
-  opencode: "bg-ink-2",
-  mimo: "bg-ink",
+  claude: "bg-amber text-on-amber",
+  codex: "bg-accent-3 text-white",
+  gemini: "bg-accent-2 text-white",
+  opencode: "bg-ink-2 text-paper",
+  mimo: "bg-ink text-paper",
 };
 
 function avatarInitials(agent: HitlItem["agent"]): string {
@@ -46,13 +47,11 @@ function avatarInitials(agent: HitlItem["agent"]): string {
   return "oc";
 }
 
-const CRITICALITY_PILL: Record<string, string> = {
-  critical:
-    "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_12%,var(--paper))] text-danger",
-  high: "border-amber-line bg-amber-soft text-amber",
-  medium:
-    "border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent-2)_10%,var(--paper))] text-accent-2",
-  low: "border-line bg-ivory text-mute",
+const CRITICALITY_TONE: Record<string, StatusChipTone> = {
+  critical: "danger",
+  high: "attention",
+  medium: "info",
+  low: "muted",
 };
 
 // Per-card criticality accent (left border): critical red, high amber, medium
@@ -116,7 +115,7 @@ export function HitlCard({
       >
         <span
           className={clsx(
-            "inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] font-mono text-[10px] font-extrabold tracking-[0.02em] text-white",
+            "inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] font-mono text-[10px] font-extrabold tracking-[0.02em]",
             item.agent ? AVATAR[item.agent] : AVATAR_UNKNOWN,
           )}
         >
@@ -129,20 +128,17 @@ export function HitlCard({
               {item.taskTitle ?? item.prompt}
             </b>
             {item.taskRef ? (
-              <span className="rounded border border-line bg-paper px-1 py-px font-mono text-[10px] font-bold tracking-[0.05em] text-ink-2">
+              <StatusChip casing="normal" shape="tag" tone="neutral">
                 {item.taskRef}
-              </span>
+              </StatusChip>
             ) : null}
             {item.criticality !== null ? (
-              <span
-                className={clsx(
-                  "rounded border px-1.5 py-px text-[9.5px] font-bold uppercase tracking-[0.04em]",
-                  CRITICALITY_PILL[item.criticality] ??
-                    "border-line bg-ivory text-mute",
-                )}
+              <StatusChip
+                shape="tag"
+                tone={CRITICALITY_TONE[item.criticality] ?? "muted"}
               >
                 {tcrit(`criticality.${item.criticality}`)}
-              </span>
+              </StatusChip>
             ) : null}
           </span>
 

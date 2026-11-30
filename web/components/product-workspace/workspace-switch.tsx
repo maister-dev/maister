@@ -3,16 +3,15 @@
 import type { ReactElement } from "react";
 import type { ProductWorkspaceMode } from "@/lib/product-workspace/preferences";
 
-import { Button } from "@heroui/react";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import clsx from "clsx";
 
 import { changeWorkspaceMode } from "@/lib/product-workspace/actions";
 import {
   workspaceModeDestination,
   workspacePresentation,
 } from "@/lib/product-workspace/navigation";
+import { Tabs } from "@/components/navigation/tabs";
 
 export interface WorkspaceSwitchProps {
   mode: ProductWorkspaceMode;
@@ -58,34 +57,22 @@ export function WorkspaceSwitch({
 
   return (
     <div className={mobile ? "mb-3" : "hidden md:block"}>
-      <div
-        aria-label={label}
-        className="inline-flex shrink-0 rounded-full border border-line bg-ivory p-0.5 text-xs"
-        data-testid={
-          mobile ? "workspace-mode-mobile" : "workspace-mode-desktop"
-        }
-        role="group"
-      >
-        {(["engineering", "product"] as const).map((value) => (
-          <Button
-            key={value}
-            aria-pressed={effectiveMode === value}
-            className={clsx(
-              "rounded-full px-2.5 py-1 font-semibold",
-              effectiveMode === value
-                ? "bg-paper text-ink shadow-[var(--shadow-sm)]"
-                : "text-mute hover:text-ink",
-            )}
-            isDisabled={pending}
-            size="sm"
-            type="button"
-            variant="ghost"
-            onClick={() => choose(value)}
-          >
-            {value === "product" ? product : engineering}
-          </Button>
-        ))}
-      </div>
+      <Tabs
+        activeKey={effectiveMode}
+        ariaLabel={label}
+        disabled={pending}
+        items={[
+          { key: "engineering", label: engineering },
+          { key: "product", label: product },
+        ]}
+        mode="group"
+        size="md"
+        testId={mobile ? "workspace-mode-mobile" : "workspace-mode-desktop"}
+        tone="sans"
+        onSelect={(value) => {
+          if (value === "engineering" || value === "product") choose(value);
+        }}
+      />
       {error ? (
         <p className="text-xs text-danger" role="alert">
           {failed}

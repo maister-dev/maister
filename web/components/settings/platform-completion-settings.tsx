@@ -3,6 +3,9 @@
 import { useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { SwitchField } from "@/components/ui/checkbox-field";
+
 export function PlatformCompletionSettings({
   initial,
 }: {
@@ -51,22 +54,16 @@ export function PlatformCompletionSettings({
       }}
     >
       <h3 className="font-semibold">{t("platformTitle")}</h3>
-      <label className="flex gap-2">
-        <input
-          checked={enabled}
-          type="checkbox"
-          onChange={(e) => setEnabled(e.target.checked)}
-        />
+      <SwitchField
+        isSelected={enabled}
+        onChange={(nextValue) => setEnabled(nextValue)}
+      >
         {t("enabled")}
-      </label>
+      </SwitchField>
       <div className="flex items-center gap-2">
-        <button
-          className="rounded border border-line px-3 py-1.5"
-          disabled={saving}
-          type="submit"
-        >
+        <Button disabled={saving} size="sm" type="submit" variant="secondary">
           {t("save")}
-        </button>
+        </Button>
         {status ? <p role="status">{t(`status.${status}`)}</p> : null}
       </div>
     </form>

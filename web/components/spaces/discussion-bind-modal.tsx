@@ -12,10 +12,12 @@ import {
   LinkIcon,
   ShieldExclamationIcon,
 } from "@heroicons/react/24/outline";
-import { Button, Modal } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useId, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { ModalSurface } from "@/components/ui/modal";
+import { SelectField } from "@/components/ui/select-field";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 
 export interface DiscussionBindTargetOption {
@@ -140,209 +142,174 @@ export function DiscussionBindModal({
     }
   }
 
+  function close(): void {
+    if (busy) return;
+    reset();
+    onOpenChange(false);
+  }
+
   return (
-    <Modal
-      isOpen={isOpen}
-      onOpenChange={(next) => {
-        if (!busy) {
-          if (!next) reset();
-          onOpenChange(next);
-        }
-      }}
-    >
-      <Modal.Backdrop
-        className="z-[200]"
-        isDismissable={!busy}
-        isKeyboardDismissDisabled={busy}
-      >
-        <Modal.Container placement="center" scroll="inside">
-          <Modal.Dialog
-            aria-labelledby={headingId}
-            className="max-h-[calc(100dvh-2rem)] w-full max-w-[520px] overflow-hidden rounded-[14px] border border-line bg-paper"
-            data-testid="discussion-bind-modal"
-            render={(props) => (
-              <section {...props} aria-modal="true" role="dialog" />
-            )}
+    <ModalSurface
+      bodyClassName="flex flex-col gap-4"
+      busy={busy}
+      closeLabel={t("cancel")}
+      footer={
+        <>
+          <Button
+            isDisabled={busy}
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={close}
           >
-            <Modal.Header className="shrink-0 border-b border-line py-4 pl-5 pr-12">
-              <Modal.Heading
-                className="m-0 font-sans text-base font-bold text-ink"
-                id={headingId}
-              >
-                {t("discussions.bindModalTitle")}
-              </Modal.Heading>
-              <Modal.CloseTrigger aria-label={t("cancel")} isDisabled={busy} />
-            </Modal.Header>
+            {t("cancel")}
+          </Button>
+          {!preview ? (
+            <Button
+              data-testid="discussion-bind-preview-btn"
+              isDisabled={busy || hasActiveTurn || !targetId}
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={() => void handlePreview()}
+            >
+              <LinkIcon aria-hidden="true" className="size-3.5" />
+              {busy
+                ? t("discussions.bindPreviewing")
+                : t("discussions.bindPreviewAction")}
+            </Button>
+          ) : (
+            <Button
+              data-testid="discussion-bind-confirm-btn"
+              isDisabled={busy || hasActiveTurn}
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={() => void handleConfirm()}
+            >
+              <CheckCircleIcon aria-hidden="true" className="size-3.5" />
+              {busy
+                ? t("discussions.bindConfirming")
+                : t("discussions.bindConfirmAction")}
+            </Button>
+          )}
+        </>
+      }
+      isOpen={isOpen}
+      size="md"
+      testId="discussion-bind-modal"
+      title={t("discussions.bindModalTitle")}
+      titleId={headingId}
+      onClose={close}
+    >
+      <p className="m-0 text-xs text-mute">
+        {t("discussions.bindModalDescription")}
+      </p>
 
-            <Modal.Body className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-5">
-              <p className="m-0 text-xs text-mute">
-                {t("discussions.bindModalDescription")}
-              </p>
+      {hasActiveTurn ? (
+        <div
+          className="flex items-start gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-xs text-amber"
+          role="alert"
+        >
+          <ShieldExclamationIcon
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0"
+          />
+          <span>{t("errors.turn_active")}</span>
+        </div>
+      ) : null}
 
-              {hasActiveTurn ? (
-                <div
-                  className="flex items-start gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-xs text-amber"
-                  role="alert"
-                >
-                  <ShieldExclamationIcon
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0"
-                  />
-                  <span>{t("errors.turn_active")}</span>
-                </div>
-              ) : null}
+      <div
+        aria-label={t("discussions.bindTargetKindLabel")}
+        className="inline-flex w-fit rounded-lg border border-line bg-paper p-0.5"
+        role="group"
+      >
+        <Button
+          aria-pressed={targetKind === "space"}
+          isDisabled={busy || spaces.length === 0}
+          size="sm"
+          type="button"
+          variant={targetKind === "space" ? "primary" : "ghost"}
+          onClick={() => switchKind("space")}
+        >
+          {t("discussions.bindKindSpace")}
+        </Button>
+        <Button
+          aria-pressed={targetKind === "project"}
+          isDisabled={busy || projects.length === 0}
+          size="sm"
+          type="button"
+          variant={targetKind === "project" ? "primary" : "ghost"}
+          onClick={() => switchKind("project")}
+        >
+          {t("discussions.bindKindProject")}
+        </Button>
+      </div>
 
-              <div
-                aria-label={t("discussions.bindTargetKindLabel")}
-                className="inline-flex w-fit rounded-lg border border-line bg-paper p-0.5"
-                role="group"
-              >
-                <Button
-                  aria-pressed={targetKind === "space"}
-                  className={
-                    targetKind === "space"
-                      ? "rounded-md bg-ivory px-3 py-1 text-xs font-semibold text-ink"
-                      : "rounded-md px-3 py-1 text-xs text-mute hover:text-ink"
-                  }
-                  isDisabled={busy || spaces.length === 0}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                  onPress={() => switchKind("space")}
-                >
-                  {t("discussions.bindKindSpace")}
-                </Button>
-                <Button
-                  aria-pressed={targetKind === "project"}
-                  className={
-                    targetKind === "project"
-                      ? "rounded-md bg-ivory px-3 py-1 text-xs font-semibold text-ink"
-                      : "rounded-md px-3 py-1 text-xs text-mute hover:text-ink"
-                  }
-                  isDisabled={busy || projects.length === 0}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                  onPress={() => switchKind("project")}
-                >
-                  {t("discussions.bindKindProject")}
-                </Button>
-              </div>
+      <SelectField
+        disabled={busy || options.length === 0}
+        label={
+          targetKind === "space"
+            ? t("discussions.bindSelectSpaceLabel")
+            : t("discussions.bindSelectProjectLabel")
+        }
+        options={[
+          {
+            value: "",
+            label:
+              targetKind === "space"
+                ? t("discussions.bindSpacePlaceholder")
+                : t("selectProjectPlaceholder"),
+          },
+          ...options.map((option) => ({
+            value: option.id,
+            label: `${option.name} (${option.slug})`,
+          })),
+        ]}
+        testId="discussion-bind-target-select"
+        value={targetId}
+        onChange={(nextValue) => {
+          setTargetId(nextValue);
+          setPreview(null);
+          setErrorKey(null);
+        }}
+      />
 
-              <label className="flex flex-col gap-1.5">
-                <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-                  {targetKind === "space"
-                    ? t("discussions.bindSelectSpaceLabel")
-                    : t("discussions.bindSelectProjectLabel")}
-                </span>
-                <select
-                  className="rounded-lg border border-line bg-paper px-3 py-2 text-xs text-ink outline-none focus:border-amber"
-                  data-testid="discussion-bind-target-select"
-                  disabled={busy || options.length === 0}
-                  value={targetId}
-                  onChange={(event) => {
-                    setTargetId(event.target.value);
-                    setPreview(null);
-                    setErrorKey(null);
-                  }}
-                >
-                  <option value="">
-                    {targetKind === "space"
-                      ? t("discussions.bindSpacePlaceholder")
-                      : t("selectProjectPlaceholder")}
-                  </option>
-                  {options.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.name} ({option.slug})
-                    </option>
-                  ))}
-                </select>
-              </label>
+      {preview ? (
+        <div
+          className="grid gap-2 rounded-xl border border-line bg-ivory/60 p-3.5 text-xs text-ink"
+          data-testid="discussion-bind-preview"
+        >
+          <p className="m-0 font-semibold text-ink">
+            {t("discussions.bindPreviewHeading")}
+          </p>
+          <ul className="m-0 grid gap-1 pl-4 text-ink-2">
+            <li>
+              {t("discussions.bindPreviewAdmitted", {
+                count: preview.newlyAdmittedUserCount,
+              })}
+            </li>
+            <li>
+              {t("discussions.bindPreviewRestricted", {
+                count: preview.restrictedMessageCount,
+              })}
+            </li>
+          </ul>
+          <p className="m-0 text-[11px] text-mute">
+            {t("discussions.bindPreviewPolicy")}
+          </p>
+        </div>
+      ) : null}
 
-              {preview ? (
-                <div
-                  className="grid gap-2 rounded-xl border border-line bg-ivory/60 p-3.5 text-xs text-ink"
-                  data-testid="discussion-bind-preview"
-                >
-                  <p className="m-0 font-semibold text-ink">
-                    {t("discussions.bindPreviewHeading")}
-                  </p>
-                  <ul className="m-0 grid gap-1 pl-4 text-ink-2">
-                    <li>
-                      {t("discussions.bindPreviewAdmitted", {
-                        count: preview.newlyAdmittedUserCount,
-                      })}
-                    </li>
-                    <li>
-                      {t("discussions.bindPreviewRestricted", {
-                        count: preview.restrictedMessageCount,
-                      })}
-                    </li>
-                  </ul>
-                  <p className="m-0 text-[11px] text-mute">
-                    {t("discussions.bindPreviewPolicy")}
-                  </p>
-                </div>
-              ) : null}
-
-              {errorKey ? (
-                <div
-                  className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
-                  data-testid="discussion-bind-error"
-                  role="alert"
-                >
-                  {t(errorKey)}
-                </div>
-              ) : null}
-            </Modal.Body>
-
-            <Modal.Footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-4">
-              <Button
-                className="rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold text-mute hover:border-mute hover:text-ink-2"
-                isDisabled={busy}
-                size="sm"
-                type="button"
-                variant="outline"
-                onPress={() => {
-                  reset();
-                  onOpenChange(false);
-                }}
-              >
-                {t("cancel")}
-              </Button>
-              {!preview ? (
-                <Button
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold text-white hover:bg-amber-2"
-                  data-testid="discussion-bind-preview-btn"
-                  isDisabled={busy || hasActiveTurn || !targetId}
-                  size="sm"
-                  type="button"
-                  onPress={() => void handlePreview()}
-                >
-                  <LinkIcon aria-hidden="true" className="size-3.5" />
-                  {busy
-                    ? t("discussions.bindPreviewing")
-                    : t("discussions.bindPreviewAction")}
-                </Button>
-              ) : (
-                <Button
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-600 px-3.5 py-2 font-mono text-[11px] font-semibold text-white hover:bg-emerald-700"
-                  data-testid="discussion-bind-confirm-btn"
-                  isDisabled={busy || hasActiveTurn}
-                  size="sm"
-                  type="button"
-                  onPress={() => void handleConfirm()}
-                >
-                  <CheckCircleIcon aria-hidden="true" className="size-3.5" />
-                  {busy
-                    ? t("discussions.bindConfirming")
-                    : t("discussions.bindConfirmAction")}
-                </Button>
-              )}
-            </Modal.Footer>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
-    </Modal>
+      {errorKey ? (
+        <div
+          className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+          data-testid="discussion-bind-error"
+          role="alert"
+        >
+          {t(errorKey)}
+        </div>
+      ) : null}
+    </ModalSurface>
   );
 }

@@ -2,7 +2,7 @@
 
 import type { Root } from "react-dom/client";
 
-import { act, createElement, useState } from "react";
+import { act, createElement, createRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -103,6 +103,107 @@ describe("UIA-06 web/components/ui/text-field.tsx", () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
+  it("preserves native date, time and number inputs and number constraints", () => {
+    const host = mount(
+      createElement(
+        "form",
+        null,
+        createElement(TextField, {
+          defaultValue: "2026-12-01",
+          label: "Date",
+          name: "date",
+          type: "date",
+        }),
+        createElement(TextField, {
+          defaultValue: "2026-12-01T09:30",
+          label: "Starts at",
+          name: "starts",
+          type: "datetime-local",
+        }),
+        createElement(TextField, {
+          defaultValue: "9",
+          label: "Limit",
+          max: 8,
+          min: 2,
+          name: "limit",
+          step: 2,
+          type: "number",
+        }),
+      ),
+    );
+
+    expect(host.querySelector<HTMLInputElement>('[name="date"]')?.type).toBe(
+      "date",
+    );
+    expect(host.querySelector<HTMLInputElement>('[name="starts"]')?.type).toBe(
+      "datetime-local",
+    );
+
+    const limit = host.querySelector<HTMLInputElement>('[name="limit"]')!;
+
+    expect(limit.min).toBe("2");
+    expect(limit.max).toBe("8");
+    expect(limit.step).toBe("2");
+    expect(limit.validity.rangeOverflow).toBe(true);
+    expect(limit.validity.stepMismatch).toBe(true);
+    expect(new FormData(host.querySelector("form")!).get("starts")).toBe(
+      "2026-12-01T09:30",
+    );
+  });
+
+  it("UT-UIB-02 links an adorned input to its label and error and forwards focus", () => {
+    const inputRef = createRef<HTMLInputElement>();
+
+    function Password() {
+      const [visible, setVisible] = useState(false);
+
+      return createElement(TextField, {
+        autoFocus: true,
+        endContent: createElement(
+          "button",
+          { type: "button", onClick: () => setVisible(!visible) },
+          "Show password",
+        ),
+        errorMessage: "Too short",
+        inputRef,
+        label: "Password",
+        startContent: createElement("span", { "aria-hidden": true }, "•"),
+        type: visible ? "text" : "password",
+      });
+    }
+
+    const host = mount(createElement(Password));
+    const input = host.querySelector<HTMLInputElement>("input")!;
+
+    expect(inputRef.current).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.labels?.[0].textContent).toBe("Password");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+
+    const error = host.querySelector('[role="alert"]');
+
+    expect(error?.textContent).toBe("Too short");
+    expect(input.getAttribute("aria-describedby")?.split(" ")).toContain(
+      error?.closest("[id]")?.id,
+    );
+    expect(input.parentElement?.className).toContain(
+      "focus-within:border-danger",
+    );
+    expect(input.classList.contains("data-[invalid=true]:outline-none")).toBe(
+      true,
+    );
+    expect(input.classList.contains("data-[invalid=true]:ring-offset-0")).toBe(
+      true,
+    );
+
+    const toggle = host.querySelector("button")!;
+
+    toggle.focus();
+    expect(document.activeElement).toBe(toggle);
+    act(() => toggle.click());
+    expect(input.type).toBe("text");
+  });
+
   it("supports SearchField typing and ClearButton invoking onChange('') and onClear", () => {
     const onClear = vi.fn();
     const seen: string[] = [];
@@ -168,7 +269,9 @@ describe("UIA-06 web/components/ui/text-field.tsx", () => {
     expect(textarea.className).toContain("min-h-[72px]");
     expect(textarea.className).toContain("border-danger");
     expect(textarea.getAttribute("aria-invalid")).toBe("true");
-    expect(host.textContent).toContain("Required notes");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "Required notes",
+    );
 
     setInputValue(textarea, "updated");
     expect(onChange).toHaveBeenCalledWith("updated");
@@ -187,7 +290,9 @@ describe("UIA-06 web/components/ui/text-field.tsx", () => {
 
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(input.className).toContain("border-danger");
-    expect(host.textContent).toContain("Slug already taken");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "Slug already taken",
+    );
   });
 
   it("uncontrolled typing submits the typed value", () => {

@@ -3,8 +3,10 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { adminErrorResponse } from "@/lib/api/admin-error-response";
 import { requireGlobalRole } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isSchedulerJobErrorReason } from "@/lib/scheduler/job-error";
 import {
   deleteSchedulerJob,
   updateSchedulerJob,
@@ -18,31 +20,9 @@ const log = pino({
 
 type RouteParams = { params: Promise<{ jobId: string }> };
 
-function statusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "CONFIG":
-      return 422;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    default:
-      return 500;
-  }
-}
-
 function errorResponse(err: unknown, jobId: string): NextResponse {
-  if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: statusForCode(err.code) },
-    );
-  }
+  if (isMaisterError(err))
+    return adminErrorResponse(err, isSchedulerJobErrorReason);
 
   log.error(
     { jobId, err: err instanceof Error ? err.message : String(err) },

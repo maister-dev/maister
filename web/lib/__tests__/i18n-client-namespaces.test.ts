@@ -105,7 +105,7 @@ describe("root client i18n namespaces (CMSG-01..05)", () => {
     }
   });
 
-  it("CMSG-02 CLIENT_NAMESPACES equals minimalCover(literals) sorted (complete and minimal)", () => {
+  it("UT-UIB-06 CMSG-02 CLIENT_NAMESPACES equals minimalCover(literals) sorted (complete and minimal)", () => {
     const actual: string[] = [...CLIENT_NAMESPACES];
     const actualSet = new Set<string>(actual);
     const expectedSet = new Set(expected);

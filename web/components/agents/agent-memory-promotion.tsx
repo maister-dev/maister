@@ -2,12 +2,15 @@
 
 import type { View } from "./agent-memory-requests";
 
-import { Button, Input } from "@heroui/react";
 import Link from "next/link";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { displayIssue, vaultRequest } from "./agent-memory-requests";
+
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
 
 export type MemoryPromotionTarget = Readonly<{
   kind: "brain" | "knowledge";
@@ -21,6 +24,10 @@ type Receipt = Readonly<{
   proposalHref: string;
 }>;
 
+function targetValue(target: MemoryPromotionTarget): string {
+  return `${target.kind}:${target.ownerKind}:${target.ownerId}`;
+}
+
 export function AgentMemoryPromotion({
   api,
   note,
@@ -33,15 +40,22 @@ export function AgentMemoryPromotion({
   const t = useTranslations("agentVault");
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState("");
+  const [targetError, setTargetError] = useState(false);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>();
   const [failure, setFailure] = useState<"conflict" | "promotionFailed">();
-  const chosen = selection === "" ? undefined : targets[Number(selection)];
+  const chosen = targets.find((target) => targetValue(target) === selection);
 
   async function submit() {
-    if (!chosen || busy) return;
+    if (busy) return;
+    if (!chosen) {
+      setTargetError(true);
+
+      return;
+    }
+    setTargetError(false);
     setBusy(true);
     setFailure(undefined);
     const command =
@@ -103,39 +117,35 @@ export function AgentMemoryPromotion({
         void submit();
       }}
     >
-      <label className="grid gap-1 text-sm">
-        {t("promotionTarget")}
-        <select
-          required
-          className="rounded border border-line bg-paper p-2"
-          disabled={busy}
-          value={selection}
-          onChange={(event) => {
-            setSelection(event.target.value);
-            setBody(undefined);
-          }}
-        >
-          <option value="">{t("choosePromotionTarget")}</option>
-          {targets.map((target, index) => (
-            <option key={`${target.kind}:${target.ownerId}`} value={index}>
-              {target.label} ·{" "}
-              {t(target.kind === "brain" ? "promoteBrain" : "promoteKnowledge")}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="grid gap-1 text-sm">
-        {t("promotionTitle")}
-        <Input
-          disabled={busy}
-          maxLength={256}
-          value={title}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            setBody(undefined);
-          }}
-        />
-      </label>
+      <SelectField
+        required
+        disabled={busy}
+        errorMessage={targetError ? t("choosePromotionTarget") : undefined}
+        label={t("promotionTarget")}
+        options={[
+          { value: "", label: t("choosePromotionTarget") },
+          ...targets.map((target) => ({
+            value: targetValue(target),
+            label: `${target.label} · ${t(target.kind === "brain" ? "promoteBrain" : "promoteKnowledge")}`,
+          })),
+        ]}
+        value={selection}
+        onChange={(value) => {
+          setSelection(value);
+          setTargetError(false);
+          setBody(undefined);
+        }}
+      />
+      <TextField
+        disabled={busy}
+        label={t("promotionTitle")}
+        maxLength={256}
+        value={title}
+        onChange={(value) => {
+          setTitle(value);
+          setBody(undefined);
+        }}
+      />
       <p className="break-all font-mono text-xs">
         {note.path} · {note.revisionId} · {note.hash}
       </p>
@@ -154,7 +164,7 @@ export function AgentMemoryPromotion({
       {failure ? <p role="alert">{t(failure)}</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button
-          isDisabled={!chosen || busy || failure === "conflict"}
+          isDisabled={busy || failure === "conflict"}
           isPending={busy}
           size="sm"
           type="submit"

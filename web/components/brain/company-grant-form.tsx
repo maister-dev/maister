@@ -5,7 +5,6 @@ import type { CompanyPrincipalOption } from "@/lib/company/principal-options";
 import type { CompanyAction, ConfirmationClass } from "@/lib/company/types";
 import type { KnowledgeDelivery } from "./knowledge-client";
 
-import { Button } from "@heroui/react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -18,13 +17,15 @@ import {
   knowledgeClientErrorKey,
 } from "./knowledge-client";
 
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
 import { COMPANY_ACTIONS, CONFIRMATION_CLASSES } from "@/lib/company/types";
 import {
   companyGrantInputSchema,
   companyGrantSchema,
 } from "@/lib/company/grant-types";
 import { useFeedback } from "@/components/feedback/feedback-provider";
-import { fieldRecipe } from "@/components/ui/primitives";
 
 const grantReceipt = z
   .object({
@@ -33,11 +34,6 @@ const grantReceipt = z
     nextCursor: z.null(),
   })
   .strict();
-const fieldClass = fieldRecipe({
-  className: "block",
-  font: "sans",
-  size: "md",
-});
 
 export function CompanyGrantForm({
   principals,
@@ -51,6 +47,7 @@ export function CompanyGrantForm({
   const [actions, setActions] = useState<readonly CompanyAction[]>([]);
   const [classes, setClasses] = useState<readonly ConfirmationClass[]>([]);
   const [busy, setBusy] = useState(false);
+  const [principalError, setPrincipalError] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -58,6 +55,13 @@ export function CompanyGrantForm({
     if (busy) return;
     const form = new FormData(event.currentTarget);
     const selected = String(form.get("principal") ?? "");
+
+    if (!principals.some((principal) => principal.value === selected)) {
+      setPrincipalError(true);
+
+      return;
+    }
+    setPrincipalError(false);
     const separator = selected.indexOf(":");
     const payload = {
       principalKind: selected.slice(0, separator),
@@ -110,45 +114,41 @@ export function CompanyGrantForm({
     >
       <p className="text-sm text-mute">{t("grantWarning")}</p>
       <fieldset className="space-y-5" disabled={busy}>
-        <label className="block text-sm">
-          {t("principal")}
-          <select
-            required
-            aria-label={t("principal")}
-            className={`${fieldClass} mt-1`}
-            defaultValue=""
-            name="principal"
-          >
-            <option disabled value="">
-              {t("choosePrincipal")}
-            </option>
-            {principals.map((principal) => (
-              <option key={principal.value} value={principal.value}>
-                {t(`actor.${principal.kind}`)} · {principal.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          required
+          aria-label={t("principal")}
+          defaultValue=""
+          errorMessage={principalError ? t("choosePrincipal") : undefined}
+          name="principal"
+          options={[
+            { value: "", label: t("choosePrincipal"), disabled: true },
+            ...principals.map((principal) => ({
+              value: String(principal.value),
+              label: `${t(`actor.${principal.kind}`)} · ${principal.label}`,
+            })),
+          ]}
+          size="sm"
+          onChange={() => setPrincipalError(false)}
+        />
         <fieldset>
           <legend className="mb-3 text-sm font-semibold">{t("actions")}</legend>
           <div className="grid gap-2 sm:grid-cols-2">
             {COMPANY_ACTIONS.map((action) => (
-              <label key={action} className="flex gap-2 text-sm">
-                <input
-                  checked={actions.includes(action)}
-                  type="checkbox"
-                  onChange={(event) => {
-                    setActions((current) =>
-                      event.target.checked
-                        ? [...current, action]
-                        : current.filter((value) => value !== action),
-                    );
-                    if (action === "knowledge:confirm" && !event.target.checked)
-                      setClasses([]);
-                  }}
-                />
+              <CheckboxField
+                key={action}
+                isSelected={actions.includes(action)}
+                onChange={(nextValue) => {
+                  setActions((current) =>
+                    nextValue
+                      ? [...current, action]
+                      : current.filter((value) => value !== action),
+                  );
+                  if (action === "knowledge:confirm" && !nextValue)
+                    setClasses([]);
+                }}
+              >
                 {t(`action.${action}`)}
-              </label>
+              </CheckboxField>
             ))}
           </div>
         </fieldset>
@@ -159,20 +159,19 @@ export function CompanyGrantForm({
             </legend>
             <div className="flex flex-wrap gap-4">
               {CONFIRMATION_CLASSES.map((kind) => (
-                <label key={kind} className="flex gap-2 text-sm">
-                  <input
-                    checked={classes.includes(kind)}
-                    type="checkbox"
-                    onChange={(event) =>
-                      setClasses((current) =>
-                        event.target.checked
-                          ? [...current, kind]
-                          : current.filter((value) => value !== kind),
-                      )
-                    }
-                  />
+                <CheckboxField
+                  key={kind}
+                  isSelected={classes.includes(kind)}
+                  onChange={(nextValue) =>
+                    setClasses((current) =>
+                      nextValue
+                        ? [...current, kind]
+                        : current.filter((value) => value !== kind),
+                    )
+                  }
+                >
                   {t(`kindValue.${kind}`)}
-                </label>
+                </CheckboxField>
               ))}
             </div>
           </fieldset>

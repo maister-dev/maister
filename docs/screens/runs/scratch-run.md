@@ -1,5 +1,7 @@
 # Scratch run detail
 
+The launch form uses shared runner, branch, and reasoning selectors. Its file picker sends attachments with the selected configuration.
+
 ## ADR-140 target state (Designed)
 
 After Discard removes the workspace, the scratch detail remains a retained

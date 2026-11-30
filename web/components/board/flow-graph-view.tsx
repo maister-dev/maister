@@ -26,9 +26,9 @@ import {
   ReactFlow,
   getBezierPath,
 } from "@xyflow/react";
-import { Chip } from "@heroui/react";
 import { useTranslations } from "next-intl";
 
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import {
   colorForNodeStatus,
   isTerminalRunStatus,
@@ -41,6 +41,14 @@ import { WaitCountdown } from "@/components/runs/wait-countdown";
 import { nodeVisual } from "@/lib/flows/node-visuals";
 import { buildFlowNodeTooltipsFromTopology } from "@/lib/flows/graph/node-tooltips";
 import { useCoalescedRefresh } from "@/lib/runs/use-coalesced-refresh";
+
+const nodeStatusTone = {
+  default: "neutral",
+  success: "good",
+  warning: "attention",
+  danger: "danger",
+  accent: "info",
+} satisfies Record<ReturnType<typeof colorForNodeStatus>, StatusChipTone>;
 
 import "@xyflow/react/dist/style.css";
 
@@ -521,17 +529,16 @@ export function FlowNodeBody({
                 </span>
               ) : null}
               {presentationOnly ? null : (
-                <Chip
-                  color={colorForNodeStatus(status, isCurrent)}
+                <StatusChip
                   size="sm"
-                  variant="soft"
+                  tone={nodeStatusTone[colorForNodeStatus(status, isCurrent)]}
                 >
                   <NodeStatusIcon
                     className="text-current"
                     label={statusLabel ?? status}
                     status={status}
                   />
-                </Chip>
+                </StatusChip>
               )}
             </span>
           </div>

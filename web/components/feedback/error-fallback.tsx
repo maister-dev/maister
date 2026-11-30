@@ -41,7 +41,7 @@ export function ErrorFallback({
         ) : null}
         <div className="mt-6 flex flex-wrap gap-3">
           <button
-            className="rounded-lg border border-amber bg-amber px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2"
+            className="rounded-lg border border-amber bg-amber px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-on-amber hover:bg-amber-2"
             type="button"
             onClick={reset}
           >

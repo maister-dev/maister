@@ -40,6 +40,49 @@ async function holdBoardResponse(page: Page, pathname: string) {
   };
 }
 
+test("E2E-UIB-06 global header controls share a 36px row and the account popover restores focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/work");
+
+  const nav = page.getByRole("navigation", { name: "Primary navigation" });
+  const account = nav.getByRole("button", { name: /E2E Admin/i });
+  const common = [
+    nav.getByTestId("librarian-trigger"),
+    nav.getByRole("button", { name: /Switch language/ }),
+    nav.getByRole("button", { name: /Switch to (dark|light) mode/ }),
+    account,
+  ];
+
+  for (const control of [
+    ...common,
+    nav.getByTestId("workspace-mode-desktop"),
+  ]) {
+    await expect(control).toHaveCSS("height", "36px");
+  }
+
+  await account.click();
+  const menu = page.getByRole("dialog", { name: "User menu" });
+  const link = menu.locator('a[href="/account/password"]');
+
+  await expect(menu).toBeVisible();
+  await expect(menu.locator("..")).toHaveCSS("z-index", "60");
+  await link.focus();
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(account).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const control of [...common, nav.getByTestId("mobile-rail-toggle")]) {
+    await expect(control).toHaveCSS("height", "36px");
+  }
+  expect(
+    await nav.evaluate((element) => element.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});
+
 test("PW-01 switches the project presentation and retains the account choice after reload @product-browser", async ({
   page,
 }) => {
@@ -336,13 +379,16 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
     "**/api/attention/stream**",
     async (route) => {
       await attention.promise;
+      // Keep the cursor and counts consistent so the real reconnect cannot
+      // enqueue a second refresh for changes only introduced by the fixture.
+      const counters = new URL(route.request().url()).searchParams;
       const id = String(Date.now());
       const tick = {
         type: "attention.tick",
         id,
         occurredAt: new Date().toISOString(),
-        decisions: 0,
-        updates: 0,
+        decisions: Number(counters.get("decisions")),
+        updates: Number(counters.get("updates")),
         changed: ["work"],
         projectIds: [],
       };

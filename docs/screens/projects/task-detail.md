@@ -54,6 +54,12 @@ Run page tabs directly.
    consecutive system events of the same kind grouped into an expandable row that
    keeps each entry; completion, merge and comments emphasized.
 
+The task edit and launch dialogs use the shared modal with Escape and focus
+restoration. Task editing uses a non-transformed dialog container so the
+Markdown editor can position caret menus. A yes-or-no clarification requires
+an explicit answer and shows a localized message beside the answer control
+when the selection is empty.
+
 ## States
 
 State → primary / secondary actions (owned by `taskNextAction`):

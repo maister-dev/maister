@@ -18,6 +18,7 @@ import clsx from "clsx";
 
 import { isAcpContextFailureReason } from "../../../runtime/acp-context-failure";
 
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
 import {
   ScratchTranscript,
@@ -75,22 +76,21 @@ export type ScratchHeaderInfo = {
   context: ContextSnapshot | null;
 };
 
-function statusClass(status: ScratchDialogStatus): string {
+function scratchStatusTone(status: ScratchDialogStatus): StatusChipTone {
   switch (status) {
     case "WaitingForUser":
-      return "border-accent-4 bg-accent-4-soft text-accent-4";
+    case "Review":
+      return "info";
     case "Running":
     case "Starting":
-      return "border-amber-line bg-amber-soft text-amber";
     case "NeedsInput":
-      return "border-amber bg-amber-soft text-amber";
-    case "Review":
+      return "attention";
     case "Done":
-      return "border-[color-mix(in_oklab,var(--accent-4)_35%,var(--line))] bg-accent-4-soft text-accent-4";
+      return "good";
     case "Crashed":
-      return "border-danger/40 bg-danger-soft text-danger";
+      return "danger";
     case "Abandoned":
-      return "border-line bg-ivory text-mute";
+      return "muted";
   }
 }
 
@@ -786,15 +786,13 @@ export function ScratchConversation({
     >
       {!compact ? (
         <header className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-line-soft px-4 py-3">
-          <span
-            className={clsx(
-              "rounded-full border px-2.5 py-1 font-mono text-[10.5px] font-semibold",
-              statusClass(status),
-            )}
+          <StatusChip
+            casing="normal"
             data-testid="scratch-conversation-status"
+            tone={scratchStatusTone(status)}
           >
             {t(`status.${status}`)}
-          </span>
+          </StatusChip>
           {showStreamLiveness ? (
             <RunStreamLiveness
               labels={{

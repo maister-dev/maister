@@ -7,6 +7,11 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { NATIVE_RADIO_CLASS } from "@/components/ui/primitives";
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextareaField } from "@/components/ui/text-field";
 import { evalErrorKey, evalRequest } from "@/components/evaluations/api-error";
 import {
   ControlledLaunch,
@@ -319,40 +324,41 @@ export function StudyLab({
             <ul className="mt-2 grid list-none gap-1 p-0">
               {addableRuns.map((run) => (
                 <li key={run.id}>
-                  <label className="flex items-center gap-2 text-[12px] text-ink">
-                    <input
-                      checked={selectedRuns.has(run.id)}
-                      type="checkbox"
-                      onChange={(e) =>
-                        setSelectedRuns((prev) => {
-                          const next = new Set(prev);
+                  <CheckboxField
+                    isSelected={selectedRuns.has(run.id)}
 
-                          if (e.target.checked) next.add(run.id);
-                          else next.delete(run.id);
+                    onChange={(checked) =>
+                      setSelectedRuns((prev) => {
+                        const next = new Set(prev);
 
-                          return next;
-                        })
-                      }
-                    />
+                        if (checked) next.add(run.id);
+                        else next.delete(run.id);
+
+                        return next;
+                      })
+                    }
+                  >
                     <span className="font-mono text-[11px] text-mute">
                       {run.id.slice(0, 8)}
                     </span>
                     <span className="text-ink-2">
                       {runStatusLabel(tRun, run.status)}
                     </span>
-                  </label>
+                  </CheckboxField>
                 </li>
               ))}
             </ul>
-            <button
-              className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
+            <Button
+              className="mt-3"
               disabled={busy !== null || selectedRuns.size === 0}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => void addObserved()}
             >
               <PlusIcon aria-hidden="true" className="h-4 w-4" />
               {t("addSelected")}
-            </button>
+            </Button>
           </details>
         ) : null}
       </section>
@@ -367,35 +373,28 @@ export function StudyLab({
 
       {canManage ? (
         <section className="mb-6 flex flex-wrap items-end gap-3 rounded-[10px] border border-line bg-paper p-4">
-          <label className="flex flex-1 flex-col gap-1">
-            <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-              {t("profile")}
-            </span>
-            <select
-              className="h-10 rounded-[8px] border border-line bg-paper px-3 text-[13px] text-ink outline-none"
-              value={profileId}
-              onChange={(e) => setProfileId(e.target.value)}
-            >
-              {profiles.length === 0 ? (
-                <option value="">{t("noProfiles")}</option>
-              ) : null}
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className="inline-flex h-10 items-center gap-1.5 rounded-[8px] border border-line bg-ink px-4 text-[13px] font-semibold text-paper disabled:opacity-50"
+          <SelectField
+            className="flex-1"
+            label={t("profile")}
+            options={
+              profiles.length
+                ? profiles.map((item) => ({ value: item.id, label: item.name }))
+                : [{ value: "", label: t("noProfiles") }]
+            }
+            value={profileId}
+            onChange={setProfileId}
+          />
+          <Button
             disabled={busy !== null || !readyToLaunch || !profileId}
+            size="sm"
             title={!readyToLaunch ? t("launchNeedsTwo") : undefined}
             type="button"
+            variant="primary"
             onClick={() => void startEvaluation()}
           >
             <PlayIcon aria-hidden="true" className="h-4 w-4" />
             {t("startEvaluation")}
-          </button>
+          </Button>
         </section>
       ) : null}
 
@@ -569,16 +568,17 @@ function VerdictPanel({
       {canConclude && studyStatus !== "archived" ? (
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            <select
+            <SelectField
               aria-label={t("outcome")}
-              className="h-9 rounded-[8px] border border-line bg-paper px-3 text-[13px] text-ink outline-none"
+              options={[
+                { value: "winner", label: t("outcome_winner") },
+                { value: "tie", label: t("outcome_tie") },
+                { value: "inconclusive", label: t("outcome_inconclusive") },
+              ]}
+              size="sm"
               value={outcome}
-              onChange={(e) => setOutcome(e.target.value as VerdictOutcome)}
-            >
-              <option value="winner">{t("outcome_winner")}</option>
-              <option value="tie">{t("outcome_tie")}</option>
-              <option value="inconclusive">{t("outcome_inconclusive")}</option>
-            </select>
+              onChange={(nextValue) => setOutcome(nextValue as VerdictOutcome)}
+            />
           </div>
 
           {outcome === "winner" ? (
@@ -597,6 +597,7 @@ function VerdictPanel({
                     >
                       <input
                         checked={winnerId === p.id}
+                        className={NATIVE_RADIO_CLASS}
                         name="verdict-winner"
                         type="radio"
                         value={p.id}
@@ -617,29 +618,26 @@ function VerdictPanel({
               </legend>
               <div className="flex flex-col gap-1">
                 {citable.map((e) => (
-                  <label
+                  <CheckboxField
                     key={e.id}
-                    className="flex items-center gap-2 text-[12px] text-ink"
+                    isSelected={cited.has(e.id)}
+
+                    onChange={(checked) =>
+                      setCited((prev) => {
+                        const next = new Set(prev);
+
+                        if (checked) next.add(e.id);
+                        else next.delete(e.id);
+
+                        return next;
+                      })
+                    }
                   >
-                    <input
-                      checked={cited.has(e.id)}
-                      type="checkbox"
-                      onChange={(ev) =>
-                        setCited((prev) => {
-                          const next = new Set(prev);
-
-                          if (ev.target.checked) next.add(e.id);
-                          else next.delete(e.id);
-
-                          return next;
-                        })
-                      }
-                    />
                     <span className="font-mono text-[11px] text-mute">
                       {e.id.slice(0, 8)}
                     </span>
                     <span className="text-ink-2">{t(`exec_${e.status}`)}</span>
-                  </label>
+                  </CheckboxField>
                 ))}
               </div>
             </fieldset>
@@ -662,33 +660,29 @@ function VerdictPanel({
                   ))}
                 </ul>
               ) : null}
-              <label className="flex items-center gap-2 text-[12px] text-ink">
-                <input
-                  checked={partialAck}
-                  type="checkbox"
-                  onChange={(e) => setPartialAck(e.target.checked)}
-                />
+              <CheckboxField
+                isSelected={partialAck}
+                onChange={(nextValue) => setPartialAck(nextValue)}
+              >
                 {t("partialAck")}
-              </label>
+              </CheckboxField>
             </div>
           ) : null}
 
           {cited.size === 0 ? (
-            <label className="flex items-center gap-2 text-[12px] text-ink">
-              <input
-                checked={ack}
-                type="checkbox"
-                onChange={(e) => setAck(e.target.checked)}
-              />
+            <CheckboxField
+              isSelected={ack}
+              onChange={(nextValue) => setAck(nextValue)}
+            >
               {t("zeroCitationAck")}
-            </label>
+            </CheckboxField>
           ) : null}
 
-          <textarea
-            className="min-h-[56px] rounded-[8px] border border-line bg-paper px-3 py-2 text-[13px] text-ink outline-none"
+          <TextareaField
+            aria-label={t("rationale")}
             placeholder={t("rationale")}
             value={rationale}
-            onChange={(e) => setRationale(e.target.value)}
+            onChange={setRationale}
           />
 
           {error ? (
@@ -697,20 +691,21 @@ function VerdictPanel({
             </p>
           ) : null}
 
-          <button
-            className="inline-flex h-10 w-fit items-center gap-1.5 rounded-[8px] border border-line bg-ink px-4 text-[13px] font-semibold text-paper disabled:opacity-50"
+          <Button
             disabled={
               busy ||
               winnerMissing ||
               (cited.size === 0 && !ack) ||
               (hasCitedPartial && !partialAck)
             }
+            size="sm"
             title={winnerMissing ? t("winnerRequiredHint") : undefined}
             type="button"
+            variant="primary"
             onClick={() => void record()}
           >
             {t("recordVerdict")}
-          </button>
+          </Button>
         </div>
       ) : null}
     </section>

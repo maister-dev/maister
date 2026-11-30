@@ -7,8 +7,8 @@ import type { ObservatoryPeriod } from "@/lib/observatory/period";
 import type { ObservatoryRunKind } from "@/lib/observatory/run-kind";
 
 import Link from "next/link";
-import { Chip } from "@heroui/react";
 
+import { StatusChip } from "@/components/ui/status-chip";
 import { FlowLedgerScope } from "@/components/observatory/flow-ledger-scope";
 import { observatoryDrilldownHref } from "@/lib/observatory/href";
 
@@ -51,13 +51,13 @@ export function SignalClusterList({
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="mb-1 flex flex-wrap items-center gap-2">
-                    <Chip
+                    <StatusChip
                       className="h-6 font-mono text-[10px] uppercase tracking-[0.08em]"
                       size="sm"
-                      variant="soft"
+                      tone="neutral"
                     >
                       {labels.kind[signal.kind]}
-                    </Chip>
+                    </StatusChip>
                     <span className="font-mono text-[10px] text-mute">
                       {signal.occurrenceCount}x · {signal.affectedRunCount}{" "}
                       {labels.runs}

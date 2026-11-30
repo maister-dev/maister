@@ -10,6 +10,10 @@ import { useTranslations } from "next-intl";
 import { useRouter, useSearchParams } from "next/navigation";
 import clsx from "clsx";
 
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { McpSelect } from "@/components/mcp/mcp-select";
 import { readLaunchStream } from "@/lib/runs/launch-progress";
@@ -108,14 +112,8 @@ export type ScratchLauncherProps = {
 
 const commandBand = "bg-[color-mix(in_oklab,var(--ivory)_55%,var(--paper))]";
 
-const iconButton =
-  "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-ivory text-mute shadow-[0_1px_0_color-mix(in_oklab,var(--paper)_60%,transparent)_inset] transition hover:border-amber hover:bg-paper hover:text-amber";
 const contextPill =
   "inline-flex h-8 min-w-0 items-center gap-2 rounded-full border border-transparent bg-transparent px-2.5 text-[13px] font-medium text-mute transition hover:border-line-soft hover:bg-paper hover:text-ink";
-const invisibleSelect =
-  "absolute inset-0 h-full w-full cursor-pointer opacity-0";
-const checkboxLine =
-  "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-[12px] text-ink-2 hover:bg-paper";
 const summaryButton =
   "flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-3 py-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-2 transition hover:bg-ivory hover:text-amber [&::-webkit-details-marker]:hidden";
 
@@ -315,26 +313,20 @@ function CapabilityGroup({
           </p>
         ) : null}
         {options.map((option) => (
-          <label key={option.id} className={checkboxLine}>
-            <input
-              aria-label={option.label}
-              checked={
-                readOnly ? true : (selectedIds?.includes(option.id) ?? false)
-              }
-              className="mt-0.5 accent-amber"
-              disabled={readOnly}
-              type="checkbox"
-              onChange={() => onToggle?.(option.id)}
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-semibold text-ink">
-                {option.label}
-              </span>
-              <span className="block truncate font-mono text-[10.5px] text-mute">
-                {option.source} · {option.enforceability}
-              </span>
+          <CheckboxField
+            key={option.id}
+            aria-label={option.label}
+            disabled={readOnly}
+            isSelected={readOnly || (selectedIds?.includes(option.id) ?? false)}
+            onChange={() => onToggle?.(option.id)}
+          >
+            <span className="block truncate font-semibold text-ink">
+              {option.label}
             </span>
-          </label>
+            <span className="block truncate font-mono text-[10.5px] text-mute">
+              {option.source} · {option.enforceability}
+            </span>
+          </CheckboxField>
         ))}
       </div>
     </details>
@@ -372,15 +364,15 @@ export function ScratchLauncher({
   const [linkedIssueUrl, setLinkedIssueUrl] = useState("");
   const [prompt, setPrompt] = useState(initialPrompt);
   const [attachments, setAttachments] = useState<AttachmentInput[]>([]);
-  const [files, setFiles] = useState<File[]>([]);
+  const [{ files, filePreviews }, setFileSelection] = useState<{
+    files: File[];
+    filePreviews: ReadonlyMap<File, string>;
+  }>({ files: [], filePreviews: new Map() });
   const launchIntent = useRef<{
     key: string;
     payload: string;
     files: readonly File[];
   } | null>(null);
-  const [filePreviews, setFilePreviews] = useState<Map<string, string>>(
-    () => new Map(),
-  );
   const [mcpIds, setMcpIds] = useState<string[]>([]);
   const [ruleIds, setRuleIds] = useState<string[]>([]);
   const [agentDefinitionIds, setAgentDefinitionIds] = useState<string[]>([]);
@@ -449,23 +441,22 @@ export function ScratchLauncher({
     return () => controller.abort();
   }, [projectId]);
 
-  // Object URLs are an external resource this effect creates and revokes; the
-  // state only publishes the live set.
-  useEffect(() => {
-    const previews = new Map<string, string>();
+  useEffect(
+    () => () => {
+      for (const url of filePreviews.values()) URL.revokeObjectURL(url);
+    },
+    [filePreviews],
+  );
 
-    for (const file of files) {
-      if (!file.type.startsWith("image/")) continue;
+  function selectFiles(nextFiles: File[]): void {
+    const previews = new Map<File, string>();
 
-      previews.set(file.name, URL.createObjectURL(file));
+    for (const file of nextFiles) {
+      if (file.type.startsWith("image/"))
+        previews.set(file, URL.createObjectURL(file));
     }
-
-    setFilePreviews(previews);
-
-    return () => {
-      for (const url of previews.values()) URL.revokeObjectURL(url);
-    };
-  }, [files]);
+    setFileSelection({ files: nextFiles, filePreviews: previews });
+  }
 
   const selectedProject = useMemo(
     () => options?.projects.find((project) => project.id === projectId) ?? null,
@@ -552,9 +543,7 @@ export function ScratchLauncher({
   }
 
   function removeFile(index: number): void {
-    setFiles((current) =>
-      current.filter((_, itemIndex) => itemIndex !== index),
-    );
+    selectFiles(files.filter((_, itemIndex) => itemIndex !== index));
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
@@ -600,6 +589,7 @@ export function ScratchLauncher({
       const sameIntent =
         launchIntent.current?.payload === snapshot &&
         launchIntent.current.files === files;
+
       if (projectConversation && !sameIntent) {
         launchIntent.current = {
           key: crypto.randomUUID(),
@@ -719,22 +709,22 @@ export function ScratchLauncher({
             "flex flex-col gap-3 p-4 pb-3 md:flex-row md:items-center",
           )}
         >
-          <input
+          <TextField
             aria-label={t("workspaceName")}
-            className="min-w-0 flex-1 bg-transparent text-lg font-medium leading-none text-ink-2 outline-none placeholder:text-mute"
             placeholder={t("workspaceNamePlaceholder")}
+            size="sm"
             value={workspaceName}
-            onChange={(event) => setWorkspaceName(event.target.value)}
+            onChange={(nextValue) => setWorkspaceName(nextValue)}
           />
-          <input
+          <TextField
             aria-label={t("branchName")}
-            className="min-w-0 bg-transparent font-mono text-base leading-none text-ink outline-none placeholder:text-mute md:w-[280px] md:text-right"
             placeholder={
               selectedProject ? t("branchNamePlaceholder") : t("optional")
             }
+            size="sm"
             spellCheck={false}
             value={branchName}
-            onChange={(event) => setBranchName(event.target.value)}
+            onChange={(nextValue) => setBranchName(nextValue)}
           />
         </div>
 
@@ -742,14 +732,15 @@ export function ScratchLauncher({
           <div className="flex flex-wrap gap-2 px-4 pt-3">
             {[workspace("suggestReview"), workspace("suggestPlan")].map(
               (suggestion) => (
-                <button
-                  className="rounded-full border border-line px-2 py-1 text-xs text-mute hover:text-ink"
+                <Button
                   key={suggestion}
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => setPrompt(suggestion)}
                 >
                   {suggestion}
-                </button>
+                </Button>
               ),
             )}
           </div>
@@ -767,7 +758,7 @@ export function ScratchLauncher({
               {files.length > 0 ? (
                 <div className="flex gap-2 overflow-x-auto pb-1">
                   {files.map((file, index) => {
-                    const preview = filePreviews.get(file.name) ?? null;
+                    const preview = filePreviews.get(file) ?? null;
 
                     return (
                       <div
@@ -794,14 +785,16 @@ export function ScratchLauncher({
                             {bytesSummary(file.size)}
                           </span>
                         </span>
-                        <button
+                        <Button
+                          isIconOnly
                           aria-label={t("remove")}
-                          className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-ink/70 font-mono text-[11px] text-white opacity-0 transition group-hover:opacity-100"
+                          size="sm"
                           type="button"
+                          variant="secondary"
                           onClick={() => removeFile(index)}
                         >
                           x
-                        </button>
+                        </Button>
                       </div>
                     );
                   })}
@@ -813,21 +806,22 @@ export function ScratchLauncher({
                   <span className="self-center rounded-full bg-ivory px-2 py-1 font-mono text-[10.5px] font-semibold text-mute">
                     {t("linkedIssue")}
                   </span>
-                  <input
+                  <TextField
                     aria-label={t("linkedIssue")}
-                    className="min-w-0 bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-mute"
                     placeholder="https://github.com/org/repo/issues/123"
+                    size="sm"
                     type="url"
                     value={linkedIssueUrl}
-                    onChange={(event) => setLinkedIssueUrl(event.target.value)}
+                    onChange={(nextValue) => setLinkedIssueUrl(nextValue)}
                   />
-                  <button
-                    className="rounded-md px-2 font-mono text-[11px] text-mute hover:bg-ivory hover:text-amber"
+                  <Button
+                    size="sm"
                     type="button"
+                    variant="ghost"
                     onClick={() => setLinkedIssueUrl("")}
                   >
                     {t("remove")}
-                  </button>
+                  </Button>
                 </div>
               ) : null}
 
@@ -836,51 +830,56 @@ export function ScratchLauncher({
                   key={`${attachment.kind}-${index}`}
                   className="grid gap-2 rounded-lg border border-line-soft bg-paper p-2 md:grid-cols-[112px_1fr_1.4fr_auto]"
                 >
-                  <select
+                  <SelectField
                     aria-label={t("attachment")}
-                    className="min-w-0 rounded-md bg-ivory px-2 py-1 font-mono text-[11px] text-ink outline-none"
+                    options={[
+                      {
+                        value: "issue_url",
+                        label: t("attachmentKind.issue_url"),
+                      },
+                      {
+                        value: "file_path",
+                        label: t("attachmentKind.file_path"),
+                      },
+                      {
+                        value: "text_note",
+                        label: t("attachmentKind.text_note"),
+                      },
+                    ]}
+                    size="sm"
                     value={attachment.kind}
-                    onChange={(event) =>
+                    onChange={(nextValue) =>
                       updateAttachment(index, {
-                        kind: event.target.value as AttachmentKind,
+                        kind: nextValue as AttachmentKind,
                       })
                     }
-                  >
-                    <option value="issue_url">
-                      {t("attachmentKind.issue_url")}
-                    </option>
-                    <option value="file_path">
-                      {t("attachmentKind.file_path")}
-                    </option>
-                    <option value="text_note">
-                      {t("attachmentKind.text_note")}
-                    </option>
-                  </select>
-                  <input
+                  />
+                  <TextField
                     aria-label={t("attachmentLabel")}
-                    className="min-w-0 bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-mute"
                     placeholder={t("attachmentLabel")}
+                    size="sm"
                     value={attachment.label}
-                    onChange={(event) =>
-                      updateAttachment(index, { label: event.target.value })
+                    onChange={(nextValue) =>
+                      updateAttachment(index, { label: nextValue })
                     }
                   />
-                  <input
+                  <TextField
                     aria-label={t("attachmentValue")}
-                    className="min-w-0 bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-mute"
                     placeholder={t("attachmentValue")}
+                    size="sm"
                     value={attachment.value}
-                    onChange={(event) =>
-                      updateAttachment(index, { value: event.target.value })
+                    onChange={(nextValue) =>
+                      updateAttachment(index, { value: nextValue })
                     }
                   />
-                  <button
-                    className="rounded-md px-2 font-mono text-[11px] text-mute hover:bg-ivory hover:text-amber"
+                  <Button
+                    size="sm"
                     type="button"
+                    variant="ghost"
                     onClick={() => removeAttachment(index)}
                   >
                     {t("remove")}
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -905,51 +904,35 @@ export function ScratchLauncher({
 
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <label className="relative inline-flex h-9 min-w-[134px] max-w-[260px] items-center gap-2 rounded-full border border-line bg-ivory px-3 text-[13px] font-semibold text-ink shadow-[0_1px_0_color-mix(in_oklab,var(--paper)_60%,transparent)_inset] transition hover:bg-paper">
+              <div className="flex min-w-0 items-center gap-1.5">
                 {selectedRunner ? (
                   <AgentMark agent={selectedRunner.capabilityAgent} />
                 ) : null}
-                <span className="min-w-0 truncate">
-                  {selectedRunner?.displayLabel ?? t("runner")}
-                </span>
-                <span aria-hidden="true" className="text-mute">
-                  v
-                </span>
-                <select
+                <SelectField
                   aria-label={t("runner")}
-                  className={invisibleSelect}
+                  className="max-w-[260px]"
+                  options={(options?.runners ?? []).map((runner) => ({
+                    value: runner.id,
+                    label: runner.ready
+                      ? runner.displayLabel
+                      : `${runner.displayLabel} / NotReady`,
+                    disabled: !runner.enabled || !runner.ready,
+                  }))}
+                  size="sm"
                   value={runnerId}
-                  onChange={(event) => setRunnerId(event.target.value)}
-                >
-                  {options?.runners.map((runner) => (
-                    <option
-                      key={runner.id}
-                      disabled={!runner.enabled || !runner.ready}
-                      value={runner.id}
-                    >
-                      {runner.displayLabel}
-                      {runner.ready ? "" : " / NotReady"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="relative inline-flex h-9 min-w-[120px] items-center justify-center rounded-full border border-line bg-ivory px-3 font-mono text-[12px] font-semibold text-mute shadow-[0_1px_0_color-mix(in_oklab,var(--paper)_60%,transparent)_inset] transition hover:bg-paper">
-                <span className="truncate">{workMode}</span>
-                <select
-                  aria-label={t("workMode")}
-                  className={invisibleSelect}
-                  value={workMode}
-                  onChange={(event) =>
-                    setWorkMode(event.target.value as WorkMode)
-                  }
-                >
-                  {options?.workModes.map((mode) => (
-                    <option key={mode.id} value={mode.id}>
-                      {mode.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onChange={setRunnerId}
+                />
+              </div>
+              <SelectField
+                aria-label={t("workMode")}
+                options={(options?.workModes ?? []).map((mode) => ({
+                  value: mode.id,
+                  label: mode.label,
+                }))}
+                size="sm"
+                value={workMode}
+                onChange={(nextValue) => setWorkMode(nextValue as WorkMode)}
+              />
             </div>
 
             <div className="flex items-center gap-2">
@@ -960,21 +943,23 @@ export function ScratchLauncher({
                 className="sr-only"
                 type="file"
                 onChange={(event) =>
-                  setFiles(Array.from(event.currentTarget.files ?? []))
+                  selectFiles(Array.from(event.currentTarget.files ?? []))
                 }
               />
-              <button
+              <Button
                 aria-label={t("attachment")}
-                className={iconButton}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <PaperclipIcon />
-              </button>
-              <button
+              </Button>
+              <Button
                 aria-label={t("linkedIssue")}
-                className={iconButton}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() =>
                   setLinkedIssueUrl((current) =>
                     current.trim() ? current : "https://",
@@ -982,40 +967,38 @@ export function ScratchLauncher({
                 }
               >
                 #
-              </button>
-              <button
+              </Button>
+              <Button
                 aria-label={t("attachmentKind.text_note")}
-                className={iconButton}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => addAttachment("text_note")}
               >
                 +
-              </button>
-              <label className="relative inline-flex h-9 min-w-[84px] items-center justify-center rounded-full border border-line bg-ivory px-3 font-mono text-[13px] font-semibold text-ink shadow-[0_1px_0_color-mix(in_oklab,var(--paper)_60%,transparent)_inset] transition hover:bg-paper">
-                <span>{reasoningEffort}</span>
-                <select
-                  aria-label={t("reasoningEffort")}
-                  className={invisibleSelect}
-                  value={reasoningEffort}
-                  onChange={(event) =>
-                    setReasoningEffort(event.target.value as ReasoningEffort)
-                  }
-                >
-                  {options?.reasoningEfforts.map((effort) => (
-                    <option key={effort.id} value={effort.id}>
-                      {effort.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
+              </Button>
+              <SelectField
+                aria-label={t("reasoningEffort")}
+                options={(options?.reasoningEfforts ?? []).map((effort) => ({
+                  value: effort.id,
+                  label: effort.label,
+                }))}
+                size="sm"
+                value={reasoningEffort}
+                onChange={(nextValue) =>
+                  setReasoningEffort(nextValue as ReasoningEffort)
+                }
+              />
+              <Button
+                isIconOnly
                 aria-label={t("launch")}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-amber text-white shadow-[0_8px_24px_-10px_var(--amber)] transition-[transform,background] hover:-translate-y-px hover:bg-amber-2 disabled:cursor-not-allowed disabled:opacity-60"
                 disabled={!canSubmit}
+                size="sm"
                 type="submit"
+                variant="primary"
               >
                 <ArrowUpIcon />
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -1030,43 +1013,34 @@ export function ScratchLauncher({
             <MachineIcon />
             <span>{options?.machine.label ?? t("localMachine")}</span>
           </span>
-          <label className={clsx(contextPill, "relative")}>
+          <div className="flex items-center gap-1.5">
             <ProjectIcon />
-            <span className="min-w-0 truncate">
-              {selectedProject?.name ?? t("project")}
-            </span>
-            <span aria-hidden="true">v</span>
-            <select
+            <SelectField
               aria-label={t("project")}
-              className={invisibleSelect}
               disabled={projectConversation}
+              options={(options?.projects ?? []).map((project) => ({
+                value: project.id,
+                label: project.name,
+              }))}
+              size="sm"
               value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
-            >
-              {options?.projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className={clsx(contextPill, "relative")}>
+              onChange={setProjectId}
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
             <BranchIcon />
-            <span className="min-w-0 truncate">{baseBranch}</span>
-            <span aria-hidden="true">v</span>
-            <select
+            <SelectField
               aria-label={t("baseBranch")}
-              className={invisibleSelect}
+
+              options={(options?.branches ?? []).map((branch) => ({
+                value: branch,
+                label: branch,
+              }))}
+              size="sm"
               value={baseBranch}
-              onChange={(event) => setBaseBranch(event.target.value)}
-            >
-              {options?.branches.map((branch) => (
-                <option key={branch} value={branch}>
-                  {branch}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={setBaseBranch}
+            />
+          </div>
           <span className={contextPill} title={t("capabilities")}>
             <CapabilityIcon />
             <span className="min-w-0 truncate">{t("capabilities")}</span>
@@ -1170,13 +1144,14 @@ export function ScratchLauncher({
               }[launchStage]
             }
           </span>
-          <button
-            className="rounded-full border border-line bg-ivory px-3 py-1 text-[11px] font-semibold text-mute transition hover:border-amber hover:text-amber"
+          <Button
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => launchAbortRef.current?.abort()}
           >
             {t("cancel")}
-          </button>
+          </Button>
         </div>
       ) : null}
 

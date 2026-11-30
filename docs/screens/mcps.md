@@ -36,6 +36,9 @@ A page header, then the reused `McpServersPanel`: a full-width view-only table
 (id, transport, target, agents, **readiness**, **trust**, **used by N**,
 enabled, actions) plus the create/edit/delete modal. Follows the data-management
 page bar from `web/CLAUDE.md` (full-width, view-only table, modal edits).
+The editor keeps Save and Cancel in its footer while the fields scroll. Delete
+opens a separate confirmation that names the server. A refusal keeps the
+confirmation open and describes how to resolve the project references.
 
 **Trust action (Implemented, ADR-129).** Each row shows its
 `trust_status ∈ {untrusted, trusted, trusted_by_policy}` as a badge and offers a
@@ -127,3 +130,5 @@ own. EN + RU parity is gated.
   `web/lib/mcp/value-grammar.ts`,
   `web/app/api/admin/mcp-servers/route.ts`,
   `web/app/api/admin/mcp-servers/[id]/route.ts`.
+
+Platform MCP create and edit dialogs use the shared scrollable modal. Transport and configuration fields use the shared controls, with existing validation and environment-reference hints.

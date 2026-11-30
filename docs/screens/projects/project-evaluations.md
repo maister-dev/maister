@@ -21,6 +21,12 @@ When a Study needs a second opinion, I want package-sourced judges to score the
 same methodology so I can see calibrated, disagreement-aware recommendations
 while the human verdict stays the only path that promotes a winner.
 
+
+Study creation, controlled launch, judge-panel editing, and profile editing
+use the shared dialogs and controls. Their dismiss actions are unavailable
+while a save or launch request is in flight. The judge-policy inputs keep
+their numeric limits and quorum validation.
+
 ## Roles & Capabilities
 
 | Role | Can see | Can do |

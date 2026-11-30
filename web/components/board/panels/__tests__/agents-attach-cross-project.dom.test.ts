@@ -1,17 +1,13 @@
-// T24/T25 (ADR-156): the cross-project reach grant on the attach/edit modal.
-// Static render only (renderToStaticMarkup, no jsdom — project convention): the
-// three properties under test are all render-time — the labelled control, the
-// honest helper copy, and the INERT presentation on an attachment that is not
-// enabled ("grantable now, ineffective later" is the defect this guards).
+// @vitest-environment jsdom
 
 import type {
   AttachedAgentRow,
   AgentRecommendedView,
 } from "@/components/board/panels/agents-attach-panel";
 
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Resolve through the REAL catalog, and throw on a miss: a key that is not in
 // `en.json` fails the render, so these cases double as proof that every key
@@ -86,54 +82,76 @@ function buildRow(over?: {
   };
 }
 
-function render(row: AttachedAgentRow): string {
-  return renderToStaticMarkup(
-    createElement(AttachEditModal, {
-      slug: "proj",
-      row,
-      runners: [],
-      eventKinds: [],
-      onClose() {},
-      onSaved() {},
-    }),
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  document.body.innerHTML = "";
+});
+
+function render(row: AttachedAgentRow): HTMLElement {
+  const host = document.createElement("div");
+
+  document.body.appendChild(host);
+  const mounted = createRoot(host);
+
+  root = mounted;
+  act(() =>
+    mounted.render(
+      createElement(AttachEditModal, {
+        slug: "proj",
+        row,
+        runners: [],
+        eventKinds: [],
+        onClose() {},
+        onSaved() {},
+      }),
+    ),
   );
+
+  return document.querySelector<HTMLElement>('[role="dialog"]')!;
 }
 
-// The `<label>` that wraps the reach checkbox — implicit label association is
-// the property under test, so the assertion has to see them in ONE element.
-function reachLabel(html: string): string {
-  const match = html.match(
-    /<label[^>]*>(?:(?!<\/label>)[\s\S])*data-testid="cross-project-reach"[\s\S]*?<\/label>/,
-  );
-
-  if (!match) throw new Error("reach checkbox is not inside a <label>");
-
-  return match[0];
+function reachInput(dialog: HTMLElement): HTMLInputElement {
+  return dialog.querySelector<HTMLInputElement>(
+    '[data-testid="cross-project-reach"] input[type="checkbox"]',
+  )!;
 }
 
 describe("AttachEditModal cross-project reach (ADR-156)", () => {
-  it("renders the toggle inside its label, beside the memory axis", () => {
+  it("exposes a labelled toggle beside the memory axis", () => {
     const html = render(buildRow());
 
-    expect(html).toContain('data-testid="cross-project-section"');
-    expect(html).toContain(copy.crossProjectSection);
+    const section = html.querySelector(
+      '[data-testid="cross-project-section"]',
+    )!;
+    const brain = html.querySelector('[data-testid="brain-section"]')!;
+    const input = reachInput(html);
+    const associatedLabel = input
+      .getAttribute("aria-labelledby")
+      ?.split(" ")
+      .map((id) => document.getElementById(id)?.textContent)
+      .join(" ");
 
-    const label = reachLabel(html);
-
-    expect(label).toContain('type="checkbox"');
-    expect(label).toContain(copy.crossProjectToggle);
-
-    // "beside the memoryEnabled axis" — the Brain/memory block comes first.
-    expect(html.indexOf('data-testid="brain-section"')).toBeLessThan(
-      html.indexOf('data-testid="cross-project-section"'),
+    expect(section.textContent).toContain(copy.crossProjectSection);
+    expect(associatedLabel || input.labels?.[0]?.textContent).toContain(
+      copy.crossProjectToggle,
     );
+    expect(
+      brain.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("names BOTH what the grant admits and what it never admits", () => {
     const html = render(buildRow());
 
-    expect(html).toContain(copy.crossProjectAdmits);
-    expect(html).toContain(copy.crossProjectDenies);
+    expect(html.textContent).toContain(copy.crossProjectAdmits);
+    expect(html.textContent).toContain(copy.crossProjectDenies);
     // The admitted set is read + comment + relate…
     for (const admitted of [
       "read tasks",
@@ -159,26 +177,28 @@ describe("AttachEditModal cross-project reach (ADR-156)", () => {
 
   it("renders INERT with its reason when the attachment is not enabled", () => {
     const html = render(buildRow({ enabled: false, crossProjectReach: true }));
-    const label = reachLabel(html);
+    const input = reachInput(html);
 
-    expect(label).toContain("disabled");
+    expect(input.disabled).toBe(true);
     // Disabled WITH the reason, and never the live-grant affirmation.
-    expect(html).toContain(copy.crossProjectInert);
-    expect(html).not.toContain(copy.crossProjectActive);
+    expect(html.textContent).toContain(copy.crossProjectInert);
+    expect(html.textContent).not.toContain(copy.crossProjectActive);
     // The stored grant is still shown truthfully rather than faked to off.
-    expect(label).toContain("checked");
+    expect(input.checked).toBe(true);
   });
 
   it("stays editable and shows the live-grant check when the attachment is enabled", () => {
     const html = render(buildRow({ enabled: true, crossProjectReach: true }));
-    const label = reachLabel(html);
+    const input = reachInput(html);
 
-    expect(label).not.toContain("disabled");
-    expect(html).toContain(copy.crossProjectActive);
-    expect(html).toContain("✓");
-    expect(html).not.toContain(copy.crossProjectInert);
+    expect(input.disabled).toBe(false);
+    expect(html.textContent).toContain(copy.crossProjectActive);
+    expect(html.textContent).toContain("✓");
+    expect(html.textContent).not.toContain(copy.crossProjectInert);
     // Async/state result is announced, not only coloured.
-    expect(html).toContain('aria-live="polite"');
+    expect(html.querySelector('[aria-live="polite"]')?.textContent).toContain(
+      copy.crossProjectActive,
+    );
   });
 
   it("carries every reach key in EN and RU with real RU copy", () => {

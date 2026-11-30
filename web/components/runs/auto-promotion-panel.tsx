@@ -9,6 +9,8 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { Button } from "@/components/ui/button";
+
 // ADR-126 §4.8 / T17: the run-detail auto-promotion verdict surface. Reads the
 // server-embedded `RunAutoPromotionPanel` (getRunDetail) for first paint; the
 // eligible/grace countdown ticks client-side from `eligibleAt`. Hold → PUT,
@@ -26,8 +28,6 @@ export interface AutoPromotionPanelProps {
 
 const CHIP =
   "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10.5px] font-bold";
-const ICON_BTN =
-  "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[10.5px] font-bold uppercase tracking-[0.04em] transition-colors";
 
 // Format a positive remaining-ms into a compact `Xh`/`Xm`/`Xs` string. Rounds
 // up so a sub-minute remainder still reads "1m" until it truly hits zero.
@@ -150,39 +150,33 @@ export function AutoPromotionPanel({
   }
 
   const holdButton = canHold ? (
-    <button
+    <Button
       aria-label={t("panel.hold")}
-      className={clsx(
-        ICON_BTN,
-        "border-amber-line bg-amber-soft text-amber hover:bg-amber-soft/70",
-        busy && "opacity-60",
-      )}
       data-testid="auto-promotion-hold"
       disabled={busy}
+      size="sm"
       type="button"
+      variant="secondary"
       onClick={() => void mutateHold("PUT")}
     >
       <PauseIcon aria-hidden="true" className="h-3.5 w-3.5" />
       {busy ? t("panel.holding") : t("panel.hold")}
-    </button>
+    </Button>
   ) : null;
 
   const releaseButton = canHold ? (
-    <button
+    <Button
       aria-label={t("panel.release")}
-      className={clsx(
-        ICON_BTN,
-        "border-good bg-good-soft text-good hover:bg-good-soft/70",
-        busy && "opacity-60",
-      )}
       data-testid="auto-promotion-release"
       disabled={busy}
+      size="sm"
       type="button"
+      variant="secondary"
       onClick={() => void mutateHold("DELETE")}
     >
       <PlayIcon aria-hidden="true" className="h-3.5 w-3.5" />
       {busy ? t("panel.releasing") : t("panel.release")}
-    </button>
+    </Button>
   ) : null;
 
   const successGlyph =

@@ -15,6 +15,9 @@ import {
   TrashIcon,
 } from "@heroicons/react/24/outline";
 
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextField } from "@/components/ui/text-field";
 import {
   CutVersionDialog,
   type CutAdoptTarget,
@@ -49,9 +52,6 @@ export type LocalPackageListItem = {
 export type LocalPackageOrigin =
   | { kind: "forked"; packageName: string; versionLabel: string }
   | { kind: "local" };
-
-const ICON_BTN =
-  "shrink-0 rounded-[9px] border border-line bg-ivory p-2 text-ink-2 transition-colors hover:border-amber hover:text-ink disabled:opacity-50";
 
 export function LocalPackagesList({
   packages,
@@ -222,25 +222,24 @@ export function LocalPackagesList({
             }}
           />
         ) : canManage ? (
-          <button
-            className="rounded-[10px] border border-line bg-ivory px-3 py-2 text-[12.5px] font-semibold text-ink transition-colors hover:border-amber"
+          <Button
             data-testid="local-new"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => setCreating(true)}
           >
             {t("local.newPackage")}
-          </button>
+          </Button>
         ) : null}
         {archivedCount > 0 ? (
-          <label className="ml-auto flex cursor-pointer items-center gap-2 text-[12px] text-ink-2">
-            <input
-              checked={showArchived}
-              data-testid="local-show-archived"
-              type="checkbox"
-              onChange={(event) => setShowArchived(event.target.checked)}
-            />
+          <CheckboxField
+            isSelected={showArchived}
+            testId="local-show-archived"
+            onChange={(nextValue) => setShowArchived(nextValue)}
+          >
             {t("local.showArchived").replace("$count", String(archivedCount))}
-          </label>
+          </CheckboxField>
         ) : null}
       </div>
 
@@ -273,12 +272,12 @@ export function LocalPackagesList({
             >
               {renamingId === pkg.id ? (
                 <div className="flex flex-1 items-center gap-2 px-5 py-4">
-                  <input
+                  <TextField
                     aria-label={t("local.rename")}
-                    className="min-w-[200px] flex-1 rounded-[10px] border border-line bg-paper px-3 py-1.5 text-[14px] text-ink"
-                    data-testid="local-rename-input"
+                    size="sm"
+                    testId="local-rename-input"
                     value={renameValue}
-                    onChange={(event) => setRenameValue(event.target.value)}
+                    onChange={(nextValue) => setRenameValue(nextValue)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {
                         event.preventDefault();
@@ -287,22 +286,24 @@ export function LocalPackagesList({
                       if (event.key === "Escape") setRenamingId(null);
                     }}
                   />
-                  <button
-                    className="rounded-[10px] border border-amber bg-amber px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-amber-2 disabled:opacity-60"
+                  <Button
                     data-testid="local-rename-save"
                     disabled={rowBusyId === pkg.id || renameValue.trim() === ""}
+                    size="sm"
                     type="button"
+                    variant="primary"
                     onClick={() => void rename(pkg.id)}
                   >
                     {t("local.renameSave")}
-                  </button>
-                  <button
-                    className="rounded-[10px] border border-line bg-paper px-3 py-1.5 text-[12px] text-mute hover:text-ink-2"
+                  </Button>
+                  <Button
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => setRenamingId(null)}
                   >
                     {t("local.cancel")}
-                  </button>
+                  </Button>
                 </div>
               ) : confirmDeleteId === pkg.id ? (
                 <div
@@ -313,22 +314,24 @@ export function LocalPackagesList({
                     {t("local.deleteConfirm").replace("$name", () => pkg.name)}
                   </span>
                   <span className="ml-auto flex gap-2">
-                    <button
-                      className="rounded-[10px] border border-danger-line bg-danger-soft px-3 py-1.5 text-[12px] font-semibold text-danger hover:bg-danger-soft disabled:opacity-60"
+                    <Button
                       data-testid="local-delete-confirm"
                       disabled={rowBusyId === pkg.id}
+                      size="sm"
                       type="button"
+                      variant="danger-soft"
                       onClick={() => void remove(pkg.id)}
                     >
                       {t("local.deleteConfirmYes")}
-                    </button>
-                    <button
-                      className="rounded-[10px] border border-line bg-paper px-3 py-1.5 text-[12px] text-mute hover:text-ink-2"
+                    </Button>
+                    <Button
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => setConfirmDeleteId(null)}
                     >
                       {t("local.cancel")}
-                    </button>
+                    </Button>
                   </span>
                 </div>
               ) : (
@@ -378,114 +381,122 @@ export function LocalPackagesList({
                   </Link>
                   {canManage ? (
                     <div className="flex items-center gap-1.5 px-2 py-2">
-                      <button
-                        className="rounded-[9px] border border-line bg-ivory px-2.5 py-1.5 text-[12px] font-semibold text-ink transition-colors hover:border-amber"
+                      <Button
                         data-testid="local-import"
                         disabled={
                           rowBusyId === pkg.id ||
                           (pkg.recoveryStatus ?? "ready") !== "ready"
                         }
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => setImportingId(pkg.id)}
                       >
                         ⤓ {t("import.action")}
-                      </button>
+                      </Button>
                       {pkg.recoveryKind === "create_package_with_flow" ? (
-                        <button
-                          className="rounded-[9px] border border-danger-line bg-danger-soft px-2.5 py-1.5 text-[12px] font-semibold text-danger transition-colors hover:bg-danger-soft disabled:opacity-50"
+                        <Button
                           data-testid="local-recover-creation"
                           disabled={rowBusyId === pkg.id}
+                          size="sm"
                           type="button"
+                          variant="danger-soft"
                           onClick={() => void recoverInitialCreation(pkg.id)}
                         >
                           {t("local.createFlow.recover")}
-                        </button>
+                        </Button>
                       ) : null}
-                      <button
+                      <Button
                         aria-label={t("local.rename")}
-                        className={ICON_BTN}
                         data-testid="local-rename"
                         disabled={
                           rowBusyId === pkg.id ||
                           (pkg.recoveryStatus ?? "ready") !== "ready"
                         }
+                        size="sm"
                         title={t("local.rename")}
                         type="button"
+                        variant="secondary"
                         onClick={() => {
                           setRenamingId(pkg.id);
                           setRenameValue(pkg.name);
                         }}
                       >
                         <PencilSquareIcon className="h-4 w-4" />
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         aria-describedby={
                           pkg.cutCompatibility.compatible
                             ? undefined
                             : `local-cut-incompatibility-${pkg.id}`
                         }
                         aria-label={t("local.cutVersion")}
-                        className={ICON_BTN}
                         data-testid="local-cut"
                         disabled={
                           rowBusyId === pkg.id ||
                           !pkg.cutCompatibility.compatible ||
                           (pkg.recoveryStatus ?? "ready") !== "ready"
                         }
+                        size="sm"
                         title={
                           pkg.cutCompatibility.incompatibilityReason ??
                           t("local.cutVersion")
                         }
                         type="button"
+                        variant="secondary"
                         onClick={() => setCutDialogId(pkg.id)}
                       >
                         <ScissorsIcon className="h-4 w-4" />
-                      </button>
+                      </Button>
                       {pkg.status === "active" ? (
-                        <button
+                        <Button
                           aria-label={t("local.archive")}
-                          className={ICON_BTN}
                           data-testid="local-archive"
                           disabled={
                             rowBusyId === pkg.id ||
                             (pkg.recoveryStatus ?? "ready") !== "ready"
                           }
+                          size="sm"
                           title={t("local.archive")}
                           type="button"
+                          variant="secondary"
                           onClick={() => void setStatus(pkg.id, "archived")}
                         >
                           <ArchiveBoxArrowDownIcon className="h-4 w-4" />
-                        </button>
+                        </Button>
                       ) : (
-                        <button
+                        <Button
                           aria-label={t("local.unarchive")}
-                          className={ICON_BTN}
                           data-testid="local-unarchive"
                           disabled={
                             rowBusyId === pkg.id ||
                             (pkg.recoveryStatus ?? "ready") !== "ready"
                           }
+                          size="sm"
                           title={t("local.unarchive")}
                           type="button"
+                          variant="secondary"
                           onClick={() => void setStatus(pkg.id, "active")}
                         >
                           <ArchiveBoxXMarkIcon className="h-4 w-4" />
-                        </button>
+                        </Button>
                       )}
-                      <button
+                      <Button
                         aria-label={t("local.delete")}
-                        className="shrink-0 rounded-[9px] border border-danger-line bg-ivory p-2 text-danger transition-colors hover:bg-danger-soft disabled:opacity-50"
+                        className="shrink-0"
                         data-testid="local-delete"
                         disabled={
                           rowBusyId === pkg.id ||
                           (pkg.recoveryStatus ?? "ready") !== "ready"
                         }
+                        size="sm"
                         title={t("local.delete")}
                         type="button"
+                        variant="danger-soft"
                         onClick={() => setConfirmDeleteId(pkg.id)}
                       >
                         <TrashIcon className="h-4 w-4" />
-                      </button>
+                      </Button>
                     </div>
                   ) : null}
                 </>

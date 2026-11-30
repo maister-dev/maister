@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 
 import { vaultRequest } from "./agent-memory-requests";
+
+import { Button } from "@/components/ui/button";
 
 export function LegacyMemoryReader({ endpoint }: { endpoint: string }) {
   const t = useTranslations("knowledge");

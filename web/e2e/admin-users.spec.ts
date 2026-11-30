@@ -4,8 +4,11 @@ import { test, expect } from "@playwright/test";
 
 import { singleValue } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption } from "./_seed/select-field";
 
-test("admin can filter and edit a user account", async ({ page }) => {
+test("E2E-UIB-04 admin can filter and edit a user account", async ({
+  page,
+}) => {
   const { users } = loadFixtures();
 
   await page.goto("/admin/users");
@@ -23,11 +26,15 @@ test("admin can filter and edit a user account", async ({ page }) => {
   await page
     .getByRole("button", { name: `Edit · ${users.editTarget.name}` })
     .click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "Edit user" });
 
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel("Role").selectOption("admin");
-  await dialog.getByLabel("Status").selectOption("disabled");
+  await expect(dialog.locator('[data-slot="modal-header"]')).toHaveCSS(
+    "flex-direction",
+    "row",
+  );
+  await chooseSelectOption(dialog, /\bRole$/, "admin");
+  await chooseSelectOption(dialog, /\bStatus$/, "disabled");
   await dialog.getByLabel("Reset password").fill("E2eResetTarget!pass1");
   await dialog.getByRole("button", { name: "Save changes" }).click();
   await expect(dialog).toBeHidden();
@@ -61,14 +68,14 @@ test("admin creates a user with a one-time temp password", async ({ page }) => {
   // Click the table "New user" button (not inside a dialog yet).
   await page.getByRole("button", { name: "New user" }).click();
 
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "Create user" });
 
   await expect(dialog).toBeVisible();
 
   await dialog.getByLabel("Name").fill("E2E Created User");
   await dialog.getByLabel("Email").fill(uniqueEmail);
-  await dialog.getByLabel("Role").selectOption("member");
-  await dialog.getByLabel("Status").selectOption("active");
+  await chooseSelectOption(dialog, /\bRole$/, "member");
+  await chooseSelectOption(dialog, /\bStatus$/, "active");
 
   // Submit via the dialog's own "New user" button.
   await dialog.getByRole("button", { name: "New user" }).click();
@@ -127,7 +134,7 @@ test("admin edits a user's name and email", async ({ page, request }) => {
     .getByRole("button", { name: `Edit · ${originalName}`, exact: true })
     .click();
 
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "Edit user" });
 
   await expect(dialog).toBeVisible();
 
@@ -159,7 +166,9 @@ test("admin edits a user's name and email", async ({ page, request }) => {
   expect(dbEmail).toBe(newEmail.toLowerCase());
 });
 
-test("admin hard-deletes an unused pending user", async ({ page }) => {
+test("E2E-UIB-05 admin hard-deletes an unused pending user", async ({
+  page,
+}) => {
   const { users } = loadFixtures();
 
   await page.goto("/admin/users");
@@ -178,7 +187,7 @@ test("admin hard-deletes an unused pending user", async ({ page }) => {
     .getByRole("button", { name: `Edit · ${users.deletable.name}` })
     .click();
 
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "Edit user" });
 
   await expect(dialog).toBeVisible();
 
@@ -187,6 +196,18 @@ test("admin hard-deletes an unused pending user", async ({ page }) => {
 
   await expect(deleteBtn).toBeEnabled();
   await deleteBtn.click();
+  const confirm = page.getByRole("dialog", { name: "Delete user?" });
+
+  await expect(confirm).toContainText(users.deletable.email);
+  await confirm
+    .getByRole("button", { name: "Cancel" })
+    .filter({ hasText: "Cancel" })
+    .click();
+  await expect(confirm).toBeHidden();
+  await expect(deleteBtn).toBeFocused();
+  await deleteBtn.click();
+  await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(confirm).toBeHidden();
   await expect(dialog).toBeHidden();
 
   const count = await singleValue<string>(
@@ -197,35 +218,27 @@ test("admin hard-deletes an unused pending user", async ({ page }) => {
   expect(count).toBe("0");
 });
 
-test("hard-delete is blocked for an active user", async ({ page }) => {
-  const { users } = loadFixtures();
+test("hard-delete is blocked for an active user", async ({ page, request }) => {
+  const email = `e2e-active-${randomUUID()}@maister.local`;
+  const name = "E2E Active User";
+  const created = await request.post("/api/admin/users", {
+    data: { email, name, role: "member", status: "active" },
+  });
 
+  expect(created.status()).toBe(201);
   await page.goto("/admin/users");
-  await expect(
-    page.getByRole("heading", { name: "User management" }),
-  ).toBeVisible();
-
   await page
     .getByRole("searchbox", { name: "Search by name or email…" })
-    .fill(users.editTarget.email);
-  await expect(
-    page.getByRole("table").getByText(users.editTarget.email),
-  ).toBeVisible();
-
+    .fill(email);
+  await expect(page.getByRole("table").getByText(email)).toBeVisible();
   await page
-    .getByRole("button", { name: `Edit · ${users.editTarget.name}` })
+    .getByRole("button", { name: `Edit · ${name}`, exact: true })
     .click();
 
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "Edit user" });
 
-  await expect(dialog).toBeVisible();
-
-  // The Delete button is rendered aria-disabled for non-pending/active users.
-  const deleteBtn = dialog
-    .locator("button[aria-disabled]")
-    .filter({ hasText: "Delete" });
-
-  await expect(deleteBtn).toBeVisible();
-  // aria-disabled is set (not truly disabled via HTML disabled attribute).
-  await expect(deleteBtn).toHaveAttribute("aria-disabled");
+  await expect(
+    dialog.getByRole("button", { name: "Delete", exact: true }),
+  ).toBeDisabled();
+  await expect(dialog.getByText(/Only unused pending accounts/)).toBeVisible();
 });

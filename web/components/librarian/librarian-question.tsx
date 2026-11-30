@@ -2,10 +2,10 @@
 
 import type { LibrarianMessageDto } from "@/lib/librarian/view";
 
-import { Button } from "@heroui/react";
 import { useState, type FormEvent, type ReactElement } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import {
   FormFieldControl,
   coerceFormFieldValue,

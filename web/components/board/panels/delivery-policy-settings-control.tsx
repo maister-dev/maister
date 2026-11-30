@@ -8,9 +8,13 @@ import type {
   StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 
-import { Button, Input, ListBox, Select } from "@heroui/react";
 import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
+
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
 
 type Props = {
   projectSlug: string;
@@ -54,32 +58,16 @@ function PolicySelect<T extends string>(props: {
       <span className="sr-only" id={labelId}>
         {props.label}
       </span>
-      <Select
-        aria-labelledby={labelId}
-        selectedKey={props.value}
-        variant="secondary"
-        onSelectionChange={(key) =>
-          props.onChange(selectedValue(key, props.value))
-        }
-      >
-        <Select.Trigger className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink">
-          <Select.Value />
-          <Select.Indicator />
-        </Select.Trigger>
-        <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-          <ListBox aria-label={props.label}>
-            {props.options.map((option) => (
-              <ListBox.Item
-                key={option.id}
-                id={option.id}
-                textValue={option.label}
-              >
-                {option.label}
-              </ListBox.Item>
-            ))}
-          </ListBox>
-        </Select.Popover>
-      </Select>
+      <SelectField
+        aria-label={props.label}
+        options={props.options.map((option) => ({
+          value: String(option.id),
+          label: option.label,
+        }))}
+        size="sm"
+        value={props.value}
+        onChange={(key) => props.onChange(selectedValue(key, props.value))}
+      />
     </>
   );
 }
@@ -114,8 +102,7 @@ export function DeliveryPolicySettingsControl({
   const saved = JSON.stringify(savedPolicy ?? null);
   const current = JSON.stringify(nextPolicy);
   const changed = current !== saved;
-  const labelClass =
-    "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
+
   const strategyOptions: Array<SelectOption<DeliveryPolicyStrategy>> = [
     { id: "merge", label: t("deliveryStrategyMerge") },
     { id: "rebase_merge", label: t("deliveryStrategyRebaseMerge") },
@@ -198,7 +185,7 @@ export function DeliveryPolicySettingsControl({
       </div>
       <div className="grid gap-3 md:grid-cols-4">
         <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>{t("deliveryStrategy")}</span>
+          <span className={FIELD_LABEL_CLASS}>{t("deliveryStrategy")}</span>
           <PolicySelect
             label={t("deliveryStrategy")}
             options={strategyOptions}
@@ -207,7 +194,7 @@ export function DeliveryPolicySettingsControl({
           />
         </label>
         <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>{t("deliveryPush")}</span>
+          <span className={FIELD_LABEL_CLASS}>{t("deliveryPush")}</span>
           <PolicySelect
             label={t("deliveryPush")}
             options={pushOptions}
@@ -216,7 +203,7 @@ export function DeliveryPolicySettingsControl({
           />
         </label>
         <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>{t("deliveryTrigger")}</span>
+          <span className={FIELD_LABEL_CLASS}>{t("deliveryTrigger")}</span>
           <PolicySelect
             label={t("deliveryTrigger")}
             options={triggerOptions}
@@ -224,16 +211,16 @@ export function DeliveryPolicySettingsControl({
             onChange={setTrigger}
           />
         </label>
-        <label className="flex flex-col gap-1.5">
-          <span className={labelClass}>{t("deliveryTarget")}</span>
-          <Input
+        <div className="flex flex-col gap-1.5">
+          <span className={FIELD_LABEL_CLASS}>{t("deliveryTarget")}</span>
+          <TextField
             aria-label={t("deliveryTarget")}
-            className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink"
             placeholder={projectMainBranch}
+            size="sm"
             value={targetBranch}
-            onChange={(event) => setTargetBranch(event.target.value)}
+            onChange={(nextValue) => setTargetBranch(nextValue)}
           />
-        </label>
+        </div>
       </div>
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         <Button
@@ -241,7 +228,7 @@ export function DeliveryPolicySettingsControl({
           isDisabled={pending || savedPolicy === null}
           size="sm"
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={() => void clear()}
         >
           {t("clearDefault")}
@@ -251,7 +238,7 @@ export function DeliveryPolicySettingsControl({
           isDisabled={pending || !changed}
           size="sm"
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={() => void save()}
         >
           {pending ? t("saving") : t("save")}

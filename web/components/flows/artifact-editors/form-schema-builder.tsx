@@ -11,9 +11,13 @@ import type { ReactElement } from "react";
 
 import { useState } from "react";
 
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
 import { HitlDecisionControls } from "@/components/board/hitl-decision-controls";
 import { CodeEditor } from "@/components/flows/code-editor";
-import { fieldRecipe } from "@/components/ui/primitives";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import {
   FORM_FIELD_TYPES,
   applyFieldEdit,
@@ -52,12 +56,6 @@ const NOOP = (): void => {};
 const NOOP_STR = (_v: string): void => {};
 const NOOP_FIELD = (_n: string, _v: string): void => {};
 
-const INPUT_CLS = fieldRecipe({ font: "sans", size: "sm" });
-const LABEL_CLS =
-  "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
-const BTN_CLS =
-  "rounded-lg border border-line bg-paper px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2 disabled:opacity-60";
-
 function FieldRow({
   field,
   path,
@@ -84,131 +82,125 @@ function FieldRow({
       data-testid={`form-schema-field-${index}`}
     >
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1">
-          <span className={LABEL_CLS}>{labels.fieldName}</span>
-          <input
-            className={INPUT_CLS}
-            data-testid={`form-schema-name-${index}`}
-            disabled={disabled}
-            type="text"
-            value={field.name}
-            onChange={(e) =>
-              onEdit({ kind: "update", path, patch: { name: e.target.value } })
-            }
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className={LABEL_CLS}>{labels.fieldLabel}</span>
-          <input
-            className={INPUT_CLS}
-            disabled={disabled}
-            type="text"
-            value={field.label ?? ""}
-            onChange={(e) =>
-              onEdit({ kind: "update", path, patch: { label: e.target.value } })
-            }
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className={LABEL_CLS}>{labels.fieldType}</span>
-          <select
-            className={INPUT_CLS}
-            disabled={disabled}
-            value={field.type}
-            onChange={(e) =>
-              onEdit({
-                kind: "update",
-                path,
-                patch: { type: e.target.value as FormSchemaFieldType },
-              })
-            }
-          >
-            {FORM_FIELD_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {labels.type[t]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-1.5 pb-1.5">
-          <input
-            checked={field.required ?? false}
-            disabled={disabled}
-            type="checkbox"
-            onChange={(e) =>
-              onEdit({
-                kind: "update",
-                path,
-                patch: { required: e.target.checked },
-              })
-            }
-          />
-          <span className={LABEL_CLS}>{labels.fieldRequired}</span>
-        </label>
+        <TextField
+          disabled={disabled}
+          label={labels.fieldName}
+          size="sm"
+          testId={`form-schema-name-${index}`}
+          type="text"
+          value={field.name}
+          onChange={(nextValue) =>
+            onEdit({ kind: "update", path, patch: { name: nextValue } })
+          }
+        />
+        <TextField
+          disabled={disabled}
+          label={labels.fieldLabel}
+          size="sm"
+          type="text"
+          value={field.label ?? ""}
+          onChange={(nextValue) =>
+            onEdit({ kind: "update", path, patch: { label: nextValue } })
+          }
+        />
+        <SelectField
+          disabled={disabled}
+          label={labels.fieldType}
+          options={[
+            ...FORM_FIELD_TYPES.map((t) => ({
+              value: String(t),
+              label: labels.type[t],
+            })),
+          ]}
+          size="sm"
+          value={field.type}
+          onChange={(nextValue) =>
+            onEdit({
+              kind: "update",
+              path,
+              patch: { type: nextValue as FormSchemaFieldType },
+            })
+          }
+        />
+        <CheckboxField
+          disabled={disabled}
+          isSelected={field.required ?? false}
+          onChange={(nextValue) =>
+            onEdit({
+              kind: "update",
+              path,
+              patch: { required: nextValue },
+            })
+          }
+        >
+          {labels.fieldRequired}
+        </CheckboxField>
       </div>
 
       {field.type === "enum" ? (
-        <label className="flex flex-col gap-1">
-          <span className={LABEL_CLS}>{labels.fieldOptions}</span>
-          <input
-            className={INPUT_CLS}
-            disabled={disabled}
-            type="text"
-            value={options.join(", ")}
-            onChange={(e) =>
-              onEdit({
-                kind: "update",
-                path,
-                patch: {
-                  options: e.target.value
-                    .split(",")
-                    .map((o) => o.trim())
-                    .filter((o) => o.length > 0),
-                },
-              })
-            }
-          />
-        </label>
+        <TextField
+          disabled={disabled}
+          label={labels.fieldOptions}
+          size="sm"
+          type="text"
+          value={options.join(", ")}
+          onChange={(nextValue) =>
+            onEdit({
+              kind: "update",
+              path,
+              patch: {
+                options: nextValue
+                  .split(",")
+                  .map((o) => o.trim())
+                  .filter((o) => o.length > 0),
+              },
+            })
+          }
+        />
       ) : null}
 
       <div className="flex flex-wrap gap-2">
-        <button
-          className={BTN_CLS}
+        <Button
           data-testid={`form-schema-move-up-${index}`}
           disabled={disabled || isFirst}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => onEdit({ kind: "move", path, direction: "up" })}
         >
           {labels.moveUp}
-        </button>
-        <button
-          className={BTN_CLS}
+        </Button>
+        <Button
           data-testid={`form-schema-move-down-${index}`}
           disabled={disabled || isLast}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => onEdit({ kind: "move", path, direction: "down" })}
         >
           {labels.moveDown}
-        </button>
+        </Button>
         {field.type === "object" ? (
-          <button
-            className={BTN_CLS}
+          <Button
             disabled={disabled}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => onEdit({ kind: "add", path })}
           >
             {labels.addNestedField}
-          </button>
+          </Button>
         ) : null}
-        <button
-          className={BTN_CLS}
+        <Button
           data-testid={`form-schema-remove-field-${index}`}
           disabled={disabled}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => onEdit({ kind: "remove", path })}
         >
           {labels.removeField}
-        </button>
+        </Button>
       </div>
 
       {field.type === "object" && (field.fields ?? []).length > 0 ? (
@@ -243,7 +235,7 @@ function PreviewPane({
       className="flex flex-col gap-2 rounded-lg border border-line bg-paper p-3"
       data-testid="form-schema-preview"
     >
-      <span className={LABEL_CLS}>{labels.previewHeading}</span>
+      <span className={FIELD_LABEL_CLASS}>{labels.previewHeading}</span>
       <HitlDecisionControls
         compact
         disabled
@@ -334,15 +326,16 @@ export function FormSchemaBuilder({
                   />
                 ))
               )}
-              <button
-                className={BTN_CLS}
+              <Button
                 data-testid="form-schema-add-field"
                 disabled={readOnly}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => handleEdit({ kind: "add", path: [] })}
               >
                 {labels.addField}
-              </button>
+              </Button>
             </>
           ) : (
             <p

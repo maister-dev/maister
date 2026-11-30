@@ -2,10 +2,11 @@
 
 import type { Root } from "react-dom/client";
 
-import { act, createElement, useState } from "react";
+import { act, createElement, Fragment, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { useModalA11y } from "@/components/use-modal-a11y";
 import { ModalSurface } from "@/components/ui/modal";
 
 (
@@ -40,6 +41,40 @@ function mount(element: React.ReactElement): {
 }
 
 describe("UIA-13 web/components/ui/modal.tsx (ModalSurface)", () => {
+  it.each([
+    ["sm", 440],
+    ["md", 560],
+    ["lg", 680],
+    ["xl", 820],
+  ] as const)(
+    "uses %s width and scrolls the body independently of the heading and footer",
+    (size, width) => {
+      mount(
+        createElement(
+          ModalSurface,
+          {
+            footer: "Save",
+            isOpen: true,
+            onClose: vi.fn(),
+            size,
+            title: "Edit",
+          },
+          "Tall form",
+        ),
+      );
+
+      const dialog = document.querySelector('[role="dialog"]')!;
+      const body = dialog.querySelector('[data-slot="modal-body"]')!;
+
+      expect(dialog.classList.contains(`max-w-[${width}px]`)).toBe(true);
+      expect(dialog.classList.contains("max-h-[85vh]")).toBe(true);
+      expect(body.classList.contains("overflow-y-auto")).toBe(true);
+      expect(body.parentElement).toBe(dialog);
+      expect(body.previousElementSibling?.textContent).toBe("Edit");
+      expect(body.nextElementSibling?.textContent).toBe("Save");
+    },
+  );
+
   it("renders role='dialog', aria-modal='true', aria-labelledby, data-testid, and XMarkIcon close trigger without console errors", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const onClose = vi.fn();
@@ -317,6 +352,88 @@ describe("UIA-13 web/components/ui/modal.tsx (ModalSurface)", () => {
     });
     expect(onChildClose).toHaveBeenCalledTimes(1);
     expect(onParentClose).not.toHaveBeenCalled();
+  });
+
+  it("UT-UIB-03 keeps the responsive drawer open when Escape bubbles from a busy modal", () => {
+    const closeDrawer = vi.fn();
+    const closeModal = vi.fn();
+
+    function DrawerAndModal() {
+      const drawer = useRef<HTMLDivElement>(null);
+
+      useModalA11y(drawer, closeDrawer);
+
+      return createElement(
+        Fragment,
+        null,
+        createElement(
+          "div",
+          { ref: drawer, role: "dialog" },
+          createElement("button", null, "Drawer opener"),
+        ),
+        createElement(
+          ModalSurface,
+          {
+            busy: true,
+            isOpen: true,
+            testId: "busy-over-drawer",
+            title: "Memory",
+            onClose: closeModal,
+          },
+          createElement("button", null, "Memory action"),
+        ),
+      );
+    }
+
+    mount(createElement(DrawerAndModal));
+    const target = document.querySelector(
+      '[data-testid="busy-over-drawer"] [data-slot="modal-body"] button',
+    )!;
+    const escape = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Escape",
+    });
+
+    act(() => target.dispatchEvent(escape));
+    expect(escape.defaultPrevented).toBe(true);
+    expect(closeModal).not.toHaveBeenCalled();
+    expect(closeDrawer).not.toHaveBeenCalled();
+  });
+
+  it("dismisses a recovered dialog when focus falls back to the dialog or document", () => {
+    const onClose = vi.fn();
+    const props = {
+      isOpen: true,
+      testId: "recovering-dialog",
+      title: "Save source",
+      onClose,
+    };
+
+    const { rerender } = mount(
+      createElement(ModalSurface, { ...props, busy: true }),
+    );
+    const dialog = document.querySelector('[data-testid="recovering-dialog"]')!;
+
+    function pressEscape(target: Element): void {
+      act(() => {
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key: "Escape",
+          }),
+        );
+      });
+    }
+
+    pressEscape(document.body);
+    expect(onClose).not.toHaveBeenCalled();
+
+    rerender(createElement(ModalSurface, props));
+    pressEscape(document.body);
+    pressEscape(dialog);
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 
   it("labels the dialog by its title when no titleId is supplied", () => {

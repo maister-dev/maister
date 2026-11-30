@@ -10,6 +10,8 @@ import type { ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { DiffView } from "@/components/workbench/diff-view";
@@ -202,30 +204,34 @@ export function LocalPackageDiffDrawer({
 
         {canManage ? (
           <>
-            <input
+            <TextField
               aria-label={labels.commitMessagePlaceholder}
-              className="h-7 min-w-[160px] flex-1 rounded-md border border-line bg-ivory px-2 font-mono text-[11px] text-ink outline-none placeholder:text-mute focus:border-ink disabled:opacity-50"
-              data-testid="lp-diff-message"
               disabled={busy}
               placeholder={labels.commitMessagePlaceholder}
+              size="sm"
+              testId="lp-diff-message"
               type="text"
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(nextValue) => setMessage(nextValue)}
             />
-            <button
-              className="shrink-0 rounded-md bg-ink px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-paper hover:bg-ink-2 disabled:opacity-50"
+            <Button
+              className="shrink-0"
               data-testid="lp-diff-commit"
               disabled={!canAct}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => void mutate("commit", { message })}
             >
               {action.kind === "committing" ? labels.committing : labels.commit}
-            </button>
-            <button
-              className="shrink-0 rounded-md border border-danger-line bg-danger-soft px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-danger hover:bg-paper disabled:opacity-50"
+            </Button>
+            <Button
+              className="shrink-0"
               data-testid="lp-diff-discard"
               disabled={!canAct}
+              size="sm"
               type="button"
+              variant="danger-soft"
               onClick={() => {
                 setConfirmingDiscard(true);
               }}
@@ -233,7 +239,7 @@ export function LocalPackageDiffDrawer({
               {action.kind === "discarding"
                 ? labels.discarding
                 : labels.discard}
-            </button>
+            </Button>
           </>
         ) : null}
       </div>
@@ -268,23 +274,25 @@ export function LocalPackageDiffDrawer({
           onClose={() => setConfirmingDiscard(false)}
         >
           <div className="flex items-center justify-end gap-2">
-            <button
-              className="rounded-md border border-line bg-paper px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-mute hover:text-ink disabled:opacity-50"
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setConfirmingDiscard(false)}
             >
               {labels.cancel}
-            </button>
-            <button
-              className="rounded-md border border-danger-line bg-danger-soft px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-danger hover:bg-paper disabled:opacity-50"
+            </Button>
+            <Button
               data-testid="lp-diff-discard-confirm-submit"
               disabled={busy}
+              size="sm"
               type="button"
+              variant="danger-soft"
               onClick={() => void mutate("discard", {})}
             >
               {labels.discard}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

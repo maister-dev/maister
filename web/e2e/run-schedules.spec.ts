@@ -4,12 +4,13 @@ import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption } from "./_seed/select-field";
 
 // Member-level manage flows run as the seeded admin (global admin ≥ member —
 // the same manageSchedules affordances). The canManage=false read-only
 // rendering is covered by the component unit test
 // (components/schedules/__tests__/schedules-table.test.ts).
-test("schedules tab: create via modal, pause/resume, trigger-now outcome", async ({
+test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outcome", async ({
   page,
 }) => {
   const fx = loadFixtures().byKey.board;
@@ -49,15 +50,11 @@ test("schedules tab: create via modal, pause/resume, trigger-now outcome", async
 
   await expect(dialog).toBeVisible();
   await dialog.getByRole("textbox", { name: "Name" }).fill(scheduleName);
-  await dialog
-    .getByRole("combobox", { name: /^Task/ })
-    .selectOption(busyTaskId);
+  await chooseSelectOption(dialog, /\bTask$/, { value: busyTaskId });
   await dialog
     .getByRole("textbox", { name: "Cron expression" })
     .fill("0 3 * * *");
-  await dialog
-    .getByRole("combobox", { name: /^Timezone/ })
-    .selectOption("Europe/Moscow");
+  await chooseSelectOption(dialog, /\bTimezone$/, "Europe/Moscow");
 
   const createResponse = page.waitForResponse(
     (response) =>

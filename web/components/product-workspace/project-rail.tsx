@@ -12,7 +12,6 @@ import type {
 } from "@/lib/spaces/types";
 import type { SpaceClientProjectOption } from "@/lib/spaces/ui-helpers";
 
-import { Button } from "@heroui/react";
 import {
   ArchiveBoxIcon,
   ArrowUturnLeftIcon,
@@ -35,6 +34,7 @@ import {
 } from "react";
 
 import { CreateSpaceModal } from "@/components/spaces/create-space-modal";
+import { Button } from "@/components/ui/button";
 import {
   changePersonalArchive,
   readProjectConversations,

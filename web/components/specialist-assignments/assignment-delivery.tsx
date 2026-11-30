@@ -5,10 +5,10 @@ import type { AssignmentDeliveryView } from "@/lib/specialist-assignments/delive
 
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
+import { Button } from "@/components/ui/button";
 import { knowledgeClientErrorKey } from "@/components/brain/knowledge-client";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";

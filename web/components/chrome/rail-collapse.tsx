@@ -7,6 +7,7 @@ import { useState } from "react";
 import clsx from "clsx";
 
 import { useIsClient } from "@/lib/use-is-client";
+import { Button } from "@/components/ui/button";
 
 const STORAGE_KEY = "maister:rail-collapsed";
 
@@ -55,13 +56,15 @@ export function RailCollapseView({
           collapsed ? "justify-center" : "justify-end",
         )}
       >
-        <button
+        <Button
+          isIconOnly
           aria-expanded={!collapsed}
           aria-label={collapsed ? expandLabel : collapseLabel}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-line text-mute hover:bg-ivory hover:text-ink"
           data-testid="rail-collapse-toggle"
+          size="sm"
           title={collapsed ? expandLabel : collapseLabel}
           type="button"
+          variant="ghost"
           onClick={onToggle}
         >
           <ToggleIcon
@@ -69,7 +72,7 @@ export function RailCollapseView({
             className="h-3.5 w-3.5"
             data-testid="rail-collapse-icon"
           />
-        </button>
+        </Button>
       </div>
       {collapsed ? (
         <div

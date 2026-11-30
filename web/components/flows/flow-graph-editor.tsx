@@ -45,6 +45,7 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 
+import { Button } from "@/components/ui/button";
 import { FlowNodeBody } from "@/components/board/flow-graph-view";
 import { EditorValidationSummary } from "@/components/flows/editor-validation-summary";
 import {
@@ -153,7 +154,6 @@ export function FlowEditorToolbar({
   onAddGate: (kind: GateKind) => void;
 }): ReactElement {
   const hasSelection = selectedNodeId !== null;
-  const disabledAttr = hasSelection ? "false" : "true";
 
   return (
     <div
@@ -166,14 +166,15 @@ export function FlowEditorToolbar({
         </span>
         {NODE_TYPES.map((type) => (
           <span key={type} className="group relative inline-flex">
-            <button
-              className="rounded-md border border-line bg-ivory px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:bg-paper"
+            <Button
               data-testid={`add-node-${type}`}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => onAddNode(type)}
             >
               {labels.nodeType[type]}
-            </button>
+            </Button>
             <span
               className="pointer-events-none absolute left-0 top-[calc(100%+6px)] z-30 hidden w-72 rounded-lg border border-line bg-paper p-3 text-left shadow-[var(--shadow-lg)] group-hover:block"
               role="tooltip"
@@ -194,17 +195,17 @@ export function FlowEditorToolbar({
           {labels.addGate}
         </span>
         {GATE_KINDS.map((kind) => (
-          <button
+          <Button
             key={kind}
-            className="rounded-md border border-line bg-ivory px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:bg-paper disabled:opacity-50"
-            data-disabled={disabledAttr}
             data-testid={`add-gate-${kind}`}
             disabled={!hasSelection}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => onAddGate(kind)}
           >
             {labels.gateKind[kind]}
-          </button>
+          </Button>
         ))}
         {hasSelection ? null : (
           <span className="font-mono text-[10px] text-mute">
@@ -213,17 +214,18 @@ export function FlowEditorToolbar({
         )}
       </div>
 
-      <button
-        className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-danger-line px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-danger transition hover:bg-danger-soft disabled:opacity-50"
-        data-disabled={disabledAttr}
+      <Button
+        className="ml-auto"
         data-testid="remove-node"
         disabled={!hasSelection}
+        size="sm"
         type="button"
+        variant="danger-soft"
         onClick={onRemoveNode}
       >
         <TrashIcon aria-hidden="true" className="h-3.5 w-3.5" />
         {labels.removeNode}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -776,20 +778,17 @@ export default function FlowGraphEditor({
               onLocate={select}
             />
             <Panel position="bottom-right">
-              <button
+              <Button
                 aria-label={labels.toggleMinimap}
                 aria-pressed={minimapOpen}
-                className={`rounded-md border px-1.5 py-1 ${
-                  minimapOpen
-                    ? "border-amber bg-amber-soft text-amber"
-                    : "border-line bg-paper text-mute hover:bg-ivory hover:text-ink"
-                }`}
+                size="sm"
                 title={labels.toggleMinimap}
                 type="button"
+                variant="secondary"
                 onClick={() => setMinimapOpen((open) => !open)}
               >
                 <MapIcon aria-hidden="true" className="h-4 w-4" />
-              </button>
+              </Button>
             </Panel>
           </ReactFlow>
         </div>
@@ -802,48 +801,44 @@ export default function FlowGraphEditor({
           >
             <div className="flex items-center gap-2">
               <div className="flex rounded-md border border-line bg-paper p-0.5">
-                <button
+                <Button
                   aria-pressed={selectedNodeId === null}
-                  className={`rounded-[5px] px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] ${
-                    selectedNodeId === null
-                      ? "bg-ivory text-ink"
-                      : "text-mute hover:text-ink"
-                  }`}
                   data-testid="sidebar-tab-flow"
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => select(null)}
                 >
                   {labels.sidebarTabs.flow}
-                </button>
-                <button
+                </Button>
+                <Button
                   aria-pressed={selectedNodeId !== null}
-                  className={`max-w-[160px] truncate rounded-[5px] px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] ${
-                    selectedNodeId !== null
-                      ? "bg-ivory text-ink"
-                      : "cursor-default text-mute opacity-60"
-                  }`}
                   data-testid="sidebar-tab-node"
                   disabled={selectedNodeId === null}
+                  size="sm"
                   title={
                     selectedNodeId === null
                       ? labels.sidebarTabs.nodeHint
                       : undefined
                   }
                   type="button"
+                  variant="secondary"
                 >
                   {selectedNodeId ?? labels.sidebarTabs.node}
-                </button>
+                </Button>
               </div>
-              <button
+              <Button
                 aria-label={labels.toggleProperties}
-                className="ml-auto rounded-md border border-line px-2 py-1 font-mono text-[11px] text-mute hover:bg-ivory hover:text-ink"
+                className="ml-auto"
                 data-testid="flow-properties-toggle"
+                size="sm"
                 title={labels.toggleProperties}
                 type="button"
+                variant="secondary"
                 onClick={() => setSidebarOpen(false)}
               >
                 ›
-              </button>
+              </Button>
             </div>
             <EditorValidationSummary
               labels={labels.validation}
@@ -885,16 +880,18 @@ export default function FlowGraphEditor({
             )}
           </aside>
         ) : (
-          <button
+          <Button
             aria-label={labels.toggleProperties}
-            className="flex w-8 shrink-0 items-start justify-center border-l border-line bg-paper pt-3 font-mono text-[11px] text-mute hover:bg-ivory hover:text-ink"
+            className="shrink-0"
             data-testid="flow-properties-toggle"
+            size="sm"
             title={labels.toggleProperties}
             type="button"
+            variant="secondary"
             onClick={() => setSidebarOpen(true)}
           >
             ‹
-          </button>
+          </Button>
         );
 
         return inspectorContainer === undefined

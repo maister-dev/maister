@@ -6,6 +6,7 @@ import type { RunPeekSnapshot } from "@/lib/runs/peek-types";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
+import { Button } from "@/components/ui/button";
 import { RunPeekContent } from "@/components/runs/run-peek-content";
 import { useInertSiblings, useModalA11y } from "@/components/use-modal-a11y";
 import { RunPeekLink, useRunPeek } from "@/components/runs/run-peek-controller";
@@ -248,18 +249,26 @@ export function RunPeekPanel(): ReactNode {
             >
               {snapshot?.summary.label ?? t("title")}
             </h2>
-            <button aria-label={t("close")} type="button" onClick={peek.close}>
+            <Button
+              aria-label={t("close")}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={peek.close}
+            >
               ×
-            </button>
+            </Button>
           </div>
           <div className="flex flex-wrap gap-3 text-sm">
-            <button
+            <Button
               disabled={!peek.canPrevious}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={peek.previous}
             >
               {t("previous")}
-            </button>
+            </Button>
             {snapshot || hierarchyError || invalidNode ? (
               <a
                 href={
@@ -292,9 +301,14 @@ export function RunPeekPanel(): ReactNode {
           stream?.child.liveness === "reconnecting" ? (
             <p role="status">
               {t("disconnected")}{" "}
-              <button type="button" onClick={stream.child.reconnect}>
+              <Button
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={stream.child.reconnect}
+              >
                 {t("retry")}
-              </button>
+              </Button>
             </p>
           ) : null}
         </header>
@@ -316,13 +330,23 @@ export function RunPeekPanel(): ReactNode {
                         : "error",
               )}{" "}
               {invalidNode ? (
-                <button type="button" onClick={() => peek.setNode(null)}>
+                <Button
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                  onClick={() => peek.setNode(null)}
+                >
                   {t("resetNode")}
-                </button>
+                </Button>
               ) : null}
-              <button type="button" onClick={resource.retry}>
+              <Button
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={resource.retry}
+              >
                 {t("retry")}
-              </button>
+              </Button>
             </div>
           ) : null}
           {!snapshot && !resource.error ? (

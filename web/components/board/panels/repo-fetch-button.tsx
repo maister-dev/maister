@@ -3,11 +3,11 @@
 import type { ReactElement } from "react";
 
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
-import { Button } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
 
+import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { apiErrorText } from "@/lib/api-error";
 
@@ -111,7 +111,7 @@ export function RepoFetchButton({
         isDisabled={busy || isPending}
         size="sm"
         type="button"
-        variant="outline"
+        variant="secondary"
         onPress={() => void onFetch()}
       >
         <ArrowPathIcon aria-hidden="true" className="size-4" />

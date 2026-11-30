@@ -81,6 +81,8 @@ flowchart TD
 The project Integrations screen keeps project-bound tokens only; it may link
 here for personal tokens but must not duplicate the global token table.
 
+Account forms announce save confirmations and errors. Revoking a personal token requires confirmation, and cancelling restores focus to Revoke. The personal token dialogs keep focus inside the open dialog and restore it on Escape. Expiry accepts a local date and time and submits an ISO timestamp. The issued secret appears in the create dialog with a copy action and a warning to save it.
+
 ## States
 
 ```mermaid

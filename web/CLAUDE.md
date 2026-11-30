@@ -1056,7 +1056,7 @@ keeps long human reviews from being penalized for thinking time.
 
 ### Styling
 
-- Tailwind 4 utility classes. Use HeroUI `Button`, `Card`, `Modal`, `Input`, `Navbar` etc. via the shared wrappers in `components/ui/*` (`button.tsx`, `select-field.tsx`, `text-field.tsx`, `checkbox-field.tsx`, `status-chip.tsx`, `modal.tsx` `ModalSurface`, `page-header.tsx`), `components/filters/*` (`FilterBar`, `useUrlFilters`, `ClearFiltersButton`), and `components/navigation/*` (`Tabs`, `NumberedPagination`, `CursorPager` — use `NumberedPagination` when `total` is known and `CursorPager` only for cursor-only lists) instead of hand-rolling. Exception: `components/workbench/lifecycle-actions.tsx` owns a custom accessible lifecycle dialog matched to the compact workbench surface; preserve that convention unless the whole surface is redesigned.
+- Tailwind 4 utility classes. Use HeroUI `Button`, `Card`, `Modal`, `Input`, `Navbar` etc. via the shared wrappers in `components/ui/*` (`button.tsx`, `select-field.tsx`, `text-field.tsx`, `checkbox-field.tsx`, `status-chip.tsx`, `modal.tsx` `ModalSurface`, `popover-surface.tsx` `PopoverSurface`, `page-header.tsx`), `components/filters/*` (`FilterBar`, `useUrlFilters`, `ClearFiltersButton`), and `components/navigation/*` (`Tabs`, `NumberedPagination`, `CursorPager` — use `NumberedPagination` when `total` is known and `CursorPager` only for cursor-only lists) instead of hand-rolling. Exception: `components/workbench/lifecycle-actions.tsx` owns a custom accessible lifecycle dialog matched to the compact workbench surface; preserve that convention unless the whole surface is redesigned.
 - For variant-based class composition use `tailwind-variants` (`tv(...)`), mirroring `components/ui/primitives.ts`.
 - Dark variant is declared in `styles/globals.css` as `@custom-variant dark (&:is(.dark *))`. Use `dark:` prefix as usual.
 - Class merging: `clsx` is fine for ad-hoc combos (already in the layout); for variant APIs use `tailwind-variants`.
@@ -1121,9 +1121,9 @@ Reach for it before hand-rolling another `Record<string, string>` editor.
   expanded/selected state belong in URL query params (anchors / `searchParams`,
   or nuqs) so views are shareable, survive refresh, and respect back/forward —
   not `useState`-only.
-* **Accessible interactions, built right:** modals get focus-trap + initial
-  focus + focus-restore via refs, Escape-to-close, body scroll lock,
-  `aria-labelledby`; form controls get `<label>`/`aria-label`; async
+* **Accessible interactions, built right:** `ModalSurface` handles focus
+  containment and restoration, Escape, scroll lock, and dialog labelling.
+  Forms label controls with `<label>` or `aria-label`. Async
   updates/errors get `role="alert"`/`aria-live`; locale dates use `Intl` +
   `suppressHydrationWarning`. Use refs for focus/measurement, not to mask
   re-renders.

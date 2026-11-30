@@ -22,16 +22,24 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: () => undefined }),
 }));
 
-import { PersonalTokensPanel } from "@/components/account/personal-tokens-panel";
+import {
+  PersonalTokensPanel,
+  type PersonalTokensPanelProps,
+} from "@/components/account/personal-tokens-panel";
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
 
 const roots: Root[] = [];
 
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
-  document.body.innerHTML = "";
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
 });
 
-function render(tokens: unknown[]): HTMLElement {
+function render(tokens: PersonalTokensPanelProps["tokens"]): HTMLElement {
   const host = document.createElement("div");
 
   document.body.append(host);
@@ -40,13 +48,13 @@ function render(tokens: unknown[]): HTMLElement {
 
   roots.push(root);
   act(() => {
-    root.render(createElement(PersonalTokensPanel, { tokens } as never));
+    root.render(createElement(PersonalTokensPanel, { tokens }));
   });
 
   return host;
 }
 
-function activeToken(): Record<string, unknown> {
+function activeToken(): PersonalTokensPanelProps["tokens"][number] {
   return {
     id: "tok-1",
     name: "Personal agent",
@@ -69,17 +77,23 @@ function byLabel(host: HTMLElement, label: string): HTMLElement | undefined {
 }
 
 describe("PersonalTokensPanel — editing must not expose Revoke", () => {
-  it("moves focus into the dialog and keeps the destructive row action out of it", () => {
+  it("moves focus into the dialog and keeps the destructive row action out of it", async () => {
     const host = render([activeToken()]);
     const edit = byLabel(host, "account.personalTokens.actions.edit");
 
     expect(edit).toBeDefined();
 
-    act(() => {
-      edit!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await act(async () => {
+      edit?.focus();
+      edit?.click();
     });
 
-    const dialog = host.querySelector<HTMLElement>('[role="dialog"]');
+    // React Aria defers focus for a virtual click until the next frame.
+    await act(async () => {
+      await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+    });
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
 
     expect(dialog).not.toBeNull();
 
@@ -108,7 +122,7 @@ describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () 
     });
 
     const labels = Array.from(
-      host.querySelectorAll<HTMLElement>('[role="dialog"] label'),
+      document.querySelectorAll<HTMLElement>('[role="dialog"] label'),
     ).map((el) => el.textContent ?? "");
 
     for (const key of [
@@ -126,4 +140,119 @@ describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () 
       labels.filter((l) => l.includes("scopeLabels.hitlRespondHuman")),
     ).toHaveLength(0);
   });
+});
+
+it("UT-UIB-10 returns focus to each trigger when Escape originates in the expiry field", async () => {
+  const host = render([activeToken()]);
+  const triggers = [
+    [...host.querySelectorAll("button")].find(
+      (button) => button.textContent === "account.personalTokens.actions.new",
+    )!,
+    byLabel(host, "account.personalTokens.actions.edit")!,
+  ];
+
+  for (const trigger of triggers) {
+    await act(async () => {
+      trigger.focus();
+      trigger.click();
+    });
+    const dialog = document.querySelector('[role="dialog"]');
+    const expiry = dialog?.querySelector<HTMLInputElement>(
+      'input[type="datetime-local"]',
+    );
+
+    expect(dialog?.getAttribute("aria-labelledby")).toBeTruthy();
+    expect(expiry).toBeDefined();
+    act(() => expiry?.focus());
+    expect(document.activeElement).toBe(expiry);
+    await act(async () => {
+      expiry?.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
+      );
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  }
+});
+
+it("submits the local expiry as an ISO timestamp and announces a failed creation", async () => {
+  const fetcher = vi
+    .fn<(url: string, options: RequestInit) => Promise<Response>>()
+    .mockResolvedValue(new Response(null, { status: 409 }));
+
+  vi.stubGlobal("fetch", fetcher);
+  const host = render([]);
+  const create = host.querySelector("button")!;
+
+  await act(async () => create.click());
+  const form = document.querySelector<HTMLFormElement>('[role="dialog"] form')!;
+  const expiry = form.querySelector<HTMLInputElement>(
+    'input[type="datetime-local"]',
+  )!;
+  const value = "2027-01-13T15:30";
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  await act(async () => {
+    setter.call(expiry, value);
+    expiry.dispatchEvent(new Event("input", { bubbles: true }));
+    form.requestSubmit();
+  });
+
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+    "/api/account/tokens",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({
+        scopes: ["hitl:inbox:read"],
+        humanHitl: false,
+        expiresAt: new Date(value).toISOString(),
+      }),
+    }),
+  );
+  expect(form.querySelector('[role="alert"]')?.textContent).toBe(
+    "account.personalTokens.errors.generic",
+  );
+});
+
+it("confirms revocation and restores the row opener when cancelled", async () => {
+  const request = vi.fn<typeof fetch>(
+    async () => new Response(null, { status: 204 }),
+  );
+
+  vi.stubGlobal("fetch", request);
+  const host = render([activeToken()]);
+  const opener = [...host.querySelectorAll("button")].find(
+    (button) => button.textContent === "account.personalTokens.actions.revoke",
+  )!;
+  const confirmation = () =>
+    document.querySelector<HTMLElement>(
+      '[data-testid="personal-token-revoke-confirm"]',
+    );
+  const action = (label: string): HTMLButtonElement =>
+    [...confirmation()!.querySelectorAll("button")].find(
+      (button) => button.textContent === label,
+    )!;
+
+  act(() => opener.focus());
+  await act(async () => opener.click());
+  expect(confirmation()).not.toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => action("account.personalTokens.revoke.cancel").click());
+  expect(confirmation()).toBeNull();
+  await act(async () =>
+    vi.waitFor(() => expect(document.activeElement).toBe(opener)),
+  );
+
+  await act(async () => opener.click());
+  await act(async () =>
+    action("account.personalTokens.actions.revoke").click(),
+  );
+  expect(request).toHaveBeenCalledExactlyOnceWith("/api/account/tokens/tok-1", {
+    method: "DELETE",
+  });
+  expect(confirmation()).toBeNull();
+  expect(opener.disabled).toBe(true);
 });

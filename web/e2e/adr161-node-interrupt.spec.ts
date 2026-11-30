@@ -40,7 +40,7 @@ async function reloadUntilGone(page: Page, runId: string): Promise<void> {
   }).toPass({ timeout: 30_000 });
 }
 
-test("node interrupt: parked card → four options → restart with a correction", async ({
+test("E2E-UIB-17 node interrupt: parked card → four options → restart with a correction", async ({
   page,
 }) => {
   const fx = loadFixture();
@@ -74,9 +74,9 @@ test("node interrupt: parked card → four options → restart with a correction
 
   await expect(disclosure).toBeVisible();
   await disclosure.click();
-  await expect(
-    page.getByRole("combobox", { name: "Target node" }),
-  ).toContainText("plan");
+  await expect(page.getByRole("button", { name: "Target node" })).toContainText(
+    "plan",
+  );
 
   // (c) The correction textarea and the workspace-policy selector are present —
   // the correction is what reaches the restarted node's prompt.

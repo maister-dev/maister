@@ -6,8 +6,8 @@ import type { ReactElement } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
-import clsx from "clsx";
 
+import { Button } from "@/components/ui/button";
 import { readApiError } from "@/lib/api-error";
 
 export interface AssignmentActionLabels {
@@ -96,24 +96,22 @@ export function AssignmentActions({
   return (
     <div className="flex flex-none items-center gap-1.5">
       {error ? (
-        <span className="self-center font-mono text-[10px] font-bold uppercase text-amber">
+        <span
+          className="self-center font-mono text-[10px] font-bold uppercase text-danger"
+          role="alert"
+        >
           {error}
         </span>
       ) : null}
-      <button
-        className={clsx(
-          "rounded-lg border px-3 py-[7px] font-mono text-[10.5px] font-bold uppercase leading-none tracking-[0.06em]",
-          action === "take-over"
-            ? "border-amber bg-amber text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2"
-            : "border-line bg-paper text-mute hover:border-mute hover:text-ink-2",
-          disabled && "opacity-60",
-        )}
+      <Button
         disabled={disabled}
+        size="sm"
         type="button"
+        variant={action === "take-over" ? "primary" : "secondary"}
         onClick={() => void postAction()}
       >
         {labelForAction(action, labels)}
-      </button>
+      </Button>
     </div>
   );
 }

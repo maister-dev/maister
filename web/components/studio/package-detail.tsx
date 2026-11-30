@@ -17,6 +17,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { withPackageInstall } from "@/lib/studio/package-links";
 import { FlowGraphViewSection } from "@/components/board/flow-graph-view-section";
 import {
@@ -189,7 +190,6 @@ export function PackageDetail({
               }}
               installId={selected.installId}
               targets={attachTargets ?? []}
-              triggerClassName="rounded-[10px] border border-line bg-ivory px-3 py-1.5 text-[12.5px] font-semibold text-ink transition-colors hover:border-amber"
             />
           ) : null}
           {canTrust && selected ? (
@@ -331,15 +331,16 @@ function TrustButton({
 
   return (
     <span className="inline-flex flex-col gap-1">
-      <button
-        className="rounded-[10px] border border-line bg-ivory px-3 py-1.5 text-[12.5px] font-semibold text-ink transition-colors hover:border-amber disabled:opacity-60"
+      <Button
         data-testid="package-trust"
         disabled={busy}
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => void trust()}
       >
         {t("trust")}
-      </button>
+      </Button>
       {error ? (
         <span className="font-mono text-[10.5px] text-danger" role="alert">
           {error}
@@ -401,16 +402,17 @@ function CustomizeButton({
 
   return (
     <span className="inline-flex flex-col gap-1">
-      <button
-        className="rounded-[10px] border border-line bg-ivory px-3 py-1.5 text-[12.5px] font-semibold text-ink transition-colors hover:border-amber disabled:opacity-60"
+      <Button
         data-testid="package-customize"
         disabled={busy}
+        size="sm"
         title={t("customizeHint")}
         type="button"
+        variant="secondary"
         onClick={() => void customize()}
       >
         {t("customize")}
-      </button>
+      </Button>
       {error ? (
         <span className="font-mono text-[10.5px] text-danger" role="alert">
           {error}

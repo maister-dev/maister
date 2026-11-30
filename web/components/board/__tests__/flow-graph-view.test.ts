@@ -96,7 +96,7 @@ describe("FlowNodeBody — node status rendering", () => {
     expect(html).toContain('data-node-status="Running"');
     expect(html).toContain("implement");
     // accent color affordance from colorForNodeStatus("Running", false).
-    expect(html).toContain("chip--accent");
+    expect(html).toContain("bg-accent-2-soft");
   });
 
   it("renders a Succeeded node with the success chip color", () => {
@@ -109,7 +109,7 @@ describe("FlowNodeBody — node status rendering", () => {
     });
 
     expect(html).toContain('data-node-status="Succeeded"');
-    expect(html).toContain("chip--success");
+    expect(html).toContain("bg-good-soft");
   });
 });
 
@@ -131,7 +131,7 @@ describe("FlowNodeBody — node type icon chip (T1.1)", () => {
     expect(html).toContain('data-testid="node-type-bar"');
     expect(html).toContain("var(--cv-green)");
     // ...AND the run-status chip is unchanged (composition, not replacement).
-    expect(html).toContain("chip--accent");
+    expect(html).toContain("bg-accent-2-soft");
     expect(html).toContain('data-node-status="Running"');
   });
 
@@ -578,7 +578,7 @@ describe("FlowGraphView — run-coupled vs static mode", () => {
     // run-coupled affordances: status chip + current-node emphasis.
     expect(html).toContain('data-node-status="Running"');
     expect(html).toContain('data-current="true"');
-    expect(html).toContain("chip--");
+    expect(html).toContain("bg-accent-2-soft");
     expect(html).toContain('data-testid="flow-node-tooltip"');
     expect(html).toContain("claude");
   });
@@ -599,7 +599,7 @@ describe("FlowGraphView — run-coupled vs static mode", () => {
     // Static mode emits NO run-coupled markup — the attributes are omitted
     // entirely, not just set false (a regression re-coupling status would
     // re-introduce `data-current`/`data-node-status` in any form).
-    expect(html).not.toContain("chip--");
+    expect(html).not.toContain("bg-accent-2-soft");
     expect(html).not.toContain("data-node-status");
     expect(html).not.toContain("data-current");
     expect(html).toContain("Plan · Agent");

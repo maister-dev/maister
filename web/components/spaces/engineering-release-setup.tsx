@@ -10,11 +10,14 @@ import type {
   CreateReleaseTargetInput,
 } from "@/lib/spaces/release-contract";
 
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 
 type Target = Awaited<
@@ -22,7 +25,6 @@ type Target = Awaited<
 >["items"][number];
 type Release = Awaited<ReturnType<typeof getSpaceReleaseSet>>;
 
-const fieldClass = "rounded-md border border-line bg-paper p-2 text-sm";
 const tiers = ["dev", "staging", "canary", "production"] as const;
 
 export function EngineeringReleaseSetup({
@@ -110,8 +112,16 @@ export function EngineeringReleaseSetup({
     event.preventDefault();
     const form = new FormData(event.currentTarget);
 
+    const projectId = formValue(form, "projectId");
+
+    if (!projects.some(({ id }) => id === projectId)) {
+      setError("errors.generic");
+
+      return;
+    }
+
     void submit(`${basePath}/release-targets`, {
-      projectId: formValue(form, "projectId"),
+      projectId,
       targetKind: kind,
       environmentTier: formValue(form, "environment"),
       targetKey: formValue(form, "key"),
@@ -126,6 +136,13 @@ export function EngineeringReleaseSetup({
   function pinRelease(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+
+    if (!projects.some(({ id }) => id === packageSource)) {
+      setError("errors.generic");
+
+      return;
+    }
+
     const pins = (label: "baseline" | "candidate") =>
       projects.map(({ id }) => ({
         projectId: id,
@@ -189,76 +206,64 @@ export function EngineeringReleaseSetup({
             {t("release.setup.register")}
           </summary>
           <form className="my-3 grid max-w-xl gap-2" onSubmit={registerTarget}>
-            <label className="grid gap-1">
-              {t("release.setup.project")}
-              <select className={fieldClass} name="projectId">
-                {projects.map(({ id, name }) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1">
-              {t("release.setup.environment")}
-              <select className={fieldClass} name="environment">
-                {tiers.map((item) => (
-                  <option key={item}>{item}</option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1">
-              {t("release.setup.targetKind")}
-              <select
-                className={fieldClass}
-                value={kind}
-                onChange={(event) =>
-                  setKind(event.currentTarget.value as typeof kind)
-                }
-              >
-                <option value="external_environment">
-                  {t("release.stepKind.external_deploy")}
-                </option>
-                <option value="native_project_package">
-                  {t("release.stepKind.native_package_adopt")}
-                </option>
-              </select>
-            </label>
-            <label className="grid gap-1">
-              {t("release.setup.targetName")}
-              <input
-                required
-                className={fieldClass}
-                maxLength={120}
-                name="name"
-              />
-            </label>
-            <label className="grid gap-1">
-              {t("release.setup.targetKey")}
-              <input
-                required
-                className={fieldClass}
-                name="key"
-                pattern="[a-z0-9][a-z0-9._-]{0,63}"
-              />
-            </label>
-            <label className="grid gap-1">
-              {t(
+            <SelectField
+              defaultValue={projects[0]?.id ?? ""}
+              label={t("release.setup.project")}
+              name="projectId"
+              options={projects.map(({ id, name }) => ({
+                value: id,
+                label: name,
+              }))}
+            />
+            <SelectField
+              defaultValue={"dev"}
+              label={t("release.setup.environment")}
+              name="environment"
+              options={tiers.map((item) => ({ value: item, label: item }))}
+            />
+            <SelectField
+              label={t("release.setup.targetKind")}
+              options={[
+                {
+                  value: "external_environment",
+                  label: t("release.stepKind.external_deploy"),
+                },
+                {
+                  value: "native_project_package",
+                  label: t("release.stepKind.native_package_adopt"),
+                },
+              ]}
+              value={kind}
+              onChange={(nextValue) => setKind(nextValue as typeof kind)}
+            />
+            <TextField
+              required
+              label={t("release.setup.targetName")}
+              maxLength={120}
+              name="name"
+            />
+            <TextField
+              required
+              label={t("release.setup.targetKey")}
+              name="key"
+              pattern="[a-z0-9][a-z0-9._\-]{0,63}"
+            />
+            <TextField
+              required
+              label={t(
                 kind === "native_project_package"
                   ? "release.setup.packageName"
                   : "release.setup.externalRef",
               )}
-              <input
-                required
-                className={fieldClass}
-                maxLength={128}
-                name="coordinate"
-              />
-            </label>
+              maxLength={128}
+              name="coordinate"
+            />
             <Button
               className="justify-self-start"
               isDisabled={busy}
+              size="sm"
               type="submit"
+              variant="primary"
             >
               {t("release.setup.register")}
             </Button>
@@ -274,49 +279,32 @@ export function EngineeringReleaseSetup({
             {t(previous ? "release.setup.replace" : "release.setup.pin")}
           </summary>
           <form className="my-3 grid max-w-2xl gap-3" onSubmit={pinRelease}>
-            <label className="grid gap-1">
-              {t("release.setup.environment")}
-              <select
-                className={fieldClass}
-                value={tier}
-                onChange={(event) => {
-                  setTier(event.currentTarget.value as typeof tier);
-                  setSelected([]);
-                }}
-              >
-                {tiers.map((item) => (
-                  <option key={item}>{item}</option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1">
-              {t("release.setup.contract")}
-              <input
-                required
-                className={fieldClass}
-                defaultValue={previous?.contractVersion ?? "v1"}
-                maxLength={64}
-                name="contract"
-              />
-            </label>
-            <label className="grid gap-1">
-              {t("release.setup.packageSource")}
-              <select
-                required
-                className={fieldClass}
-                value={packageSource}
-                onChange={(event) =>
-                  setPackageSource(event.currentTarget.value)
-                }
-              >
-                <option value="">{t("release.setup.chooseProject")}</option>
-                {projects.map(({ id, name }) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SelectField
+              label={t("release.setup.environment")}
+              options={tiers.map((item) => ({ value: item, label: item }))}
+              value={tier}
+              onChange={(nextValue) => {
+                setTier(nextValue as typeof tier);
+                setSelected([]);
+              }}
+            />
+            <TextField
+              required
+              defaultValue={previous?.contractVersion ?? "v1"}
+              label={t("release.setup.contract")}
+              maxLength={64}
+              name="contract"
+            />
+            <SelectField
+              required
+              label={t("release.setup.packageSource")}
+              options={[
+                { value: "", label: t("release.setup.chooseProject") },
+                ...projects.map(({ id, name }) => ({ value: id, label: name })),
+              ]}
+              value={packageSource}
+              onChange={(nextValue) => setPackageSource(nextValue)}
+            />
             {projects.map(({ id, name }) => (
               <fieldset
                 key={id}
@@ -324,62 +312,51 @@ export function EngineeringReleaseSetup({
               >
                 <legend>{name}</legend>
                 {(["baseline", "candidate"] as const).map((label) => (
-                  <label key={label} className="grid gap-1">
-                    {t(`release.setup.${label}`)}
-                    <input
-                      required
-                      className={fieldClass}
-                      defaultValue={
-                        (label === "baseline"
-                          ? previous?.baselineTuple
-                          : previous?.candidateTuple
-                        )?.pins.find((pin) => pin.projectId === id)?.commitSha
-                      }
-                      name={`${label}-${id}`}
-                      pattern="[a-f0-9]{40}"
-                    />
-                  </label>
+                  <TextField
+                    key={label}
+                    required
+                    defaultValue={
+                      (label === "baseline"
+                        ? previous?.baselineTuple
+                        : previous?.candidateTuple
+                      )?.pins.find((pin) => pin.projectId === id)?.commitSha
+                    }
+                    label={t(`release.setup.${label}`)}
+                    name={`${label}-${id}`}
+                    pattern="[a-f0-9]{40}"
+                  />
                 ))}
               </fieldset>
             ))}
             {visibleSource ? (
               <>
-                <label className="grid gap-1">
-                  {t("release.setup.packageName")}
-                  <input
-                    required
-                    className={fieldClass}
-                    defaultValue={
-                      previous?.candidateTuple.pins.find(
-                        (pin) => pin.projectId === visibleSource.id,
-                      )?.packageName ?? ""
-                    }
-                    name="packageName"
-                  />
-                </label>
+                <TextField
+                  required
+                  defaultValue={
+                    previous?.candidateTuple.pins.find(
+                      (pin) => pin.projectId === visibleSource.id,
+                    )?.packageName ?? ""
+                  }
+                  label={t("release.setup.packageName")}
+                  name="packageName"
+                />
                 {(["baseline", "candidate"] as const).map((label) => (
                   <fieldset
                     key={label}
                     className="grid gap-2 rounded-lg border border-line p-3 sm:grid-cols-2"
                   >
                     <legend>{t(`release.setup.${label}`)}</legend>
-                    <label className="grid gap-1">
-                      {t("release.setup.tag")}
-                      <input
-                        required
-                        className={fieldClass}
-                        name={`${label}-tag`}
-                      />
-                    </label>
-                    <label className="grid gap-1">
-                      {t("release.setup.digest")}
-                      <input
-                        required
-                        className={fieldClass}
-                        name={`${label}-material`}
-                        pattern="[a-f0-9]{64}"
-                      />
-                    </label>
+                    <TextField
+                      required
+                      label={t("release.setup.tag")}
+                      name={`${label}-tag`}
+                    />
+                    <TextField
+                      required
+                      label={t("release.setup.digest")}
+                      name={`${label}-material`}
+                      pattern="[a-f0-9]{64}"
+                    />
                   </fieldset>
                 ))}
               </>
@@ -391,39 +368,36 @@ export function EngineeringReleaseSetup({
                   key={target.targetId}
                   className="grid gap-2 rounded-lg border border-line p-3"
                 >
-                  <label className="flex items-center gap-2">
-                    <input
-                      checked={selected.includes(target.targetId)}
-                      type="checkbox"
-                      onChange={(event) =>
-                        setSelected(
-                          event.currentTarget.checked
-                            ? [...selected, target.targetId]
-                            : selected.filter((id) => id !== target.targetId),
-                        )
-                      }
-                    />
+                  <CheckboxField
+                    isSelected={selected.includes(target.targetId)}
+                    onChange={(nextValue) =>
+                      setSelected(
+                        nextValue
+                          ? [...selected, target.targetId]
+                          : selected.filter((id) => id !== target.targetId),
+                      )
+                    }
+                  >
                     {target.displayName}
-                  </label>
+                  </CheckboxField>
                   {target.targetKind === "external_environment" &&
                   selected.includes(target.targetId) ? (
-                    <label className="grid gap-1">
-                      {t("release.setup.digest")}
-                      <input
-                        required
-                        className={fieldClass}
-                        name={`digest-${target.targetId}`}
-                        pattern="[a-f0-9]{64}"
-                      />
-                    </label>
+                    <TextField
+                      required
+                      label={t("release.setup.digest")}
+                      name={`digest-${target.targetId}`}
+                      pattern="[a-f0-9]{64}"
+                    />
                   ) : null}
                 </div>
               ))}
             </fieldset>
             <Button
               className="justify-self-start"
-              isDisabled={busy || !selected.length}
+              isDisabled={busy || !selected.length || !visibleSource}
+              size="sm"
               type="submit"
+              variant="primary"
             >
               {t("release.setup.pin")}
             </Button>

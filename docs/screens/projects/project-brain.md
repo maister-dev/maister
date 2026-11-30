@@ -5,6 +5,8 @@ Status: Implemented (ADR-127/ADR-128)
 Source components: `web/app/(app)/projects/[slug]/page.tsx`,
 `web/components/brain/*`, `web/lib/brain/ui-queries.ts`
 
+Brain search and proposal controls use the shared inputs. A missing proposal owner shows a field error before the request is sent.
+
 ## JTBD
 
 When I need project decisions, conventions, lessons, and current direction, I

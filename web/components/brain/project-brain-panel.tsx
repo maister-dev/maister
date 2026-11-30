@@ -12,6 +12,8 @@ import type {
 
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import { BrainMemorySearch } from "@/components/brain/brain-memory-search";
 import {
   BrainSourceReindexAction,
@@ -577,22 +579,17 @@ export function ProjectBrainPanel({
           {query ? (
             <input name="brain_query" type="hidden" value={query} />
           ) : null}
-          <label className="grid gap-1 text-sm">
-            {labels.filterSources}
-            <input
-              className="rounded border border-line bg-paper px-3 py-2"
-              defaultValue={sourceQuery}
-              maxLength={256}
-              name="sourceQuery"
-              type="search"
-            />
-          </label>
-          <button
-            className="rounded border border-line px-3 py-2 text-sm"
-            type="submit"
-          >
+          <TextField
+            defaultValue={sourceQuery}
+            label={labels.filterSources}
+            maxLength={256}
+            name="sourceQuery"
+            size="sm"
+            type="search"
+          />
+          <Button size="sm" type="submit" variant="secondary">
             {labels.searchAction}
-          </button>
+          </Button>
         </form>
         <SourcesSection
           canManageSources={canManageSources}

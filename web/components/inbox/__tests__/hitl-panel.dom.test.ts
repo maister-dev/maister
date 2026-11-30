@@ -97,6 +97,9 @@ function mount(expanded: boolean): void {
 }
 
 beforeEach(() => {
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -161,7 +164,9 @@ describe("T-D16 the panel fetches on first expand only", () => {
 
     // Deliberately observed BEFORE the promise settles: a panel that showed
     // nothing here would look broken on a slow run.
-    expect(container.textContent).toContain("inbox.contextLoading");
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      "inbox.contextLoading",
+    );
 
     await act(async () => {
       settle({ ok: true, json: async () => CONTEXT });
@@ -181,7 +186,12 @@ describe("T-D16 the panel fetches on first expand only", () => {
     mount(true);
     await act(async () => {});
 
-    expect(container.textContent).toContain("inbox.contextError");
+    const alert = container.querySelector('[role="alert"]');
+
+    expect(alert?.textContent).toContain("inbox.contextError");
+    expect(alert?.querySelector("button")?.getAttribute("data-slot")).toBe(
+      "button",
+    );
     // Retry is the reader's decision — an automatic one would hammer a failing
     // endpoint once per open panel.
     expect(fetchMock).toHaveBeenCalledTimes(1);

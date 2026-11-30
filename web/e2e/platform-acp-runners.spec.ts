@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 
 test("platform ACP runners drive admin settings, task launch, and scratch launch", async ({
   page,
@@ -11,11 +12,11 @@ test("platform ACP runners drive admin settings, task launch, and scratch launch
 
   await page.goto("/settings");
 
-  const platformDefault = page.getByRole("combobox", {
-    name: "Platform default runner",
+  const platformDefault = page.getByRole("button", {
+    name: /Platform default runner$/u,
   });
 
-  await expect(platformDefault).toHaveValue("claude-code");
+  await expectSelectedOption(page, platformDefault, "claude-code");
   await expect(
     page.getByRole("heading", { name: "Adapter support" }),
   ).toBeVisible();
@@ -28,9 +29,14 @@ test("platform ACP runners drive admin settings, task launch, and scratch launch
   await expect(page.getByRole("cell", { name: "codex-zai-glm" })).toBeVisible();
   // codex-zai-glm is NotReady (openai_compatible) → its default-runner option is
   // disabled. Readiness now renders as a color dot, not a "NotReady" label.
-  await expect(
-    platformDefault.locator('option[value="codex-zai-glm"]'),
-  ).toHaveAttribute("disabled", "");
+  await platformDefault.click();
+  const unableDefault = page.getByRole("option", {
+    name: "codex-zai-glm",
+    exact: true,
+  });
+
+  await expect(unableDefault).toHaveAttribute("aria-disabled", "true");
+  await unableDefault.press("Escape");
 
   await page.goto(`/projects/${board.projectSlug}`);
 
@@ -63,24 +69,19 @@ test("platform ACP runners drive admin settings, task launch, and scratch launch
 
   await page.goto(`/scratch-runs/new?projectId=${scratch.projectId}`);
 
-  // `getByRole("combobox")`, not `getByLabel`: the sidebar's active-workspace
-  // cards each render a `runner-chip` span carrying `aria-label="Runner
-  // <model>"`, so a bare label lookup resolved to 31 elements. The launcher's
-  // control is the only <select> among them.
-  const scratchRunner = page.getByRole("combobox", { name: "Runner" });
+  const scratchRunner = page.getByRole("button", { name: /Runner$/u });
 
-  // Generous first wait: the composer shows "Loading launch options…" until
-  // the async options fetch resolves.
-  await expect(scratchRunner).toHaveValue(scratch.runnerId, {
-    timeout: 15_000,
-  });
-  await expect(scratchRunner).toHaveValue("codex-openai");
-  await expect(
-    scratchRunner.locator('option[value="codex-zai-glm"]'),
-  ).toHaveAttribute("disabled", "");
+  await expect(scratchRunner).toBeVisible({ timeout: 15_000 });
+  await expectSelectedOption(page, scratchRunner, scratch.runnerId);
+  await expectSelectedOption(page, scratchRunner, "codex-openai");
+  await scratchRunner.click();
+  const unavailable = page.getByRole("option", { name: /codex-zai-glm/u });
+
+  await expect(unavailable).toHaveAttribute("aria-disabled", "true");
+  await unavailable.press("Escape");
 });
 
-test("admin can create, edit, and delete a platform ACP runner via the settings UI", async ({
+test("E2E-UIB-21 admin can create, edit, and delete a platform ACP runner via the settings UI", async ({
   page,
 }) => {
   const runnerId = "e2e-temp-runner";
@@ -98,7 +99,9 @@ test("admin can create, edit, and delete a platform ACP runner via the settings 
   await modal.getByLabel("Model").fill("glm-5.1");
   // The provider-kind select is labelled "Provider"; switching to the
   // anthropic-compatible kind reveals the Base URL + Auth token fields.
-  await modal.getByLabel("Provider").selectOption("anthropic_compatible");
+  await chooseSelectOption(modal, /Provider$/u, {
+    value: "anthropic_compatible",
+  });
   await modal.getByLabel("Base URL").fill("https://api.z.ai/api/anthropic");
   await modal.getByLabel("Auth token (env:NAME)").fill("env:ZAI_API_KEY");
   await modal.getByRole("button", { name: "Save" }).click();
@@ -135,30 +138,47 @@ test("admin can create, edit, and delete a platform ACP runner via the settings 
   const deleteModal = page.getByRole("dialog");
 
   await expect(deleteModal).toBeVisible();
-  // First click arms the confirm gate, second click sends the DELETE.
-  await deleteModal.getByRole("button", { name: "Delete" }).click();
-  await deleteModal.getByRole("button", { name: /Delete this runner/ }).click();
+  const deleteOpener = deleteModal.getByRole("button", { name: "Delete" });
+  const confirmation = page.getByRole("dialog", { name: "Delete runner?" });
+
+  const deleteRequests: string[] = [];
+
+  page.on("request", (request) => {
+    if (request.method() === "DELETE") deleteRequests.push(request.url());
+  });
+  await deleteOpener.dblclick();
+  await page.reload();
+  await expect(createdRow).toBeVisible();
+  expect(deleteRequests).toEqual([]);
+
+  await createdRow.getByRole("button", { name: "Edit" }).click();
+  await deleteOpener.click();
+  await expect(confirmation).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toHaveCount(0);
+  await expect(deleteOpener).toBeFocused();
+  await deleteOpener.click();
+  await confirmation
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
 
   await expect(page.getByRole("cell", { name: runnerId })).toHaveCount(0);
 
-  // --- Block path: deleting the seeded platform default ("claude-code") is
-  // refused with 409 CONFLICT → the modal surfaces the blocked message.
-  await page
-    .getByRole("row")
-    .filter({
-      has: page.getByRole("cell", { name: "claude-code", exact: true }),
-    })
-    .getByRole("button", { name: "Edit" })
+  // The table's quick-delete action uses the same confirmation. The platform
+  // default runner remains assigned, so the real API refuses the deletion.
+  const defaultRunnerRow = page.getByRole("row").filter({
+    has: page.getByRole("cell", { name: "claude-code", exact: true }),
+  });
+  const quickDelete = defaultRunnerRow.getByRole("button", { name: "Delete" });
+
+  await quickDelete.click();
+  await confirmation
+    .getByRole("button", { name: "Delete", exact: true })
     .click();
 
-  const blockModal = page.getByRole("dialog");
-
-  await expect(blockModal).toBeVisible();
-  await blockModal.getByRole("button", { name: "Delete" }).click();
-  await blockModal.getByRole("button", { name: /Delete this runner/ }).click();
-
-  await expect(blockModal.getByText("Cannot delete runner")).toBeVisible();
-  await expect(
-    page.getByRole("cell", { name: "claude-code", exact: true }),
-  ).toBeVisible();
+  await expect(confirmation.getByRole("alert")).toContainText(
+    "This runner is still in use.",
+  );
+  await page.keyboard.press("Escape");
+  await expect(quickDelete).toBeFocused();
 });

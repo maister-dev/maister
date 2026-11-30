@@ -62,20 +62,20 @@ describe("AttachToProjectButton focus contract", () => {
             compatibility: { compatible: true, incompatibilityReason: null },
             defaultOpen: true,
             installId: "inst-1",
-            triggerClassName: "x",
+
             targets: [{ slug: "beta", name: "Beta", attached: false }],
           } as never),
         );
       });
 
-      const attach = container.querySelector<HTMLButtonElement>(
+      const attach = document.querySelector<HTMLButtonElement>(
         '[data-testid="attach-do-beta"]',
       );
 
       await act(async () => attach?.click());
 
-      const alert = container.querySelector('[data-testid="attach-error"]');
-      const retainedAction = container.querySelector<HTMLButtonElement>(
+      const alert = document.querySelector('[data-testid="attach-error"]');
+      const retainedAction = document.querySelector<HTMLButtonElement>(
         '[data-testid="attach-do-beta"]',
       );
 

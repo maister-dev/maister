@@ -1,5 +1,7 @@
 # Run workbench
 
+The evidence payload opens in a shared dialog. Escape closes the dialog and restores focus to the evidence node.
+
 ## ADR-140 target state (Designed)
 
 The workbench is not mounted for a removed workspace. Its parent shows a

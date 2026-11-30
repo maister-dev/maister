@@ -78,7 +78,7 @@ describe("FlowEditorToolbar — edit affordances", () => {
     expect(render(null)).toContain('data-testid="flow-editor-toolbar"');
   });
 
-  it("renders an add-node affordance for every node type with its label", () => {
+  it("UT-UIB-20 renders an add-node affordance for every node type with its label", () => {
     const html = render(null);
 
     for (const type of NODE_TYPES) {
@@ -114,7 +114,9 @@ describe("FlowEditorToolbar — selection gating", () => {
     const html = render("plan");
 
     expect(html).toContain('data-testid="remove-node"');
-    expect(html).toContain('data-disabled="false"');
+    expect(html).toMatch(
+      /data-testid="remove-node"(?![^>]* aria-disabled="true")(?=[^>]*>)/u,
+    );
     expect(html).not.toContain("Select a node to add a gate");
   });
 });

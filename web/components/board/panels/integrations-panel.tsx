@@ -4,6 +4,7 @@ import type { ReactElement, ReactNode } from "react";
 
 import { getTranslations } from "next-intl/server";
 
+import { Button } from "@/components/ui/button";
 import {
   TokenAuditTable,
   type TokenAuditLabels,
@@ -297,12 +298,9 @@ export function TokensTable({
   const create =
     createSlot ??
     (isAdmin ? (
-      <button
-        className="rounded-lg border border-amber bg-amber px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2"
-        type="button"
-      >
+      <Button size="sm" type="button" variant="primary">
         {labels.create}
-      </button>
+      </Button>
     ) : null);
 
   return (
@@ -392,13 +390,14 @@ export function TokensTable({
                     <td className="px-4 py-3 text-right">
                       {isAdmin && status === "active"
                         ? (renderRevoke?.(token) ?? (
-                            <button
+                            <Button
                               aria-label={labels.revoke}
-                              className="rounded-lg border border-line bg-paper px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2"
+                              size="sm"
                               type="button"
+                              variant="secondary"
                             >
                               {labels.revoke}
-                            </button>
+                            </Button>
                           ))
                         : null}
                     </td>

@@ -56,13 +56,20 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
 
   it("maps a not-found update to 409", async () => {
     updateSchedulerJobMock.mockRejectedValue(
-      new MaisterError("PRECONDITION", "scheduler job not found: job-1"),
+      new MaisterError("PRECONDITION", "scheduler job not found: job-1", {
+        details: { reason: "scheduler_job_missing", private: "internal" },
+      }),
     );
     const { PATCH } = await import("../route");
 
     const response = await PATCH(patchRequest({ enabled: true }), params);
 
     expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      code: "PRECONDITION",
+      message: "scheduler job not found: job-1",
+      details: { reason: "scheduler_job_missing" },
+    });
   });
 
   it("deletes a job", async () => {

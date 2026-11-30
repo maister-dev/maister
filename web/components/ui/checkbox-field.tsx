@@ -3,9 +3,11 @@
 import type { ReactElement, ReactNode } from "react";
 
 import { Checkbox, Label, Switch } from "@heroui/react";
+import { useState } from "react";
 
 export interface CheckboxFieldProps {
   children?: ReactNode;
+  "aria-describedby"?: string;
   "aria-label"?: string;
   name?: string;
   value?: string;
@@ -23,6 +25,7 @@ export interface CheckboxFieldProps {
 }
 
 export function CheckboxField({
+  "aria-describedby": describedBy,
   "aria-label": ariaLabel,
   children,
   className,
@@ -42,8 +45,23 @@ export function CheckboxField({
   const effectiveDisabled = Boolean(isDisabled || disabled);
   const effectiveRequired = Boolean(isRequired || required);
 
+  const [selected, setSelected] = useState(defaultSelected ?? false);
+  const [previousDefault, setPreviousDefault] = useState(defaultSelected);
+  const isControlled = isSelected !== undefined;
+
+  if (!isControlled && previousDefault !== defaultSelected) {
+    setPreviousDefault(defaultSelected);
+    setSelected(defaultSelected ?? false);
+  }
+
+  function handleChange(next: boolean): void {
+    if (!isControlled) setSelected(next);
+    onChange?.(next);
+  }
+
   return (
     <Checkbox
+      aria-describedby={describedBy}
       aria-label={children ? undefined : ariaLabel}
       className={className}
       data-testid={testId}
@@ -51,10 +69,10 @@ export function CheckboxField({
       isDisabled={effectiveDisabled}
       isIndeterminate={isIndeterminate}
       isRequired={effectiveRequired}
-      isSelected={isSelected}
+      isSelected={isSelected ?? selected}
       name={name}
       value={value}
-      onChange={onChange}
+      onChange={handleChange}
     >
       <Checkbox.Content className="group inline-flex cursor-pointer items-start gap-2.5 text-[12.5px] leading-[1.5] text-ink-2 data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50">
         <Checkbox.Control className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border-[1.5px] border-line bg-paper text-on-amber ring-0 transition-colors before:hidden group-data-[focus-visible=true]:ring-2 group-data-[focus-visible=true]:ring-amber/40 group-data-[focus-visible=true]:ring-offset-1 group-data-[focus-visible=true]:ring-offset-paper group-data-[indeterminate=true]:border-amber group-data-[indeterminate=true]:bg-amber group-data-[selected=true]:border-amber group-data-[selected=true]:bg-amber">

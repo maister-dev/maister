@@ -5,8 +5,10 @@ import { tv } from "tailwind-variants";
 const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/40 focus-visible:ring-offset-1 focus-visible:ring-offset-paper";
 
+export const NATIVE_RADIO_CLASS = `accent-amber ${FOCUS_RING}`;
+
 const FIELD_FOCUS =
-  "outline-none ring-0 transition-colors focus:border-amber focus:ring-0 focus-visible:ring-0 focus-within:ring-0 focus:shadow-[0_0_0_3px_var(--amber-soft)]";
+  "outline-none ring-0 ring-offset-0 transition-colors focus:border-amber focus:ring-0 focus-visible:ring-0 focus-within:ring-0 focus:shadow-[0_0_0_3px_var(--amber-soft)]";
 
 export const FIELD_LABEL_CLASS =
   "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
@@ -30,7 +32,7 @@ export const buttonRecipe = tv({
         "border-danger/40 bg-danger-soft text-danger hover:border-danger hover:bg-danger hover:text-on-danger",
     },
     size: {
-      sm: "h-7 rounded-md px-2.5 text-[11px]",
+      sm: "h-8 rounded-md px-2.5 text-[11px]",
       md: "h-9 rounded-lg px-3.5 text-[12.5px]",
       lg: "h-10 rounded-lg px-4 text-[13px]",
     },
@@ -44,7 +46,7 @@ export const buttonRecipe = tv({
     },
   },
   compoundVariants: [
-    { size: "sm", isIconOnly: true, className: "w-7" },
+    { size: "sm", isIconOnly: true, className: "w-8" },
     { size: "md", isIconOnly: true, className: "w-9" },
     { size: "lg", isIconOnly: true, className: "w-10" },
   ],
@@ -80,7 +82,7 @@ export const fieldRecipe = tv({
     tone: {
       default: "border-line",
       invalid:
-        "border-danger focus:border-danger focus:shadow-[0_0_0_3px_var(--danger-soft)]",
+        "border-danger data-[invalid=true]:border-danger data-[invalid=true]:ring-offset-0 focus:border-danger focus:shadow-[0_0_0_3px_var(--danger-soft)]",
     },
     multiline: {
       true: "h-auto min-h-[72px] py-2 leading-relaxed",
@@ -161,8 +163,8 @@ export const tabsRecipe = tv({
         tab: "min-h-6 px-2.5 py-1 text-[11px]",
       },
       md: {
-        track: "p-[3px]",
-        tab: "min-h-7 px-3.5 py-[7px] text-[11px]",
+        track: "h-9 p-[3px]",
+        tab: "h-7 px-3.5 text-[11px]",
       },
     },
     tone: {
@@ -230,12 +232,12 @@ export const modalRecipe = tv({
     dialog:
       "pointer-events-auto relative flex flex-col border border-line bg-paper p-0 text-ink shadow-[var(--shadow-lg)] outline-none",
     header:
-      "flex items-start justify-between gap-3 border-b border-line px-5 py-4",
+      "flex shrink-0 flex-row items-start justify-between gap-3 border-b border-line px-5 py-4",
     heading:
       "m-0 font-sans text-[15px] font-semibold tracking-[-0.01em] text-ink",
-    body: "m-0 mt-0 min-w-0 flex-1 px-5 py-4",
+    body: "m-0 mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4",
     footer:
-      "mt-0 flex items-center justify-end gap-2 border-t border-line px-5 py-3.5",
+      "mt-0 flex shrink-0 items-center justify-end gap-2 border-t border-line px-5 py-3.5",
     close: [
       "static inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-transparent text-mute transition-colors hover:bg-ivory hover:text-ink disabled:pointer-events-none disabled:opacity-50",
       FOCUS_RING,
@@ -246,18 +248,24 @@ export const modalRecipe = tv({
       center: {
         backdrop: "items-center justify-center p-4",
         container: "items-center justify-center p-0 sm:p-0",
-        dialog: "w-full max-w-[440px] rounded-[14px]",
+        dialog: "max-h-[85vh] w-full max-w-[440px] rounded-[14px]",
       },
       top: {
         backdrop: "items-start justify-center p-4 pt-16 sm:pt-20",
-        container: "items-start justify-center p-0 sm:p-0",
-        dialog: "w-full max-w-[680px] rounded-[14px]",
+        container: "h-full min-h-0 items-start justify-center p-0 sm:p-0",
+        dialog: "max-h-full min-h-0 w-full max-w-[680px] rounded-[14px]",
       },
       "left-drawer": {
         backdrop: "items-stretch justify-start p-0",
         container: "h-full w-full items-stretch justify-start p-0 sm:p-0",
         dialog: "h-full w-[min(300px,86vw)] rounded-none border-y-0 border-l-0",
       },
+    },
+    size: {
+      sm: { dialog: "max-w-[440px]" },
+      md: { dialog: "max-w-[560px]" },
+      lg: { dialog: "max-w-[680px]" },
+      xl: { dialog: "max-w-[820px]" },
     },
     disableTransform: {
       true: {
@@ -274,3 +282,20 @@ export const modalRecipe = tv({
 });
 
 export type ModalRecipeProps = VariantProps<typeof modalRecipe>;
+
+export const popoverRecipe = tv({
+  slots: {
+    content:
+      "rounded-lg border border-line bg-paper text-ink shadow-[var(--shadow-lg)] outline-none ring-0",
+    dialog: "p-0 outline-none focus:outline-none focus-visible:ring-0",
+  },
+  variants: {
+    layer: {
+      // React Aria sets an inline z-index on the positioned overlay.
+      "top-nav": { content: "z-[60]!" },
+      rail: { content: "z-[130]!" },
+    },
+  },
+});
+
+export type PopoverRecipeProps = VariantProps<typeof popoverRecipe>;

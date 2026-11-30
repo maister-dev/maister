@@ -10,6 +10,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { ActivityRowList } from "@/components/activity/activity-row-list";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 
 export interface ActivityProjectOption {
@@ -150,22 +152,18 @@ export function ActivityFeed({
             ...kindOptions,
           ]}
         />
-        <label className="flex items-end gap-2 pb-2 text-[12.5px] text-ink">
-          <input
-            defaultChecked={filters.mine}
-            name="mine"
-            type="checkbox"
-            value="1"
-          />
+        <CheckboxField
+          className="self-end pb-2"
+          defaultSelected={filters.mine}
+          name="mine"
+          value="1"
+        >
           {labels.filters.mine}
-        </label>
+        </CheckboxField>
         <div className="flex items-end">
-          <button
-            className="h-9 rounded-[10px] border border-line bg-ivory px-4 text-[12.5px] font-semibold text-ink"
-            type="submit"
-          >
+          <Button size="md" type="submit" variant="secondary">
             {labels.filters.apply}
-          </button>
+          </Button>
         </div>
       </form>
 
@@ -193,15 +191,17 @@ export function ActivityFeed({
           </span>
         ) : null}
         {newestAt ? (
-          <button
-            className="ml-auto h-8 rounded-[10px] border border-line bg-paper px-3 text-[12.5px] text-ink disabled:opacity-60"
+          <Button
+            className="ml-auto"
             data-testid="activity-mark-read"
             disabled={marking}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void markAllRead()}
           >
             {labels.markRead}
-          </button>
+          </Button>
         ) : null}
       </div>
 

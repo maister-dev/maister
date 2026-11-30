@@ -8,6 +8,9 @@ import type { ReactElement } from "react";
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
+import { buttonRecipe } from "@/components/ui/primitives";
+import { SelectField } from "@/components/ui/select-field";
 import { ScheduledRequestEvidence } from "@/components/agents/scheduled-request-evidence";
 import { taskLaunchReasonKey } from "@/lib/tasks/launch-reason";
 import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
@@ -16,9 +19,6 @@ import {
   AgentRetryHistorySelection,
   AgentRetryHistoryCheckbox,
 } from "@/components/agents/agent-retry-history-selection";
-
-const link =
-  "inline-flex min-h-8 items-center rounded-lg border border-line bg-ivory px-3 text-xs font-semibold text-ink hover:border-mute";
 
 export async function AgentRunHistory({
   page,
@@ -80,68 +80,56 @@ export async function AgentRunHistory({
         method="get"
       >
         <input name="tab" type="hidden" value="history" />
-        <label className="text-sm">
-          {t("statusFilter")}
-          <select
-            className="ml-2 rounded-lg border border-line bg-paper p-2"
-            defaultValue={status ?? ""}
-            name="status"
-          >
-            <option value="">{t("allStatuses")}</option>
-            {RUN_STATUS_VALUES.map((value) => (
-              <option key={value} value={value}>
-                {t(`status.${value}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t("trigger")}
-          <select
-            className="ml-2 rounded-lg border border-line bg-paper p-2"
-            defaultValue={triggerSource ?? ""}
-            name="triggerSource"
-          >
-            <option value="">{t("allTriggers")}</option>
-            {[
+        <SelectField
+          defaultValue={status ?? ""}
+          label={t("statusFilter")}
+          name="status"
+          options={[
+            { value: "", label: t("allStatuses") },
+            ...RUN_STATUS_VALUES.map((value) => ({
+              value,
+              label: t(`status.${value}`),
+            })),
+          ]}
+          size="sm"
+        />
+        <SelectField
+          defaultValue={triggerSource ?? ""}
+          label={t("trigger")}
+          name="triggerSource"
+          options={[
+            { value: "", label: t("allTriggers") },
+            ...[
               "manual",
               "cron",
               "domain_event",
               "webhook",
               "flow",
               "scheduled",
-            ].map((value) => (
-              <option key={value} value={value}>
-                {t(`triggerSource.${value}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t("outcomeLabel")}
-          <select
-            className="ml-2 rounded-lg border border-line bg-paper p-2"
-            defaultValue={outcome ?? ""}
-            name="outcome"
-          >
-            <option value="">{t("allOutcomes")}</option>
-            {[
+            ].map((value) => ({ value, label: t(`triggerSource.${value}`) })),
+          ]}
+          size="sm"
+        />
+        <SelectField
+          defaultValue={outcome ?? ""}
+          label={t("outcomeLabel")}
+          name="outcome"
+          options={[
+            { value: "", label: t("allOutcomes") },
+            ...[
               "success",
               "partial",
               "blocked",
               "failed",
               "cancelled",
               "crashed",
-            ].map((value) => (
-              <option key={value} value={value}>
-                {t(`outcome.${value}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button className={link} type="submit">
+            ].map((value) => ({ value, label: t(`outcome.${value}`) })),
+          ]}
+          size="sm"
+        />
+        <Button size="md" type="submit" variant="secondary">
           {t("applyFilters")}
-        </button>
+        </Button>
       </form>
       {page.items.length === 0 ? (
         <p className="rounded-xl border border-dashed border-line p-6 text-sm text-mute">
@@ -282,11 +270,17 @@ export async function AgentRunHistory({
       )}
       <nav aria-label={t("historyPages")} className="flex gap-2">
         {page.nextCursor ? (
-          <Link className={link} href={`${base}?${next}`}>
+          <Link
+            className={buttonRecipe({ size: "sm" })}
+            href={`${base}?${next}`}
+          >
             {t("nextPage")}
           </Link>
         ) : null}
-        <Link className={link} href={`${base}?${latest.toString()}`}>
+        <Link
+          className={buttonRecipe({ size: "sm" })}
+          href={`${base}?${latest.toString()}`}
+        >
           {t("latestRuns")}
         </Link>
       </nav>
@@ -361,12 +355,15 @@ export async function AgentAttemptHistory({
                 state={item.scheduledRequestState}
               />
               {item.runId ? (
-                <Link className={link} href={`/runs/${item.runId}`}>
+                <Link
+                  className={buttonRecipe({ size: "sm" })}
+                  href={`/runs/${item.runId}`}
+                >
                   {t("openDiagnosticRun")}
                 </Link>
               ) : item.launchIntent ? (
                 <Link
-                  className={link}
+                  className={buttonRecipe({ size: "sm" })}
                   data-launch-intent-id={item.launchIntent.intentId}
                   href={`/projects/${slug}/tasks/${item.launchIntent.taskNumber}`}
                 >
@@ -383,7 +380,7 @@ export async function AgentAttemptHistory({
       )}
       {page.nextCursor ? (
         <Link
-          className={link}
+          className={buttonRecipe({ size: "sm" })}
           href={`${base}?${new URLSearchParams({ tab: "attempts", cursor: page.nextCursor })}`}
         >
           {t("nextPage")}

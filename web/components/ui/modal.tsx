@@ -7,6 +7,7 @@ import { XMarkIcon } from "@heroicons/react/24/outline";
 import { Modal } from "@heroui/react";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { MODAL_SURFACE_OPEN_EVENT } from "@/components/ui/overlay-events";
 import { modalRecipe } from "@/components/ui/primitives";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
@@ -47,12 +48,14 @@ export interface ModalSurfaceProps {
   isOpen: boolean;
   onClose: () => void;
   closeLabel?: string;
+  autoFocusClose?: boolean;
   title?: ReactNode;
   titleId?: string;
   subtitle?: ReactNode;
   ariaLabel?: string;
   busy?: boolean;
   placement?: ModalPlacement;
+  size?: NonNullable<ModalRecipeProps["size"]>;
   disableTransform?: boolean;
   testId?: string;
   backdropTestId?: string;
@@ -66,6 +69,7 @@ export interface ModalSurfaceProps {
 
 export function ModalSurface({
   ariaLabel,
+  autoFocusClose,
   backdropClassName,
   backdropTestId,
   bodyClassName,
@@ -79,6 +83,7 @@ export function ModalSurface({
   isOpen,
   onClose,
   placement = "center",
+  size,
   subtitle,
   testId,
   title,
@@ -109,26 +114,30 @@ export function ModalSurface({
     if (!isOpen) return;
 
     openModals.set(instanceId, openSequence);
+    document.dispatchEvent(new Event(MODAL_SURFACE_OPEN_EVENT));
 
     function onDocumentKeyDown(event: KeyboardEvent): void {
-      if (event.key !== "Escape") return;
-      if (event.target !== document) return;
-      if (!isTopmostModal(instanceId)) return;
-
-      if (busyRef.current) {
-        event.preventDefault();
-        event.stopPropagation();
-
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // A disabled focused action can send focus to the dialog or document.
+      if (
+        event.target !== document &&
+        event.target !== document.body &&
+        event.target !== document.documentElement &&
+        event.target !== dialogRef.current
+      ) {
         return;
       }
+      if (!isTopmostModal(instanceId)) return;
+
       event.preventDefault();
-      onCloseRef.current();
+      event.stopPropagation();
+      if (!busyRef.current) onCloseRef.current();
     }
 
-    document.addEventListener("keydown", onDocumentKeyDown);
+    document.addEventListener("keydown", onDocumentKeyDown, true);
 
     return () => {
-      document.removeEventListener("keydown", onDocumentKeyDown);
+      document.removeEventListener("keydown", onDocumentKeyDown, true);
       openModals.delete(instanceId);
 
       const active = document.activeElement;
@@ -144,7 +153,11 @@ export function ModalSurface({
     };
   }, [busyRef, instanceId, isOpen, onCloseRef, openSequence, opener]);
 
-  const slots = modalRecipe({ disableTransform, placement });
+  const slots = modalRecipe({
+    disableTransform,
+    placement,
+    size: placement === "left-drawer" ? undefined : size,
+  });
   const herouiPlacement = placement === "top" ? "top" : "center";
 
   function handleOpenChange(nextOpen: boolean): void {
@@ -176,6 +189,7 @@ export function ModalSurface({
             const labelledBy = resolvedTitleId ?? props["aria-labelledby"];
 
             return (
+              // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- Escape must stay within the active dialog.
               <section
                 {...props}
                 ref={(node) => {
@@ -187,11 +201,24 @@ export function ModalSurface({
                       node;
                   }
                 }}
+                aria-busy={busy || undefined}
                 aria-label={labelledBy ? undefined : ariaLabel}
                 aria-labelledby={labelledBy}
                 aria-modal="true"
                 data-testid={testId}
                 role="dialog"
+                onKeyDown={(event) => {
+                  props.onKeyDown?.(event);
+                  // React Aria lets Escape bubble when keyboard dismissal is disabled.
+                  if (
+                    event.key === "Escape" &&
+                    busy &&
+                    isTopmostModal(instanceId)
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }
+                }}
               />
             );
           }}
@@ -212,6 +239,8 @@ export function ModalSurface({
               </div>
               <Modal.CloseTrigger
                 aria-label={closeLabel}
+                // eslint-disable-next-line jsx-a11y-x/no-autofocus -- The caller opts in when opening a dialog with no primary input.
+                autoFocus={autoFocusClose}
                 className={slots.close()}
                 isDisabled={busy}
               >

@@ -10,6 +10,7 @@ import { ArrowLeftIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
+import { PageHeader } from "@/components/ui/page-header";
 import { EvaluationsSettings } from "@/components/settings/evaluations/evaluations-settings";
 import { requireGlobalRole } from "@/lib/authz";
 import { listPanels, listProfiles } from "@/lib/evaluations/config";
@@ -71,7 +72,7 @@ export default async function EvaluationsSettingsPage(): Promise<ReactElement> {
           {t("backToSettings")}
         </Link>
       </div>
-      <h1 className="m-0 text-[20px] font-semibold text-ink">{t("title")}</h1>
+      <PageHeader title={t("title")} />
       <p className="mb-6 mt-1 max-w-[70ch] text-[13px] leading-[1.55] text-mute">
         {t("intro")}
       </p>

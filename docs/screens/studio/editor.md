@@ -437,3 +437,7 @@ parity required.
 - Source: see the Header.
 
 Fit View, overview resize and keyboard node location follow the [Flow editor viewport contract](../../system-analytics/flow-studio.md#flow-editor-viewport-implemented).
+
+The Files navigator uses shared action and input controls, with native buttons for tree rows and breadcrumbs to preserve inline drag and drop. Create Flow, review changes, and file-path editing use the shared modal with a scrollable body and return focus to their opener.
+
+The graph toolbar, typed-edge dialog, node and gate fields, wait transitions, and structured artifact editors use shared controls. The presentation color keeps the native color picker. The rich code viewer and multi-value picker keep their editing interactions.

@@ -2,14 +2,18 @@
 
 import type { TokenLabels } from "@/components/board/panels/integrations-panel";
 import type { TokenListItem } from "@/lib/tokens/list";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 
 import { CheckIcon, PencilSquareIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
 
-import { useModalA11y } from "@/components/use-modal-a11y";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
 import { readApiError } from "@/lib/api-error";
 import {
   EXACT_ONLY_TOKEN_SCOPES,
@@ -58,11 +62,6 @@ export const USER_TOKEN_SCOPE_VALUES: readonly UserTokenScope[] =
     (scope): scope is UserTokenScope =>
       !MACHINE_ONLY_TOKEN_SCOPES.includes(scope),
   );
-
-const BTN_NEUTRAL =
-  "rounded-lg border border-line bg-paper px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2 disabled:opacity-50";
-const BTN_PRIMARY =
-  "rounded-lg border border-amber bg-amber px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-50";
 
 type TokenKind = "project" | "user";
 
@@ -121,95 +120,6 @@ function useAction(): {
   return { busy, error, setError, run };
 }
 
-function AccessibleModal({
-  title,
-  cancel,
-  onClose,
-  children,
-  footer,
-}: {
-  title: string;
-  cancel: string;
-  onClose: () => void;
-  children: ReactNode;
-  footer: ReactNode;
-}): ReactElement {
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useModalA11y(dialogRef, onClose);
-
-  return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <button
-        aria-label={cancel}
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.45)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby="token-modal-title"
-        aria-modal="true"
-        className="relative flex max-h-[88vh] w-full max-w-[480px] flex-col overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]"
-        role="dialog"
-      >
-        <div className="flex items-center justify-between border-b border-line px-5 py-4">
-          <h2
-            className="m-0 font-sans text-base font-bold tracking-[-0.01em] text-ink"
-            id="token-modal-title"
-          >
-            {title}
-          </h2>
-          <button
-            aria-label={cancel}
-            className="font-mono text-[14px] text-mute hover:text-ink"
-            type="button"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
-        <div className="flex flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-5">
-          {children}
-        </div>
-        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">
-          {footer}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Field({
-  label,
-  value,
-  type,
-  placeholder,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  type?: "text" | "datetime-local";
-  placeholder?: string;
-  onChange: (v: string) => void;
-}): ReactElement {
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-        {label}
-      </span>
-      <input
-        className="rounded-lg border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink outline-none focus:border-amber"
-        placeholder={placeholder}
-        type={type ?? "text"}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    </label>
-  );
-}
-
 function KindField({
   label,
   labels,
@@ -222,19 +132,17 @@ function KindField({
   onChange: (v: TokenKind) => void;
 }): ReactElement {
   return (
-    <label className="flex flex-col gap-1.5">
-      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
-        {label}
-      </span>
-      <select
-        className="rounded-lg border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink outline-none focus:border-amber"
-        value={value}
-        onChange={(e) => onChange(e.target.value as TokenKind)}
-      >
-        <option value="project">{labels.kindProject}</option>
-        <option value="user">{labels.kindUser}</option>
-      </select>
-    </label>
+    <SelectField
+      label={label}
+      options={[
+        { value: "project", label: labels.kindProject },
+        { value: "user", label: labels.kindUser },
+      ]}
+      value={value}
+      onChange={(kind) => {
+        if (kind === "project" || kind === "user") onChange(kind);
+      }}
+    />
   );
 }
 
@@ -461,17 +369,14 @@ function ScopeField({
       </legend>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {USER_TOKEN_SCOPE_VALUES.map((scope) => (
-          <label
+          <CheckboxField
             key={scope}
-            className="flex min-h-9 items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 font-mono text-[11px] text-ink-2"
+            className="flex min-h-9 items-center rounded-lg border border-line bg-paper px-3 py-2"
+            isSelected={value.includes(scope)}
+            onChange={() => onChange(toggle(value, scope))}
           >
-            <input
-              checked={value.includes(scope)}
-              type="checkbox"
-              onChange={() => onChange(toggle(value, scope))}
-            />
-            <span>{scopeText(labels, scope)}</span>
-          </label>
+            {scopeText(labels, scope)}
+          </CheckboxField>
         ))}
       </div>
     </fieldset>
@@ -525,13 +430,15 @@ export function TokenSecretReveal({
       <code className="block break-all rounded-lg border border-line bg-ivory px-3 py-2.5 font-mono text-[12px] text-ink">
         {secret}
       </code>
-      <button
-        className="self-start rounded-lg border border-line bg-paper px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2"
+      <Button
+        className="self-start"
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => void copy()}
       >
         {copied ? labels.copied : labels.copy}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -590,37 +497,48 @@ export function CreateTokenModal({
 
   return (
     <>
-      <button
-        className={BTN_PRIMARY}
+      <Button
+        size="sm"
         type="button"
+        variant="primary"
         onClick={() => setOpen(true)}
       >
         {labels.create}
-      </button>
+      </Button>
       {open ? (
-        <AccessibleModal
-          cancel={labels.cancel}
+        <ModalSurface
+          bodyClassName="space-y-4"
+          busy={busy}
+          closeLabel={labels.cancel}
           footer={
             secret !== null ? (
-              <button className={BTN_PRIMARY} type="button" onClick={close}>
+              <Button size="sm" type="button" variant="primary" onClick={close}>
                 {labels.cancel}
-              </button>
+              </Button>
             ) : (
               <>
-                <button className={BTN_NEUTRAL} type="button" onClick={close}>
-                  {labels.cancel}
-                </button>
-                <button
-                  className={BTN_PRIMARY}
-                  disabled={busy || name.trim() === ""}
+                <Button
+                  size="sm"
                   type="button"
+                  variant="secondary"
+                  onClick={close}
+                >
+                  {labels.cancel}
+                </Button>
+                <Button
+                  disabled={busy || name.trim() === ""}
+                  size="sm"
+                  type="button"
+                  variant="primary"
                   onClick={() => void submit()}
                 >
                   {labels.confirm}
-                </button>
+                </Button>
               </>
             )
           }
+          isOpen={open}
+          size="md"
           title={secret !== null ? labels.secretTitle : labels.createTitle}
           onClose={close}
         >
@@ -628,7 +546,7 @@ export function CreateTokenModal({
             <TokenSecretReveal labels={labels} secret={secret} />
           ) : (
             <>
-              <Field
+              <TextField
                 label={labels.nameLabel}
                 placeholder={labels.namePlaceholder}
                 value={name}
@@ -641,7 +559,7 @@ export function CreateTokenModal({
                 onChange={setKind}
               />
               <ScopeField labels={labels} value={scopes} onChange={setScopes} />
-              <Field
+              <TextField
                 label={labels.expiresLabel}
                 type="datetime-local"
                 value={expiresAt}
@@ -650,7 +568,7 @@ export function CreateTokenModal({
               <ErrorRow error={error ? labels.errorGeneric : null} />
             </>
           )}
-        </AccessibleModal>
+        </ModalSurface>
       ) : null}
     </>
   );
@@ -707,7 +625,7 @@ export function EditTokenModal({
     return (
       <span
         aria-label={labels.editSaved}
-        className="inline-grid h-8 w-8 place-items-center text-emerald-600"
+        className="inline-grid h-8 w-8 place-items-center text-good"
         role="status"
         title={labels.editSaved}
       >
@@ -718,37 +636,49 @@ export function EditTokenModal({
 
   return (
     <>
-      <button
+      <Button
+        isIconOnly
         aria-label={labels.edit}
-        className="grid h-8 w-8 place-items-center rounded-[8px] border border-line text-ink hover:border-mute disabled:opacity-50"
+        size="sm"
         title={labels.edit}
         type="button"
+        variant="secondary"
         onClick={() => setOpen(true)}
       >
         <PencilSquareIcon aria-hidden="true" className="h-4 w-4" />
-      </button>
+      </Button>
       {open ? (
-        <AccessibleModal
-          cancel={labels.cancel}
+        <ModalSurface
+          bodyClassName="space-y-4"
+          busy={busy}
+          closeLabel={labels.cancel}
           footer={
             <>
-              <button className={BTN_NEUTRAL} type="button" onClick={close}>
-                {labels.cancel}
-              </button>
-              <button
-                className={BTN_PRIMARY}
-                disabled={busy || name.trim() === "" || scopes.length === 0}
+              <Button
+                size="sm"
                 type="button"
+                variant="secondary"
+                onClick={close}
+              >
+                {labels.cancel}
+              </Button>
+              <Button
+                disabled={busy || name.trim() === "" || scopes.length === 0}
+                size="sm"
+                type="button"
+                variant="primary"
                 onClick={() => void submit()}
               >
                 {labels.save}
-              </button>
+              </Button>
             </>
           }
+          isOpen={open}
+          size="md"
           title={labels.editTitle}
           onClose={close}
         >
-          <Field
+          <TextField
             label={labels.nameLabel}
             placeholder={labels.namePlaceholder}
             value={name}
@@ -768,14 +698,14 @@ export function EditTokenModal({
               {labels.scopesRequired}
             </p>
           ) : null}
-          <Field
+          <TextField
             label={labels.expiresLabel}
             type="datetime-local"
             value={expiresAt}
             onChange={setExpiresAt}
           />
           <ErrorRow error={error} />
-        </AccessibleModal>
+        </ModalSurface>
       ) : null}
     </>
   );
@@ -807,24 +737,29 @@ export function RevokeTokenButton({
         <span className="font-mono text-[10px] text-mute">
           {labels.revokeConfirm}
         </span>
-        <button
-          className={BTN_PRIMARY}
+        <Button
           disabled={busy}
+          size="sm"
           type="button"
+          variant="primary"
           onClick={() => void revoke()}
         >
           {labels.revoke}
-        </button>
-        <button
-          className={BTN_NEUTRAL}
+        </Button>
+        <Button
           disabled={busy}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => setConfirming(false)}
         >
           {labels.cancel}
-        </button>
+        </Button>
         {error ? (
-          <span className="font-mono text-[10px] font-bold uppercase text-amber">
+          <span
+            className="font-mono text-[10px] font-bold uppercase text-danger"
+            role="alert"
+          >
             {labels.errorGeneric}
           </span>
         ) : null}
@@ -833,13 +768,14 @@ export function RevokeTokenButton({
   }
 
   return (
-    <button
+    <Button
       aria-label={labels.revoke}
-      className={BTN_NEUTRAL}
+      size="sm"
       type="button"
+      variant="secondary"
       onClick={() => setConfirming(true)}
     >
       {labels.revoke}
-    </button>
+    </Button>
   );
 }

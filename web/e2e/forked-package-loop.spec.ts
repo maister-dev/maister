@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 import { withE2EDb } from "./_seed/db";
 
@@ -219,7 +220,7 @@ async function cutViaDialog(
   await expect(dialog.getByText("Cut local-", { exact: false })).toBeVisible({
     timeout: 30_000,
   });
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await dialog.getByTestId("cut-dialog-done-close").click();
 }
 
 test.describe.configure({ mode: "serial" });
@@ -409,24 +410,22 @@ test("install → fork → edit → cut → evaluation batch shows fork-vs-upstr
   ).toBeVisible();
   await page.getByRole("button", { name: "Launch variants" }).click();
 
-  const launchDialog = page.getByRole("dialog");
+  const launchDialog = page.getByRole("dialog", {
+    name: "Launch controlled variants",
+    exact: true,
+  });
 
   await expect(launchDialog).toBeVisible();
+  const pinSelects = launchDialog.getByRole("button", { name: /Package pin/u });
 
-  // The provenance picker offers the fork beside its upstream (native
-  // <option>s → assert attached, not visible).
-  await expect(
-    launchDialog.locator("option", { hasText: "local cut" }).first(),
-  ).toBeAttached();
-  await expect(
-    launchDialog.locator("option", { hasText: "upstream" }).first(),
-  ).toBeAttached();
-
-  // The dialog opens with two variants; pin one to each side.
-  const pinSelects = launchDialog.getByLabel("Package pin");
-
-  await pinSelects.nth(0).selectOption({ value: upstreamInstallId });
-  await pinSelects.nth(1).selectOption({ value: cut1InstallId });
+  await chooseSelectOption(launchDialog, pinSelects.nth(0), {
+    value: upstreamInstallId,
+  });
+  await chooseSelectOption(launchDialog, pinSelects.nth(1), {
+    value: cut1InstallId,
+  });
+  await expect(pinSelects.nth(0)).toContainText("upstream");
+  await expect(pinSelects.nth(1)).toContainText("local cut");
 
   const batchCreate = page.waitForResponse(
     (response) =>
@@ -475,7 +474,11 @@ test("attach the fork beside its upstream: rename explainer → rename + re-cut 
 
   // Picking the name-colliding cut surfaces the explainer and blocks Attach.
   await page.goto(`/projects/${fx.projectSlug}?tab=packages`);
-  await page.getByLabel("Attach").selectOption({ value: cut1InstallId });
+  await chooseSelectOption(
+    page,
+    { testId: "attach-package-select" },
+    { value: cut1InstallId },
+  );
   await expect(
     page.getByText("fork shares its upstream's package name", {
       exact: false,
@@ -505,7 +508,11 @@ test("attach the fork beside its upstream: rename explainer → rename + re-cut 
   );
 
   await page.goto(`/projects/${fx.projectSlug}?tab=packages`);
-  await page.getByLabel("Attach").selectOption({ value: renamedCut.id });
+  await chooseSelectOption(
+    page,
+    { testId: "attach-package-select" },
+    { value: renamedCut.id },
+  );
   await expect(
     page.getByRole("button", { name: "Attach", exact: true }),
   ).toBeEnabled();
@@ -565,9 +572,11 @@ test("upstream re-tag → install & sync with conflict → resolve → publish b
   await page.goto(`/studio/edit/${fork1Id}`);
   await lockReacquired;
   await page.getByTestId("local-editor-sync").filter({ visible: true }).click();
-  await page
-    .getByTestId("sync-target-select")
-    .selectOption({ label: `Install & sync — ${RUN_TAG}/v2.0.0` });
+  await chooseSelectOption(
+    page,
+    { testId: "sync-target-select" },
+    { value: `install:${RUN_TAG}/v2.0.0` },
+  );
   await page.getByTestId("sync-start").click();
 
   // The dialog closing IS the completion signal. `sync-notice` cannot be

@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
-import type { ReactNode } from "react";
 import type { Root } from "react-dom/client";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { LaunchPopover } from "@/components/board/launch-popover";
+import { selectOptionKey } from "@/components/ui/select-field-key";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), refresh: vi.fn() }));
 
@@ -18,71 +20,6 @@ vi.mock("next-intl", () => ({
     (namespace: string) => (key: string, values?: Record<string, string>) =>
       `${namespace}.${key}${values?.role ? ` ${values.role}` : ""}${values?.runner ? ` ${values.runner}` : ""}`,
 }));
-
-// Keep the real dialog, state, DOM events, requests and cancellation. Replace
-// only the design-system primitives so these tests do not depend on animation
-// or layout APIs that jsdom cannot provide.
-vi.mock("@heroui/react", async () => {
-  const React = await import("react");
-
-  type Choice = { id: string; children?: ReactNode; isDisabled?: boolean };
-
-  function choices(children: ReactNode): Choice[] {
-    return React.Children.toArray(children).flatMap((child): Choice[] => {
-      if (!React.isValidElement<Partial<Choice>>(child)) return [];
-      if (typeof child.props.id === "string")
-        return [{ ...child.props, id: child.props.id }];
-
-      return choices(child.props.children);
-    });
-  }
-
-  const Pass = ({ children }: { children?: ReactNode }) => children;
-  const Select = Object.assign(
-    (props: {
-      children: ReactNode;
-      selectedKey: string;
-      isDisabled?: boolean;
-      onSelectionChange: (key: string) => void;
-      "aria-labelledby"?: string;
-    }) =>
-      React.createElement(
-        "select",
-        {
-          "aria-labelledby": props["aria-labelledby"],
-          value: props.selectedKey,
-          disabled: props.isDisabled,
-          onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
-            props.onSelectionChange(event.target.value),
-        },
-        choices(props.children).map((choice) =>
-          React.createElement(
-            "option",
-            { key: choice.id, value: choice.id, disabled: choice.isDisabled },
-            choice.children,
-          ),
-        ),
-      ),
-    { Trigger: Pass, Value: () => null, Indicator: () => null, Popover: Pass },
-  );
-
-  return {
-    Select,
-    ListBox: Object.assign(Pass, { Item: Pass }),
-    Button: ({
-      isDisabled,
-      size: _size,
-      variant: _variant,
-      ...props
-    }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
-      isDisabled?: boolean;
-      size?: string;
-      variant?: string;
-    }) => React.createElement("button", { ...props, disabled: isDisabled }),
-  };
-});
-
-import { LaunchPopover } from "@/components/board/launch-popover";
 
 const SLOT_KEY = "consensus:plan_consensus:reviewer";
 const ROLE = "plan_consensus · reviewer";
@@ -174,28 +111,24 @@ function button(label: string): HTMLButtonElement {
   return found;
 }
 
-function roleSelect(): HTMLSelectElement {
-  const found = document.querySelector<HTMLSelectElement>(
-    "[data-testid=launch-runner-slots] label select",
-  );
+function selectControl(label: string): HTMLButtonElement {
+  const found = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    ),
+  ].find((item) => item.getAttribute("aria-label") === label);
 
-  if (!found) throw new Error("consensus runner select not found");
+  if (!found) throw new Error(`Select control missing: ${label}`);
 
   return found;
 }
 
-function primarySelect(): HTMLSelectElement {
-  const found = [
-    ...document.querySelectorAll<HTMLSelectElement>("select[aria-labelledby]"),
-  ].find(
-    (item) =>
-      document.getElementById(item.getAttribute("aria-labelledby") ?? "")
-        ?.textContent === "launch.runnerModel",
-  );
+function roleSelect(): HTMLButtonElement {
+  return selectControl(`launch.runnerBindingRunner ${ROLE}`);
+}
 
-  if (!found) throw new Error("primary runner select not found");
-
-  return found;
+function primarySelect(): HTMLButtonElement {
+  return selectControl("launch.runnerModel");
 }
 
 async function click(target: HTMLElement): Promise<void> {
@@ -204,11 +137,15 @@ async function click(target: HTMLElement): Promise<void> {
   });
 }
 
-async function choose(target: HTMLSelectElement, value: string): Promise<void> {
-  await act(async () => {
-    target.value = value;
-    target.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+async function choose(target: HTMLButtonElement, value: string): Promise<void> {
+  await click(target);
+  const optionKey = selectOptionKey(value);
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key=${JSON.stringify(optionKey)}]`,
+  );
+
+  if (!option) throw new Error(`Select option missing: ${value}`);
+  await click(option);
 }
 
 let root: Root;
@@ -271,17 +208,8 @@ describe("frozen execution policy", () => {
       await openDialog();
       if (editChecks) {
         await click(button("launch.execAdvancedShow"));
-        const checks = [
-          ...document.querySelectorAll<HTMLSelectElement>(
-            "select[aria-labelledby]",
-          ),
-        ].find(
-          (item) =>
-            document.getElementById(item.getAttribute("aria-labelledby") ?? "")
-              ?.textContent === "launch.execChecks",
-        );
+        const checks = selectControl("launch.execChecks");
 
-        if (!checks) throw new Error("Checks control missing");
         await choose(checks, "advisory");
       }
       await click(button("launch.createRun"));
@@ -340,7 +268,7 @@ describe("consensus runner binding interaction", () => {
     await openDialog();
     await choose(roleSelect(), "");
     await click(button(`launch.runnerBindingSaveRole ${ROLE}`));
-    expect(roleSelect().value).toBe("");
+    expect(roleSelect().textContent).toContain("launch.runnerBindingClear");
     expect(document.querySelector("[role=alert]")?.textContent).toBe(
       "launch.runnerBindingSaveFailed",
     );
@@ -405,7 +333,9 @@ describe("consensus runner binding interaction", () => {
     mocks.fetch.mockResolvedValueOnce(Response.json(preview(null, false)));
     await openDialog();
     expect(
-      document.querySelector("[data-testid=launch-runner-slots] select"),
+      document.querySelector(
+        '[data-testid=launch-runner-slots] button[aria-haspopup="listbox"]',
+      ),
     ).toBeNull();
     expect(document.body.textContent).toContain(
       "launch.runnerBindingAdminNeeded",
@@ -427,18 +357,8 @@ const packageVersion = {
   offeredOptions: ["keep", "adopt", "cut_and_adopt", "try_once"],
 };
 
-function packageSelect(): HTMLSelectElement {
-  const select = [
-    ...document.querySelectorAll<HTMLSelectElement>("select[aria-labelledby]"),
-  ].find(
-    (item) =>
-      document.getElementById(item.getAttribute("aria-labelledby") ?? "")
-        ?.textContent === packageVersion.localPackageName,
-  );
-
-  if (!select) throw new Error("Package choice control is missing");
-
-  return select;
+function packageSelect(): HTMLButtonElement {
+  return selectControl(packageVersion.localPackageName);
 }
 
 describe("explicit package setup and immutable one-time preview", () => {
@@ -465,7 +385,7 @@ describe("explicit package setup and immutable one-time preview", () => {
       .mockResolvedValueOnce(Response.json({}, { status: 409 }));
     await openDialog();
     await choose(primarySelect(), "codex-other");
-    expect(primarySelect().value).toBe("codex-other");
+    expect(primarySelect().textContent).toContain("codex-other · model");
     await choose(packageSelect(), "try_once");
     expect(button("launch.createRun").disabled).toBe(true);
     expect(primarySelect().disabled).toBe(true);
@@ -486,7 +406,7 @@ describe("explicit package setup and immutable one-time preview", () => {
         }),
       ),
     );
-    expect(primarySelect().value).toBe("codex-ready");
+    expect(primarySelect().textContent).toContain("codex-ready · model");
     expect(primarySelect().disabled).toBe(false);
     expect(button("launch.createRun").disabled).toBe(false);
     await click(button("launch.createRun"));

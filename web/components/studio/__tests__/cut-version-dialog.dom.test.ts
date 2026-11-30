@@ -18,6 +18,10 @@ vi.mock("next-intl", () => ({
 
 import { CutVersionDialog } from "@/components/studio/cut-version-dialog";
 
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
 const roots: Root[] = [];
 const fetchMock = vi.fn();
 
@@ -26,7 +30,7 @@ const TARGETS = [
   { projectId: "p2", name: "Proj Two" },
 ];
 
-function render(onCut = vi.fn()): HTMLElement {
+function render(onCut = vi.fn()): void {
   const host = document.createElement("div");
 
   document.body.appendChild(host);
@@ -44,13 +48,13 @@ function render(onCut = vi.fn()): HTMLElement {
       }),
     );
   });
-
-  return host;
 }
 
 async function click(element: Element): Promise<void> {
   await act(async () => {
-    element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    if (!(element instanceof HTMLElement))
+      throw new Error("Missing cut dialog control");
+    element.click();
   });
 }
 
@@ -78,9 +82,9 @@ describe("CutVersionDialog", () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ installId: "i1", versionLabel: "local-aaa" }),
     );
-    const host = render();
+    render();
 
-    await click(host.querySelector('[data-testid="cut-dialog-submit"]')!);
+    await click(document.querySelector('[data-testid="cut-dialog-submit"]')!);
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/studio/local-packages/lp1/cut-version",
@@ -104,11 +108,16 @@ describe("CutVersionDialog", () => {
       }),
     );
     const onCut = vi.fn();
-    const host = render(onCut);
 
-    await click(host.querySelector('[data-testid="cut-adopt-check-p1"]')!);
-    await click(host.querySelector('[data-testid="cut-adopt-check-p2"]')!);
-    await click(host.querySelector('[data-testid="cut-dialog-submit"]')!);
+    render(onCut);
+
+    await click(
+      document.querySelector('[data-testid="cut-adopt-check-p1"] input')!,
+    );
+    await click(
+      document.querySelector('[data-testid="cut-adopt-check-p2"] input')!,
+    );
+    await click(document.querySelector('[data-testid="cut-dialog-submit"]')!);
 
     const body = JSON.parse(
       (fetchMock.mock.calls[0]![1] as RequestInit).body as string,
@@ -117,10 +126,10 @@ describe("CutVersionDialog", () => {
     expect(body).toEqual({ adoptInProjectIds: ["p1", "p2"] });
     expect(onCut).toHaveBeenCalledWith("local-aaa");
     expect(
-      host.querySelector('[data-testid="cut-adopt-adopted"]')?.textContent,
+      document.querySelector('[data-testid="cut-adopt-adopted"]')?.textContent,
     ).toContain("studio.local.cutFlowLinkPending");
     expect(
-      host.querySelector('[data-testid="cut-adopt-failed"]')?.textContent,
+      document.querySelector('[data-testid="cut-adopt-failed"]')?.textContent,
     ).toContain("worktree busy");
 
     // Retry re-POSTs ONLY the failed project.
@@ -131,7 +140,7 @@ describe("CutVersionDialog", () => {
         adoptions: [{ projectId: "p2", status: "adopted" }],
       }),
     );
-    await click(host.querySelector('[data-testid="cut-retry-failed"]')!);
+    await click(document.querySelector('[data-testid="cut-retry-failed"]')!);
 
     const retryBody = JSON.parse(
       (fetchMock.mock.calls[1]![1] as RequestInit).body as string,

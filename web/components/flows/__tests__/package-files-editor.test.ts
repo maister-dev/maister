@@ -234,7 +234,7 @@ describe("PackageFilesEditor", () => {
     expect(html).toContain("Add file");
   });
 
-  it("serializes uncontrolled files into the hidden submit field", () => {
+  it("UT-UIB-19 serializes uncontrolled files into the hidden submit field", () => {
     const files = [
       { kind: "readme" as const, path: "README.md", content: "Hello" },
     ];

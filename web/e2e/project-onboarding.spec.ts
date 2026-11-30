@@ -120,7 +120,9 @@ test("renders a classified, collapsible error when a clone fails", async ({
   await expect(page.getByText("Show git output")).toBeVisible();
 });
 
-test("adds a git remote from Settings → Git", async ({ page }) => {
+test("adds a Git remote, cancels removal, and removes it after confirmation", async ({
+  page,
+}) => {
   const slug = await registerNewEmpty(
     page,
     path.resolve(`e2e/.runtime/remotes-${Date.now()}`),
@@ -149,9 +151,38 @@ test("adds a git remote from Settings → Git", async ({ page }) => {
   await dialog.getByRole("button", { name: "Add remote" }).click();
   expect((await added).status()).toBe(201);
 
-  await expect(
-    page.getByText("https://github.com/e2e/added.git"),
-  ).toBeVisible();
+  const remote = page.getByText("https://github.com/e2e/added.git");
+
+  await expect(remote).toBeVisible();
+  await page.getByRole("button", { name: "Manage" }).click();
+  const opener = page.getByRole("button", { name: "Remove", exact: true });
+  const confirmation = page.getByRole("dialog", { name: "Remove Git remote?" });
+
+  await opener.click();
+  await expect(confirmation).toContainText("origin");
+  await confirmation
+    .getByRole("button", { name: "Cancel" })
+    .filter({ hasText: "Cancel" })
+    .click();
+  await expect(confirmation).toBeHidden();
+  await expect(opener).toBeFocused();
+  await expect(remote).toBeVisible();
+  await opener.click();
+  const removed = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/projects/${slug}/remotes`) &&
+      response.request().method() === "DELETE",
+  );
+
+  await confirmation
+    .getByRole("button", { name: "Remove", exact: true })
+    .click();
+  const removal = await removed;
+
+  expect(removal.ok()).toBe(true);
+  expect(removal.request().postDataJSON()).toEqual({ name: "origin" });
+  await expect(confirmation).toBeHidden();
+  await expect(remote).toBeHidden();
 });
 
 async function openConfigReview(page: Page): Promise<void> {
@@ -197,9 +228,9 @@ test("E2E-CPC-02: review precedes first commit, cancellation is inert and the Se
     .locator("summary")
     .filter({ hasText: /maister\.yaml/ })
     .click();
-  await expect(dialog.getByTestId("config-persist-diff")).toHaveValue(
-    /\+schemaVersion: 2/,
-  );
+  await expect(
+    dialog.getByTestId("config-persist-diff").getByRole("textbox"),
+  ).toHaveValue(/\+schemaVersion: 2/);
   await expect(dialog.getByTestId("config-persist-diff-view")).toContainText(
     "schemaVersion: 2",
   );
@@ -322,9 +353,9 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
     .locator("summary")
     .filter({ hasText: /maister\.yaml/ })
     .click();
-  await expect(dialog.getByTestId("config-persist-diff")).toHaveValue(
-    /Changed after review/,
-  );
+  await expect(
+    dialog.getByTestId("config-persist-diff").getByRole("textbox"),
+  ).toHaveValue(/Changed after review/);
 
   const base = `**/api/projects/${slug}/persist-config`;
   let serverFinished!: () => void;
@@ -606,6 +637,12 @@ test("E2E-CPC-04: board save retains its receipt and push review across status r
     await held;
     await route.fulfill({ response: await route.fetch() });
   });
+  const pushed = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/push") &&
+      response.request().method() === "POST",
+  );
+
   try {
     await dialog.getByTestId("config-push-confirm").click();
     await entered;
@@ -625,6 +662,7 @@ test("E2E-CPC-04: board save retains its receipt and push review across status r
   } finally {
     releasePush();
   }
+  expect((await pushed).ok()).toBe(true);
   await expect(dialog.getByTestId("config-push-state")).toContainText(
     "Reviewed commit published successfully.",
   );

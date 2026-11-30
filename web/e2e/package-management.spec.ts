@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { createE2EDbPool, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -280,9 +281,11 @@ test("package source → discovery → install → attach → detach round-trip"
   await expect(
     page.getByRole("heading", { name: "Attached packages" }),
   ).toBeVisible();
-  await page
-    .getByLabel("Attach")
-    .selectOption({ label: `${RUN_TAG}@${RUN_TAG}/v1.0.0` });
+  await chooseSelectOption(
+    page,
+    { testId: "attach-package-select" },
+    `${RUN_TAG}@${RUN_TAG}/v1.0.0`,
+  );
   await page.getByRole("button", { name: "Attach", exact: true }).click();
   await expect(
     page.getByRole("link", { name: RUN_TAG, exact: true }),

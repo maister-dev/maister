@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { countRows } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -15,7 +16,7 @@ const execFileAsync = promisify(execFile);
 // itself cannot be used here — the e2e lane raises MAISTER_MAX_CONCURRENT_RUNS
 // to 64 so admitted launches actually run, and saturating it from this spec
 // would queue every concurrent worker's launch as Pending.
-test("scratch launch controls render, while a launch precondition (existing branch) refuses without durable side effects", async ({
+test("E2E-UIB-17 scratch launch controls render, while a launch precondition (existing branch) refuses without durable side effects", async ({
   page,
 }, testInfo) => {
   const fixtures = loadFixtures().byKey;
@@ -27,6 +28,9 @@ test("scratch launch controls render, while a launch precondition (existing bran
   await execFileAsync("git", ["-C", fx.repoPath, "branch", branchName]);
 
   try {
+    const viewport = page.viewportSize();
+
+    await page.setViewportSize({ width: 780, height: 360 });
     await page.goto("/");
     await page
       .getByRole("button", {
@@ -40,6 +44,19 @@ test("scratch launch controls render, while a launch precondition (existing bran
       }),
     ).toBeVisible();
 
+    const launcher = page.getByRole("dialog", {
+      name: "Start scratch workspace in E2E Acceptance Board",
+    });
+
+    await launcher
+      .getByLabel("What do you want to do?")
+      .fill("Verify the action fits a short viewport.");
+    const action = launcher.getByRole("button", { name: "Launch scratch run" });
+
+    await action.scrollIntoViewIfNeeded();
+    await expect(action).toBeInViewport({ ratio: 1 });
+    await action.click({ trial: true });
+    if (viewport) await page.setViewportSize(viewport);
     await page.goto(`/scratch-runs/new?projectId=${fx.projectId}`);
 
     await expect(
@@ -51,16 +68,14 @@ test("scratch launch controls render, while a launch precondition (existing bran
     // assertion also rides out the async "Loading launch options…" phase.
     const form = page.locator("main");
 
-    await expect(form.getByLabel("Project")).toHaveValue(fx.projectId, {
-      timeout: 15_000,
-    });
-    await expect(form.getByLabel("Base branch")).toHaveValue("main");
+    await expectSelectedOption(form, "Project", fx.projectId);
+    await expectSelectedOption(form, "Base branch", "main");
     await expect(form.getByLabel("Branch name")).toHaveValue("");
 
-    await expect(form.getByLabel("Runner")).toHaveValue(fx.runnerId);
+    await expectSelectedOption(form, "Runner", fx.runnerId);
 
-    await form.getByLabel("Work mode").selectOption("plan_first");
-    await form.getByLabel("Reasoning effort").selectOption("extra");
+    await chooseSelectOption(form, /Work mode/u, { value: "plan_first" });
+    await chooseSelectOption(form, /Reasoning effort/u, { value: "extra" });
 
     await form.getByLabel("Workspace name").fill("Existing branch");
     await form.getByLabel("Branch name").fill(branchName);

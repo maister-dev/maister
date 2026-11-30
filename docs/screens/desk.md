@@ -145,6 +145,8 @@ A **viewer** gets `canAct={false}` on the HITL surface, per the role table above
 `/inbox` still passes `canAct` unconditionally; that difference is the inbox's, and is
 not changed here (Implemented).
 
+The shared HITL panel uses the standard action buttons and a primary Review code link. Loading context uses a status message, and a failed read exposes a retry in the alert.
+
 ## States
 
 ```mermaid

@@ -1,24 +1,10 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MaisterError } from "@/lib/errors-core";
+
 const requireGlobalRoleMock = vi.hoisted(() => vi.fn());
 const createAdminUserMock = vi.hoisted(() => vi.fn());
-
-// Stable MaisterError class shared between test mocks and the route module.
-const { MaisterError } = vi.hoisted(() => {
-  class MaisterError extends Error {
-    readonly code: string;
-
-    constructor(code: string, message: string) {
-      super(message);
-      this.name = "MaisterError";
-      this.code = code;
-      Object.setPrototypeOf(this, MaisterError.prototype);
-    }
-  }
-
-  return { MaisterError };
-});
 
 vi.mock("@/lib/authz", () => ({
   requireGlobalRole: requireGlobalRoleMock,
@@ -26,10 +12,7 @@ vi.mock("@/lib/authz", () => ({
 vi.mock("@/lib/users", () => ({
   createAdminUser: createAdminUserMock,
 }));
-vi.mock("@/lib/errors", () => ({
-  MaisterError,
-  isMaisterError: (err: unknown) => err instanceof MaisterError,
-}));
+vi.mock("@/lib/errors", () => import("@/lib/errors-core"));
 
 function postRequest(body: unknown): NextRequest {
   return new NextRequest("http://localhost/api/admin/users", {
@@ -40,7 +23,6 @@ function postRequest(body: unknown): NextRequest {
 
 describe("/api/admin/users POST", () => {
   beforeEach(() => {
-    vi.resetModules();
     requireGlobalRoleMock.mockReset();
     requireGlobalRoleMock.mockResolvedValue({ id: "admin-1", role: "admin" });
     createAdminUserMock.mockReset();
@@ -108,7 +90,12 @@ describe("/api/admin/users POST", () => {
 
   it("returns 409 when createAdminUser rejects CONFLICT", async () => {
     createAdminUserMock.mockRejectedValue(
-      new MaisterError("CONFLICT", "User already exists: alice@example.com"),
+      new MaisterError("CONFLICT", "User already exists: alice@example.com", {
+        details: {
+          reason: "admin_user_email_in_use",
+          private: "must not be exposed",
+        },
+      }),
     );
     const { POST } = await import("../route");
 
@@ -124,5 +111,6 @@ describe("/api/admin/users POST", () => {
 
     expect(response.status).toBe(409);
     expect(body.code).toBe("CONFLICT");
+    expect(body.details).toEqual({ reason: "admin_user_email_in_use" });
   });
 });

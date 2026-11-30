@@ -7,10 +7,17 @@ import type {
 } from "@/lib/mcp/mcp-form";
 import type { ReactElement } from "react";
 
-import { useEffect, useRef, useState } from "react";
+import { TrashIcon } from "@heroicons/react/24/outline";
+import { useState } from "react";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
+import { SelectField } from "@/components/ui/select-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import {
   MCP_AGENTS,
   MCP_TRANSPORTS,
@@ -26,8 +33,7 @@ import {
   rowsFromRecord,
   type KeyValueRow,
 } from "@/components/settings/key-value-rows";
-import { useLatestRef } from "@/lib/use-latest-ref";
-import { fieldRecipe } from "@/components/ui/primitives";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 
 export interface McpServerRow {
   id: string;
@@ -67,11 +73,6 @@ type FormState = {
   supportedAgents: McpAgent[];
   enabled: boolean;
 };
-
-const inputClass = fieldRecipe({ size: "md" });
-
-const fieldLabel =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
 
 // Tokenize a free-text list (comma / whitespace / newline separated).
 function tokens(text: string): string[] {
@@ -129,34 +130,6 @@ function toDraft(form: FormState): McpServerDraft {
   };
 }
 
-async function sendJson(
-  url: string,
-  method: "POST" | "PATCH",
-  body: unknown,
-): Promise<{ ok: boolean; code?: string; message?: string }> {
-  const res = await fetch(url, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const payload = (await res.json().catch(() => null)) as {
-      code?: string;
-      message?: string;
-    } | null;
-
-    return {
-      ok: false,
-      code: payload?.code,
-      message:
-        payload?.message ?? payload?.code ?? `Request failed: ${res.status}`,
-    };
-  }
-
-  return { ok: true };
-}
-
 export function McpServerModal({
   mode,
   server,
@@ -164,68 +137,12 @@ export function McpServerModal({
   onSaved,
 }: McpServerModalProps): ReactElement {
   const t = useTranslations("settings");
+  const tApi = useTranslations("apiErrors");
   const [form, setForm] = useState<FormState>(() => seedForm(mode, server));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [deleteBlocked, setDeleteBlocked] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useLatestRef(onClose);
-
-  useEffect(() => {
-    restoreFocusRef.current = document.activeElement as HTMLElement | null;
-
-    const focusable = (): HTMLElement[] =>
-      dialogRef.current
-        ? Array.from(
-            dialogRef.current.querySelectorAll<HTMLElement>(
-              'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
-            ),
-          )
-        : [];
-
-    focusable()[0]?.focus();
-
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCloseRef.current();
-
-        return;
-      }
-
-      if (event.key !== "Tab") return;
-
-      const items = focusable();
-
-      if (items.length === 0) return;
-
-      const first = items[0];
-      const last = items[items.length - 1];
-
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      restoreFocusRef.current?.focus();
-    };
-  }, []);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const draft = toDraft(form);
   const validation = validateMcpServerDraft(draft);
@@ -299,356 +216,323 @@ export function McpServerModal({
     setError(null);
 
     try {
-      const result =
-        mode === "create"
-          ? await sendJson(
-              "/api/admin/mcp-servers",
-              "POST",
-              buildCreateBody(draft),
-            )
-          : await sendJson(
-              `/api/admin/mcp-servers/${server?.id ?? ""}`,
-              "PATCH",
-              buildMcpServerFields(draft),
-            );
+      const creating = mode === "create";
+      const endpoint = creating
+        ? "/api/admin/mcp-servers"
+        : `/api/admin/mcp-servers/${encodeURIComponent(server?.id ?? "")}`;
+      const res = await fetch(endpoint, {
+        method: creating ? "POST" : "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(
+          creating ? buildCreateBody(draft) : buildMcpServerFields(draft),
+        ),
+      });
 
-      if (!result.ok) {
-        setError(`${t("saveFailed")}: ${result.message ?? ""}`);
+      if (!res.ok) {
+        const failure = await readApiErrorBody(res);
+
+        setError(
+          failure?.code === "CONFLICT"
+            ? t(creating ? "mcpIdInUse" : "mcpDisableReferenced")
+            : apiErrorText(failure, tApi),
+        );
 
         return;
       }
+    } catch {
+      setError(tApi("requestFailed"));
 
-      onSaved();
-      onClose();
-    } catch (err) {
-      setError(
-        `${t("saveFailed")}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      return;
     } finally {
       setBusy(false);
     }
+
+    onSaved();
+    onClose();
   }
 
   async function remove(): Promise<void> {
-    if (!confirmingDelete) {
-      setConfirmingDelete(true);
-
-      return;
-    }
+    if (!server || busy) return;
 
     setBusy(true);
-    setError(null);
-    setDeleteBlocked(false);
+    setDeleteError(null);
 
     try {
-      const res = await fetch(`/api/admin/mcp-servers/${server?.id ?? ""}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(
+        `/api/admin/mcp-servers/${encodeURIComponent(server.id)}`,
+        {
+          method: "DELETE",
+        },
+      );
 
-      if (res.status === 204) {
-        onSaved();
-        onClose();
+      if (!res.ok) {
+        const failure = await readApiErrorBody(res);
+
+        setDeleteError(
+          failure?.code === "CONFLICT"
+            ? t("mcpDeleteReferenced")
+            : apiErrorText(failure, tApi),
+        );
 
         return;
       }
+    } catch {
+      setDeleteError(tApi("requestFailed"));
 
-      const payload = (await res.json().catch(() => null)) as {
-        code?: string;
-        message?: string;
-      } | null;
-
-      if (payload?.code === "CONFLICT") {
-        setDeleteBlocked(true);
-        setError(payload.message ?? "");
-      } else {
-        setError(payload?.message ?? `Request failed: ${res.status}`);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      return;
     } finally {
       setBusy(false);
     }
+
+    onSaved();
+    onClose();
   }
 
-  return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <button
-        aria-label="Close"
-        className="absolute inset-0 cursor-default bg-[rgba(22,20,15,0.45)] backdrop-blur-sm"
-        tabIndex={-1}
-        type="button"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-labelledby="mcp-server-modal-title"
-        aria-modal="true"
-        className="relative flex max-h-[88vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-paper shadow-[var(--shadow-lg)]"
-        role="dialog"
-      >
-        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
-          <h2
-            className="m-0 font-sans text-base font-bold tracking-[-0.01em] text-ink"
-            id="mcp-server-modal-title"
-          >
-            {mode === "create" ? t("createMcpTitle") : t("editMcpTitle")}
-          </h2>
-          <button
-            aria-label="Close"
-            className="font-mono text-[14px] text-mute hover:text-ink"
-            type="button"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
-
-        <div className="flex flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-5">
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldMcpId")}</span>
-            {mode === "create" ? (
-              <input
-                autoComplete="off"
-                className={inputClass}
-                disabled={busy}
-                spellCheck={false}
-                type="text"
-                value={form.id}
-                onChange={(e) => patchForm({ id: e.target.value })}
-              />
-            ) : (
-              <code className="font-mono text-[12px] text-ink">{form.id}</code>
-            )}
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldDescription")}</span>
-            <input
-              autoComplete="off"
-              className={inputClass}
-              disabled={busy}
-              spellCheck={false}
-              type="text"
-              value={form.description}
-              onChange={(e) => patchForm({ description: e.target.value })}
-            />
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className={fieldLabel}>{t("fieldTransport")}</span>
-            <select
-              className={inputClass}
-              disabled={busy}
-              value={form.transport}
-              onChange={(e) =>
-                patchForm({ transport: e.target.value as McpTransport })
-              }
-            >
-              {MCP_TRANSPORTS.map((transport) => (
-                <option key={transport} value={transport}>
-                  {transport === "sse" ? t("transportSseLegacy") : transport}
-                </option>
-              ))}
-            </select>
-            {sseOnCodex ? (
-              <span className="font-mono text-[10px] text-amber" role="note">
-                {t("sseCodexNotice")}
-              </span>
-            ) : null}
-          </label>
-
-          {isStdio ? (
-            <>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldCommand")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={form.command}
-                  onChange={(e) => patchForm({ command: e.target.value })}
-                />
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldArgs")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={form.argsText}
-                  onChange={(e) => patchForm({ argsText: e.target.value })}
-                />
-              </label>
-              <KeyValueRows
-                disabled={busy}
-                errorFor={(row) => rowError("env", row)}
-                labels={{
-                  title: t("fieldEnv"),
-                  hint: t("valueGrammarHint"),
-                  key: t("fieldEnvKey"),
-                  value: t("fieldEnvValue"),
-                  add: t("addEnv"),
-                  remove: t("removeEnv"),
-                }}
-                rows={form.envRows}
-                testId="mcp-env-rows"
-                warningFor={(row) => rowWarning("env", row)}
-                onChange={(envRows) => patchForm({ envRows })}
-              />
-            </>
-          ) : (
-            <>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldUrl")}</span>
-                <input
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  spellCheck={false}
-                  type="text"
-                  value={form.url}
-                  onChange={(e) => patchForm({ url: e.target.value })}
-                />
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className={fieldLabel}>{t("fieldBearerTokenEnv")}</span>
-                <input
-                  aria-invalid={bearerError ? true : undefined}
-                  autoComplete="off"
-                  className={inputClass}
-                  disabled={busy}
-                  placeholder="env:MCP_TOKEN"
-                  spellCheck={false}
-                  type="text"
-                  value={form.bearerTokenEnv}
-                  onChange={(e) =>
-                    patchForm({ bearerTokenEnv: e.target.value })
-                  }
-                />
-                {bearerError ? (
-                  <span className="font-mono text-[10px] text-rose-400">
-                    {bearerError}
-                  </span>
-                ) : (
-                  <span className="font-mono text-[10px] text-mute">
-                    {t("bearerTokenEnvHint")}
-                  </span>
-                )}
-              </label>
-              <KeyValueRows
-                disabled={busy}
-                errorFor={(row) => rowError("headers", row)}
-                labels={{
-                  title: t("fieldHeaders"),
-                  hint: t("valueGrammarHint"),
-                  key: t("fieldHeaderName"),
-                  value: t("fieldHeaderValue"),
-                  add: t("addHeader"),
-                  remove: t("removeHeader"),
-                }}
-                rows={form.headerRows}
-                testId="mcp-header-rows"
-                warningFor={(row) => rowWarning("headers", row)}
-                onChange={(headerRows) => patchForm({ headerRows })}
-              />
-            </>
-          )}
-
-          <fieldset className="flex flex-col gap-1.5 border-0 p-0">
-            <span className={fieldLabel}>{t("fieldSupportedAgents")}</span>
-            <div className="flex gap-4">
-              {MCP_AGENTS.map((agent) => (
-                <label
-                  key={agent}
-                  className="flex items-center gap-2 text-[12px] text-mute"
-                >
-                  <input
-                    checked={form.supportedAgents.includes(agent)}
-                    disabled={busy}
-                    type="checkbox"
-                    onChange={() => toggleAgent(agent)}
-                  />
-                  {agent}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          <label className="flex items-center gap-2 text-[12px] text-mute">
-            <input
-              checked={form.enabled}
-              disabled={busy}
-              type="checkbox"
-              onChange={(e) => patchForm({ enabled: e.target.checked })}
-            />
-            {t("fieldEnabled")}
-          </label>
-
-          {!validation.ok && validation.errors.length > 0 ? (
-            <ul className="m-0 list-none p-0 font-mono text-[10.5px] text-danger">
-              {validation.errors.map((err) => (
-                <li key={`${err.field}:${err.message}`}>{err.message}</li>
-              ))}
-            </ul>
-          ) : null}
-
-          {error ? (
-            <div
-              aria-live="assertive"
-              className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
-              role="alert"
-            >
-              {deleteBlocked ? (
-                <div className="mb-1.5 flex flex-col gap-1">
-                  <span>{t("deleteBlockedTitle")}</span>
-                  <span className="font-normal">{t("deleteBlockedIntro")}</span>
-                </div>
-              ) : null}
-              {error}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex items-center justify-between gap-2 border-t border-line px-5 py-4">
+  const editor = (
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-3"
+      busy={busy}
+      closeLabel={t("cancel")}
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
           <div>
             {mode === "edit" ? (
-              <button
-                className="touch-manipulation rounded-lg border border-danger/40 bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-danger hover:border-danger hover:bg-danger-soft"
+              <Button
                 disabled={busy}
+                size="sm"
                 type="button"
-                onClick={() => void remove()}
+                variant="danger-soft"
+                onClick={() => {
+                  setDeleteError(null);
+                  setConfirmingDelete(true);
+                }}
               >
-                {confirmingDelete ? t("deleteMcpConfirm") : t("deleteMcp")}
-              </button>
+                <TrashIcon aria-hidden="true" className="size-4" />
+                {t("deleteMcp")}
+              </Button>
             ) : null}
           </div>
           <div className="flex items-center gap-2">
-            <button
-              className="touch-manipulation rounded-lg border border-line bg-paper px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-mute hover:border-mute hover:text-ink-2"
-              disabled={busy}
-              type="button"
-              onClick={onClose}
-            >
+            <Button disabled={busy} size="sm" type="button" onClick={onClose}>
               {t("cancel")}
-            </button>
-            <button
-              className={clsx(
-                "touch-manipulation rounded-lg border border-amber bg-amber px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.02em] text-white hover:bg-amber-2",
-                (busy || !validation.ok || hasBlockingRow) && "opacity-60",
-              )}
+            </Button>
+            <Button
               disabled={busy || !validation.ok || hasBlockingRow}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => void submit()}
             >
               {busy ? t("saving") : t("save")}
-            </button>
+            </Button>
           </div>
         </div>
+      }
+      size="lg"
+      title={mode === "create" ? t("createMcpTitle") : t("editMcpTitle")}
+      titleId="mcp-server-modal-title"
+      onClose={onClose}
+    >
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1.5">
+          {mode !== "create" ? (
+            <span className={FIELD_LABEL_CLASS}>{t("fieldMcpId")}</span>
+          ) : null}
+          {mode === "create" ? (
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              label={t("fieldMcpId")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={form.id}
+              onChange={(nextValue) => patchForm({ id: nextValue })}
+            />
+          ) : (
+            <code className="font-mono text-[12px] text-ink">{form.id}</code>
+          )}
+        </div>
+
+        <TextField
+          autoComplete="off"
+          disabled={busy}
+          label={t("fieldDescription")}
+          size="sm"
+          spellCheck={false}
+          type="text"
+          value={form.description}
+          onChange={(nextValue) => patchForm({ description: nextValue })}
+        />
+
+        <div className="flex flex-col gap-1.5">
+          <SelectField
+            disabled={busy}
+            label={t("fieldTransport")}
+            options={[
+              ...MCP_TRANSPORTS.map((transport) => ({
+                value: String(transport),
+                label:
+                  transport === "sse" ? t("transportSseLegacy") : transport,
+              })),
+            ]}
+            size="sm"
+            value={form.transport}
+            onChange={(nextValue) =>
+              patchForm({ transport: nextValue as McpTransport })
+            }
+          />
+          {sseOnCodex ? (
+            <span className="font-mono text-[10px] text-amber" role="note">
+              {t("sseCodexNotice")}
+            </span>
+          ) : null}
+        </div>
+
+        {isStdio ? (
+          <>
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              label={t("fieldCommand")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={form.command}
+              onChange={(nextValue) => patchForm({ command: nextValue })}
+            />
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              label={t("fieldArgs")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={form.argsText}
+              onChange={(nextValue) => patchForm({ argsText: nextValue })}
+            />
+            <KeyValueRows
+              disabled={busy}
+              errorFor={(row) => rowError("env", row)}
+              labels={{
+                title: t("fieldEnv"),
+                hint: t("valueGrammarHint"),
+                key: t("fieldEnvKey"),
+                value: t("fieldEnvValue"),
+                add: t("addEnv"),
+                remove: t("removeEnv"),
+              }}
+              rows={form.envRows}
+              testId="mcp-env-rows"
+              warningFor={(row) => rowWarning("env", row)}
+              onChange={(envRows) => patchForm({ envRows })}
+            />
+          </>
+        ) : (
+          <>
+            <TextField
+              autoComplete="off"
+              disabled={busy}
+              label={t("fieldUrl")}
+              size="sm"
+              spellCheck={false}
+              type="text"
+              value={form.url}
+              onChange={(nextValue) => patchForm({ url: nextValue })}
+            />
+            <TextField
+              autoComplete="off"
+              description={t("bearerTokenEnvHint")}
+              disabled={busy}
+              errorMessage={bearerError ?? undefined}
+              label={t("fieldBearerTokenEnv")}
+              placeholder="env:MCP_TOKEN"
+              size="sm"
+              spellCheck={false}
+              value={form.bearerTokenEnv}
+              onChange={(bearerTokenEnv) => patchForm({ bearerTokenEnv })}
+            />
+            <KeyValueRows
+              disabled={busy}
+              errorFor={(row) => rowError("headers", row)}
+              labels={{
+                title: t("fieldHeaders"),
+                hint: t("valueGrammarHint"),
+                key: t("fieldHeaderName"),
+                value: t("fieldHeaderValue"),
+                add: t("addHeader"),
+                remove: t("removeHeader"),
+              }}
+              rows={form.headerRows}
+              testId="mcp-header-rows"
+              warningFor={(row) => rowWarning("headers", row)}
+              onChange={(headerRows) => patchForm({ headerRows })}
+            />
+          </>
+        )}
+
+        <fieldset className="flex flex-col gap-1.5 border-0 p-0">
+          <span className={FIELD_LABEL_CLASS}>{t("fieldSupportedAgents")}</span>
+          <div className="flex gap-4">
+            {MCP_AGENTS.map((agent) => (
+              <CheckboxField
+                key={agent}
+                disabled={busy}
+                isSelected={form.supportedAgents.includes(agent)}
+                onChange={() => toggleAgent(agent)}
+              >
+                {agent}
+              </CheckboxField>
+            ))}
+          </div>
+        </fieldset>
+
+        <CheckboxField
+          disabled={busy}
+          isSelected={form.enabled}
+          onChange={(nextValue) => patchForm({ enabled: nextValue })}
+        >
+          {t("fieldEnabled")}
+        </CheckboxField>
+
+        {!validation.ok && validation.errors.length > 0 ? (
+          <ul className="m-0 list-none p-0 font-mono text-[10.5px] text-danger">
+            {validation.errors.map((err) => (
+              <li key={`${err.field}:${err.message}`}>{err.message}</li>
+            ))}
+          </ul>
+        ) : null}
+
+        {error ? (
+          <div
+            aria-live="assertive"
+            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+            role="alert"
+          >
+            {error}
+          </div>
+        ) : null}
       </div>
-    </div>
+    </ModalSurface>
+  );
+
+  return (
+    <>
+      {editor}
+      {confirmingDelete ? (
+        <ConfirmDeleteDialog
+          body={t("deleteMcpConfirm", { id: server?.id ?? "" })}
+          busy={busy}
+          cancelLabel={t("cancel")}
+          confirmLabel={t("deleteMcp")}
+          error={deleteError}
+          testId="mcp-delete-confirm"
+          title={t("deleteMcpTitle")}
+          onClose={() => setConfirmingDelete(false)}
+          onConfirm={() => void remove()}
+        />
+      ) : null}
+    </>
   );
 }

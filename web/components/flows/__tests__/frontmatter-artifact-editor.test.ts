@@ -245,16 +245,15 @@ describe("FrontmatterArtifactEditor — agent_definition", () => {
     );
 
     expect(html).toContain('value="reviewer"');
-    // workspace / mode / risk_tier render as <select>. A NON-selected option
-    // value only appears when the full option set is emitted — i.e. a select,
-    // not the old free-text input (whose value would be repo_read/session/…).
-    expect(html).toContain("Workspace");
-    expect(html).toContain('value="worktree"'); // workspace select (value=repo_read)
-    expect(html).toContain('value="subagent"'); // mode select (value=session)
-    expect(html).toContain("Risk tier");
-    expect(html).toContain('value="destructive"'); // risk_tier select (value=read_only)
-    // workspace_ref is a select (trigger|branch), shown because workspace=repo_read.
-    expect(html).toContain('value="branch"');
+    for (const [label, value] of [
+      ["Workspace", "repo_read"],
+      ["Mode", "session"],
+      ["Risk tier", "read_only"],
+    ]) {
+      expect(html).toContain(label);
+      expect(html).toContain(value);
+    }
+    expect(html).toContain('aria-haspopup="listbox"');
     // triggers render as a checkbox group over the closed set (not a textarea):
     // an UNSET option still renders, and set values are checked.
     expect(html).toContain("webhook");
@@ -283,7 +282,7 @@ describe("FrontmatterArtifactEditor — agent_definition", () => {
 
     // Lenient contract: the out-of-enum value is still shown, and the schema ⚠
     // flags it — the editor never silently drops what the document holds.
-    expect(html).toContain('value="bogus"');
+    expect(html).toContain(">bogus<");
     expect(html).toContain('data-testid="agent-schema-warning"');
   });
 

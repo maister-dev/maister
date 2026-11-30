@@ -3,10 +3,14 @@
 import type { TaskQueueSettings } from "@/lib/tasks/queue-settings";
 import type { Key, ReactElement } from "react";
 
-import { Button, Input, ListBox, Select } from "@heroui/react";
 import { CheckIcon } from "@heroicons/react/24/outline";
 import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
+
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 
 type Props = {
   projectSlug: string;
@@ -106,9 +110,6 @@ export function QueueSettingsControl({
   const currentKey = current === "invalid" ? "invalid" : settingsKey(current);
   const changed = currentKey !== savedKey;
 
-  const labelClass =
-    "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
-
   const edgeDrainOptions: Array<{ id: EdgeDrainChoice; label: string }> = [
     {
       id: "inherit",
@@ -160,61 +161,47 @@ export function QueueSettingsControl({
         {t("queueSettingsHint")}
       </p>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex min-w-[200px] flex-col gap-1.5">
-          <span className={labelClass}>{t("queueEdgeDrain")}</span>
+        <div className="flex min-w-[200px] flex-col gap-1.5">
+          <span className={FIELD_LABEL_CLASS}>{t("queueEdgeDrain")}</span>
           <span className="sr-only" id={labelId}>
             {t("queueEdgeDrain")}
           </span>
-          <Select
-            aria-labelledby={labelId}
-            selectedKey={edgeDrain}
-            variant="secondary"
-            onSelectionChange={(key) =>
+          <SelectField
+            aria-label={t("queueEdgeDrain")}
+            options={edgeDrainOptions.map((option) => ({
+              value: String(option.id),
+              label: option.label,
+            }))}
+            size="sm"
+            value={edgeDrain}
+            onChange={(key) =>
               onEdit(() =>
                 setEdgeDrain(selectedValue<EdgeDrainChoice>(key, edgeDrain)),
               )
             }
-          >
-            <Select.Trigger className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink">
-              <Select.Value />
-              <Select.Indicator />
-            </Select.Trigger>
-            <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-              <ListBox aria-label={t("queueEdgeDrain")}>
-                {edgeDrainOptions.map((option) => (
-                  <ListBox.Item
-                    key={option.id}
-                    id={option.id}
-                    textValue={option.label}
-                  >
-                    {option.label}
-                  </ListBox.Item>
-                ))}
-              </ListBox>
-            </Select.Popover>
-          </Select>
-        </label>
-        <label className="flex min-w-[200px] flex-col gap-1.5">
-          <span className={labelClass}>{t("queueMaxInFlightAuto")}</span>
-          <Input
+          />
+        </div>
+        <div className="flex min-w-[200px] flex-col gap-1.5">
+          <span className={FIELD_LABEL_CLASS}>{t("queueMaxInFlightAuto")}</span>
+          <TextField
             aria-label={t("queueMaxInFlightAuto")}
-            className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink"
             inputMode="numeric"
             min={1}
             placeholder={t("queueMaxInFlightUnbounded")}
+            size="sm"
             type="number"
             value={maxInFlightAuto}
-            onChange={(event) =>
-              onEdit(() => setMaxInFlightAuto(event.target.value))
+            onChange={(nextValue) =>
+              onEdit(() => setMaxInFlightAuto(nextValue))
             }
           />
-        </label>
+        </div>
         <Button
           className="border-line bg-ink text-[13px] font-semibold text-paper"
           isDisabled={pending || !changed}
           size="sm"
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={() => void save()}
         >
           {pending ? t("saving") : t("save")}

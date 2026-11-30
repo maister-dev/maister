@@ -1,5 +1,9 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+// @vitest-environment jsdom
+
+import type { ReactElement } from "react";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
@@ -54,9 +58,29 @@ const geminiVertexRunner: RunnerRow = {
   enabled: true,
 };
 
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function render(element: ReactElement): Promise<string> {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+
+  try {
+    await act(async () => root.render(element));
+
+    return document.body.innerHTML.replace("<div></div>", "");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+}
+
 describe("AcpRunnerModal", () => {
-  it("renders the create form with id/model fields and a preset picker", () => {
-    const markup = renderToStaticMarkup(
+  it("renders the create form with id/model fields and a preset picker", async () => {
+    const markup = await render(
       createElement(AcpRunnerModal, {
         mode: "create",
         presets: [codexPreset],
@@ -69,15 +93,15 @@ describe("AcpRunnerModal", () => {
     expect(markup).toContain("fieldId");
     expect(markup).toContain("fieldModel");
     expect(markup).toContain("fromPreset");
-    expect(markup).toContain('value="gemini"');
-    expect(markup).toContain('value="opencode"');
+    expect(markup).toContain('value="v:gemini"');
+    expect(markup).toContain('value="v:opencode"');
     // the model field is the discovery-backed input + suggestion affordances
     expect(markup).toContain('aria-label="fieldModel"');
     expect(markup).toContain("modelSuggestions.refresh");
   });
 
-  it("prefills the create form from initialPresetId (Use-prefill)", () => {
-    const markup = renderToStaticMarkup(
+  it("prefills the create form from initialPresetId (Use-prefill)", async () => {
+    const markup = await render(
       createElement(AcpRunnerModal, {
         mode: "create",
         presets: [codexPreset],
@@ -91,11 +115,11 @@ describe("AcpRunnerModal", () => {
     expect(markup).toContain("gpt-5-codex");
     // The openai provider-kind option only exists for the codex adapter, so
     // its presence proves the adapter was seeded to codex.
-    expect(markup).toContain('value="openai"');
+    expect(markup).toContain('value="v:openai"');
   });
 
-  it("renders the edit form with delete affordance and the runner's values", () => {
-    const markup = renderToStaticMarkup(
+  it("renders the edit form with delete affordance and the runner's values", async () => {
+    const markup = await render(
       createElement(AcpRunnerModal, {
         mode: "edit",
         runner: claudeRunner,
@@ -115,8 +139,8 @@ describe("AcpRunnerModal", () => {
     expect(markup).toContain("env:CLAUDE_MODEL_ENV");
   });
 
-  it("renders Gemini provider fields without Claude/Codex-only assumptions", () => {
-    const markup = renderToStaticMarkup(
+  it("renders Gemini provider fields without Claude/Codex-only assumptions", async () => {
+    const markup = await render(
       createElement(AcpRunnerModal, {
         mode: "edit",
         runner: geminiVertexRunner,
@@ -134,4 +158,51 @@ describe("AcpRunnerModal", () => {
     expect(markup).toContain("us-central1");
     expect(markup).toContain("env:GOOGLE_API_KEY");
   });
+});
+
+it("UT-UIB-21 uses a scrollable modal body and restores focus after Escape inside a field", async () => {
+  const host = document.createElement("div");
+  const opener = document.createElement("button");
+
+  document.body.append(opener, host);
+  const root = createRoot(host);
+  const close = vi.fn(() => root.render(null));
+
+  opener.focus();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(AcpRunnerModal, {
+          mode: "create",
+          presets: [],
+          onSaved: vi.fn(),
+          onClose: close,
+        }),
+      ),
+    );
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-slot="modal-dialog"]',
+    )!;
+    const body = dialog.querySelector<HTMLElement>('[data-slot="modal-body"]')!;
+    const input = body.querySelector<HTMLInputElement>('input[type="text"]')!;
+
+    expect(body.className).toContain("overflow-y-auto");
+    act(() => input.focus());
+    expect(document.activeElement).toBe(input);
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(close).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    opener.remove();
+  }
 });

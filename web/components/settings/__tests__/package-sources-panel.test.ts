@@ -1,4 +1,7 @@
-import { createElement } from "react";
+// @vitest-environment jsdom
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -122,4 +125,56 @@ describe("PackageSourcesPanel", () => {
     // untrusted install → the Trust action button renders.
     expect(untrustedMarkup).toContain("pkgTrust");
   });
+});
+
+it("UT-UIB-19 closes the source editor from an inner field and restores the add button", async () => {
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+
+  try {
+    await act(async () =>
+      root.render(
+        createElement(PackageSourcesPanel, { sources: [], installs: [] }),
+      ),
+    );
+    const opener = Array.from(
+      host.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((button) => button.textContent?.trim() === "pkgSourceAdd")!;
+
+    opener.focus();
+    await act(async () => opener.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const url = dialog.querySelector<HTMLInputElement>(
+      'input:not([type="checkbox"])',
+    )!;
+
+    expect(dialog.querySelector('[role="radiogroup"]')).not.toBeNull();
+    expect(dialog.querySelector('input[type="checkbox"]')).not.toBeNull();
+    act(() => url.focus());
+    expect(document.activeElement).toBe(url);
+    await act(async () =>
+      url.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await act(
+      async () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

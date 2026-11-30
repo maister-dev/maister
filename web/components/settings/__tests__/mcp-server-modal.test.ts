@@ -1,5 +1,9 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+// @vitest-environment jsdom
+
+import type { ReactElement } from "react";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
@@ -32,9 +36,29 @@ const httpServer: McpServerRow = {
   enabled: true,
 };
 
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function render(element: ReactElement): Promise<string> {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+
+  try {
+    await act(async () => root.render(element));
+
+    return document.body.innerHTML.replace("<div></div>", "");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+}
+
 describe("McpServerModal", () => {
-  it("renders the create form (stdio default) with id/command + agents", () => {
-    const markup = renderToStaticMarkup(
+  it("renders the create form (stdio default) with id/command + agents", async () => {
+    const markup = await render(
       createElement(McpServerModal, {
         mode: "create",
         onClose() {},
@@ -53,8 +77,8 @@ describe("McpServerModal", () => {
     expect(markup).toContain("fieldSupportedAgents");
   });
 
-  it("renders the edit form for an http server with url/headers + delete", () => {
-    const markup = renderToStaticMarkup(
+  it("renders the edit form for an http server with url/headers + delete", async () => {
+    const markup = await render(
       createElement(McpServerModal, {
         mode: "edit",
         server: httpServer,

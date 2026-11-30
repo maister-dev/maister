@@ -1,11 +1,12 @@
 import "server-only";
 
+import type { AdminUserErrorReason } from "@/lib/admin-user-error";
 import type { AccountStatus, GlobalRole, ProjectRole } from "@/lib/db/schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
 
-import { and, count, desc, eq, ilike, inArray, or } from "drizzle-orm";
+import { and, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -342,9 +343,9 @@ export async function countAdminUsers(
 
 /**
  * Apply a partial admin edit (role / status / password) to one user in a single
- * transaction. Replaces the former per-field routes so the edit popup makes ONE
- * call. Self-protection + last-active-admin guards run inside the transaction so
- * the admin-count check and the write cannot race.
+ * transaction. Role and status edits share a transaction-scoped lock so an
+ * edit evaluates the active-admin count after the preceding edit commits.
+ * The target row lock also coordinates edits with hard deletion.
  */
 export async function updateAdminUser(
   input: UpdateAdminUserInput,
@@ -353,11 +354,19 @@ export async function updateAdminUser(
   const isSelf = adminUserId === targetUserId;
 
   if (isSelf && input.status === "disabled") {
-    throw new MaisterError("PRECONDITION", "Admins cannot disable themselves");
+    throw new MaisterError("PRECONDITION", "Admins cannot disable themselves", {
+      details: {
+        reason: "admin_user_self_disable" satisfies AdminUserErrorReason,
+      },
+    });
   }
 
   if (isSelf && input.role !== undefined && input.role !== "admin") {
-    throw new MaisterError("PRECONDITION", "Admins cannot demote themselves");
+    throw new MaisterError("PRECONDITION", "Admins cannot demote themselves", {
+      details: {
+        reason: "admin_user_self_demote" satisfies AdminUserErrorReason,
+      },
+    });
   }
 
   const passwordHash =
@@ -365,91 +374,123 @@ export async function updateAdminUser(
       ? await hashPassword(input.password)
       : undefined;
 
-  await db().transaction(async (tx) => {
-    const rows = await tx
-      .select({ role: users.role, accountStatus: users.accountStatus })
-      .from(users)
-      .where(eq(users.id, targetUserId));
-    const target = rows[0];
+  await db().transaction(
+    async (tx) => {
+      if (input.role !== undefined || input.status !== undefined) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${"admin-user-active-admin"}, 0))`,
+        );
+      }
 
-    if (!target) {
-      throw new MaisterError("PRECONDITION", `User not found: ${targetUserId}`);
-    }
-
-    const isActiveAdmin =
-      target.role === "admin" && target.accountStatus === "active";
-    const losesAdmin =
-      isActiveAdmin &&
-      (input.status === "disabled" ||
-        (input.role !== undefined && input.role !== "admin"));
-
-    if (losesAdmin) {
-      const adminRows = await tx
-        .select({ value: count() })
+      const rows = await tx
+        .select({ role: users.role, accountStatus: users.accountStatus })
         .from(users)
-        .where(and(eq(users.role, "admin"), eq(users.accountStatus, "active")));
+        .where(eq(users.id, targetUserId))
+        .for("update");
+      const target = rows[0];
 
-      if (Number(adminRows[0]?.value ?? 0) <= 1) {
+      if (!target) {
         throw new MaisterError(
           "PRECONDITION",
-          "Cannot remove access from the last active admin",
-        );
-      }
-    }
-
-    const patch: Partial<typeof users.$inferInsert> = {};
-
-    if (input.name !== undefined) patch.name = input.name;
-
-    if (input.email !== undefined) {
-      patch.email = input.email.toLowerCase();
-    }
-
-    if (input.role !== undefined) patch.role = input.role;
-
-    if (input.status !== undefined) {
-      patch.accountStatus = input.status;
-      patch.accountStatusUpdatedAt = new Date();
-      patch.accountStatusUpdatedBy = adminUserId;
-    }
-
-    if (passwordHash !== undefined) {
-      patch.passwordHash = passwordHash;
-      patch.mustChangePassword = input.mustChangePassword ?? false;
-    } else if (input.mustChangePassword !== undefined) {
-      patch.mustChangePassword = input.mustChangePassword;
-    }
-
-    if (Object.keys(patch).length === 0) return;
-
-    patch.updatedAt = new Date();
-    patch.updatedBy = adminUserId;
-
-    try {
-      await tx.update(users).set(patch).where(eq(users.id, targetUserId));
-      if (input.status === "disabled" && target.accountStatus === "active") {
-        await cancelClarificationsForDeactivatedRecipient(
-          tx as unknown as ReturnType<typeof getDb>,
-          targetUserId,
-        );
-      }
-      if (input.status === "disabled" || input.mustChangePassword === true) {
-        await freezeOrphanedSpacesForUser(
-          tx as unknown as ReturnType<typeof getDb>,
-          targetUserId,
-        );
-      }
-    } catch (err) {
-      if (isUniqueViolation(err)) {
-        throw new MaisterError(
-          "CONFLICT",
-          `Email already in use: ${patch.email}`,
+          `User not found: ${targetUserId}`,
+          {
+            details: {
+              reason: "admin_user_missing" satisfies AdminUserErrorReason,
+            },
+          },
         );
       }
 
-      throw err;
-    }
-  });
+      const isActiveAdmin =
+        target.role === "admin" && target.accountStatus === "active";
+      const losesAdmin =
+        isActiveAdmin &&
+        (input.status === "disabled" ||
+          (input.role !== undefined && input.role !== "admin"));
+
+      if (losesAdmin) {
+        const adminRows = await tx
+          .select({ value: count() })
+          .from(users)
+          .where(
+            and(eq(users.role, "admin"), eq(users.accountStatus, "active")),
+          );
+
+        if (Number(adminRows[0]?.value ?? 0) <= 1) {
+          throw new MaisterError(
+            "PRECONDITION",
+            "Cannot remove access from the last active admin",
+            {
+              details: {
+                reason:
+                  "admin_user_last_active_admin" satisfies AdminUserErrorReason,
+              },
+            },
+          );
+        }
+      }
+
+      const patch: Partial<typeof users.$inferInsert> = {};
+
+      if (input.name !== undefined) patch.name = input.name;
+
+      if (input.email !== undefined) {
+        patch.email = input.email.toLowerCase();
+      }
+
+      if (input.role !== undefined) patch.role = input.role;
+
+      if (input.status !== undefined) {
+        patch.accountStatus = input.status;
+        patch.accountStatusUpdatedAt = new Date();
+        patch.accountStatusUpdatedBy = adminUserId;
+      }
+
+      if (passwordHash !== undefined) {
+        patch.passwordHash = passwordHash;
+        patch.mustChangePassword = input.mustChangePassword ?? false;
+      } else if (input.mustChangePassword !== undefined) {
+        patch.mustChangePassword = input.mustChangePassword;
+      }
+
+      if (Object.keys(patch).length === 0) return;
+
+      patch.updatedAt = new Date();
+      patch.updatedBy = adminUserId;
+
+      try {
+        await tx.update(users).set(patch).where(eq(users.id, targetUserId));
+        if (input.status === "disabled" && target.accountStatus === "active") {
+          await cancelClarificationsForDeactivatedRecipient(
+            tx as unknown as ReturnType<typeof getDb>,
+            targetUserId,
+          );
+        }
+        if (input.status === "disabled" || input.mustChangePassword === true) {
+          await freezeOrphanedSpacesForUser(
+            tx as unknown as ReturnType<typeof getDb>,
+            targetUserId,
+          );
+        }
+      } catch (err) {
+        if (isUniqueViolation(err, "users_email_unique")) {
+          throw new MaisterError(
+            "CONFLICT",
+            `Email already in use: ${patch.email}`,
+            {
+              details: {
+                reason:
+                  "admin_user_email_in_use" satisfies AdminUserErrorReason,
+              },
+            },
+          );
+        }
+
+        throw err;
+      }
+    },
+    { isolationLevel: "read committed" },
+  );
 
   log.info(
     {
@@ -483,8 +524,12 @@ export async function createAdminUser(
       createdBy: input.adminUserId,
     });
   } catch (err) {
-    if (isUniqueViolation(err)) {
-      throw new MaisterError("CONFLICT", `User already exists: ${email}`);
+    if (isUniqueViolation(err, "users_email_unique")) {
+      throw new MaisterError("CONFLICT", `User already exists: ${email}`, {
+        details: {
+          reason: "admin_user_email_in_use" satisfies AdminUserErrorReason,
+        },
+      });
     }
 
     throw err;
@@ -510,7 +555,11 @@ export async function hardDeleteAdminUser(
   const { adminUserId, targetUserId } = input;
 
   if (adminUserId === targetUserId) {
-    throw new MaisterError("PRECONDITION", "Admins cannot delete themselves");
+    throw new MaisterError("PRECONDITION", "Admins cannot delete themselves", {
+      details: {
+        reason: "admin_user_self_delete" satisfies AdminUserErrorReason,
+      },
+    });
   }
 
   await db().transaction(async (tx) => {
@@ -526,13 +575,27 @@ export async function hardDeleteAdminUser(
     const target = rows[0];
 
     if (!target) {
-      throw new MaisterError("PRECONDITION", `User not found: ${targetUserId}`);
+      throw new MaisterError(
+        "PRECONDITION",
+        `User not found: ${targetUserId}`,
+        {
+          details: {
+            reason: "admin_user_missing" satisfies AdminUserErrorReason,
+          },
+        },
+      );
     }
 
     if (target.accountStatus !== "pending" || target.lastLoginAt !== null) {
       throw new MaisterError(
         "PRECONDITION",
         "Only unused pending accounts can be hard-deleted; disable instead",
+        {
+          details: {
+            reason:
+              "admin_user_delete_ineligible" satisfies AdminUserErrorReason,
+          },
+        },
       );
     }
 
@@ -546,6 +609,31 @@ export async function hardDeleteAdminUser(
       { table: actorIdentities, column: actorIdentities.userId },
       { table: projectTokens, column: projectTokens.created_by },
       { table: projectTokens, column: projectTokens.owner_user_id },
+      { table: schema.spaces, column: schema.spaces.createdByUserId },
+      {
+        table: schema.spaceDiscussions,
+        column: schema.spaceDiscussions.ownerUserId,
+      },
+      {
+        table: schema.spaceOrphanRecoveries,
+        column: schema.spaceOrphanRecoveries.recoveredByAdminId,
+      },
+      {
+        table: schema.spaceOrphanRecoveries,
+        column: schema.spaceOrphanRecoveries.grantedOwnerUserId,
+      },
+      {
+        table: schema.spaceAgreementRevisions,
+        column: schema.spaceAgreementRevisions.confirmedByUserId,
+      },
+      {
+        table: schema.spaceInitiativeConfirmations,
+        column: schema.spaceInitiativeConfirmations.confirmedByUserId,
+      },
+      {
+        table: schema.spaceReviewDecisions,
+        column: schema.spaceReviewDecisions.reviewerUserId,
+      },
       { table: tasks, column: tasks.createdByUserId },
       { table: workspaces, column: workspaces.promotionOwnerUserId },
     ];
@@ -561,6 +649,12 @@ export async function hardDeleteAdminUser(
         throw new MaisterError(
           "PRECONDITION",
           "User has referenced records; disable instead",
+          {
+            details: {
+              reason:
+                "admin_user_delete_referenced" satisfies AdminUserErrorReason,
+            },
+          },
         );
       }
     }

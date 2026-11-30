@@ -7,6 +7,8 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import { PanelSection } from "@/components/settings/panel-section";
 
 // ADR-089 rework: rows are a projection of installed flow packages — there
@@ -122,10 +124,11 @@ export function AgentsPanel({ agents, projects }: Props): ReactElement {
   return (
     <PanelSection
       actions={
-        <button
-          className="h-10 rounded-[8px] border border-line px-4 text-[13px] font-semibold text-ink disabled:opacity-50"
+        <Button
           disabled={pending !== null}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() =>
             void act("resync", () =>
               sendJson("/api/admin/agents/resync", "POST"),
@@ -133,7 +136,7 @@ export function AgentsPanel({ agents, projects }: Props): ReactElement {
           }
         >
           {t("resync")}
-        </button>
+        </Button>
       }
       title={t("title")}
     >
@@ -238,56 +241,58 @@ export function AgentsPanel({ agents, projects }: Props): ReactElement {
                     </Link>
                     {launchingId === agent.id ? (
                       <span className="inline-flex items-center gap-1.5">
-                        <select
+                        <SelectField
                           aria-label={t("launchProject")}
-                          className="h-8 rounded-[8px] border border-line bg-paper px-2 text-[12px] text-ink outline-none"
+                          options={[
+                            ...projects.map((project) => ({
+                              value: String(project.slug),
+                              label: project.name,
+                            })),
+                          ]}
+                          size="sm"
                           value={launchProject}
-                          onChange={(event) =>
-                            setLaunchProject(event.target.value)
-                          }
-                        >
-                          {projects.map((project) => (
-                            <option key={project.id} value={project.slug}>
-                              {project.name}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          className="h-8 rounded-[8px] border border-amber bg-amber px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+                          onChange={(nextValue) => setLaunchProject(nextValue)}
+                        />
+                        <Button
                           disabled={pending !== null || launchProject === ""}
+                          size="sm"
                           type="button"
+                          variant="primary"
                           onClick={() => void launch(agent.id)}
                         >
                           {t("go")}
-                        </button>
-                        <button
-                          className="h-8 rounded-[8px] border border-line px-2 text-[12px] text-ink"
+                        </Button>
+                        <Button
+                          size="sm"
                           type="button"
+                          variant="secondary"
                           onClick={() => setLaunchingId(null)}
                         >
                           ✕
-                        </button>
+                        </Button>
                       </span>
                     ) : (
-                      <button
-                        className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
+                      <Button
                         disabled={
                           pending !== null ||
                           !agent.enabled ||
                           agent.quarantinedAt !== null ||
                           projects.length === 0
                         }
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => setLaunchingId(agent.id)}
                       >
                         {t("launch")}
-                      </button>
+                      </Button>
                     )}
                     {agent.quarantinedAt ? (
-                      <button
-                        className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
+                      <Button
                         disabled={pending !== null}
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() =>
                           void act(agent.id, () =>
                             sendJson(`/api/admin/agents/${agent.id}`, "PATCH", {
@@ -297,12 +302,13 @@ export function AgentsPanel({ agents, projects }: Props): ReactElement {
                         }
                       >
                         {t("unquarantine")}
-                      </button>
+                      </Button>
                     ) : null}
-                    <button
-                      className="h-8 rounded-[8px] border border-line px-3 text-[12px] font-semibold text-ink disabled:opacity-50"
+                    <Button
                       disabled={pending !== null}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() =>
                         void act(agent.id, () =>
                           sendJson(`/api/admin/agents/${agent.id}`, "PATCH", {
@@ -312,7 +318,7 @@ export function AgentsPanel({ agents, projects }: Props): ReactElement {
                       }
                     >
                       {agent.enabled ? t("disable") : t("enable")}
-                    </button>
+                    </Button>
                   </div>
                 </td>
               </tr>

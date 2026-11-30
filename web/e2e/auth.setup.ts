@@ -26,10 +26,9 @@ setup("authenticate seeded admin", async ({ page }) => {
 
   // The seeded admin has must_change_password=false, so a successful sign-in
   // lands on the portfolio home — never back on /login or /change-password.
-  await page.waitForURL((url) => !url.pathname.startsWith("/login"), {
-    timeout: 30_000,
+  await expect(page).not.toHaveURL(/\/(login|change-password)/, {
+    timeout: 45_000,
   });
-  await expect(page).not.toHaveURL(/\/(login|change-password)/);
 
   await page.context().storageState({ path: AUTH_FILE });
 });

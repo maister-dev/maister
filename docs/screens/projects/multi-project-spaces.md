@@ -77,6 +77,10 @@ Behavior, locking, and error contracts live in [Multi-project Spaces analytics](
 
 Reads EN and RU messages from `web/messages/{en,ru}.json` under the `spaces`, `productWorkspace`, and `librarian` namespaces registered in `CLIENT_NAMESPACES` (`web/i18n/client-namespaces.ts`, ADR-225).
 
+Space creation and binding use the shared modal with a scrollable form and
+fixed footer. The shared controls in Space management, initiative review, and
+Engineering preserve the selected targets and exact artifact revisions.
+
 ## From a discussion to acceptance
 
 A person can clarify a draft by replying in the same conversation. The proposal card keeps the actual revision diff and shows the work and prerequisites before confirmation. Confirmation opens the initiative and links to shared criteria, native tasks and the exact discussion message. The review section opens a specific artifact revision and offers one acceptance action with a secondary return.

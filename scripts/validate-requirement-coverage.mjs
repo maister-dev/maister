@@ -21,6 +21,7 @@
 // Exit 2 on failure so a Stop hook can block.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,6 +38,11 @@ export const COVERAGE_GROUPS = {
     matrixPath: "docs/system-analytics/multi-project-spaces-traceability.md",
     implementationPhases: /^T(?:0[4-9]|1\d|2[0-5])$/,
     testRoots: ["web", "scripts"],
+  },
+  "ui-compliance": {
+    label: "B-scope Web UI compliance",
+    planPath: ".ai-factory/plans/ui_compliance_styling_plan.md",
+    matrixPath: ".ai-factory/specs/ui-compliance-styling-b-scope.md",
   },
   "studio-catalog": {
     label: "Studio catalog and session delivery",
@@ -336,7 +342,141 @@ export function evaluateCoverage({
   return failures;
 }
 
+const UI_TEST_SUITES = new Set([
+  "describe",
+  "describe.concurrent",
+  "test.describe",
+  "test.describe.serial",
+  "test.describe.parallel",
+]);
+
+function runnableUiTestIds(ts, file, source) {
+  const ids = new Set();
+  const idPattern = testIdPattern(["UIB"]);
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+
+  function directCall(statement) {
+    if (ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)) {
+      return statement.expression;
+    }
+  }
+
+  function disablesBlock(statement) {
+    const call = directCall(statement);
+    const callee = call?.expression.getText(sourceFile);
+
+    return (
+      (callee === "test.skip" || callee === "test.fixme") &&
+      (!call.arguments.length || call.arguments[0].kind === ts.SyntaxKind.TrueKeyword)
+    );
+  }
+
+  function visit(statements) {
+    if (statements.some(disablesBlock)) return;
+
+    for (const statement of statements) {
+      const call = directCall(statement);
+
+      if (!call) continue;
+
+      const name = call.expression.getText(sourceFile);
+      const [title] = call.arguments;
+      const body = call.arguments.slice(1).find((argument) =>
+        ts.isArrowFunction(argument) || ts.isFunctionExpression(argument),
+      );
+
+      if (!title || !ts.isStringLiteralLike(title) || !body) {
+        continue;
+      }
+
+      const bodyStatements = ts.isBlock(body.body) ? body.body.statements : [];
+
+      // Registered tests and suites must be direct calls in an enabled scope.
+      if (UI_TEST_SUITES.has(name)) {
+        visit(bodyStatements);
+      } else if ((name === "it" || name === "test") && !bodyStatements.some(disablesBlock)) {
+        for (const id of title.text.matchAll(idPattern)) ids.add(id[0]);
+      }
+    }
+  }
+
+  visit(sourceFile.statements);
+
+  return ids;
+}
+
+export function evaluateUiComplianceCoverage(matrix, plan, readEvidence) {
+  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
+  const ids = Array.from({ length: 22 }, (_, i) => `UIB-${String(i + 1).padStart(2, "0")}`);
+  const tasks = new Map(
+    [...plan.matchAll(/^- \[x\] \*\*Task (\d+[a-z]?) \((.*?)\):/gm)]
+      .filter(([, , scope]) => !scope.includes(".."))
+      .map(([, task, scope]) => [task, scope.match(/UIB-\d{2}/g) ?? []]),
+  );
+  const failures = [];
+  const rows = new Map();
+  const suiteIds = new Set();
+
+  for (const row of matrix.matchAll(/^\| `(UIB-\d+)` \|.*$/gm)) {
+    const [line, id] = row;
+    if (!ids.includes(id)) failures.push(`${id}: unknown requirement`);
+    if (rows.has(id)) failures.push(`${id}: duplicate matrix row`);
+    const [, , , , taskCell, evidenceCell] = line.split(/(?<!\\)\|/);
+    const own = taskCell?.trim().match(/^Tasks? (\d+[a-z]?(?:, \d+[a-z]?)*)$/);
+    const owners = own?.[1].split(", ") ?? [];
+    const evidence = evidenceCell?.trim().split(", ") ?? [];
+
+    if (owners.length === 0) failures.push(`${id}: missing owning tasks`);
+    for (const task of owners) {
+      if (!tasks.get(task)?.includes(id)) {
+        failures.push(`${id}: Task ${task} must be completed and cite the requirement`);
+      }
+    }
+    for (const entry of evidence) {
+      const file = entry.match(/^`(web\/[\w./-]+\.(?:spec|test)\.ts)`$/)?.[1];
+      const source = file && !file.split("/").includes("..") ? readEvidence(file) : undefined;
+
+      if (!source) {
+        failures.push(`${id}: unresolved primary test evidence ${entry || "(empty)"}`);
+        continue;
+      }
+      const testIds = runnableUiTestIds(ts, file, source);
+
+      if (![...testIds].some((testId) => testId.endsWith(`-${id}`))) {
+        failures.push(`${id}: ${file} has no runnable test with a matching requirement ID`);
+        continue;
+      }
+      suiteIds.add(file);
+    }
+    if (evidence.length === 0) failures.push(`${id}: missing primary test evidence`);
+    rows.set(id, new Set(owners));
+  }
+
+  for (const id of ids) {
+    if (!rows.has(id)) failures.push(`${id}: missing matrix row`);
+  }
+  for (const [task, requirements] of tasks) {
+    for (const id of requirements) {
+      if (!rows.get(id)?.has(task)) failures.push(`Task ${task}: ${id} omits its owning task`);
+    }
+  }
+
+  return { failures, ids, rows, tasks: [...tasks.keys()], suiteIds };
+}
+
 export function checkGroupCoverage(group) {
+  if (group === COVERAGE_GROUPS["ui-compliance"]) {
+    const readSource = (path) => {
+      const file = join(repoRoot, path);
+      return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    };
+    return evaluateUiComplianceCoverage(
+      readSource(group.matrixPath) ?? "",
+      readSource(group.planPath) ?? "",
+      readSource,
+    );
+  }
+
   const failures = [];
   const sources = [];
 
@@ -399,6 +539,13 @@ function main(argv) {
     );
     for (const f of failures) console.error(`  ${f}`);
     return 2;
+  }
+
+  if (name === "ui-compliance") {
+    console.log(
+      `validate-requirement-coverage [${group.label}]: ${rows.size} requirement rows, ${tasks.length} owning tasks, ${suiteIds.size} test files verified`,
+    );
+    return 0;
   }
 
   console.log(

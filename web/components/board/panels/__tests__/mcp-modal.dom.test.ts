@@ -56,7 +56,11 @@ function mount(): HTMLElement {
     ),
   );
 
-  return node;
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+
+  if (!dialog) throw new Error("Project MCP dialog did not open.");
+
+  return dialog;
 }
 
 function setValue(input: HTMLInputElement, value: string): void {
@@ -71,17 +75,20 @@ function setValue(input: HTMLInputElement, value: string): void {
   });
 }
 
-function selectTransport(node: HTMLElement, transport: string): void {
-  const select = node.querySelector("select")!;
-  const setter = Object.getOwnPropertyDescriptor(
-    HTMLSelectElement.prototype,
-    "value",
-  )!.set!;
+async function selectTransport(
+  node: HTMLElement,
+  transport: string,
+): Promise<void> {
+  const trigger = node.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="listbox"]',
+  )!;
 
-  act(() => {
-    setter.call(select, transport);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await act(async () => trigger.click());
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key="v:${transport}"]`,
+  )!;
+
+  await act(async () => option.click());
 }
 
 function byLabel(node: HTMLElement, label: string): HTMLInputElement[] {
@@ -191,14 +198,14 @@ describe("ProjectMcpModal — value model (ADR-179)", () => {
     expect(submitButton(node).disabled).toBe(true);
   });
 
-  it("blocks submit when bearerTokenEnv meets an Authorization header row", () => {
+  it("blocks submit when bearerTokenEnv meets an Authorization header row", async () => {
     const node = mount();
     const text = () => [
       ...node.querySelectorAll<HTMLInputElement>('input[type="text"]'),
     ];
 
     setValue(text()[0]!, "remote");
-    selectTransport(node, "http");
+    await selectTransport(node, "http");
     // url, then bearer token env
     setValue(text()[2]!, "https://mcp.example.com/v1");
     setValue(text()[3]!, "env:MCP_TOKEN");
@@ -210,23 +217,23 @@ describe("ProjectMcpModal — value model (ADR-179)", () => {
     expect(node.textContent).toContain("bearerTokenEnv");
   });
 
-  it("switching to stdio hides the header rows and the bearer field", () => {
+  it("switching to stdio hides the header rows and the bearer field", async () => {
     const node = mount();
 
-    selectTransport(node, "http");
+    await selectTransport(node, "http");
     expect(node.textContent).toContain("fieldBearerTokenEnv");
     expect(node.textContent).toContain("fieldHeaders");
 
-    selectTransport(node, "stdio");
+    await selectTransport(node, "stdio");
     expect(node.textContent).not.toContain("fieldBearerTokenEnv");
     expect(node.textContent).not.toContain("fieldHeaders");
     expect(node.textContent).toContain("fieldEnv");
   });
 
-  it("notes that codex will withhold an sse server, without blocking", () => {
+  it("notes that codex will withhold an sse server, without blocking", async () => {
     const node = mount();
 
-    selectTransport(node, "sse");
+    await selectTransport(node, "sse");
 
     // The launch precondition is carried into the CREATE surface: the operator
     // learns it here rather than at the launch that fails.

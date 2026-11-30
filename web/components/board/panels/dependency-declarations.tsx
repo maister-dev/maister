@@ -14,13 +14,10 @@ import {
   WrenchScrewdriverIcon,
 } from "@heroicons/react/24/outline";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
-import { fieldRecipe } from "@/components/ui/primitives";
 import { readApiErrorBody } from "@/lib/api-error";
-
-const buttonClass =
-  "inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1 font-semibold disabled:opacity-50";
-const fieldClass = fieldRecipe({ className: "block", size: "md" });
 
 type DialogKind = "edit" | "recover-setup";
 const coordinateFields = ["source", "version", "path"] as const;
@@ -246,10 +243,11 @@ function DeclarationRow({
       ) : null}
       <div className="flex flex-wrap gap-2">
         {row.actions.edit && (
-          <button
-            className={buttonClass}
+          <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               setInvalidField(null);
               setNotice(null);
@@ -258,14 +256,15 @@ function DeclarationRow({
           >
             <PencilSquareIcon aria-hidden="true" className="h-3.5 w-3.5" />
             {t("edit")}
-          </button>
+          </Button>
         )}
         {row.actions.retry && (
-          <button
-            className={buttonClass}
+          <Button
             data-action="retry"
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() =>
               void send({
                 action: "retry",
@@ -278,18 +277,19 @@ function DeclarationRow({
           >
             <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5" />
             {t("retry")}
-          </button>
+          </Button>
         )}
         {row.actions.recoverSetup && (
-          <button
-            className={buttonClass}
+          <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => setDialog({ kind: "recover-setup", snapshot: row })}
           >
             <WrenchScrewdriverIcon aria-hidden="true" className="h-3.5 w-3.5" />
             {t("recover")}
-          </button>
+          </Button>
         )}
       </div>
       {notice && !dialog ? <p role={notice.kind}>{notice.text}</p> : null}
@@ -317,39 +317,44 @@ function DeclarationRow({
               onSubmit={(event) => edit(event, dialog.snapshot.generation)}
             >
               {coordinateFields.map((field) => (
-                <label key={field} className="block">
-                  {t(field)}
-                  <input
-                    aria-describedby={
-                      field === invalidField
-                        ? `dependency-${row.id}-error`
-                        : undefined
-                    }
-                    aria-invalid={field === invalidField || undefined}
-                    className={fieldClass}
-                    defaultValue={dialog.snapshot[field] ?? ""}
-                    name={field}
-                    required={field !== "path"}
-                    onChange={() => {
-                      if (field === invalidField) setInvalidField(null);
-                    }}
-                  />
-                </label>
+                <TextField
+                  key={field}
+                  aria-describedby={
+                    field === invalidField
+                      ? `dependency-${row.id}-error`
+                      : undefined
+                  }
+                  defaultValue={dialog.snapshot[field] ?? ""}
+                  invalid={field === invalidField}
+                  label={t(field)}
+                  name={field}
+                  required={field !== "path"}
+                  size="sm"
+                  onChange={() => {
+                    if (field === invalidField) setInvalidField(null);
+                  }}
+                />
               ))}
               {invalidField && (
                 <p id={`dependency-${row.id}-error`} role="alert">
                   {t(`validation.${invalidField}`)}
                 </p>
               )}
-              <button className={buttonClass} disabled={busy} type="submit">
+              <Button
+                disabled={busy}
+                size="sm"
+                type="submit"
+                variant="secondary"
+              >
                 {t("save")}
-              </button>
+              </Button>
             </form>
           ) : (
-            <button
-              className={buttonClass}
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() =>
                 void send({
                   action: "recover-setup",
@@ -364,7 +369,7 @@ function DeclarationRow({
               }
             >
               {t("confirmRecovery")}
-            </button>
+            </Button>
           )}
         </ConfirmDialog>
       ) : null}
@@ -386,14 +391,15 @@ export function DependencyDeclarations({
     <section className="mb-5 space-y-3">
       <header className="flex items-center gap-3">
         <h3 className="font-bold">{t("heading")}</h3>
-        <button
-          className={buttonClass}
+        <Button
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => router.refresh()}
         >
           <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5" />
           {t("refresh")}
-        </button>
+        </Button>
       </header>
       <ul className="space-y-2">
         {declarations.map((row) => (

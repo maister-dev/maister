@@ -11,17 +11,16 @@ import type {
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
+import { TextField, TextareaField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { QUALIFICATION_DIMENSIONS } from "@/lib/tasks/qualification-types";
 import {
   humanAssessmentWriteSchema,
   humanAssessmentIssues,
 } from "@/lib/tasks/human-assessment-schema";
-
-const button =
-  "inline-flex min-h-8 items-center rounded-lg border border-line bg-ivory px-3 text-xs font-semibold text-ink disabled:opacity-50";
-const field =
-  "mt-1 block w-full rounded-lg border border-line bg-paper p-2 text-sm";
 
 type SelectedEvidence = Readonly<{
   selector: HumanAssessmentEvidence;
@@ -87,7 +86,7 @@ export function HumanAssessmentForm({
   useEffect(() => {
     if (!open || issues.length === 0) return;
     const invalid = fieldsRef.current?.querySelector<HTMLElement>(
-      'input[aria-invalid="true"],select[aria-invalid="true"],textarea[aria-invalid="true"]',
+      'input[aria-invalid="true"],button[aria-invalid="true"],textarea[aria-invalid="true"]',
     );
 
     (invalid ?? issuesRef.current)?.focus();
@@ -303,96 +302,90 @@ export function HumanAssessmentForm({
       ) : null}
       <p className="my-3 text-sm text-mute">{t("authoring.optional")}</p>
       <fieldset ref={fieldsRef} className="space-y-3" disabled={frozen}>
-        <label className="block text-sm">
-          {t("requestType")}
-          <select
-            className={field}
-            value={value.requestType}
-            onChange={(event) =>
-              setValue({
-                ...value,
-                requestType: event.target.value as FormValue["requestType"],
-              })
-            }
-          >
-            {["bug", "feature", "maintenance", "question"].map((type) => (
-              <option key={type} value={type}>
-                {t(`type.${type}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="block text-sm">
-          {t("decisionLabel")}
-          <select
-            aria-describedby={
-              issues.some((issue) => issue.path === "decision")
-                ? "human-assessment-errors"
-                : undefined
-            }
-            aria-invalid={issues.some((issue) => issue.path === "decision")}
-            className={field}
-            value={value.decision}
-            onChange={(event) =>
-              setValue({
-                ...value,
-                decision: event.target.value as FormValue["decision"],
-              })
-            }
-          >
-            {[
+        <SelectField
+          label={t("requestType")}
+          options={[
+            ...["bug", "feature", "maintenance", "question"].map((type) => ({
+              value: type,
+              label: t(`type.${type}`),
+            })),
+          ]}
+          size="sm"
+          value={value.requestType}
+          onChange={(nextValue) =>
+            setValue({
+              ...value,
+              requestType: nextValue as FormValue["requestType"],
+            })
+          }
+        />
+        <SelectField
+          aria-describedby={
+            issues.some((issue) => issue.path === "decision")
+              ? "human-assessment-errors"
+              : undefined
+          }
+          invalid={issues.some((issue) => issue.path === "decision")}
+          label={t("decisionLabel")}
+          options={[
+            ...[
               "ready",
               "needs_information",
               "needs_review",
               "not_actionable",
-            ].map((decision) => (
-              <option key={decision} value={decision}>
-                {t(`decision.${decision}`)}
-              </option>
-            ))}
-          </select>
-        </label>
+            ].map((decision) => ({
+              value: decision,
+              label: t(`decision.${decision}`),
+            })),
+          ]}
+          size="sm"
+          value={value.decision}
+          onChange={(nextValue) =>
+            setValue({
+              ...value,
+              decision: nextValue as FormValue["decision"],
+            })
+          }
+        />
         <section
           aria-label={t("authoring.evidenceTitle")}
           className="space-y-2 rounded-lg border border-line p-3"
         >
           <h3 className="font-semibold">{t("authoring.evidenceTitle")}</h3>
           <p className="text-xs text-mute">{t("authoring.evidenceHint")}</p>
-          <label className="block text-sm">
-            {t("authoring.search")}
-            <input
-              className={field}
-              maxLength={100}
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </label>
-          <button
-            className={button}
+          <TextField
+            label={t("authoring.search")}
+            maxLength={100}
+            size="sm"
+            value={search}
+            onChange={(nextValue) => setSearch(nextValue)}
+          />
+          <Button
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void loadChoices()}
           >
             {t("authoring.find")}
-          </button>
-          <label className="block text-sm">
-            {t("authoring.task")}
-            <select
-              className={field}
-              value={taskChoice}
-              onChange={(event) => setTaskChoice(event.target.value)}
-            >
-              <option value="">{t("authoring.choose")}</option>
-              {draft.tasks.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className={button}
+          </Button>
+          <SelectField
+            label={t("authoring.task")}
+            options={[
+              { value: "", label: t("authoring.choose") },
+              ...draft.tasks.map((item) => ({
+                value: item.id,
+                label: item.label,
+              })),
+            ]}
+            size="sm"
+            value={taskChoice}
+            onChange={(nextValue) => setTaskChoice(nextValue)}
+          />
+          <Button
             disabled={!taskChoice || selected.length >= 32}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               const item = draft.tasks.find((entry) => entry.id === taskChoice);
 
@@ -404,26 +397,25 @@ export function HumanAssessmentForm({
             }}
           >
             {t("authoring.addTask")}
-          </button>
-          <label className="block text-sm">
-            {t("authoring.run")}
-            <select
-              className={field}
-              value={runChoice}
-              onChange={(event) => setRunChoice(event.target.value)}
-            >
-              <option value="">{t("authoring.choose")}</option>
-              {draft.runs.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className={button}
+          </Button>
+          <SelectField
+            label={t("authoring.run")}
+            options={[
+              { value: "", label: t("authoring.choose") },
+              ...draft.runs.map((item) => ({
+                value: item.id,
+                label: item.label,
+              })),
+            ]}
+            size="sm"
+            value={runChoice}
+            onChange={(nextValue) => setRunChoice(nextValue)}
+          />
+          <Button
             disabled={!runChoice || selected.length >= 32}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               const item = draft.runs.find((entry) => entry.id === runChoice);
 
@@ -435,27 +427,29 @@ export function HumanAssessmentForm({
             }}
           >
             {t("authoring.addRun")}
-          </button>
-          <button
-            className={button}
+          </Button>
+          <Button
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void browse()}
           >
             {t("authoring.browseFiles")}
-          </button>
+          </Button>
           {tree ? (
             <div aria-label={t("authoring.files")}>
               <p className="break-all text-xs">{tree.path || "/"}</p>
               {tree.path ? (
-                <button
-                  className={button}
+                <Button
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() =>
                     void browse(tree.path.split("/").slice(0, -1).join("/"))
                   }
                 >
                   {t("authoring.parentFolder")}
-                </button>
+                </Button>
               ) : null}
               <ul className="max-h-48 overflow-y-auto">
                 {tree.entries.map((entry) => {
@@ -465,13 +459,14 @@ export function HumanAssessmentForm({
 
                   return (
                     <li key={path}>
-                      <button
-                        className={button}
+                      <Button
                         disabled={
                           entry.type === "file" &&
                           (path.length > 180 || selected.length >= 32)
                         }
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() =>
                           entry.type === "dir"
                             ? void browse(path)
@@ -483,7 +478,7 @@ export function HumanAssessmentForm({
                       >
                         {entry.type === "dir" ? "▸ " : "+ "}
                         {entry.name}
-                      </button>
+                      </Button>
                     </li>
                   );
                 })}
@@ -497,16 +492,17 @@ export function HumanAssessmentForm({
                 className="flex items-center gap-2 text-sm"
               >
                 <span className="break-all">{item.label}</span>
-                <button
+                <Button
                   aria-label={t("authoring.removeEvidence", {
                     evidence: item.label,
                   })}
-                  className={button}
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => removeEvidence(index)}
                 >
                   ×
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -523,29 +519,13 @@ export function HumanAssessmentForm({
             <p className="text-xs text-mute" id={`human-check-${index}-help`}>
               {t(`authoring.explanation.${check.dimension}`)}
             </p>
-            <label className="block text-sm">
-              {t("checkLabel")}
-              <select
-                aria-invalid={issues.some(
-                  (issue) => issue.path === `checks.${index}.state`,
-                )}
-                className={field}
-                value={check.state}
-                onChange={(event) =>
-                  setValue({
-                    ...value,
-                    checks: value.checks.map((item, position) =>
-                      position === index
-                        ? {
-                            ...item,
-                            state: event.target.value as typeof check.state,
-                          }
-                        : item,
-                    ),
-                  })
-                }
-              >
-                {[
+            <SelectField
+              invalid={issues.some(
+                (issue) => issue.path === `checks.${index}.state`,
+              )}
+              label={t("checkLabel")}
+              options={[
+                ...[
                   "pass",
                   "fail",
                   "unknown",
@@ -553,104 +533,112 @@ export function HumanAssessmentForm({
                   value.requestType !== "bug"
                     ? ["not_applicable"]
                     : []),
-                ].map((state) => (
-                  <option key={state} value={state}>
-                    {t(`checkState.${state}`)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm">
-              {t("rationale")}
-              <textarea
-                aria-invalid={issues.some(
-                  (issue) => issue.path === `checks.${index}.rationale`,
-                )}
-                className={field}
-                maxLength={2000}
-                value={check.rationale}
-                onChange={(event) =>
-                  setValue({
-                    ...value,
-                    checks: value.checks.map((item, position) =>
-                      position === index
-                        ? { ...item, rationale: event.target.value }
-                        : item,
-                    ),
-                  })
-                }
-              />
-            </label>
+                ].map((state) => ({
+                  value: state,
+                  label: t(`checkState.${state}`),
+                })),
+              ]}
+              size="sm"
+              value={check.state}
+              onChange={(nextValue) =>
+                setValue({
+                  ...value,
+                  checks: value.checks.map((item, position) =>
+                    position === index
+                      ? {
+                          ...item,
+                          state: nextValue as typeof check.state,
+                        }
+                      : item,
+                  ),
+                })
+              }
+            />
+            <TextareaField
+              invalid={issues.some(
+                (issue) => issue.path === `checks.${index}.rationale`,
+              )}
+              label={t("rationale")}
+              maxLength={2000}
+              size="sm"
+              value={check.rationale}
+              onChange={(nextValue) =>
+                setValue({
+                  ...value,
+                  checks: value.checks.map((item, position) =>
+                    position === index
+                      ? { ...item, rationale: nextValue }
+                      : item,
+                  ),
+                })
+              }
+            />
             <div className="text-xs">
               {t("authoring.linkEvidence")}
               {selected.map((item, evidenceIndex) => (
-                <label
-                  key={JSON.stringify(item.selector)}
-                  className="mt-1 flex items-center gap-2"
+                <CheckboxField
+                  key={evidenceIndex}
+                  isSelected={check.evidenceIndexes.includes(evidenceIndex)}
+                  onChange={(nextValue) =>
+                    setValue({
+                      ...value,
+                      checks: value.checks.map((entry, position) =>
+                        position === index
+                          ? {
+                              ...entry,
+                              evidenceIndexes: nextValue
+                                ? [...entry.evidenceIndexes, evidenceIndex]
+                                : entry.evidenceIndexes.filter(
+                                    (value) => value !== evidenceIndex,
+                                  ),
+                            }
+                          : entry,
+                      ),
+                    })
+                  }
                 >
-                  <input
-                    checked={check.evidenceIndexes.includes(evidenceIndex)}
-                    type="checkbox"
-                    onChange={(event) =>
-                      setValue({
-                        ...value,
-                        checks: value.checks.map((entry, position) =>
-                          position === index
-                            ? {
-                                ...entry,
-                                evidenceIndexes: event.target.checked
-                                  ? [...entry.evidenceIndexes, evidenceIndex]
-                                  : entry.evidenceIndexes.filter(
-                                      (value) => value !== evidenceIndex,
-                                    ),
-                              }
-                            : entry,
-                        ),
-                      })
-                    }
-                  />
-                  <span className="break-all">{item.label}</span>
-                </label>
+                  {item.label}
+                </CheckboxField>
               ))}
             </div>
           </fieldset>
         ))}
-        <label className="block text-sm">
-          {t("nextActions")}
-          <textarea
-            aria-invalid={issues.some(
-              (issue) =>
-                issue.path === "nextActions" ||
-                issue.path.startsWith("nextActions."),
-            )}
-            className={field}
-            value={value.nextActions.join("\n")}
-            onChange={(event) =>
-              setValue({
-                ...value,
-                nextActions: event.target.value.split("\n").filter(Boolean),
-              })
-            }
-          />
-        </label>
+        <TextareaField
+          invalid={issues.some(
+            (issue) =>
+              issue.path === "nextActions" ||
+              issue.path.startsWith("nextActions."),
+          )}
+          label={t("nextActions")}
+          size="sm"
+          value={value.nextActions.join("\n")}
+          onChange={(nextValue) =>
+            setValue({
+              ...value,
+              nextActions: nextValue.split("\n").filter(Boolean),
+            })
+          }
+        />
       </fieldset>
       <div className="mt-3 flex gap-2">
-        <button
-          className={button}
+        <Button
           disabled={busy}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => void save()}
         >
           {t(submitted ? "sameRequest" : "save")}
-        </button>
-        <button
-          className={button}
+        </Button>
+        <Button
           disabled={frozen}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => void refresh()}
         >
           {t("authoring.refresh")}
-        </button>
+        </Button>
       </div>
     </ConfirmDialog>
   );

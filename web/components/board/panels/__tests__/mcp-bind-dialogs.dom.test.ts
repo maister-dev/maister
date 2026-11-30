@@ -28,21 +28,21 @@ type FetchCall = { url: string; method: string; body: unknown };
 const roots: Root[] = [];
 let calls: FetchCall[] = [];
 
-function stubFetch(): void {
+function stubFetch() {
   calls = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn((input: string, init?: RequestInit) => {
-      calls.push({
-        url: String(input),
-        method: init?.method ?? "GET",
-        body: init?.body ? JSON.parse(String(init.body)) : undefined,
-      });
+  const fetchMock = vi.fn((input: string, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
 
-      // sendJson reads only `res.ok` on the success path.
-      return Promise.resolve({ ok: true, status: 200 } as Response);
-    }),
-  );
+    return Promise.resolve(new Response(null, { status: 200 }));
+  });
+
+  vi.stubGlobal("fetch", fetchMock);
+
+  return fetchMock;
 }
 
 function mount(node: ReactElement): void {
@@ -80,8 +80,8 @@ afterEach(() => {
 });
 
 describe("MatchDialog.bind (ADR-129 T6.2 — behavioral)", () => {
-  it("POSTs the picked candidate to /mcp/bindings and fires onDone + onClose", async () => {
-    stubFetch();
+  it("retries a failed binding request and submits exactly the picked candidate", async () => {
+    stubFetch().mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const onClose = vi.fn();
     const onDone = vi.fn();
 
@@ -99,7 +99,15 @@ describe("MatchDialog.bind (ADR-129 T6.2 — behavioral)", () => {
       }),
     );
 
-    await clickAndSettle(findByTestId("mcp-match-confirm"));
+    const bind = findByTestId("mcp-match-confirm") as HTMLButtonElement;
+
+    await clickAndSettle(bind);
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
+      "requestFailed",
+    );
+    expect(bind.disabled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    await clickAndSettle(bind);
 
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("/api/projects/proj/mcp/bindings");
@@ -115,8 +123,8 @@ describe("MatchDialog.bind (ADR-129 T6.2 — behavioral)", () => {
 });
 
 describe("OverlayDialog.save (ADR-129 W-C — behavioral)", () => {
-  it("PATCHes the binding overlay, preserving the slot NAME, then closes", async () => {
-    stubFetch();
+  it("retries the overlay save and preserves the slot name", async () => {
+    stubFetch().mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const onClose = vi.fn();
     const onDone = vi.fn();
     const binding: McpBindingView = {
@@ -138,7 +146,15 @@ describe("OverlayDialog.save (ADR-129 W-C — behavioral)", () => {
       }),
     );
 
-    await clickAndSettle(findByTestId("mcp-overlay-save"));
+    const save = findByTestId("mcp-overlay-save") as HTMLButtonElement;
+
+    await clickAndSettle(save);
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
+      "requestFailed",
+    );
+    expect(save.disabled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    await clickAndSettle(save);
 
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("/api/projects/proj/mcp/bindings/github");
@@ -179,7 +195,7 @@ describe("OverlayDialog.save (ADR-129 W-C — behavioral)", () => {
       }),
     );
 
-    const bearer = findByTestId("mcp-overlay-bearer") as HTMLInputElement;
+    const bearer = findByTestId("mcp-overlay-bearer").querySelector("input")!;
     const setter = Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
       "value",

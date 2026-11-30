@@ -4,6 +4,7 @@ import type { StubSessionRecord } from "./session-records";
 import { expect } from "@playwright/test";
 
 import { withE2EDb } from "./db";
+import { chooseSelectOption } from "./select-field";
 import { readStubSessionRecords } from "./session-records";
 import { STUB_SESSIONS_DIR } from "./stub-supervisor";
 import { readTaskLaunchReceipt, waitForTaskLaunchRun } from "./task-launch";
@@ -34,7 +35,7 @@ export async function launchTaskAgent(
     .getByTestId("task-more-actions")
     .locator("> summary")
     .click();
-  const picker = page.getByRole("combobox", { name: "Agent to run" });
+  const picker = page.getByRole("button", { name: /Agent to run/u });
 
   await expect(picker).toBeVisible();
 
@@ -46,7 +47,7 @@ export async function launchTaskAgent(
       // A different spec can edit global runners. The production admission
       // contract observes this catalog at preview, acceptance and dispatch.
       await client.query("LOCK TABLE platform_acp_runners IN SHARE MODE");
-      await picker.selectOption(agentId);
+      await chooseSelectOption(page, picker, { value: agentId });
       const accepted = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === "/api/task-launch-intents" &&

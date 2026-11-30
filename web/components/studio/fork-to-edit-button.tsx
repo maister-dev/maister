@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { withPackageInstall } from "@/lib/studio/package-links";
 import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 
@@ -91,16 +92,17 @@ export function ForkToEditButton({
 
   return (
     <span className="inline-flex flex-col gap-1">
-      <button
-        className="rounded-[10px] border border-line bg-ivory px-3 py-1.5 text-[12.5px] font-semibold text-ink transition-colors hover:border-amber disabled:opacity-60"
+      <Button
         data-testid="package-fork"
         disabled={busy}
+        size="sm"
         title={t("reworkHint")}
         type="button"
+        variant="secondary"
         onClick={() => void fork(false)}
       >
         {t("rework")}
-      </button>
+      </Button>
       {existingId ? (
         <span
           className="flex flex-col gap-1 rounded-[10px] border border-line bg-paper px-2.5 py-2 text-[11.5px] text-ink-2"
@@ -109,23 +111,25 @@ export function ForkToEditButton({
         >
           {t("forkExists")}
           <span className="flex gap-3">
-            <button
-              className="font-semibold text-amber hover:underline"
+            <Button
               data-testid="package-fork-open-existing"
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => router.push(`/studio/edit/${existingId}`)}
             >
               {t("forkOpenExisting")}
-            </button>
-            <button
-              className="text-ink-2 hover:text-ink hover:underline disabled:opacity-60"
+            </Button>
+            <Button
               data-testid="package-fork-new-copy"
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => void fork(true)}
             >
               {t("forkNewCopy")}
-            </button>
+            </Button>
           </span>
         </span>
       ) : null}

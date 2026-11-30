@@ -21,17 +21,22 @@ account actions (change password, sign out); admin destinations live in the
 
 - **Logo** → `/` (the Desk — "home"; ADR-172 D3).
 - **Breadcrumb** → `~/projects` plus the per-screen crumb.
-- **User menu** → change password, sign out.
+- **User menu** opens a labeled account popover with settings, password, and
+  sign-out actions. Escape closes it and restores focus to the trigger.
 - **Locale / theme** toggles act in place (cookie / class), no navigation.
 - **Mobile rail trigger (Implemented):** below `md`, an icon button opens the
   one on-demand mobile left-rail drawer; it has an accessible name and receives
   restored focus when that drawer closes.
-- **Librarian entry (Designed — ADR-191):** opens the personal
+- **Librarian entry (Implemented — ADR-191):** opens the personal
   [librarian panel](librarian-panel.md) in place (no navigation) and receives
   restored focus when the panel closes. It binds no keyboard shortcut —
   Cmd/Ctrl+K stays the scratch launcher.
 
 ## Layout & regions
+
+The visible desktop and mobile header controls share a 36px height. The
+workspace switch uses shared Tabs and disables selection while saving the
+preference. The account popover is portaled below modal dialogs.
 
 Left: logo, **Engineering | Product** switch (falling back to `web/components/chrome/home-switch.tsx`, rendered via shared `Tabs mode="nav"` when no workspace mode is passed), and the active breadcrumb.
 The logo links to `/`. The switch saves the account preference and opens the
@@ -51,7 +56,7 @@ Heroicons: a sun for light mode and a moon for dark mode. After WI-3 the
 breadcrumb no longer carries a supervisor status dot — supervisor status is
 shown once in the footer ([`status-bar.md`](status-bar.md)).
 
-**Librarian entry (Designed — ADR-191).** The right group gains the Librarian
+**Librarian entry (Implemented — ADR-191).** The right group gains the Librarian
 entry, rendered for every authenticated user on every `(app)` route: icon and
 label where the width allows, the icon alone below `md` with an explicit
 `aria-label`, and — like the mobile rail trigger — never dropped. It carries at
@@ -95,7 +100,7 @@ Authenticated only (the `(app)` group redirects unauthenticated requests to
 No data fetch of its own. The breadcrumb is static; the user identity comes from
 the session resolved in the layout.
 
-(Designed — ADR-191) The Librarian entry's indicator is read once by the
+(Implemented — ADR-191) The Librarian entry's indicator is read once by the
 `(app)` layout (`readLibrarianIndicator`, which never creates a conversation —
 `none` for a user who never opened it) and is kept fresh by the
 `librarian.indicator` frames of `GET /api/librarian/stream`
@@ -108,7 +113,7 @@ pending owner card, `running` from the active turn.
 `nav` namespace (`crumbProjects`, `switchDesk`, `switchProjects`, `switchLabel`,
 `crumbDesk`, plus the section labels the crumb reuses); the user menu and
 locale/theme switches own their strings. The Librarian entry's label and
-indicator names live in the `librarian` namespace (Designed).
+indicator names live in the `librarian` namespace (Implemented).
 
 ## Linked artifacts
 
@@ -122,7 +127,7 @@ indicator names live in the `librarian` namespace (Designed).
   `web/components/chrome/nav-crumb.tsx`.
 - IA: [`../../system-analytics/home-navigation.md`](../../system-analytics/home-navigation.md)
   (`NAV-04`, `NAV-05`).
-- Librarian entry (Designed): [`librarian-panel.md`](librarian-panel.md),
+- Librarian entry (Implemented): [`librarian-panel.md`](librarian-panel.md),
   [`../../system-analytics/librarian-surface.md`](../../system-analytics/librarian-surface.md),
   [ADR-191](../../decisions.md#adr-191-librarian-surface-top-navigation-entry-and-right-side-panel).
 

@@ -4,13 +4,13 @@ import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 import type { ReactElement, ReactNode } from "react";
 
 import { ArrowPathIcon, CheckIcon } from "@heroicons/react/24/outline";
-import { Button } from "@heroui/react";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
 import { WorkspaceIntegrityNotice } from "./workspace-integrity-notice";
 
+import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 
 export function OperationalRunResult({
@@ -50,6 +50,7 @@ export function OperationalRunResult({
 
       if (!response.ok) {
         const stale = path === "continuation/retry" && response.status === 409;
+
         feedback.error({
           message: t(stale ? "continuationStale" : "actionFailed"),
           mutationId,

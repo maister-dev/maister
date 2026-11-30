@@ -2,7 +2,7 @@
 
 import type { FlowRunnerDraft } from "@/lib/tasks/launch-schema";
 import type { TaskLaunchHostOptions } from "@/lib/execution-host/project-preference";
-import type { Key, ReactElement, ReactNode, Ref } from "react";
+import type { ReactElement, ReactNode, Ref } from "react";
 import type { FlowRunnerSlotPreview } from "@/lib/acp-runners/flow-preflight";
 import type { ConsensusRunnerSlotPreview } from "@/lib/acp-runners/consensus-preflight";
 import type {
@@ -26,7 +26,6 @@ import type {
   PromotionTrigger,
 } from "@/lib/runs/execution-policy";
 
-import { Button, ListBox, Select } from "@heroui/react";
 import {
   ArrowPathIcon,
   CheckIcon,
@@ -43,7 +42,6 @@ import {
   useState,
   useTransition,
 } from "react";
-import { createPortal } from "react-dom";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
@@ -54,7 +52,11 @@ import {
   taskLaunchReasonKey,
 } from "./task-launch-intent-status";
 
-import { useModalFocusTrap } from "@/components/feedback/use-modal-focus-trap";
+import { ModalSurface } from "@/components/ui/modal";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
 import { TaskQualificationSourceFailureNotice } from "@/components/agents/task-qualification-source-failure-notice";
 import { deliveryPolicyForLaunch } from "@/lib/runs/delivery-policy";
 import { readLaunchErrorDetails } from "@/lib/runs/launch-progress";
@@ -369,12 +371,6 @@ function runnerLabel(runner: LaunchRunnerOption): string {
   return `${runner.id} · ${runner.model}`;
 }
 
-function selectedValue<T extends string>(key: Key | null, fallback: T): T {
-  if (key === null) return fallback;
-
-  return String(key) as T;
-}
-
 export function launchUnavailableReasonMessage(
   reason: string,
   translate: (key: string) => string,
@@ -427,42 +423,22 @@ function LaunchSelect<T extends string>(props: {
   options: Array<SelectOption<T>>;
   onChange: (value: T) => void;
 }): ReactElement {
-  const labelId = useId();
-
   return (
-    <>
-      <span className="sr-only" id={labelId}>
-        {props.label}
-      </span>
-      <Select
-        aria-labelledby={labelId}
-        isDisabled={props.disabled}
-        selectedKey={props.value}
-        variant="secondary"
-        onSelectionChange={(key) =>
-          props.onChange(selectedValue(key, props.value))
-        }
-      >
-        <Select.Trigger className="h-9 min-w-0 rounded-md border-line-soft bg-paper px-2 font-mono text-[11px] text-ink">
-          <Select.Value />
-          <Select.Indicator />
-        </Select.Trigger>
-        <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-          <ListBox aria-label={props.label}>
-            {props.options.map((option) => (
-              <ListBox.Item
-                key={option.id}
-                id={option.id}
-                isDisabled={option.disabled}
-                textValue={option.label}
-              >
-                {option.label}
-              </ListBox.Item>
-            ))}
-          </ListBox>
-        </Select.Popover>
-      </Select>
-    </>
+    <SelectField
+      aria-label={props.label}
+      disabled={props.disabled}
+      options={props.options.map(({ id, label, disabled }) => ({
+        value: id,
+        label,
+        disabled,
+      }))}
+      value={props.value}
+      onChange={(value) => {
+        const option = props.options.find((item) => item.id === value);
+
+        if (option) props.onChange(option.id);
+      }}
+    />
   );
 }
 
@@ -592,8 +568,6 @@ export function BudgetScopeFields(props: {
   invalidLabel: string;
   onChange: (field: BudgetField, value: string) => void;
 }): ReactElement {
-  const inputId = useId();
-
   return (
     <div className="flex flex-col gap-1.5">
       <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
@@ -603,37 +577,20 @@ export function BudgetScopeFields(props: {
         {BUDGET_SCOPE_FIELDS[props.scope].map((field) => {
           const raw = props.values[field] ?? "";
           const invalid = isBudgetFieldInvalid(field, raw);
-          const fieldId = `${inputId}-${field}`;
 
           return (
-            <label key={field} className="flex flex-col gap-0.5">
-              <span className="font-mono text-[9px] uppercase tracking-[0.05em] text-mute">
-                {props.fieldLabels[field]}
-              </span>
-              <input
-                aria-invalid={invalid}
-                className={clsx(
-                  "h-8 rounded-md border bg-paper px-2 font-mono text-[11px] text-ink outline-none focus:border-amber",
-                  invalid ? "border-red-300" : "border-line-soft",
-                )}
-                data-testid={`budget-${props.scope}-${field}`}
-                id={fieldId}
-                inputMode="numeric"
-                placeholder={props.fieldPlaceholders[field] ?? ""}
-                type="text"
-                value={raw}
-                onChange={(e) => props.onChange(field, e.target.value)}
-              />
-              {invalid ? (
-                <span
-                  className="font-mono text-[9px] text-red-500"
-                  id={`${fieldId}-error`}
-                  role="alert"
-                >
-                  {props.invalidLabel}
-                </span>
-              ) : null}
-            </label>
+            <TextField
+              key={field}
+              errorMessage={invalid ? props.invalidLabel : undefined}
+              id={`budget-${props.scope}-${field}`}
+              inputMode="numeric"
+              label={props.fieldLabels[field]}
+              placeholder={props.fieldPlaceholders[field] ?? ""}
+              size="sm"
+              testId={`budget-${props.scope}-${field}`}
+              value={raw}
+              onChange={(value) => props.onChange(field, value)}
+            />
           );
         })}
       </div>
@@ -646,27 +603,47 @@ type BoardLaunchDialog = Readonly<{
   opener: HTMLButtonElement | null;
   board: HTMLElement | null;
 }>;
-const BoardLaunchContext = createContext<((dialog: BoardLaunchDialog) => void) | null>(
-  null,
-);
+const BoardLaunchContext = createContext<
+  ((dialog: BoardLaunchDialog) => void) | null
+>(null);
 
 /** Board cards can change columns while admission is still being observed. */
-export function BoardLaunchDialogs({ children }: { children: ReactNode }): ReactElement {
+export function BoardLaunchDialogs({
+  children,
+}: {
+  children: ReactNode;
+}): ReactElement {
   const [dialog, setDialog] = useState<BoardLaunchDialog | null>(null);
+  const closing = useRef<BoardLaunchDialog | null>(null);
+
   const close = (): void => {
-    if (dialog?.opener?.isConnected) dialog.opener.focus();
-    else dialog?.board?.focus();
+    closing.current = dialog;
     setDialog(null);
   };
+
+  useEffect(() => {
+    const closed = closing.current;
+
+    if (dialog || !closed) return;
+    closing.current = null;
+    if (closed.opener?.isConnected) closed.opener.focus();
+    else closed.board?.focus();
+  }, [dialog]);
+
   return (
     <BoardLaunchContext.Provider value={setDialog}>
       {children}
-      {dialog ? <LaunchPopoverContent {...dialog.props} dismissBoardDialog={close} /> : null}
+      {dialog ? (
+        <LaunchPopoverContent {...dialog.props} dismissBoardDialog={close} />
+      ) : null}
     </BoardLaunchContext.Provider>
   );
 }
 
-type LaunchTriggerProps = Pick<LaunchPopoverProps, "label" | "disabledLabel" | "disabledReason" | "forceRelaunch"> & {
+type LaunchTriggerProps = Pick<
+  LaunchPopoverProps,
+  "label" | "disabledLabel" | "disabledReason" | "forceRelaunch"
+> & {
   disabled: boolean;
   buttonRef: Ref<HTMLButtonElement>;
   error?: string | null;
@@ -674,37 +651,46 @@ type LaunchTriggerProps = Pick<LaunchPopoverProps, "label" | "disabledLabel" | "
 };
 
 function LaunchPopoverTrigger({
-  label, disabledLabel, disabledReason, forceRelaunch,
-  disabled, buttonRef, error, onOpen,
+  label,
+  disabledLabel,
+  disabledReason,
+  forceRelaunch,
+  disabled,
+  buttonRef,
+  error,
+  onOpen,
 }: LaunchTriggerProps): ReactElement {
   return (
     <span title={error ?? disabledReason}>
       <Button
         ref={buttonRef}
-        className={clsx(
-          "gap-1 border-transparent px-[9px] py-[5px] font-mono text-[10px] font-bold uppercase leading-none tracking-[0.06em] text-amber",
-          "group-hover/task:border-amber-line group-hover/task:bg-amber-soft",
-          "hover:!border-amber hover:!bg-amber hover:!text-white",
-          disabled && "opacity-60",
-        )}
         isDisabled={disabled}
         size="sm"
         type="button"
-        variant="outline"
+        variant="secondary"
         onClick={onOpen}
       >
-        {forceRelaunch ? <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5" /> : null}
+        {forceRelaunch ? (
+          <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5" />
+        ) : null}
         {error ?? (disabledReason ? disabledLabel : label)}
       </Button>
     </span>
   );
 }
 
-function BoardLaunchTrigger(
-  { props, open }: { props: LaunchPopoverProps; open: (dialog: BoardLaunchDialog) => void },
-): ReactElement {
+function BoardLaunchTrigger({
+  props,
+  open,
+}: {
+  props: LaunchPopoverProps;
+  open: (dialog: BoardLaunchDialog) => void;
+}): ReactElement {
   const opener = useRef<HTMLButtonElement | null>(null);
-  const intent = useTaskLaunchIntent(props.taskId, props.forceRelaunch ? "concurrent" : "ordinary");
+  const intent = useTaskLaunchIntent(
+    props.taskId,
+    props.forceRelaunch ? "concurrent" : "ordinary",
+  );
   const isClient = useIsClient();
   const tracking = intent.receipt !== null || intent.uncertain;
 
@@ -712,21 +698,28 @@ function BoardLaunchTrigger(
     <LaunchPopoverTrigger
       {...props}
       buttonRef={opener}
-      disabled={!isClient || intent.busy || (Boolean(props.disabledReason) && !tracking)}
-      onOpen={() => open({
-        props,
-        opener: opener.current,
-        board: opener.current?.closest<HTMLElement>("[data-board]") ?? null,
-      })}
+      disabled={
+        !isClient || intent.busy || (Boolean(props.disabledReason) && !tracking)
+      }
+      onOpen={() =>
+        open({
+          props,
+          opener: opener.current,
+          board: opener.current?.closest<HTMLElement>("[data-board]") ?? null,
+        })
+      }
     />
   );
 }
 
 export function LaunchPopover(props: LaunchPopoverProps): ReactElement {
   const open = useContext(BoardLaunchContext);
-  return open
-    ? <BoardLaunchTrigger props={props} open={open} />
-    : <LaunchPopoverContent {...props} />;
+
+  return open ? (
+    <BoardLaunchTrigger open={open} props={props} />
+  ) : (
+    <LaunchPopoverContent {...props} />
+  );
 }
 
 function LaunchPopoverContent({
@@ -869,10 +862,6 @@ function LaunchPopoverContent({
   );
   const dialogId = useId();
   const openerRef = useRef<HTMLButtonElement | null>(null);
-  const closeRef = useRef<HTMLButtonElement | null>(null);
-  const dialogRef = useRef<HTMLElement | null>(null);
-
-  useModalFocusTrap(dialogRef, closeLaunch, open);
   const disabled =
     !isClient || busy || pending || (Boolean(disabledReason) && !tracking);
 
@@ -1091,7 +1080,9 @@ function LaunchPopoverContent({
   ]);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
+    const dialog = document
+      .getElementById(`${dialogId}-title`)
+      ?.closest<HTMLElement>('[role="dialog"]');
 
     if (open && dialog && !dialog.contains(document.activeElement))
       (
@@ -1099,7 +1090,14 @@ function LaunchPopoverContent({
           "button:not([disabled]),select:not([disabled]),input:not([disabled])",
         ) ?? dialog
       ).focus();
-  }, [open, tracking, loadingOptions, optionsError]);
+  }, [
+    dialogId,
+    open,
+    tracking,
+    loadingOptions,
+    optionsError,
+    intent.receipt?.state,
+  ]);
 
   const publishesBranch = policyStrategy === "publish_branch";
   const currentPolicy = useMemo<DeliveryPolicy>(
@@ -1553,8 +1551,6 @@ function LaunchPopoverContent({
 
   const fieldLabelClass =
     "font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute";
-  const retryButtonClass =
-    "h-7 gap-1.5 rounded-md border-line-soft bg-paper px-2 font-mono text-[10px] text-ink-2 hover:border-amber-line hover:bg-amber-soft hover:text-amber";
   const defaultPolicy = options?.deliveryPolicyDefault;
   const flowOptions: Array<SelectOption<string>> =
     options?.flows.map((flow) => ({
@@ -1740,13 +1736,13 @@ function LaunchPopoverContent({
     <>
       {dismissBoardDialog ? null : (
         <LaunchPopoverTrigger
-          label={label}
-          disabledLabel={disabledLabel}
-          disabledReason={disabledReason}
-          forceRelaunch={forceRelaunch}
-          error={error}
           buttonRef={openerRef}
           disabled={disabled}
+          disabledLabel={disabledLabel}
+          disabledReason={disabledReason}
+          error={error}
+          forceRelaunch={forceRelaunch}
+          label={label}
           onOpen={() => {
             if (!options) setOptionsError(false);
             setOpen(true);
@@ -1754,279 +1750,327 @@ function LaunchPopoverContent({
         />
       )}
 
-      {open && typeof document !== "undefined"
-        ? createPortal(
-            <div
-              aria-labelledby={`${dialogId}-title`}
-              aria-modal="true"
-              className="fixed inset-0 z-[200] flex items-start justify-center overflow-y-auto px-4 py-10"
-              role="dialog"
-            >
-              <button
-                aria-label={t("close")}
-                className="fixed inset-0 cursor-default bg-[rgba(22,20,15,0.48)] backdrop-blur-sm"
-                tabIndex={-1}
-                type="button"
-                onClick={() => {
-                  closeLaunch();
-                  openerRef.current?.focus();
-                }}
-              />
-              <section
-                ref={dialogRef}
-                aria-labelledby={`${dialogId}-title`}
-                className="relative w-full max-w-[620px] rounded-[12px] border border-line bg-paper p-5 shadow-[0_24px_80px_-28px_rgba(22,20,15,0.45)]"
-                data-testid="task-launch-dialog"
-                tabIndex={-1}
+      <ModalSurface
+        autoFocusClose
+        busy={busy || pending}
+        closeLabel={t("close")}
+        isOpen={open}
+        size="xl"
+        testId="task-launch-dialog"
+        title={t(hasRuns ? "title" : "titleFirst")}
+        titleId={`${dialogId}-title`}
+        onClose={closeLaunch}
+      >
+        <div className="mb-4 space-y-1 text-xs text-mute">
+          <p className="font-mono">
+            {publishesBranch
+              ? t("publishBranchSummary", { base: baseBranch || "-" })
+              : t("summary", {
+                  branch: targetBranch || "-",
+                  base: baseBranch || "-",
+                })}
+          </p>
+          {!forceRelaunch ? <p>{t("taskSettingsScope")}</p> : null}
+        </div>
+        {intent.conflict ? (
+          <p
+            className="mb-3 rounded-md border border-amber-line bg-amber-soft p-3 text-sm"
+            role="alert"
+          >
+            {t("admission.conflictNotAccepted")}{" "}
+            {t(`admission.existingBasis.${intent.conflict.basis}`)}{" "}
+            {intent.conflict.runId ? (
+              <a
+                className="underline"
+                href={`/runs/${encodeURIComponent(intent.conflict.runId)}`}
               >
-                <div className="mb-4 flex items-start justify-between gap-3">
-                  <div>
-                    <h2
-                      className="text-[16px] font-semibold leading-tight text-ink"
-                      id={`${dialogId}-title`}
-                    >
-                      {t(hasRuns ? "title" : "titleFirst")}
-                    </h2>
-                    <p className="mt-1 font-mono text-[11px] text-mute">
-                      {publishesBranch
-                        ? t("publishBranchSummary", { base: baseBranch || "-" })
-                        : t("summary", {
-                            branch: targetBranch || "-",
-                            base: baseBranch || "-",
-                          })}
-                    </p>
-                    {!forceRelaunch ? (
-                      <p className="mt-1 text-xs text-mute">
-                        {t("taskSettingsScope")}
-                      </p>
-                    ) : null}
-                  </div>
-                  <button
-                    ref={closeRef}
-                    aria-label={t("close")}
-                    className="font-mono text-[14px] text-mute hover:text-ink"
-                    type="button"
-                    onClick={() => {
-                      closeLaunch();
-                      openerRef.current?.focus();
-                    }}
-                  >
-                    ✕
-                  </button>
-                </div>
+                {t("admission.openExistingRun")}
+              </a>
+            ) : intent.conflict.intentId ? (
+              <Button
+                disabled={busy}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => void intent.inspectConflict()}
+              >
+                {t("admission.inspectExistingLaunch")}
+              </Button>
+            ) : null}
+          </p>
+        ) : null}
+        {tracking ? (
+          <TaskLaunchIntentStatus
+            busy={intent.busy}
+            errorReason={intent.errorReason}
+            receipt={intent.receipt}
+            uncertain={intent.uncertain}
+            onCancel={async () => {
+              if (!intent.receipt) return;
+              await intent.submit(
+                `/api/task-launch-intents/${encodeURIComponent(intent.receipt.intentId)}/cancel`,
+                {
+                  expectedStateVersion: intent.receipt.stateVersion,
+                },
+              );
+            }}
+            onNewLaunch={() => {
+              intent.clearCompleted();
+              setOptions(null);
+              setOptionsError(false);
+            }}
+            onRefresh={intent.refresh}
+            onReplace={() => {
+              if (!intent.receipt) return;
+              setReplacement({
+                intentId: intent.receipt.intentId,
+                stateVersion: intent.receipt.stateVersion,
+              });
+              setOptions(null);
+              setOptionsError(false);
+            }}
+            onRetryRequest={intent.retryRequest}
+          />
+        ) : loadingOptions ? (
+          <p className="font-mono text-[12px] text-mute">{t("loading")}</p>
+        ) : optionsError && !options ? (
+          <p
+            aria-live="polite"
+            className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+            role="alert"
+          >
+            {t("optionsError")}
+          </p>
+        ) : options ? (
+          <fieldset
+            className="flex min-w-0 flex-col gap-4"
+            disabled={busy || Boolean(intent.attempt)}
+          >
+            <p
+              className="rounded-md border border-line-soft bg-ivory/50 px-3 py-2 text-sm text-ink-2"
+              role="note"
+            >
+              {t(
+                options.qualification?.freshness === "current" &&
+                  options.qualification.decision === "ready"
+                  ? "admission.triageAccepted"
+                  : options.qualification?.freshness === "stale"
+                    ? "admission.triageStale"
+                    : options.qualification?.decision &&
+                        options.qualification.decision !== "ready"
+                      ? "admission.triageNegative"
+                      : options.qualification?.sourceFailure ||
+                          options.qualification?.candidate
+                            ?.publicationReason ===
+                            "qualification_source_failed"
+                        ? "admission.triageFailed"
+                        : "admission.triageMissing",
+              )}
+            </p>
+            {options.qualification?.sourceFailure ? (
+              <TaskQualificationSourceFailureNotice
+                failure={options.qualification.sourceFailure}
+              />
+            ) : null}
+            {replacement ? (
+              <p role="note">
+                {t("admission.replaceHint")}{" "}
+                {t("admission.replacementRevision", {
+                  previous:
+                    intent.receipt?.taskRevision ?? options.task.revision,
+                  current: options.task.revision,
+                })}
+              </p>
+            ) : null}
+            {options.enforcementRefusal ? (
+              <TaskEnforcementRefusalNotice
+                refusal={options.enforcementRefusal}
+              />
+            ) : intent.errorReason === "flow_settings_enforcement_refused" &&
+              intent.enforcementRefusal ? (
+              <TaskEnforcementRefusalNotice
+                refusal={intent.enforcementRefusal}
+              />
+            ) : intent.errorReason ? (
+              <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p>
+            ) : null}
+            {previewPending && !optionsError ? (
+              <p role="status">{t("loading")}</p>
+            ) : null}
+            {optionsError ? (
+              <div>
+                <p role="alert">{t("optionsError")}</p>
+                <Button
+                  isDisabled={busy || pending || savingBinding !== null}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                  onClick={retryPreview}
+                >
+                  <ArrowPathIcon aria-hidden="true" className="size-4" />
+                  {t("retryPreview")}
+                </Button>
+              </div>
+            ) : null}
+            {!launchVerdict?.launchable ? (
+              <p className="rounded-[8px] border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] text-amber">
+                {unconfigured
+                  ? t("unconfiguredHint")
+                  : t("disabledReason", {
+                      reason: launchUnavailableReason,
+                    })}
+              </p>
+            ) : null}
 
-                {intent.conflict ? (
-                  <p
-                    className="mb-3 rounded-md border border-amber-line bg-amber-soft p-3 text-sm"
-                    role="alert"
-                  >
-                    {t("admission.conflictNotAccepted")}{" "}
-                    {t(`admission.existingBasis.${intent.conflict.basis}`)}{" "}
-                    {intent.conflict.runId ? (
-                      <a
-                        className="underline"
-                        href={`/runs/${encodeURIComponent(intent.conflict.runId)}`}
-                      >
-                        {t("admission.openExistingRun")}
-                      </a>
-                    ) : intent.conflict.intentId ? (
-                      <button
-                        className="underline"
-                        disabled={busy}
-                        type="button"
-                        onClick={() => void intent.inspectConflict()}
-                      >
-                        {t("admission.inspectExistingLaunch")}
-                      </button>
-                    ) : null}
-                  </p>
-                ) : null}
-                {tracking ? (
-                  <TaskLaunchIntentStatus
-                    busy={intent.busy}
-                    errorReason={intent.errorReason}
-                    receipt={intent.receipt}
-                    uncertain={intent.uncertain}
-                    onCancel={async () => {
-                      if (!intent.receipt) return;
-                      await intent.submit(
-                        `/api/task-launch-intents/${encodeURIComponent(intent.receipt.intentId)}/cancel`,
-                        {
-                          expectedStateVersion: intent.receipt.stateVersion,
-                        },
+            <div className="grid gap-3 md:grid-cols-2">
+              {hostOptions.length > 1 && !scheduleMode ? (
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className={fieldLabelClass}>{t("executionHost")}</span>
+                  <LaunchSelect
+                    disabled={busy || pending || savingBinding !== null}
+                    label={t("executionHost")}
+                    options={hostOptions}
+                    value={executionHostId ?? "default"}
+                    onChange={(value) => {
+                      setOptionsError(false);
+                      setExecutionHostId(
+                        value === "default" ? undefined : value,
                       );
                     }}
-                    onNewLaunch={() => {
-                      intent.clearCompleted();
-                      setOptions(null);
-                      setOptionsError(false);
-                    }}
-                    onRefresh={intent.refresh}
-                    onReplace={() => {
-                      if (!intent.receipt) return;
-                      setReplacement({
-                        intentId: intent.receipt.intentId,
-                        stateVersion: intent.receipt.stateVersion,
-                      });
-                      setOptions(null);
-                      setOptionsError(false);
-                    }}
-                    onRetryRequest={intent.retryRequest}
                   />
-                ) : loadingOptions ? (
-                  <p className="font-mono text-[12px] text-mute">
-                    {t("loading")}
-                  </p>
-                ) : optionsError && !options ? (
-                  <p
-                    aria-live="polite"
-                    className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
-                    role="alert"
-                  >
-                    {t("optionsError")}
-                  </p>
-                ) : options ? (
-                  <fieldset
-                    className="flex min-w-0 flex-col gap-4"
-                    disabled={busy || Boolean(intent.attempt)}
-                  >
-                    <p
-                      className="rounded-md border border-line-soft bg-ivory/50 px-3 py-2 text-sm text-ink-2"
-                      role="note"
-                    >
-                      {t(
-                        options.qualification?.freshness === "current" &&
-                          options.qualification.decision === "ready"
-                          ? "admission.triageAccepted"
-                          : options.qualification?.freshness === "stale"
-                            ? "admission.triageStale"
-                            : options.qualification?.decision &&
-                                options.qualification.decision !== "ready"
-                              ? "admission.triageNegative"
-                              : options.qualification?.sourceFailure ||
-                                  options.qualification?.candidate
-                                    ?.publicationReason ===
-                                    "qualification_source_failed"
-                                ? "admission.triageFailed"
-                                : "admission.triageMissing",
-                      )}
-                    </p>
-                    {options.qualification?.sourceFailure ? (
-                      <TaskQualificationSourceFailureNotice
-                        failure={options.qualification.sourceFailure}
-                      />
-                    ) : null}
-                    {replacement ? (
-                      <p role="note">
-                        {t("admission.replaceHint")}{" "}
-                        {t("admission.replacementRevision", {
-                          previous:
-                            intent.receipt?.taskRevision ??
-                            options.task.revision,
-                          current: options.task.revision,
-                        })}
-                      </p>
-                    ) : null}
-                    {options.enforcementRefusal ? (
-                      <TaskEnforcementRefusalNotice
-                        refusal={options.enforcementRefusal}
-                      />
-                    ) : intent.errorReason ===
-                        "flow_settings_enforcement_refused" &&
-                      intent.enforcementRefusal ? (
-                      <TaskEnforcementRefusalNotice
-                        refusal={intent.enforcementRefusal}
-                      />
-                    ) : intent.errorReason ? (
-                      <p role="alert">
-                        {t(taskLaunchReasonKey(intent.errorReason))}
-                      </p>
-                    ) : null}
-                    {previewPending && !optionsError ? (
-                      <p role="status">{t("loading")}</p>
-                    ) : null}
-                    {optionsError ? (
-                      <div>
-                        <p role="alert">{t("optionsError")}</p>
-                        <Button
-                          className={retryButtonClass}
-                          isDisabled={busy || pending || savingBinding !== null}
-                          size="sm"
-                          type="button"
-                          variant="outline"
-                          onClick={retryPreview}
-                        >
-                          <ArrowPathIcon
-                            aria-hidden="true"
-                            className="size-4"
-                          />
-                          {t("retryPreview")}
-                        </Button>
-                      </div>
-                    ) : null}
-                    {!launchVerdict?.launchable ? (
-                      <p className="rounded-[8px] border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] text-amber">
-                        {unconfigured
-                          ? t("unconfiguredHint")
-                          : t("disabledReason", {
-                              reason: launchUnavailableReason,
-                            })}
-                      </p>
-                    ) : null}
+                </div>
+              ) : null}
+              <div className="flex flex-col gap-1">
+                <span className={fieldLabelClass}>
+                  {t("flow")}
+                  {flowId !== options.selectedFlowId ? (
+                    <b className="ml-2 text-amber">{t("override")}</b>
+                  ) : null}
+                </span>
+                <LaunchSelect
+                  disabled={busy || pending || savingBinding !== null}
+                  label={t("flow")}
+                  options={flowOptions}
+                  value={flowId}
+                  onChange={(value) => {
+                    setOptionsError(false);
+                    setFlowRunnerDraft(null);
+                    setFlowId(value);
+                  }}
+                />
+                {options.selectedFlowRevisionId ? (
+                  <span className="break-all font-mono text-[10px] text-mute">
+                    {t("selectedFlowRevision", {
+                      revision: options.selectedFlowRevisionId,
+                    })}
+                  </span>
+                ) : null}
+              </div>
 
-                    <div className="grid gap-3 md:grid-cols-2">
-                      {hostOptions.length > 1 && !scheduleMode ? (
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <span className={fieldLabelClass}>
-                            {t("executionHost")}
-                          </span>
-                          <LaunchSelect
-                            disabled={busy || pending || savingBinding !== null}
-                            label={t("executionHost")}
-                            options={hostOptions}
-                            value={executionHostId ?? "default"}
-                            onChange={(value) => {
-                              setOptionsError(false);
-                              setExecutionHostId(value === "default" ? undefined : value);
-                            }}
-                          />
-                        </div>
-                      ) : null}
-                      <label className="flex flex-col gap-1">
-                        <span className={fieldLabelClass}>
-                          {t("flow")}
-                          {flowId !== options.selectedFlowId ? (
-                            <b className="ml-2 text-amber">{t("override")}</b>
-                          ) : null}
-                        </span>
-                        <LaunchSelect
-                          disabled={busy || pending || savingBinding !== null}
-                          label={t("flow")}
-                          options={flowOptions}
-                          value={flowId}
-                          onChange={(value) => {
-                            setOptionsError(false);
-                            setFlowRunnerDraft(null);
-                            setFlowId(value);
-                          }}
-                        />
-                        {options.selectedFlowRevisionId ? (
-                          <span className="break-all font-mono text-[10px] text-mute">
-                            {t("selectedFlowRevision", {
-                              revision: options.selectedFlowRevisionId,
-                            })}
-                          </span>
-                        ) : null}
-                      </label>
+              {options.runners.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  <span className={fieldLabelClass}>
+                    {t("runnerModel")} · {t("thisLaunch")}
+                    {runnerId !== (options.selectedRunnerId ?? "") ? (
+                      <b className="ml-2 text-amber">{t("override")}</b>
+                    ) : null}
+                  </span>
+                  <LaunchSelect
+                    disabled={
+                      busy ||
+                      pending ||
+                      savingBinding !== null ||
+                      runnerTargetPending
+                    }
+                    label={t("runnerModel")}
+                    options={runnerOptions}
+                    value={runnerId}
+                    onChange={(value) => {
+                      setOptionsError(false);
+                      chooseRunnerForLaunch(
+                        null,
+                        value === options.selectedRunnerId ? "" : value,
+                      );
+                    }}
+                  />
+                  <span className="font-mono text-[10px] text-mute">
+                    {t("pinnedModel", {
+                      model:
+                        options.runners.find((r) => r.id === runnerId)
+                          ?.pinnedModel.model ?? "-",
+                    })}
+                  </span>
+                </div>
+              ) : null}
+            </div>
 
-                      {options.runners.length > 0 ? (
-                        <label className="flex flex-col gap-1">
-                          <span className={fieldLabelClass}>
-                            {t("runnerModel")} · {t("thisLaunch")}
-                            {runnerId !== (options.selectedRunnerId ?? "") ? (
-                              <b className="ml-2 text-amber">{t("override")}</b>
-                            ) : null}
-                          </span>
+            {flowRunnerDraft ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span>{t("runnerDraftScope")}</span>
+                <Button
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    setFlowRunnerDraft(null);
+                    setOptionsError(false);
+                  }}
+                >
+                  {t("runnerDraftClear")}
+                </Button>
+              </div>
+            ) : null}
+            {runnerSlots.length > 0 ? (
+              <div
+                className="rounded-[8px] border border-line-soft px-3 py-2 text-[12px]"
+                data-testid="launch-runner-slots"
+              >
+                <p className="font-semibold">{t("flowRunners")}</p>
+                <p className="mt-1 text-mute">
+                  {t(
+                    options.canConfigureRunnerBindings
+                      ? "runnerBindingScope"
+                      : "runnerBindingAdminNeeded",
+                    {
+                      project: options.task.projectSlug,
+                      revision:
+                        options.enabledFlowRevisionId?.slice(0, 12) ?? "—",
+                    },
+                  )}
+                </p>
+                <ul className="mt-2 divide-y divide-line-soft">
+                  {runnerSlots.map((slot) => {
+                    const bindingKey = `${options.selectedFlowRevisionId}:${slot.slotKey}`;
+                    const choice =
+                      bindingChoices[bindingKey] ?? slot.mappedRunnerId ?? "";
+                    const rowFeedback = bindingFeedback[bindingKey];
+
+                    return (
+                      <li
+                        key={slot.slotKey}
+                        className={clsx(
+                          "py-3 first:pt-1 last:pb-1",
+                          slot.errorCode ? "text-danger" : "text-mute",
+                        )}
+                      >
+                        {slot.errorCode
+                          ? t("runnerSlotUnresolved", {
+                              role: slot.label,
+                            })
+                          : t("runnerSlotResolved", {
+                              role: slot.label,
+                              runner: slot.runnerId ?? "",
+                            })}
+                        <p className="mt-1 text-mute">
+                          {slot.mappedRunnerId
+                            ? t("runnerBindingExplicit", {
+                                runner: slot.mappedRunnerId,
+                              })
+                            : t("runnerBindingAutomatic")}
+                        </p>
+                        {options.canConfigureRunnerBindings &&
+                        slot.slotKey !==
+                          `session:${options.primarySessionName ?? "default"}` ? (
                           <LaunchSelect
                             disabled={
                               busy ||
@@ -2034,862 +2078,692 @@ function LaunchPopoverContent({
                               savingBinding !== null ||
                               runnerTargetPending
                             }
-                            label={t("runnerModel")}
-                            options={runnerOptions}
-                            value={runnerId}
-                            onChange={(value) => {
-                              setOptionsError(false);
-                              chooseRunnerForLaunch(
-                                null,
-                                value === options.selectedRunnerId ? "" : value,
-                              );
-                            }}
-                          />
-                          <span className="font-mono text-[10px] text-mute">
-                            {t("pinnedModel", {
-                              model:
-                                options.runners.find((r) => r.id === runnerId)
-                                  ?.pinnedModel.model ?? "-",
+                            label={t("runnerDraftSlot", {
+                              role: slot.label,
                             })}
-                          </span>
-                        </label>
-                      ) : null}
-                    </div>
-
-                    {flowRunnerDraft ? (
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span>{t("runnerDraftScope")}</span>
-                        <Button
-                          size="sm"
-                          type="button"
-                          variant="outline"
-                          onClick={() => {
-                            setFlowRunnerDraft(null);
-                            setOptionsError(false);
-                          }}
-                        >
-                          {t("runnerDraftClear")}
-                        </Button>
-                      </div>
-                    ) : null}
-                    {runnerSlots.length > 0 ? (
-                      <div
-                        className="rounded-[8px] border border-line-soft px-3 py-2 text-[12px]"
-                        data-testid="launch-runner-slots"
-                      >
-                        <p className="font-semibold">{t("flowRunners")}</p>
-                        <p className="mt-1 text-mute">
-                          {t(
-                            options.canConfigureRunnerBindings
-                              ? "runnerBindingScope"
-                              : "runnerBindingAdminNeeded",
-                            {
-                              project: options.task.projectSlug,
-                              revision:
-                                options.enabledFlowRevisionId?.slice(0, 12) ??
-                                "—",
-                            },
-                          )}
-                        </p>
-                        <ul className="mt-2 divide-y divide-line-soft">
-                          {runnerSlots.map((slot) => {
-                            const bindingKey = `${options.selectedFlowRevisionId}:${slot.slotKey}`;
-                            const choice =
-                              bindingChoices[bindingKey] ??
-                              slot.mappedRunnerId ??
-                              "";
-                            const rowFeedback = bindingFeedback[bindingKey];
-
-                            return (
-                              <li
-                                key={slot.slotKey}
-                                className={clsx(
-                                  "py-3 first:pt-1 last:pb-1",
-                                  slot.errorCode ? "text-danger" : "text-mute",
-                                )}
-                              >
-                                {slot.errorCode
-                                  ? t("runnerSlotUnresolved", {
-                                      role: slot.label,
-                                    })
-                                  : t("runnerSlotResolved", {
-                                      role: slot.label,
-                                      runner: slot.runnerId ?? "",
-                                    })}
-                                <p className="mt-1 text-mute">
-                                  {slot.mappedRunnerId
-                                    ? t("runnerBindingExplicit", {
-                                        runner: slot.mappedRunnerId,
-                                      })
-                                    : t("runnerBindingAutomatic")}
-                                </p>
-                                {options.canConfigureRunnerBindings &&
-                                slot.slotKey !==
-                                  `session:${options.primarySessionName ?? "default"}` ? (
-                                  <LaunchSelect
-                                    disabled={
-                                      busy ||
-                                      pending ||
-                                      savingBinding !== null ||
-                                      runnerTargetPending
-                                    }
-                                    label={t("runnerDraftSlot", {
-                                      role: slot.label,
-                                    })}
-                                    options={[
-                                      {
-                                        id: "",
-                                        label: t("runnerDraftInherit"),
-                                      },
-                                      ...runnerOptions.filter(
-                                        (option) => option.id !== "",
-                                      ),
-                                    ]}
-                                    value={
-                                      flowRunnerDraft?.slots?.[slot.slotKey] ??
-                                      ""
-                                    }
-                                    onChange={(value) =>
-                                      chooseRunnerForLaunch(slot.slotKey, value)
-                                    }
-                                  />
-                                ) : null}
-                                {options.canConfigureRunnerBindings &&
-                                options.selectedFlowRevisionId &&
-                                options.selectedFlowRevisionId ===
-                                  (options.enabledFlowRevisionId ??
-                                    options.selectedFlowRevisionId) &&
-                                !Object.values(packageVersions).includes(
-                                  "try_once",
-                                ) ? (
-                                  <div className="mt-2 flex flex-wrap items-end gap-2">
-                                    <label className="flex min-w-0 flex-1 flex-col gap-1">
-                                      <span>
-                                        {t("runnerBindingRunner", {
-                                          role: slot.label,
-                                        })}
-                                      </span>
-                                      <LaunchSelect
-                                        disabled={
-                                          busy ||
-                                          pending ||
-                                          savingBinding !== null ||
-                                          previewPending ||
-                                          optionsError
-                                        }
-                                        label={t("runnerBindingRunner", {
-                                          role: slot.label,
-                                        })}
-                                        options={[
-                                          {
-                                            id: "",
-                                            label: t("runnerBindingClear"),
-                                          },
-                                          ...options.runners
-                                            .filter(
-                                              (runner) =>
-                                                runner.enabled &&
-                                                runner.readinessStatus ===
-                                                  "Ready",
-                                            )
-                                            .map((runner) => ({
-                                              id: runner.id,
-                                              label: runnerLabel(runner),
-                                            })),
-                                        ]}
-                                        value={choice}
-                                        onChange={(value) =>
-                                          setBindingChoices((current) => ({
-                                            ...current,
-                                            [bindingKey]: value,
-                                          }))
-                                        }
-                                      />
-                                    </label>
-                                    <Button
-                                      aria-label={t("runnerBindingSaveRole", {
-                                        role: slot.label,
-                                      })}
-                                      isDisabled={
-                                        busy ||
-                                        pending ||
-                                        savingBinding !== null ||
-                                        rowFeedback === "unknown" ||
-                                        choice === (slot.mappedRunnerId ?? "")
-                                      }
-                                      size="sm"
-                                      type="button"
-                                      variant="outline"
-                                      onClick={() =>
-                                        void saveRunnerBinding(slot, choice)
-                                      }
-                                    >
-                                      {t("runnerBindingSave")}
-                                    </Button>
-                                  </div>
-                                ) : null}
-                                {savingBinding === bindingKey ? (
-                                  <p
-                                    className="mt-1.5 flex items-center gap-1.5 text-mute"
-                                    role="status"
-                                  >
-                                    <ArrowPathIcon
-                                      aria-hidden="true"
-                                      className="size-3 animate-spin motion-reduce:animate-none"
-                                    />
-                                    {t("runnerBindingSaving")}
-                                  </p>
-                                ) : null}
-                                {rowFeedback === "saved" ? (
-                                  <p
-                                    className="mt-1.5 flex items-center gap-1.5 text-mute"
-                                    role="status"
-                                  >
-                                    <CheckIcon
-                                      aria-hidden="true"
-                                      className="size-3 text-accent-4"
-                                    />
-                                    {t("runnerBindingSaved")}
-                                  </p>
-                                ) : null}
-                                {rowFeedback === "failed" ||
-                                rowFeedback === "unknown" ? (
-                                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                                    <p
-                                      className="flex-1 text-danger"
-                                      role="alert"
-                                    >
-                                      {t(
-                                        rowFeedback === "unknown"
-                                          ? "runnerBindingSaveUnknown"
-                                          : "runnerBindingSaveFailed",
-                                      )}
-                                    </p>
-                                    <Button
-                                      aria-label={t(
-                                        rowFeedback === "unknown"
-                                          ? "runnerBindingCheckRole"
-                                          : "runnerBindingRetryRole",
-                                        { role: slot.label },
-                                      )}
-                                      className={retryButtonClass}
-                                      isDisabled={
-                                        busy ||
-                                        pending ||
-                                        savingBinding !== null ||
-                                        previewPending ||
-                                        optionsError
-                                      }
-                                      size="sm"
-                                      type="button"
-                                      variant="outline"
-                                      onClick={() =>
-                                        rowFeedback === "unknown"
-                                          ? void checkRunnerBinding(
-                                              slot,
-                                              choice,
-                                            )
-                                          : void saveRunnerBinding(slot, choice)
-                                      }
-                                    >
-                                      <ArrowPathIcon
-                                        aria-hidden="true"
-                                        className="size-3"
-                                      />
-                                      {t(
-                                        rowFeedback === "unknown"
-                                          ? "runnerBindingCheck"
-                                          : "runnerBindingRetry",
-                                      )}
-                                    </Button>
-                                  </div>
-                                ) : null}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        {runnerSlots.some((slot) => slot.errorCode) ? (
-                          <a
-                            className="mt-2 inline-block underline"
-                            href={`/projects/${encodeURIComponent(options.task.projectSlug)}?tab=settings`}
-                          >
-                            {t("configureRunnerBindings")}
-                          </a>
-                        ) : null}
-                      </div>
-                    ) : null}
-
-                    <details
-                      className="rounded-[10px] border border-line-soft bg-ivory/50 p-3"
-                      data-testid="launch-advanced-options"
-                    >
-                      <summary className="cursor-pointer font-mono text-[11px] font-semibold text-mute hover:text-ink">
-                        {t("advanced")}
-                      </summary>
-                      <div className="mt-3 grid gap-3 md:grid-cols-2">
-                        <label className="flex flex-col gap-1">
-                          <span className={fieldLabelClass}>
-                            {tRun("baseBranch")}
-                            {baseBranch !==
-                            (options.defaultBaseBranch ??
-                              branchFallback(options)) ? (
-                              <b className="ml-2 text-amber">{t("override")}</b>
-                            ) : null}
-                          </span>
-                          <LaunchSelect
-                            label={tRun("baseBranch")}
-                            options={branchOptions}
-                            value={baseBranch}
-                            onChange={setBaseBranch}
+                            options={[
+                              {
+                                id: "",
+                                label: t("runnerDraftInherit"),
+                              },
+                              ...runnerOptions.filter(
+                                (option) => option.id !== "",
+                              ),
+                            ]}
+                            value={flowRunnerDraft?.slots?.[slot.slotKey] ?? ""}
+                            onChange={(value) =>
+                              chooseRunnerForLaunch(slot.slotKey, value)
+                            }
                           />
-                        </label>
-                        {!publishesBranch ? (
-                          <label className="flex flex-col gap-1">
-                            <span className={fieldLabelClass}>
-                              {tRun("targetBranch")}
-                              {targetBranch !==
-                              (options.defaultTargetBranch ??
-                                branchFallback(options)) ? (
-                                <b className="ml-2 text-amber">
-                                  {t("override")}
-                                </b>
-                              ) : null}
-                            </span>
-                            <LaunchSelect
-                              label={tRun("targetBranch")}
-                              options={branchOptions}
-                              value={targetBranch}
-                              onChange={setTargetBranch}
-                            />
-                          </label>
                         ) : null}
-                      </div>
-
-                      {runnerResolutionWarnings.length > 0 ? (
-                        <div
-                          className="flex gap-2 rounded-[8px] border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"
-                          role="status"
-                        >
-                          <ExclamationTriangleIcon
-                            aria-hidden="true"
-                            className="mt-[1px] size-4 shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <p className="font-semibold">
-                              {t("runnerResolutionWarningTitle")}
-                            </p>
-                            <ul className="mt-1 flex list-disc flex-col gap-1 pl-4 font-mono text-[10px] leading-snug">
-                              {runnerResolutionWarnings.map((warning) => (
-                                <li key={warning.slotKey}>{warning.message}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        </div>
-                      ) : null}
-
-                      {options.availablePackageVersions.length > 0 ? (
-                        <details
-                          className="rounded-[10px] border border-amber-line bg-amber-soft/40 p-3"
-                          data-testid="launch-package-versions"
-                          open={packageVersionsOpen}
-                          onToggle={(event) =>
-                            setPackageVersionsOpen(event.currentTarget.open)
-                          }
-                        >
-                          <summary className="mb-1 flex cursor-pointer items-center justify-between gap-3">
-                            <h3 className="text-[13px] font-semibold text-ink">
-                              {t("packageVersions")}
-                            </h3>
-                            {Object.values(packageVersions).some(
-                              (v) => v !== "keep",
-                            ) ? (
-                              <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
-                                {t("override")}
+                        {options.canConfigureRunnerBindings &&
+                        options.selectedFlowRevisionId &&
+                        options.selectedFlowRevisionId ===
+                          (options.enabledFlowRevisionId ??
+                            options.selectedFlowRevisionId) &&
+                        !Object.values(packageVersions).includes("try_once") ? (
+                          <div className="mt-2 flex flex-wrap items-end gap-2">
+                            <div className="flex min-w-0 flex-1 flex-col gap-1">
+                              <span>
+                                {t("runnerBindingRunner", {
+                                  role: slot.label,
+                                })}
                               </span>
-                            ) : null}
-                          </summary>
-                          <p className="mb-2 font-mono text-[10px] text-mute">
-                            {t("packageVersionsHint")}
-                          </p>
-                          <div className="flex flex-col gap-3">
-                            {options.availablePackageVersions.map((pkg) => (
-                              <div
-                                key={pkg.packageInstallId}
-                                className="flex flex-col gap-1"
-                              >
-                                <span className={fieldLabelClass}>
-                                  {pkg.localPackageName}
-                                  <span className="ml-2 font-normal normal-case text-mute">
-                                    {pkg.newerVersionLabel
-                                      ? t("packageVersionNewer", {
-                                          current: pkg.currentVersionLabel,
-                                          next: pkg.newerVersionLabel,
-                                        })
-                                      : t("packageVersionUncut", {
-                                          current: pkg.currentVersionLabel,
-                                        })}
-                                  </span>
-                                </span>
-                                <LaunchSelect
-                                  label={pkg.localPackageName}
-                                  options={pkg.offeredOptions.map((opt) => ({
-                                    id: opt,
-                                    disabled:
-                                      (opt === "adopt" &&
-                                        !options.canManagePackages) ||
-                                      (opt === "cut_and_adopt" &&
-                                        !options.canCutPackages),
-                                    label: t(`packageVersionOption.${opt}`),
-                                  }))}
-                                  value={
-                                    packageVersions[pkg.packageInstallId] ??
-                                    "keep"
-                                  }
-                                  onChange={(value: VersionChoice) => {
-                                    setOptionsError(false);
-                                    setFlowRunnerDraft(null);
-                                    setPackageVersions((prev) => ({
-                                      ...prev,
-                                      [pkg.packageInstallId]: value,
-                                    }));
-                                  }}
-                                />
-                                {packageVersions[pkg.packageInstallId] ===
-                                  "adopt" ||
-                                packageVersions[pkg.packageInstallId] ===
-                                  "cut_and_adopt" ? (
-                                  <div className="flex flex-col gap-2">
-                                    <p role="note">
-                                      {t("admission.setupRequired")}
-                                    </p>
-                                    <Button
-                                      isDisabled={
-                                        busy ||
-                                        (packageVersions[
-                                          pkg.packageInstallId
-                                        ] === "cut_and_adopt"
-                                          ? !options.canCutPackages
-                                          : !options.canManagePackages)
-                                      }
-                                      size="sm"
-                                      type="button"
-                                      variant="outline"
-                                      onClick={() =>
-                                        void applyPackageUpdate(pkg)
-                                      }
-                                    >
-                                      {t("admission.applyPackage")}
-                                    </Button>
-                                  </div>
-                                ) : null}
-                                {packageVersions[pkg.packageInstallId] ===
-                                "try_once" ? (
-                                  <span className="font-mono text-[10px] text-mute">
-                                    {t("packageVersionTryOnceHint")}
-                                  </span>
-                                ) : null}
-                              </div>
-                            ))}
-                            {setupNotice ? (
-                              <p role="status">{setupNotice}</p>
-                            ) : null}
+                              <LaunchSelect
+                                disabled={
+                                  busy ||
+                                  pending ||
+                                  savingBinding !== null ||
+                                  previewPending ||
+                                  optionsError
+                                }
+                                label={t("runnerBindingRunner", {
+                                  role: slot.label,
+                                })}
+                                options={[
+                                  {
+                                    id: "",
+                                    label: t("runnerBindingClear"),
+                                  },
+                                  ...options.runners
+                                    .filter(
+                                      (runner) =>
+                                        runner.enabled &&
+                                        runner.readinessStatus === "Ready",
+                                    )
+                                    .map((runner) => ({
+                                      id: runner.id,
+                                      label: runnerLabel(runner),
+                                    })),
+                                ]}
+                                value={choice}
+                                onChange={(value) =>
+                                  setBindingChoices((current) => ({
+                                    ...current,
+                                    [bindingKey]: value,
+                                  }))
+                                }
+                              />
+                            </div>
+                            <Button
+                              aria-label={t("runnerBindingSaveRole", {
+                                role: slot.label,
+                              })}
+                              isDisabled={
+                                busy ||
+                                pending ||
+                                savingBinding !== null ||
+                                rowFeedback === "unknown" ||
+                                choice === (slot.mappedRunnerId ?? "")
+                              }
+                              size="sm"
+                              type="button"
+                              variant="secondary"
+                              onClick={() =>
+                                void saveRunnerBinding(slot, choice)
+                              }
+                            >
+                              {t("runnerBindingSave")}
+                            </Button>
                           </div>
-                        </details>
-                      ) : null}
-
-                      <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
-                        <div className="mb-2 flex items-center justify-between gap-3">
-                          <h3 className="text-[13px] font-semibold text-ink">
-                            {t("deliveryPolicy")}
-                          </h3>
-                          {defaultPolicy &&
-                          policyChanged(currentPolicy, defaultPolicy) ? (
-                            <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
-                              {t("override")}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="grid gap-3 md:grid-cols-3">
-                          <label className="flex flex-col gap-1">
-                            <span className={fieldLabelClass}>
-                              {t("strategy")}
-                            </span>
-                            <LaunchSelect
-                              label={t("strategy")}
-                              options={strategyOptions}
-                              value={policyStrategy}
-                              onChange={setPolicyStrategy}
+                        ) : null}
+                        {savingBinding === bindingKey ? (
+                          <p
+                            className="mt-1.5 flex items-center gap-1.5 text-mute"
+                            role="status"
+                          >
+                            <ArrowPathIcon
+                              aria-hidden="true"
+                              className="size-3 animate-spin motion-reduce:animate-none"
                             />
-                          </label>
-                          {!publishesBranch ? (
-                            <>
-                              <label className="flex flex-col gap-1">
-                                <span className={fieldLabelClass}>
-                                  {t("push")}
-                                </span>
-                                <LaunchSelect
-                                  label={t("push")}
-                                  options={pushOptions}
-                                  value={currentPolicy.push}
-                                  onChange={setPolicyPush}
-                                />
-                              </label>
-                              <label className="flex flex-col gap-1">
-                                <span className={fieldLabelClass}>
-                                  {t("trigger")}
-                                </span>
-                                <LaunchSelect
-                                  label={t("trigger")}
-                                  options={triggerOptions}
-                                  value={currentPolicy.trigger}
-                                  onChange={setPolicyTrigger}
-                                />
-                              </label>
-                            </>
-                          ) : null}
-                        </div>
-                      </div>
-                    </details>
+                            {t("runnerBindingSaving")}
+                          </p>
+                        ) : null}
+                        {rowFeedback === "saved" ? (
+                          <p
+                            className="mt-1.5 flex items-center gap-1.5 text-mute"
+                            role="status"
+                          >
+                            <CheckIcon
+                              aria-hidden="true"
+                              className="size-3 text-accent-4"
+                            />
+                            {t("runnerBindingSaved")}
+                          </p>
+                        ) : null}
+                        {rowFeedback === "failed" ||
+                        rowFeedback === "unknown" ? (
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <p className="flex-1 text-danger" role="alert">
+                              {t(
+                                rowFeedback === "unknown"
+                                  ? "runnerBindingSaveUnknown"
+                                  : "runnerBindingSaveFailed",
+                              )}
+                            </p>
+                            <Button
+                              aria-label={t(
+                                rowFeedback === "unknown"
+                                  ? "runnerBindingCheckRole"
+                                  : "runnerBindingRetryRole",
+                                { role: slot.label },
+                              )}
+                              isDisabled={
+                                busy ||
+                                pending ||
+                                savingBinding !== null ||
+                                previewPending ||
+                                optionsError
+                              }
+                              size="sm"
+                              type="button"
+                              variant="secondary"
+                              onClick={() =>
+                                rowFeedback === "unknown"
+                                  ? void checkRunnerBinding(slot, choice)
+                                  : void saveRunnerBinding(slot, choice)
+                              }
+                            >
+                              <ArrowPathIcon
+                                aria-hidden="true"
+                                className="size-3"
+                              />
+                              {t(
+                                rowFeedback === "unknown"
+                                  ? "runnerBindingCheck"
+                                  : "runnerBindingRetry",
+                              )}
+                            </Button>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+                {runnerSlots.some((slot) => slot.errorCode) ? (
+                  <a
+                    className="mt-2 inline-block underline"
+                    href={`/projects/${encodeURIComponent(options.task.projectSlug)}?tab=settings`}
+                  >
+                    {t("configureRunnerBindings")}
+                  </a>
+                ) : null}
+              </div>
+            ) : null}
 
-                    {publicationSelection !== null && (
-                      <label className="flex items-start gap-2 text-sm text-ink">
-                        <input
-                          checked={allowFlowPublication}
-                          type="checkbox"
-                          onChange={(event) =>
-                            setAuthorizedPublication(
-                              event.target.checked
-                                ? publicationSelection
-                                : null,
-                            )
+            <details
+              className="rounded-[10px] border border-line-soft bg-ivory/50 p-3"
+              data-testid="launch-advanced-options"
+            >
+              <summary className="cursor-pointer font-mono text-[11px] font-semibold text-mute hover:text-ink">
+                {t("advanced")}
+              </summary>
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <span className={fieldLabelClass}>
+                    {tRun("baseBranch")}
+                    {baseBranch !==
+                    (options.defaultBaseBranch ?? branchFallback(options)) ? (
+                      <b className="ml-2 text-amber">{t("override")}</b>
+                    ) : null}
+                  </span>
+                  <LaunchSelect
+                    label={tRun("baseBranch")}
+                    options={branchOptions}
+                    value={baseBranch}
+                    onChange={setBaseBranch}
+                  />
+                </div>
+                {!publishesBranch ? (
+                  <div className="flex flex-col gap-1">
+                    <span className={fieldLabelClass}>
+                      {tRun("targetBranch")}
+                      {targetBranch !==
+                      (options.defaultTargetBranch ??
+                        branchFallback(options)) ? (
+                        <b className="ml-2 text-amber">{t("override")}</b>
+                      ) : null}
+                    </span>
+                    <LaunchSelect
+                      label={tRun("targetBranch")}
+                      options={branchOptions}
+                      value={targetBranch}
+                      onChange={setTargetBranch}
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              {runnerResolutionWarnings.length > 0 ? (
+                <div
+                  className="flex gap-2 rounded-[8px] border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"
+                  role="status"
+                >
+                  <ExclamationTriangleIcon
+                    aria-hidden="true"
+                    className="mt-[1px] size-4 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-semibold">
+                      {t("runnerResolutionWarningTitle")}
+                    </p>
+                    <ul className="mt-1 flex list-disc flex-col gap-1 pl-4 font-mono text-[10px] leading-snug">
+                      {runnerResolutionWarnings.map((warning) => (
+                        <li key={warning.slotKey}>{warning.message}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              ) : null}
+
+              {options.availablePackageVersions.length > 0 ? (
+                <details
+                  className="rounded-[10px] border border-amber-line bg-amber-soft/40 p-3"
+                  data-testid="launch-package-versions"
+                  open={packageVersionsOpen}
+                  onToggle={(event) =>
+                    setPackageVersionsOpen(event.currentTarget.open)
+                  }
+                >
+                  <summary className="mb-1 flex cursor-pointer items-center justify-between gap-3">
+                    <h3 className="text-[13px] font-semibold text-ink">
+                      {t("packageVersions")}
+                    </h3>
+                    {Object.values(packageVersions).some(
+                      (v) => v !== "keep",
+                    ) ? (
+                      <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
+                        {t("override")}
+                      </span>
+                    ) : null}
+                  </summary>
+                  <p className="mb-2 font-mono text-[10px] text-mute">
+                    {t("packageVersionsHint")}
+                  </p>
+                  <div className="flex flex-col gap-3">
+                    {options.availablePackageVersions.map((pkg) => (
+                      <div
+                        key={pkg.packageInstallId}
+                        className="flex flex-col gap-1"
+                      >
+                        <span className={fieldLabelClass}>
+                          {pkg.localPackageName}
+                          <span className="ml-2 font-normal normal-case text-mute">
+                            {pkg.newerVersionLabel
+                              ? t("packageVersionNewer", {
+                                  current: pkg.currentVersionLabel,
+                                  next: pkg.newerVersionLabel,
+                                })
+                              : t("packageVersionUncut", {
+                                  current: pkg.currentVersionLabel,
+                                })}
+                          </span>
+                        </span>
+                        <LaunchSelect
+                          label={pkg.localPackageName}
+                          options={pkg.offeredOptions.map((opt) => ({
+                            id: opt,
+                            disabled:
+                              (opt === "adopt" && !options.canManagePackages) ||
+                              (opt === "cut_and_adopt" &&
+                                !options.canCutPackages),
+                            label: t(`packageVersionOption.${opt}`),
+                          }))}
+                          value={
+                            packageVersions[pkg.packageInstallId] ?? "keep"
                           }
-                        />
-                        {t("authorizeFlowPublication")}
-                      </label>
-                    )}
-                    {(options.autonomousCompletionAvailable ||
-                      execCompletion) && (
-                      <label className="flex items-start gap-2 text-sm text-ink">
-                        <input
-                          checked={execCompletion}
-                          disabled={
-                            !execCompletion &&
-                            (!options.autonomousCompletionAvailable ||
-                              execChecks !== "strict")
-                          }
-                          type="checkbox"
-                          onChange={(event) => {
-                            setExecCompletion(event.target.checked);
-                            setExecutionEdits(
-                              (current) =>
-                                new Set([...current, "autonomousCompletion"]),
-                            );
+                          onChange={(value: VersionChoice) => {
+                            setOptionsError(false);
+                            setFlowRunnerDraft(null);
+                            setPackageVersions((prev) => ({
+                              ...prev,
+                              [pkg.packageInstallId]: value,
+                            }));
                           }}
                         />
-                        {t("allowAutonomousCompletion")}
-                      </label>
-                    )}
-
-                    <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
-                      <div className="mb-2 flex items-center justify-between gap-3">
-                        <h3 className="text-[13px] font-semibold text-ink">
-                          {t("executionControl")}
-                        </h3>
-                        {execChanged ? (
-                          <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
-                            {t("override")}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="grid items-end gap-3 md:grid-cols-2">
-                        <label className="flex flex-col gap-1">
-                          <span className={fieldLabelClass}>
-                            {t("execPreset")}
-                          </span>
-                          <LaunchSelect
-                            label={t("execPreset")}
-                            options={execPresetOptions}
-                            value={execPreset}
-                            onChange={onExecPresetChange}
-                          />
-                        </label>
-                        <button
-                          aria-expanded={execAdvancedOpen}
-                          className="h-9 self-end text-left font-mono text-[10.5px] text-mute hover:text-ink"
-                          type="button"
-                          onClick={() => setExecAdvancedOpen((v) => !v)}
-                        >
-                          {execAdvancedOpen
-                            ? t("execAdvancedHide")
-                            : t("execAdvancedShow")}
-                        </button>
-                      </div>
-                      {execAdvancedOpen ? (
-                        <div className="mt-3 grid gap-3 md:grid-cols-3">
-                          <label className="flex flex-col gap-1">
-                            <span className={fieldLabelClass}>
-                              {t("execChecks")}
-                            </span>
-                            <LaunchSelect
-                              label={t("execChecks")}
-                              options={execChecksOptions}
-                              value={execChecks}
-                              onChange={(value) => {
-                                setExecChecks(value);
-                                setExecutionEdits(
-                                  (current) => new Set([...current, "checks"]),
-                                );
-                              }}
-                            />
-                          </label>
-                          <label className="flex flex-col gap-1">
-                            <span className={fieldLabelClass}>
-                              {t("execHumanGate")}
-                            </span>
-                            <LaunchSelect
-                              label={t("execHumanGate")}
-                              options={execHumanGateOptions}
-                              value={execHumanGate}
-                              onChange={(value) => {
-                                setExecHumanGate(value);
-                                setExecutionEdits(
-                                  (current) =>
-                                    new Set([...current, "humanGate"]),
-                                );
-                              }}
-                            />
-                          </label>
-                          <label className="flex flex-col gap-1">
-                            <span className={fieldLabelClass}>
-                              {t("execPromotion")}
-                            </span>
-                            <LaunchSelect
-                              label={t("execPromotion")}
-                              options={execPromotionOptions}
-                              value={execPromotion}
-                              onChange={(value) => {
-                                setExecPromotion(value);
-                                setExecutionEdits(
-                                  (current) =>
-                                    new Set([...current, "promotion"]),
-                                );
-                              }}
-                            />
-                          </label>
-                        </div>
-                      ) : null}
-                      {execAdvancedOpen && execGuardActive ? (
-                        <p className="mt-2 font-mono text-[10px] text-mute">
-                          {t("execNoBlindShip")}
-                        </p>
-                      ) : null}
-                    </div>
-
-                    <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
-                      <div className="mb-2 flex items-center justify-between gap-3">
-                        <h3 className="text-[13px] font-semibold text-ink">
-                          {t("budgetTitle")}
-                        </h3>
-                        <button
-                          aria-expanded={execBudgetOpen}
-                          className="font-mono text-[10.5px] text-mute hover:text-ink"
-                          type="button"
-                          onClick={() => setExecBudgetOpen((v) => !v)}
-                        >
-                          {execBudgetOpen ? t("budgetHide") : t("budgetShow")}
-                        </button>
-                      </div>
-                      <p className="font-mono text-[10px] text-mute">
-                        {t("budgetHint")}
-                      </p>
-                      {execBudgetOpen ? (
-                        <div className="mt-3 flex flex-col gap-3">
-                          {(["run", "task", "tree"] as const).map((scope) => (
-                            <BudgetScopeFields
-                              key={scope}
-                              fieldLabels={budgetFieldLabels}
-                              fieldPlaceholders={budgetFieldPlaceholders}
-                              heading={t(`budgetScope.${scope}`)}
-                              invalidLabel={t("budgetInvalid")}
-                              scope={scope}
-                              values={execBudget[scope] ?? {}}
-                              onChange={(field, value) =>
-                                onBudgetChange(scope, field, value)
+                        {packageVersions[pkg.packageInstallId] === "adopt" ||
+                        packageVersions[pkg.packageInstallId] ===
+                          "cut_and_adopt" ? (
+                          <div className="flex flex-col gap-2">
+                            <p role="note">{t("admission.setupRequired")}</p>
+                            <Button
+                              isDisabled={
+                                busy ||
+                                (packageVersions[pkg.packageInstallId] ===
+                                "cut_and_adopt"
+                                  ? !options.canCutPackages
+                                  : !options.canManagePackages)
                               }
-                            />
-                          ))}
-                        </div>
-                      ) : null}
-                      {unattendedUnbounded ? (
-                        <p
-                          className="mt-2 flex items-start gap-1.5 rounded-[8px] border border-amber-line bg-amber-soft px-2.5 py-2 font-mono text-[10.5px] leading-[1.5] text-amber"
-                          data-testid="budget-unattended-hint"
-                          role="note"
-                        >
-                          <ExclamationTriangleIcon
-                            aria-hidden="true"
-                            className="mt-px h-3.5 w-3.5 shrink-0"
-                          />
-                          {t("budgetUnattendedHint")}
-                        </p>
-                      ) : null}
-                    </div>
-
-                    {showOverride ? (
-                      <p className="font-mono text-[10.5px] text-amber">
-                        {t("overrideHint")}
-                      </p>
-                    ) : null}
-
-                    {error ? (
-                      <p
-                        aria-live="polite"
-                        className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
-                        role="alert"
-                      >
-                        {error}
-                      </p>
-                    ) : null}
-
-                    {scheduleMode ? (
-                      <div className="grid gap-3 rounded-[8px] border border-amber-line bg-amber-soft p-3 md:grid-cols-2">
-                        {hostOptions.length > 1 ? (
-                          <p className="font-mono text-[11px] text-ink-2 md:col-span-2">
-                            {t("scheduleDefaultHost")}
-                          </p>
-                        ) : null}
-                        <label className="flex flex-col gap-1">
-                          <span className={fieldLabelClass}>
-                            {t("scheduleWhen")}
-                          </span>
-                          <input
-                            aria-label={t("scheduleWhen")}
-                            className="rounded border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink"
-                            min={new Date().toISOString().slice(0, 16)}
-                            type="datetime-local"
-                            value={scheduledLocalTime}
-                            onChange={(event) =>
-                              setScheduledLocalTime(event.target.value)
-                            }
-                          />
-                        </label>
-                        <label className="flex flex-col gap-1">
-                          <span className={fieldLabelClass}>
-                            {t("scheduleTimezone")}
-                          </span>
-                          <input
-                            aria-label={t("scheduleTimezone")}
-                            className="rounded border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink"
-                            value={scheduleTimezone}
-                            onChange={(event) =>
-                              setScheduleTimezone(event.target.value)
-                            }
-                          />
-                        </label>
-                        <label className="flex flex-col gap-1 md:col-span-2">
-                          <span className={fieldLabelClass}>
-                            {t("scheduleDst")}
-                          </span>
-                          <select
-                            aria-label={t("scheduleDst")}
-                            className="rounded border border-line bg-paper px-2 py-1.5 font-mono text-[12px] text-ink"
-                            value={scheduleDisambiguation}
-                            onChange={(event) =>
-                              setScheduleDisambiguation(
-                                event.target.value as "earlier" | "later",
-                              )
-                            }
-                          >
-                            <option value="earlier">
-                              {t("scheduleEarlier")}
-                            </option>
-                            <option value="later">{t("scheduleLater")}</option>
-                          </select>
-                        </label>
-                        <p className="md:col-span-2 font-mono text-[10px] text-amber">
-                          {t("scheduleHint")}
-                        </p>
-                        {scheduledLocalTime && scheduleTimezone ? (
-                          schedulePreview ? (
-                            <p className="md:col-span-2 font-mono text-[10px] text-mute">
-                              {t("scheduleResolvedAt", {
-                                utc: schedulePreview.resolvedAt,
-                              })}
-                              {schedulePreview.isAmbiguous
-                                ? ` ${t("scheduleAmbiguousPreview", {
-                                    earlier: schedulePreview.earlierAt,
-                                    later: schedulePreview.laterAt,
-                                  })}`
-                                : ""}
-                            </p>
-                          ) : (
-                            <p
-                              className="md:col-span-2 font-mono text-[10px] text-red-700"
-                              role="alert"
+                              size="sm"
+                              type="button"
+                              variant="secondary"
+                              onClick={() => void applyPackageUpdate(pkg)}
                             >
-                              {t("schedulePreviewInvalid")}
-                            </p>
-                          )
+                              {t("admission.applyPackage")}
+                            </Button>
+                          </div>
+                        ) : null}
+                        {packageVersions[pkg.packageInstallId] ===
+                        "try_once" ? (
+                          <span className="font-mono text-[10px] text-mute">
+                            {t("packageVersionTryOnceHint")}
+                          </span>
                         ) : null}
                       </div>
-                    ) : null}
+                    ))}
+                    {setupNotice ? <p role="status">{setupNotice}</p> : null}
+                  </div>
+                </details>
+              ) : null}
 
-                    <div className="flex justify-end gap-2 border-t border-line-soft pt-3">
-                      <Button
-                        className="border border-amber-line bg-amber-soft font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-amber hover:bg-amber hover:text-white"
-                        isDisabled={
-                          busy ||
-                          pending ||
-                          flowRunnerDraft !== null ||
-                          options.flowPublicationRequired ||
-                          (scheduleMode ? scheduleDisabled : createDisabled)
-                        }
-                        size="sm"
-                        type="button"
-                        variant="outline"
-                        onClick={() => {
-                          if (scheduleMode) {
-                            void scheduleLaunch();
-                          } else {
-                            setScheduleMode(true);
-                          }
-                        }}
-                      >
-                        {busy && scheduleMode
-                          ? t("scheduling")
-                          : scheduleMode
-                            ? t("confirmSchedule")
-                            : t("scheduleRun")}
-                      </Button>
-                      <Button
-                        className={clsx(
-                          "bg-amber font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2",
-                          !scheduleMode && createDisabled && "opacity-60",
-                        )}
-                        isDisabled={scheduleMode ? busy || pending : createDisabled}
-                        size="sm"
-                        type="button"
-                        variant="primary"
-                        onClick={() => {
-                          if (scheduleMode) {
-                            setOptionsError(false);
-                            setScheduleMode(false);
-                          } else {
-                            void launch();
-                          }
-                        }}
-                      >
-                        {scheduleMode ? t("returnToLaunch") :
-                          busy || pending ? t("creating") : t("createRun")}
-                      </Button>
-                    </div>
-                  </fieldset>
+              <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <h3 className="text-[13px] font-semibold text-ink">
+                    {t("deliveryPolicy")}
+                  </h3>
+                  {defaultPolicy &&
+                  policyChanged(currentPolicy, defaultPolicy) ? (
+                    <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
+                      {t("override")}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="grid gap-3 md:grid-cols-3">
+                  <div className="flex flex-col gap-1">
+                    <span className={fieldLabelClass}>{t("strategy")}</span>
+                    <LaunchSelect
+                      label={t("strategy")}
+                      options={strategyOptions}
+                      value={policyStrategy}
+                      onChange={setPolicyStrategy}
+                    />
+                  </div>
+                  {!publishesBranch ? (
+                    <>
+                      <div className="flex flex-col gap-1">
+                        <span className={fieldLabelClass}>{t("push")}</span>
+                        <LaunchSelect
+                          label={t("push")}
+                          options={pushOptions}
+                          value={currentPolicy.push}
+                          onChange={setPolicyPush}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <span className={fieldLabelClass}>{t("trigger")}</span>
+                        <LaunchSelect
+                          label={t("trigger")}
+                          options={triggerOptions}
+                          value={currentPolicy.trigger}
+                          onChange={setPolicyTrigger}
+                        />
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            </details>
+
+            {publicationSelection !== null && (
+              <CheckboxField
+                isSelected={allowFlowPublication}
+                onChange={(nextValue) =>
+                  setAuthorizedPublication(
+                    nextValue ? publicationSelection : null,
+                  )
+                }
+              >
+                {t("authorizeFlowPublication")}
+              </CheckboxField>
+            )}
+            {(options.autonomousCompletionAvailable || execCompletion) && (
+              <CheckboxField
+                disabled={
+                  !execCompletion &&
+                  (!options.autonomousCompletionAvailable ||
+                    execChecks !== "strict")
+                }
+                isSelected={execCompletion}
+                onChange={(nextValue) => {
+                  setExecCompletion(nextValue);
+                  setExecutionEdits(
+                    (current) => new Set([...current, "autonomousCompletion"]),
+                  );
+                }}
+              >
+                {t("allowAutonomousCompletion")}
+              </CheckboxField>
+            )}
+
+            <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <h3 className="text-[13px] font-semibold text-ink">
+                  {t("executionControl")}
+                </h3>
+                {execChanged ? (
+                  <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
+                    {t("override")}
+                  </span>
                 ) : null}
-              </section>
-            </div>,
-            document.body,
-          )
-        : null}
+              </div>
+              <div className="grid items-end gap-3 md:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <span className={fieldLabelClass}>{t("execPreset")}</span>
+                  <LaunchSelect
+                    label={t("execPreset")}
+                    options={execPresetOptions}
+                    value={execPreset}
+                    onChange={onExecPresetChange}
+                  />
+                </div>
+                <Button
+                  aria-expanded={execAdvancedOpen}
+                  className="self-end h-auto justify-start whitespace-normal text-left"
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setExecAdvancedOpen((v) => !v)}
+                >
+                  {execAdvancedOpen
+                    ? t("execAdvancedHide")
+                    : t("execAdvancedShow")}
+                </Button>
+              </div>
+              {execAdvancedOpen ? (
+                <div className="mt-3 grid gap-3 md:grid-cols-3">
+                  <div className="flex flex-col gap-1">
+                    <span className={fieldLabelClass}>{t("execChecks")}</span>
+                    <LaunchSelect
+                      label={t("execChecks")}
+                      options={execChecksOptions}
+                      value={execChecks}
+                      onChange={(value) => {
+                        setExecChecks(value);
+                        setExecutionEdits(
+                          (current) => new Set([...current, "checks"]),
+                        );
+                      }}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className={fieldLabelClass}>
+                      {t("execHumanGate")}
+                    </span>
+                    <LaunchSelect
+                      label={t("execHumanGate")}
+                      options={execHumanGateOptions}
+                      value={execHumanGate}
+                      onChange={(value) => {
+                        setExecHumanGate(value);
+                        setExecutionEdits(
+                          (current) => new Set([...current, "humanGate"]),
+                        );
+                      }}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className={fieldLabelClass}>
+                      {t("execPromotion")}
+                    </span>
+                    <LaunchSelect
+                      label={t("execPromotion")}
+                      options={execPromotionOptions}
+                      value={execPromotion}
+                      onChange={(value) => {
+                        setExecPromotion(value);
+                        setExecutionEdits(
+                          (current) => new Set([...current, "promotion"]),
+                        );
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : null}
+              {execAdvancedOpen && execGuardActive ? (
+                <p className="mt-2 font-mono text-[10px] text-mute">
+                  {t("execNoBlindShip")}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <h3 className="text-[13px] font-semibold text-ink">
+                  {t("budgetTitle")}
+                </h3>
+                <Button
+                  aria-expanded={execBudgetOpen}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setExecBudgetOpen((v) => !v)}
+                >
+                  {execBudgetOpen ? t("budgetHide") : t("budgetShow")}
+                </Button>
+              </div>
+              <p className="font-mono text-[10px] text-mute">
+                {t("budgetHint")}
+              </p>
+              {execBudgetOpen ? (
+                <div className="mt-3 flex flex-col gap-3">
+                  {(["run", "task", "tree"] as const).map((scope) => (
+                    <BudgetScopeFields
+                      key={scope}
+                      fieldLabels={budgetFieldLabels}
+                      fieldPlaceholders={budgetFieldPlaceholders}
+                      heading={t(`budgetScope.${scope}`)}
+                      invalidLabel={t("budgetInvalid")}
+                      scope={scope}
+                      values={execBudget[scope] ?? {}}
+                      onChange={(field, value) =>
+                        onBudgetChange(scope, field, value)
+                      }
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {unattendedUnbounded ? (
+                <p
+                  className="mt-2 flex items-start gap-1.5 rounded-[8px] border border-amber-line bg-amber-soft px-2.5 py-2 font-mono text-[10.5px] leading-[1.5] text-amber"
+                  data-testid="budget-unattended-hint"
+                  role="note"
+                >
+                  <ExclamationTriangleIcon
+                    aria-hidden="true"
+                    className="mt-px h-3.5 w-3.5 shrink-0"
+                  />
+                  {t("budgetUnattendedHint")}
+                </p>
+              ) : null}
+            </div>
+
+            {showOverride ? (
+              <p className="font-mono text-[10.5px] text-amber">
+                {t("overrideHint")}
+              </p>
+            ) : null}
+
+            {error ? (
+              <p
+                aria-live="polite"
+                className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+                role="alert"
+              >
+                {error}
+              </p>
+            ) : null}
+
+            {scheduleMode ? (
+              <div className="grid gap-3 rounded-[8px] border border-amber-line bg-amber-soft p-3 md:grid-cols-2">
+                {hostOptions.length > 1 ? (
+                  <p className="font-mono text-[11px] text-ink-2 md:col-span-2">
+                    {t("scheduleDefaultHost")}
+                  </p>
+                ) : null}
+                <TextField
+                  aria-label={t("scheduleWhen")}
+                  min={new Date().toISOString().slice(0, 16)}
+                  size="sm"
+                  type="datetime-local"
+                  value={scheduledLocalTime}
+                  onChange={(nextValue) => setScheduledLocalTime(nextValue)}
+                />
+                <TextField
+                  aria-label={t("scheduleTimezone")}
+                  size="sm"
+                  value={scheduleTimezone}
+                  onChange={(nextValue) => setScheduleTimezone(nextValue)}
+                />
+                <SelectField
+                  aria-label={t("scheduleDst")}
+                  options={[
+                    { value: "earlier", label: t("scheduleEarlier") },
+                    { value: "later", label: t("scheduleLater") },
+                  ]}
+                  size="sm"
+                  value={scheduleDisambiguation}
+                  onChange={(nextValue) =>
+                    setScheduleDisambiguation(nextValue as "earlier" | "later")
+                  }
+                />
+                <p className="md:col-span-2 font-mono text-[10px] text-amber">
+                  {t("scheduleHint")}
+                </p>
+                {scheduledLocalTime && scheduleTimezone ? (
+                  schedulePreview ? (
+                    <p className="md:col-span-2 font-mono text-[10px] text-mute">
+                      {t("scheduleResolvedAt", {
+                        utc: schedulePreview.resolvedAt,
+                      })}
+                      {schedulePreview.isAmbiguous
+                        ? ` ${t("scheduleAmbiguousPreview", {
+                            earlier: schedulePreview.earlierAt,
+                            later: schedulePreview.laterAt,
+                          })}`
+                        : ""}
+                    </p>
+                  ) : (
+                    <p
+                      className="md:col-span-2 font-mono text-[10px] text-red-700"
+                      role="alert"
+                    >
+                      {t("schedulePreviewInvalid")}
+                    </p>
+                  )
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="flex justify-end gap-2 border-t border-line-soft pt-3">
+              <Button
+                isDisabled={
+                  busy ||
+                  pending ||
+                  flowRunnerDraft !== null ||
+                  options.flowPublicationRequired ||
+                  (scheduleMode ? scheduleDisabled : createDisabled)
+                }
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  if (scheduleMode) {
+                    void scheduleLaunch();
+                  } else {
+                    setScheduleMode(true);
+                  }
+                }}
+              >
+                {busy && scheduleMode
+                  ? t("scheduling")
+                  : scheduleMode
+                    ? t("confirmSchedule")
+                    : t("scheduleRun")}
+              </Button>
+              <Button
+                isDisabled={scheduleMode ? busy || pending : createDisabled}
+                size="sm"
+                type="button"
+                variant="primary"
+                onClick={() => {
+                  if (scheduleMode) {
+                    setOptionsError(false);
+                    setScheduleMode(false);
+                  } else {
+                    void launch();
+                  }
+                }}
+              >
+                {scheduleMode
+                  ? t("returnToLaunch")
+                  : busy || pending
+                    ? t("creating")
+                    : t("createRun")}
+              </Button>
+            </div>
+          </fieldset>
+        ) : null}
+      </ModalSurface>
     </>
   );
 }

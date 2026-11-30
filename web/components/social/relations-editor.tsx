@@ -10,6 +10,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 
+import { TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
+
 export interface RelationsEditorLabels {
   title: string;
   // D10: the create form opens on demand (with `collapsedForm`).
@@ -219,11 +223,12 @@ export function RelationsEditor({
                   {ref}
                 </Link>
                 {canEdit ? (
-                  <button
+                  <Button
                     aria-label={`${labels.remove} ${ref}`}
-                    className="text-mute transition hover:text-danger"
                     disabled={busy}
+                    size="sm"
                     type="button"
+                    variant="danger-soft"
                     onClick={() =>
                       void mutate(
                         "DELETE",
@@ -240,7 +245,7 @@ export function RelationsEditor({
                     }
                   >
                     ×
-                  </button>
+                  </Button>
                 ) : null}
               </li>
             );
@@ -248,40 +253,42 @@ export function RelationsEditor({
         </ul>
       )}
       {canEdit && !formOpen ? (
-        <button
-          className="self-start rounded-lg border border-line bg-paper px-2 py-1 text-[12px] font-semibold text-ink transition hover:border-amber hover:text-amber"
+        <Button
+          className="self-start"
           data-testid="relations-open-form"
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => setFormOpen(true)}
         >
           {labels.openForm}
-        </button>
+        </Button>
       ) : null}
       {canEdit && formOpen ? (
         <div className="grid grid-cols-1 items-start gap-1.5 sm:grid-cols-[8.75rem_minmax(0,1fr)_auto]">
-          <select
+          <SelectField
             aria-label={labels.title}
-            className="h-8 w-full rounded-lg border border-line bg-paper px-2 py-1 text-[12px] text-ink"
             disabled={busy}
+            options={[
+              ...KINDS.map((k) => ({
+                value: k,
+                label: labels.kindOut[k] ?? k,
+              })),
+            ]}
+            size="sm"
             value={kind}
-            onChange={(e) => setKind(e.target.value as TaskRelationKind)}
-          >
-            {KINDS.map((k) => (
-              <option key={k} value={k}>
-                {labels.kindOut[k] ?? k}
-              </option>
-            ))}
-          </select>
+            onChange={(nextValue) => setKind(nextValue as TaskRelationKind)}
+          />
           <div className="group/search relative min-w-0">
-            <input
+            <TextField
               aria-label={labels.searchPlaceholder}
               autoComplete="off"
-              className="h-8 w-full rounded-lg border border-line bg-paper px-2 py-1 font-mono text-[12px] text-ink placeholder:text-mute"
               disabled={busy}
               placeholder={labels.searchPlaceholder}
+              size="sm"
               value={taskSearch}
-              onChange={(e) => {
-                const value = e.target.value;
+              onChange={(nextValue) => {
+                const value = nextValue;
 
                 setTaskSearch(value);
                 setToNumber(String(parseCandidateNumber(value) ?? ""));
@@ -294,12 +301,14 @@ export function RelationsEditor({
               >
                 {searchMatches.length > 0 ? (
                   searchMatches.map((candidate) => (
-                    <button
+                    <Button
                       key={candidate.taskId}
                       aria-selected={targetNumber === candidate.number}
-                      className="flex w-full flex-col rounded-md px-2 py-1.5 text-left transition hover:bg-ivory focus:bg-ivory focus:outline-none"
+                      className="h-auto justify-start whitespace-normal text-left w-full"
                       role="option"
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => {
                         setToNumber(String(candidate.number));
                         setTaskSearch(`${candidate.ref} ${candidate.title}`);
@@ -318,7 +327,7 @@ export function RelationsEditor({
                           {candidate.prompt}
                         </span>
                       ) : null}
-                    </button>
+                    </Button>
                   ))
                 ) : (
                   <div className="px-2 py-1.5 text-[12px] text-mute">
@@ -328,10 +337,11 @@ export function RelationsEditor({
               </div>
             ) : null}
           </div>
-          <button
-            className="h-8 whitespace-nowrap rounded-lg border border-line bg-paper px-2 py-1 text-[12px] font-semibold text-ink transition hover:border-amber hover:text-amber disabled:cursor-not-allowed disabled:opacity-50"
+          <Button
             disabled={busy || targetNumber === null}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               if (targetNumber === null) return;
 
@@ -339,7 +349,7 @@ export function RelationsEditor({
             }}
           >
             {busy ? labels.adding : labels.add}
-          </button>
+          </Button>
         </div>
       ) : null}
       {error ? (

@@ -6,12 +6,12 @@ import {
   InformationCircleIcon,
   PauseCircleIcon,
 } from "@heroicons/react/24/outline";
-import { Button, Popover } from "@heroui/react";
-import clsx from "clsx";
+import { Popover } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useId, useState, useTransition } from "react";
 
+import { Button } from "@/components/ui/button";
 import { readApiError } from "@/lib/api-error";
 
 export interface NodeInterruptTriggerProps {
@@ -63,20 +63,19 @@ export function NodeInterruptTrigger({
 
   return (
     <div className="flex max-w-full flex-wrap items-center gap-1">
-      <button
+      <Button
         aria-describedby={helpId}
         aria-label={t("interruptNode")}
-        className={clsx(
-          "inline-flex w-max items-center gap-1.5 rounded-lg border border-line bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:text-ink",
-          disabled && "opacity-60",
-        )}
+        className="w-max"
         disabled={disabled}
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => void interrupt()}
       >
         <PauseCircleIcon aria-hidden className="size-4" />
         {t("interruptNode")}
-      </button>
+      </Button>
       <p className="sr-only" id={helpId}>
         {t("interruptNodeHelp")}
       </p>

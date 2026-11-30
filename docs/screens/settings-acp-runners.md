@@ -74,6 +74,10 @@ The modal contains:
   reference resolved by the supervisor host at launch;
 - permission policy, sidecar, enabled state, and delete affordances.
 
+The editor keeps Save and Cancel in its footer while the fields scroll. Delete
+from a row or the editor opens the same confirmation and names the runner.
+A refusal keeps the confirmation open and points to the usage checks.
+
 Env override rows accept literal values. For example, a Claude runner may store
 `ANTHROPIC_MODEL -> claude-opus-4-1` to pass that exact value, or
 `ANTHROPIC_MODEL -> env:CLAUDE_CODE_MODEL` to make the supervisor resolve
@@ -87,7 +91,7 @@ control now backs the platform MCP modal ([`mcps.md`](mcps.md)), the project MCP
 modal, the MCP overlay dialog, and the Studio MCP template editor — and those
 surfaces use the same `literal | env:NAME` grammar this one has always used.
 
-### Librarian card (Designed — ADR-185)
+### Librarian card (Implemented — ADR-185)
 
 A separate card on the same admin surface configures the personal librarian for
 the whole platform (`platform_runtime_settings.librarian_enabled`,
@@ -164,7 +168,7 @@ A Claude runner using an Anthropic-compatible provider displays an advisory when
   still refuses `workspace: none | repo_read` with `EXECUTOR_UNAVAILABLE`.
 - Behavior: [`../system-analytics/acp-runners.md`](../system-analytics/acp-runners.md)
   and [`../system-analytics/executors.md`](../system-analytics/executors.md).
-- Librarian card (Designed — ADR-185): `PATCH /api/admin/platform/librarian`
+- Librarian card (Implemented — ADR-185): `PATCH /api/admin/platform/librarian`
   `{enabled, runnerId?}` → `200 {settings, readiness}` under
   `requireGlobalRole("admin")`; a `runnerId` that does not exist, is disabled,
   or is not read-only capable is refused. The select's options and the
@@ -174,7 +178,7 @@ A Claude runner using an Anthropic-compatible provider displays an advisory when
 
 `settings` namespace: runner catalog labels, modal fields, provider labels,
 readiness text, env override labels, validation errors, and actions. The
-Librarian card (Designed) reads its toggle, select, readiness-line and
+Librarian card (Implemented) reads its toggle, select, readiness-line and
 disabled-reason copy from the `librarian` namespace, EN + RU.
 
 ## Linked artifacts
@@ -183,14 +187,16 @@ disabled-reason copy from the `librarian` namespace, EN + RU.
   admin CRUD pattern; [ADR-179](../decisions.md#adr-179) — the key/value rows
   control extracted from this modal and shared with the MCP surfaces;
   [ADR-185](../decisions.md#adr-185-librarian-runtime-a-project-less-run-kind-with-per-turn-acp-sessions)
-  — librarian enablement and the read-only-capable runner guard (Designed).
+  — librarian enablement and the read-only-capable runner guard (Implemented).
 - Behavior: [`../system-analytics/acp-runners.md`](../system-analytics/acp-runners.md),
   [`../system-analytics/executors.md`](../system-analytics/executors.md).
 - API: [`../api/web.openapi.yaml`](../api/web.openapi.yaml),
   [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml).
-- Librarian (Designed): [`chrome/librarian-panel.md`](chrome/librarian-panel.md),
+- Librarian (Implemented): [`chrome/librarian-panel.md`](chrome/librarian-panel.md),
   [`../system-analytics/librarian-conversation.md`](../system-analytics/librarian-conversation.md).
 - Source: `web/components/settings/acp-runners-panel.tsx`,
   `web/components/settings/acp-runner-modal.tsx`,
   `web/lib/acp-runners/runner-form.ts`,
   `supervisor/src/runner-provisioner.ts`.
+
+The platform default runner and providers use shared selection controls. Runner dialogs keep the free-text model field and source-labelled suggestions inside a scrollable modal.

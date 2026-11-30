@@ -115,11 +115,16 @@ describe("launch destination", () => {
   it("only submits an explicit supervisor with its refreshed preview token", async () => {
     const request = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.startsWith("/api/runs/launch-options?")) {
-        const requested = new URL(url, "https://local.example").searchParams.get("executionHostId");
+        const requested = new URL(
+          url,
+          "https://local.example",
+        ).searchParams.get("executionHostId");
 
         return Response.json({
           ...launchOptions,
-          settingsToken: requested ? `settings-${requested}` : "settings-default",
+          settingsToken: requested
+            ? `settings-${requested}`
+            : "settings-default",
           executionHostOptions: {
             defaultExecutionHostId: "host-a",
             hosts: [
@@ -130,31 +135,39 @@ describe("launch destination", () => {
         });
       }
       if (url === "/api/task-launch-intents")
-        return Response.json({ details: { reason: "launch_settings_changed" } }, { status: 409 });
+        return Response.json(
+          { details: { reason: "launch_settings_changed" } },
+          { status: 409 },
+        );
       throw new Error(`Unexpected launch request: ${url}`);
     });
+
     vi.stubGlobal("fetch", request);
     await clickButton("Launch");
-    const label = [...document.querySelectorAll("span")].find(
-      (element) => element.id && element.textContent === "launch.executionHost",
-    );
-    expect(label).toBeDefined();
-    const select = [...document.querySelectorAll("select")].find((element) =>
-      element.querySelector('option[value="host-b"]'),
-    );
+    const hostSelect = () =>
+      document.querySelector<HTMLButtonElement>(
+        'button[aria-haspopup="listbox"][aria-label="launch.executionHost"]',
+      );
+    const select = hostSelect();
+
     if (!select) throw new Error("The supervisor selector is missing");
-    await act(async () => {
-      select.value = "host-b";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await act(async () => select.click());
+    const option = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:host-b"]',
+    );
+
+    if (!option) throw new Error("The supervisor option is missing");
+    await act(async () => option.click());
     await clickButton("launch.scheduleRun");
     expect(document.body.textContent).toContain("launch.scheduleDefaultHost");
     expect(request.mock.calls.at(-1)?.[0]).not.toContain("executionHostId=");
     await clickButton("launch.returnToLaunch");
-    const restored = document.querySelector<HTMLSelectElement>('select:has(option[value="host-b"])');
-    expect(restored?.value).toBe("host-b");
+    expect(hostSelect()?.textContent).toContain("Build supervisor");
     await clickButton("launch.createRun");
-    const submitted = request.mock.calls.find(([url]) => url === "/api/task-launch-intents")?.[1];
+    const submitted = request.mock.calls.find(
+      ([url]) => url === "/api/task-launch-intents",
+    )?.[1];
+
     expect(JSON.parse(String(submitted?.body))).toMatchObject({
       executionHostId: "host-b",
       expectedSettingsToken: "settings-host-b",

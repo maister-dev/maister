@@ -3,6 +3,9 @@
 import { useTranslations } from "next-intl";
 import { useState, type FormEvent } from "react";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+
 export function ReportAutonomousReversal({
   runId,
   decisionId,
@@ -47,27 +50,27 @@ export function ReportAutonomousReversal({
         className="mt-2 flex flex-col gap-2"
         onSubmit={(event) => void submit(event)}
       >
-        <label className="flex flex-col gap-1">
-          {t("commit")}
-          <input
-            required
-            autoCapitalize="none"
-            autoComplete="off"
-            className="w-full rounded border border-line bg-paper px-2 py-1"
-            disabled={state === "pending"}
-            maxLength={64}
-            name="revertSha"
-            pattern="(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})"
-            spellCheck={false}
-          />
-        </label>
-        <button
-          className="self-start rounded border border-line px-2 py-1"
+        <TextField
+          required
+          autoCapitalize="none"
+          autoComplete="off"
           disabled={state === "pending"}
+          label={t("commit")}
+          maxLength={64}
+          name="revertSha"
+          pattern="(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})"
+          size="sm"
+          spellCheck={false}
+        />
+        <Button
+          className="self-start"
+          disabled={state === "pending"}
+          size="sm"
           type="submit"
+          variant="secondary"
         >
           {t("verify")}
-        </button>
+        </Button>
         {state === "failed" ? (
           <p role="alert">{t("failed")}</p>
         ) : state !== "idle" ? (

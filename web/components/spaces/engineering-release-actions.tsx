@@ -2,11 +2,11 @@
 
 import type { ReactElement } from "react";
 
-import { Button } from "@heroui/react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 
 type Action = "hold" | "recheck" | "apply_next" | "reconcile" | "restore";
@@ -78,7 +78,7 @@ export function EngineeringReleaseActions({
                 ? "primary"
                 : "ghost"
             }
-            onPress={() => void send(action)}
+            onClick={() => void send(action)}
           >
             {t(`release.action.${action}`)}
           </Button>

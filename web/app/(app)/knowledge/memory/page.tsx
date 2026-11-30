@@ -7,6 +7,8 @@ import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import { AgentMemoryControl } from "@/components/agents/agent-memory-control";
 import { LegacyMemoryReader } from "@/components/agents/legacy-memory-reader";
 import {
@@ -139,36 +141,28 @@ export default async function AgentMemoryPage({
           {catalog.agentId ? (
             <input name="agentId" type="hidden" value={catalog.agentId} />
           ) : null}
-          <label className="grid text-sm">
-            {t("owner")}
-            <select
-              className="rounded-lg border border-line bg-paper p-2"
-              defaultValue={
-                catalog.projectId
-                  ? `project:${catalog.projectId}`
-                  : catalog.companyId
-                    ? `installation:${catalog.companyId}`
-                    : ""
-              }
-              name="owner"
-            >
-              <option value="">{t("allAccessible")}</option>
-              {catalogOwners.map(({ kind, owner_id, owner_label }) => (
-                <option
-                  key={`${kind}:${owner_id}`}
-                  value={`${kind}:${owner_id}`}
-                >
-                  {kind === "installation" ? t("company") : owner_label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className="rounded-lg border border-line px-3 py-2 text-sm"
-            type="submit"
-          >
+          <SelectField
+            defaultValue={
+              catalog.projectId
+                ? `project:${catalog.projectId}`
+                : catalog.companyId
+                  ? `installation:${catalog.companyId}`
+                  : ""
+            }
+            label={t("owner")}
+            name="owner"
+            options={[
+              { value: "", label: t("allAccessible") },
+              ...catalogOwners.map(({ kind, owner_id, owner_label }) => ({
+                value: String(`${kind}:${owner_id}`),
+                label: kind === "installation" ? t("company") : owner_label,
+              })),
+            ]}
+            size="sm"
+          />
+          <Button size="md" type="submit" variant="secondary">
             {t("searchAction")}
-          </button>
+          </Button>
         </form>
       ) : null}
       {location && browserLocation ? (

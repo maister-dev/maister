@@ -181,11 +181,16 @@ describe("StudioAiTab runner selector", () => {
 
     await flush();
 
-    const option = container.querySelector<HTMLOptionElement>(
-      '[data-testid="studio-ai-runner"] option',
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="studio-ai-runner"] [aria-haspopup="listbox"]',
     );
 
-    expect(option?.textContent).toBe("runner-1 · m");
+    expect(trigger?.textContent).toContain("runner-1 · m");
+    await act(async () => trigger!.click());
+    expect(
+      document.querySelector('[role="option"][data-key="v:runner-1"]')
+        ?.textContent,
+    ).toBe("runner-1 · m");
   });
 });
 

@@ -9,6 +9,7 @@ import {
   checkGroupCoverage,
   declaredIds,
   evaluateCoverage,
+  evaluateUiComplianceCoverage,
   matrixRows,
   planTaskIds,
   repoRoot,
@@ -290,4 +291,67 @@ test("CT-CBX-05 company group discovers all 86 contracts and 45 enforcing tasks"
   assert.ok(result.tasks.includes("T04.1"));
   assert.ok(result.tasks.includes("T20.1"));
   assert.ok(group.implementationPhases.test("T08.1"));
+});
+
+test("B-scope coverage resolves the primary evidence for all 22 requirements", () => {
+  const group = COVERAGE_GROUPS["ui-compliance"];
+  const report = checkGroupCoverage(group);
+
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.rows.size, 22);
+});
+
+test("B-scope coverage rejects stale evidence paths and mismatched task ownership", () => {
+  const group = COVERAGE_GROUPS["ui-compliance"];
+  const readSource = (path) => readFileSync(join(repoRoot, path), "utf8");
+  const matrix = readSource(group.matrixPath)
+    .replace("web/e2e/admin-users.spec.ts", "web/e2e/missing-primary.spec.ts")
+    .replace("| Task 0e |", "| Task 0d |");
+  const report = evaluateUiComplianceCoverage(matrix, readSource(group.planPath), (path) =>
+    path.includes("missing-primary") ? undefined : readSource(path),
+  );
+
+  assert.ok(report.failures.some((failure) => failure.includes("unresolved primary test evidence")));
+  assert.ok(report.failures.some((failure) => failure.includes("Task 0d must be completed and cite")));
+  assert.ok(report.failures.some((failure) => failure.includes("Task 0e: UIB-04")));
+});
+
+test("B-scope coverage rejects an existing test for an unrelated requirement", () => {
+  const { matrixPath, planPath } = COVERAGE_GROUPS["ui-compliance"];
+  const readSource = (path) => readFileSync(join(repoRoot, path), "utf8");
+  const unrelated = "web/components/ui/__tests__/modal.dom.test.ts";
+  const matrix = readSource(matrixPath)
+    .replace("web/e2e/admin-users.spec.ts", unrelated);
+  const report = evaluateUiComplianceCoverage(matrix, readSource(planPath), readSource);
+
+  assert.deepEqual(report.failures, [
+    `UIB-04: ${unrelated} has no runnable test with a matching requirement ID`,
+  ]);
+});
+
+test("B-scope coverage requires an enabled test declaration as evidence", () => {
+  const { matrixPath, planPath } = COVERAGE_GROUPS["ui-compliance"];
+  const readSource = (path) => readFileSync(join(repoRoot, path), "utf8");
+  const evidence = "web/e2e/admin-users.spec.ts";
+  const failure = `UIB-04: ${evidence} has no runnable test with a matching requirement ID`;
+  const original = readSource(evidence);
+  const inactiveEvidence = original.replace("E2E-UIB-04", "inactive");
+  assert.notEqual(inactiveEvidence, original);
+
+  for (const fixture of [
+    '// test("E2E-UIB-04 commented out", () => {});',
+    'test.skip("E2E-UIB-04 skipped", () => {});',
+    'test("E2E-UIB-04 disabled at runtime", () => { test.fixme(); });',
+    'describe.skip("disabled group", () => { it("UT-UIB-04 nested", () => {}); });',
+    'test.describe.skip("disabled group", () => { test("E2E-UIB-04 nested", () => {}); });',
+    'test.describe("E2E-UIB-04 group title", () => { test("unlabelled", () => {}); });',
+    'function neverCalled() { test("E2E-UIB-04 unreachable", () => {}); }',
+    'test.describe("disabled group", () => { test.skip(); test("E2E-UIB-04 nested", () => {}); });',
+  ]) {
+    const report = evaluateUiComplianceCoverage(readSource(matrixPath), readSource(planPath), (path) =>
+      path === evidence ? `${inactiveEvidence}\n${fixture}` : readSource(path),
+    );
+
+    assert.deepEqual(report.failures, [failure], fixture);
+  }
 });

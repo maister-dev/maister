@@ -198,8 +198,12 @@ describe("PackageFileNavigator (ADR-116 file navigator)", () => {
     );
 
     const input = c.querySelector<HTMLInputElement>(
-      '[data-testid="file-nav-rename-input"]',
+      '[data-testid="file-nav-rename-input"] input',
     )!;
+
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(input.value.length);
     const desc = Object.getOwnPropertyDescriptor(
       Object.getPrototypeOf(input),
       "value",
@@ -307,7 +311,7 @@ describe("PackageFileNavigator (ADR-116 file navigator)", () => {
     expand(c, "capability/skills");
     action(c, oldDestination, "file-nav-rename");
     const input = c.querySelector<HTMLInputElement>(
-      '[data-testid="file-nav-rename-input"]',
+      '[data-testid="file-nav-rename-input"] input',
     )!;
     const setValue = Object.getOwnPropertyDescriptor(
       Object.getPrototypeOf(input),
@@ -399,7 +403,7 @@ describe("PackageFileNavigator (ADR-116 file navigator)", () => {
         ?.click(),
     );
     const input = c.querySelector<HTMLInputElement>(
-      '[data-testid="file-nav-new-folder-input"]',
+      '[data-testid="file-nav-new-folder-input"] input',
     )!;
     const desc = Object.getOwnPropertyDescriptor(
       Object.getPrototypeOf(input),

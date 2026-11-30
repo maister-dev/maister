@@ -195,6 +195,8 @@ its project grouping; there is no run, so there is no stage-progress, branch or
   request whose reader is no longer a project `member` — the card leaves the
   queue rather than offering an answer that would be refused.
 
+Proposal review rows use shared batch checkboxes, and the decision dialog returns focus to its opener on Escape. Review reasons use labeled fields. The HITL card heading remains a native disclosure, with actions inside the expanded panel. Mark read and read-all keep their existing endpoints.
+
 ## States
 
 ```mermaid

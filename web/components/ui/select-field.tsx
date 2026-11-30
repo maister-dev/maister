@@ -7,9 +7,11 @@ import { FieldError, Label, ListBox, Select } from "@heroui/react";
 import { useState } from "react";
 
 import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
+import {
+  selectOptionKey,
+  selectOptionValue,
+} from "@/components/ui/select-field-key";
 
-const EMPTY_OPTION_KEY = "__maister_select_empty__";
-const VALUE_KEY_PREFIX = "v:";
 const ERROR_CLASS = "font-mono text-[10.5px] text-danger";
 
 export interface SelectOption {
@@ -25,6 +27,7 @@ export interface SelectFieldProps {
   onChange?: (value: string) => void;
   name?: string;
   label?: string;
+  "aria-describedby"?: string;
   "aria-label"?: string;
   placeholder?: string;
   size?: NonNullable<FieldRecipeProps["size"]>;
@@ -43,22 +46,8 @@ export interface SelectFieldProps {
   testId?: string;
 }
 
-function toKey(value: string): string {
-  return value === "" ? EMPTY_OPTION_KEY : `${VALUE_KEY_PREFIX}${value}`;
-}
-
-function fromKey(key: Key | null): string {
-  if (key === null) return "";
-  const raw = String(key);
-
-  if (raw === EMPTY_OPTION_KEY) return "";
-
-  return raw.startsWith(VALUE_KEY_PREFIX)
-    ? raw.slice(VALUE_KEY_PREFIX.length)
-    : raw;
-}
-
 export function SelectField({
+  "aria-describedby": describedBy,
   "aria-label": ariaLabel,
   className,
   defaultValue = "",
@@ -100,9 +89,9 @@ export function SelectField({
       ? ""
       : rawValue;
   const selectedKey = hasMatchingOption
-    ? toKey(rawValue)
+    ? selectOptionKey(rawValue)
     : hasEmptyOption
-      ? EMPTY_OPTION_KEY
+      ? selectOptionKey("")
       : null;
 
   const effectiveDisabled = Boolean(isDisabled || disabled);
@@ -113,7 +102,7 @@ export function SelectField({
   const effectiveAriaLabel = ariaLabel ?? label;
 
   function handleSelectionChange(nextKey: Key | null): void {
-    const nextValue = fromKey(nextKey);
+    const nextValue = selectOptionValue(nextKey);
 
     if (!isControlled) {
       setInternalValue(nextValue);
@@ -138,6 +127,7 @@ export function SelectField({
         />
       ) : null}
       <Select
+        aria-describedby={describedBy}
         aria-label={label ? undefined : effectiveAriaLabel}
         className="flex min-w-0 flex-col gap-1"
         data-testid={testId}
@@ -152,9 +142,7 @@ export function SelectField({
         {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
         <Select.Trigger
           className={fieldRecipe({
-            className: triggerClassName
-              ? `flex min-w-0 items-center justify-between gap-2 pe-3 text-left ${triggerClassName}`
-              : "flex min-w-0 items-center justify-between gap-2 pe-3 text-left",
+            className: `flex min-h-0 min-w-0 items-center justify-between gap-2 py-0 pe-3 text-left ${triggerClassName ?? ""}`,
             font,
             size,
             surface,
@@ -171,9 +159,9 @@ export function SelectField({
           >
             {options.map((option) => (
               <ListBox.Item
-                key={toKey(option.value)}
+                key={selectOptionKey(option.value)}
                 className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] text-ink outline-none ring-0 data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50 data-[focus-visible=true]:ring-0 data-[focused=true]:bg-ivory data-[hovered=true]:bg-ivory data-[selected=true]:font-semibold data-[selected=true]:text-amber"
-                id={toKey(option.value)}
+                id={selectOptionKey(option.value)}
                 isDisabled={option.disabled}
                 textValue={option.label}
               >

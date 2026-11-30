@@ -13,11 +13,9 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 
+import { Button } from "@/components/ui/button";
 import { HumanAssessmentForm } from "@/components/agents/human-assessment-form";
 import { TaskQualificationSourceFailureNotice } from "@/components/agents/task-qualification-source-failure-notice";
-
-const button =
-  "inline-flex min-h-8 items-center rounded-lg border border-line bg-ivory px-3 text-xs font-semibold text-ink disabled:opacity-50";
 
 export function TaskQualificationControl({
   summary,
@@ -134,14 +132,15 @@ export function TaskQualificationControl({
       {saved ? <p role="status">{t("saved")}</p> : null}
       {canAct ? (
         <>
-          <button
-            className={button}
+          <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void load()}
           >
             {t("viewEvidence")}
-          </button>
+          </Button>
           {history ? (
             <>
               <ul className="space-y-3">
@@ -214,25 +213,27 @@ export function TaskQualificationControl({
                 ))}
               </ul>
               {history.nextCursor ? (
-                <button
-                  className={button}
+                <Button
                   disabled={busy}
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => void load(history.nextCursor!)}
                 >
                   {t("older")}
-                </button>
+                </Button>
               ) : null}
             </>
           ) : null}
-          <button
-            className={button}
+          <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void openAssessment()}
           >
             {t("humanAssessment")}
-          </button>
+          </Button>
           {draft ? (
             <HumanAssessmentForm
               endpoint={`${endpoint}/human-assessment`}

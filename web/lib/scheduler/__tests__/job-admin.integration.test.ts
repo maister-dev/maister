@@ -167,7 +167,10 @@ describe("scheduler job admin service integration", () => {
         { id: "dup", jobKind: "system_sweep", cadenceIntervalSeconds: 60 },
         db,
       ),
-    ).rejects.toMatchObject({ code: "CONFLICT" });
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "scheduler_job_id_in_use" },
+    });
   });
 
   it("disables then re-enables a job, resetting consecutive failures", async () => {
@@ -241,7 +244,10 @@ describe("scheduler job admin service integration", () => {
 
     await expect(
       deleteSchedulerJob("repo_delivery_scan.project-1", db),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "scheduler_job_system_managed" },
+    });
 
     const rows = await listSchedulerStatusRows({ db });
 

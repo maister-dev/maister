@@ -1,7 +1,10 @@
-import type { SubscriptionModalValue } from "@/components/webhooks/subscription-modal";
+// @vitest-environment jsdom
 
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import type { SubscriptionModalValue } from "@/components/webhooks/subscription-modal";
+import type { ReactElement } from "react";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
@@ -21,8 +24,8 @@ const initial: SubscriptionModalValue = {
   enabled: true,
 };
 
-function renderCreate(): string {
-  return renderToStaticMarkup(
+async function renderCreate(): Promise<string> {
+  return await render(
     createElement(SubscriptionModal, {
       open: true,
       mode: "create",
@@ -32,9 +35,29 @@ function renderCreate(): string {
   );
 }
 
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function render(element: ReactElement): Promise<string> {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+
+  try {
+    await act(async () => root.render(element));
+
+    return document.body.innerHTML.replace("<div></div>", "");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+}
+
 describe("SubscriptionModal", () => {
-  it("renders all field labels in create mode", () => {
-    const markup = renderCreate();
+  it("renders all field labels in create mode", async () => {
+    const markup = await renderCreate();
 
     expect(markup).toContain("createTitle");
     expect(markup).toContain("fieldName");
@@ -47,8 +70,8 @@ describe("SubscriptionModal", () => {
     expect(markup).toContain("fieldEnabled");
   });
 
-  it("offers the event-type options including the all-events wildcard", () => {
-    const markup = renderCreate();
+  it("offers the event-type options including the all-events wildcard", async () => {
+    const markup = await renderCreate();
 
     // A representative subset of the taxonomy plus the "*"/all option.
     expect(markup).toContain("run.started");
@@ -57,8 +80,8 @@ describe("SubscriptionModal", () => {
     expect(markup).toContain("allEvents");
   });
 
-  it("exposes an env: secret-ref input and NO raw secret-value field", () => {
-    const markup = renderCreate();
+  it("exposes an env: secret-ref input and NO raw secret-value field", async () => {
+    const markup = await renderCreate();
 
     // Security-critical: the signing-secret field is an env:NAME REFERENCE
     // input (placeholder advertises env:NAME), never a raw value box.
@@ -73,8 +96,8 @@ describe("SubscriptionModal", () => {
     expect(markup).not.toContain("signing_secret_value");
   });
 
-  it("seeds the edit form from the initial value (refs, not values)", () => {
-    const markup = renderToStaticMarkup(
+  it("seeds the edit form from the initial value (refs, not values)", async () => {
+    const markup = await render(
       createElement(SubscriptionModal, {
         open: true,
         mode: "edit",
@@ -91,8 +114,8 @@ describe("SubscriptionModal", () => {
     expect(markup).toContain("env:WEBHOOK_SIGNING_SECRET");
   });
 
-  it("renders nothing when closed", () => {
-    const markup = renderToStaticMarkup(
+  it("renders nothing when closed", async () => {
+    const markup = await render(
       createElement(SubscriptionModal, {
         open: false,
         mode: "create",
@@ -103,4 +126,51 @@ describe("SubscriptionModal", () => {
 
     expect(markup).toBe("");
   });
+});
+
+it("uses a scrollable modal body and restores focus after Escape inside a field", async () => {
+  const host = document.createElement("div");
+  const opener = document.createElement("button");
+
+  document.body.append(opener, host);
+  const root = createRoot(host);
+  const close = vi.fn(() => root.render(null));
+
+  opener.focus();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(SubscriptionModal, {
+          open: true,
+          mode: "create",
+          onSubmit: vi.fn(),
+          onClose: close,
+        }),
+      ),
+    );
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-slot="modal-dialog"]',
+    )!;
+    const body = dialog.querySelector<HTMLElement>('[data-slot="modal-body"]')!;
+    const input = body.querySelector<HTMLInputElement>('input[type="text"]')!;
+
+    expect(body.className).toContain("overflow-y-auto");
+    act(() => input.focus());
+    expect(document.activeElement).toBe(input);
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(close).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    opener.remove();
+  }
 });

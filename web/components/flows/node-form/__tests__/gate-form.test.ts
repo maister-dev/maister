@@ -1,10 +1,13 @@
+// @vitest-environment jsdom
+
 // M27/T-A3 (RED): render tests for the per-gate side-form. renderToStaticMarkup
 // (no jsdom) — asserts that each gate kind surfaces its kind-specific fields +
 // the mode selector. Interaction (onChange) is the editor e2e's job (T-A9).
 
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { GateForm } from "@/components/flows/node-form/gate-form";
 
@@ -100,4 +103,39 @@ describe("GateForm — kind-specific fields", () => {
     expect(html).not.toContain('data-testid="gate-skill"');
     expect(html).not.toContain('data-testid="gate-confidence-min"');
   });
+});
+
+it("updates the gate with the mode picked from the shared select", async () => {
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+  const onChange = vi.fn();
+  const gate = { id: "g1", kind: "command_check", mode: "blocking" } as const;
+
+  try {
+    await act(async () =>
+      root.render(
+        createElement(GateForm, { gate, labels, onChange, onRemove: vi.fn() }),
+      ),
+    );
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-testid="gate-mode"] [aria-haspopup="listbox"]',
+    )!;
+
+    await act(async () => trigger.click());
+    const option = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:advisory"]',
+    )!;
+
+    await act(async () => option.click());
+
+    expect(onChange).toHaveBeenCalledWith({ ...gate, mode: "advisory" });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

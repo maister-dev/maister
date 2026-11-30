@@ -68,7 +68,7 @@ describe("UIA-04 web/components/ui/button.tsx", () => {
       expect(btn.className).not.toContain("rounded-3xl");
     }
 
-    expect(buttons[0]!.className).toContain("h-7");
+    expect(buttons[0]!.className).toContain("h-8");
     expect(buttons[0]!.className).toContain("rounded-md");
     expect(buttons[1]!.className).toContain("h-9");
     expect(buttons[1]!.className).toContain("rounded-lg");

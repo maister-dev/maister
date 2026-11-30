@@ -1,11 +1,13 @@
 "use client";
 
 import type { SchedulerRunScheduleOverviewViewRow } from "@/types/scheduler";
+import type { StatusChipTone } from "@/components/ui/status-chip";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
+
+import { StatusChip } from "@/components/ui/status-chip";
 
 export type SchedulerRunScheduleOverviewRow =
   SchedulerRunScheduleOverviewViewRow;
@@ -14,30 +16,24 @@ export interface SchedulerRunSchedulesOverviewProps {
   schedules: SchedulerRunScheduleOverviewRow[];
 }
 
-const badgeBase =
-  "rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.08em]";
-
 const OUTCOME_TONE: Record<
   NonNullable<SchedulerRunScheduleOverviewRow["lastFireOutcome"]>,
-  string
+  StatusChipTone
 > = {
-  catchup_queued: "border-amber-line bg-amber-soft text-amber",
-  dispatching: "animate-pulse border-amber-line bg-amber-soft text-amber",
-  launch_failed:
-    "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] text-danger",
-  incompatible_disabled:
-    "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] text-danger",
-  launched:
-    "border-[color-mix(in_oklab,var(--good)_35%,var(--line))] bg-[color-mix(in_oklab,var(--good)_12%,transparent)] text-good",
-  queued_pending: "border-amber-line bg-amber-soft text-amber",
-  skipped_blocked: "border-line bg-ivory text-mute",
-  skipped_cap: "border-line bg-ivory text-mute",
-  skipped_crashed: "border-line bg-ivory text-mute",
-  skipped_flagged: "border-line bg-ivory text-mute",
-  skipped_clarification_pending: "border-line bg-ivory text-mute",
-  skipped_task_busy: "border-line bg-ivory text-mute",
-  skipped_target_terminal: "border-line bg-ivory text-mute",
-  skipped_unconfigured: "border-line bg-ivory text-mute",
+  catchup_queued: "attention",
+  dispatching: "attention",
+  launch_failed: "danger",
+  incompatible_disabled: "danger",
+  launched: "good",
+  queued_pending: "attention",
+  skipped_blocked: "muted",
+  skipped_cap: "muted",
+  skipped_crashed: "muted",
+  skipped_flagged: "muted",
+  skipped_clarification_pending: "muted",
+  skipped_task_busy: "muted",
+  skipped_target_terminal: "muted",
+  skipped_unconfigured: "muted",
 };
 
 function formatInTimezone(iso: string | null, timeZone: string): string {
@@ -154,16 +150,9 @@ function ScheduleRow({
         ) : null}
       </td>
       <td className="px-4 py-3.5">
-        <span
-          className={clsx(
-            badgeBase,
-            schedule.enabled
-              ? "border-[color-mix(in_oklab,var(--good)_35%,var(--line))] bg-[color-mix(in_oklab,var(--good)_12%,transparent)] text-good"
-              : "border-line bg-ivory text-mute",
-          )}
-        >
+        <StatusChip tone={schedule.enabled ? "good" : "muted"}>
           {schedule.enabled ? t("state.active") : t("state.disabled")}
-        </span>
+        </StatusChip>
       </td>
       <td
         suppressHydrationWarning
@@ -172,14 +161,9 @@ function ScheduleRow({
         {formatInTimezone(schedule.nextFireAt, schedule.timezone)}
         {schedule.queueOnePending ? (
           <div className="mt-1.5">
-            <span
-              className={clsx(
-                badgeBase,
-                "border-amber-line bg-amber-soft text-amber",
-              )}
-            >
+            <StatusChip tone="attention">
               {t("schedules.queuedCatchUp")}
-            </span>
+            </StatusChip>
             {schedule.queuedFireAt ? (
               <div className="mt-1 text-[10px] tabular-nums text-mute">
                 {formatInTimezone(schedule.queuedFireAt, schedule.timezone)}
@@ -191,34 +175,29 @@ function ScheduleRow({
       <td suppressHydrationWarning className="px-4 py-3.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {schedule.lastFireOutcome ? (
-            <span
-              className={clsx(
-                badgeBase,
-                OUTCOME_TONE[schedule.lastFireOutcome],
-              )}
+            <StatusChip
+              className={
+                schedule.lastFireOutcome === "dispatching"
+                  ? "animate-pulse"
+                  : undefined
+              }
+              tone={OUTCOME_TONE[schedule.lastFireOutcome]}
             >
               {t(`schedules.outcome.${schedule.lastFireOutcome}`)}
-            </span>
+            </StatusChip>
           ) : (
             <span className="font-mono text-[11px] text-mute">—</span>
           )}
           {lastRunHref ? (
-            <Link
+            <StatusChip
               aria-label={`${t("schedules.openLastRun")} · ${schedule.scheduleName}`}
-              className={clsx(
-                badgeBase,
-                "border-line bg-paper text-ink-2 underline-offset-2 hover:border-mute hover:text-ink hover:underline",
-              )}
+              className="underline-offset-2 hover:underline"
               href={lastRunHref}
             >
               {schedule.lastRunStatus ?? t("schedules.openLastRun")}
-            </Link>
+            </StatusChip>
           ) : schedule.lastRunStatus ? (
-            <span
-              className={clsx(badgeBase, "border-line bg-paper text-ink-2")}
-            >
-              {schedule.lastRunStatus}
-            </span>
+            <StatusChip tone="neutral">{schedule.lastRunStatus}</StatusChip>
           ) : null}
         </div>
         {schedule.lastFireError ? (

@@ -3,19 +3,14 @@
 import type { ReactElement } from "react";
 import type { ProductArtifactLink } from "@/lib/product-workspace/artifact-read";
 
-import {
-  Button,
-  Checkbox,
-  Input,
-  Label,
-  ListBox,
-  Select,
-  TextArea,
-} from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useRef, useState, useTransition } from "react";
 
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { SelectField } from "@/components/ui/select-field";
+import { TextareaField, TextField } from "@/components/ui/text-field";
 import {
   refreshHandoffDiscussion,
   searchHandoffTasks,
@@ -172,19 +167,18 @@ export function TaskHandoff({
         {t("sendToTask")}
       </summary>
       <form className="mt-2 grid gap-2" onSubmit={submit}>
-        <label className="grid gap-1">
-          {t("findDestination")}
-          <Input
-            maxLength={200}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
-              event.preventDefault();
-              if (!searching) search();
-            }}
-          />
-        </label>
+        <TextField
+          label={t("findDestination")}
+          maxLength={200}
+          size="sm"
+          value={query}
+          onChange={setQuery}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            if (!searching) search();
+          }}
+        />
         <Button
           isDisabled={searching}
           size="sm"
@@ -198,85 +192,58 @@ export function TaskHandoff({
         {!searchError && !searching && matches.length === 0 ? (
           <p role="status">{t("noMatchingTasks")}</p>
         ) : null}
-        <Select
-          className="min-w-0"
-          selectedKey={existing || "new"}
-          variant="secondary"
-          onSelectionChange={(key) => {
-            setSelectedTask(destinations.find(({ id }) => id === key));
-          }}
-        >
-          <Label>{t("destination")}</Label>
-          <Select.Trigger className="min-w-0">
-            <Select.Value />
-            <Select.Indicator />
-          </Select.Trigger>
-          <Select.Popover>
-            <ListBox>
-              <ListBox.Item id="new" textValue={t("newTask")}>
-                {t("newTask")}
-              </ListBox.Item>
-              {destinations.map(({ id, number, title }) => (
-                <ListBox.Item
-                  key={id}
-                  id={id}
-                  textValue={`#${number} · ${title}`}
-                >
-                  #{number} · {title}
-                </ListBox.Item>
-              ))}
-            </ListBox>
-          </Select.Popover>
-        </Select>
+        <SelectField
+          label={t("destination")}
+          options={[
+            { value: "new", label: t("newTask") },
+            ...destinations.map(({ id, number, title }) => ({
+              value: id,
+              label: `#${number} · ${title}`,
+            })),
+          ]}
+          size="sm"
+          value={existing || "new"}
+          onChange={(key) =>
+            setSelectedTask(destinations.find(({ id }) => id === key))
+          }
+        />
         {!existing ? (
           <>
-            <label className="grid gap-1">
-              {t("taskTitle")}
-              <Input
-                required
-                maxLength={200}
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-              />
-            </label>
-            <label className="grid gap-1">
-              {t("taskDescription")}
-              <TextArea
-                maxLength={10_000}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-              />
-            </label>
+            <TextField
+              required
+              label={t("taskTitle")}
+              maxLength={200}
+              size="sm"
+              value={title}
+              onChange={setTitle}
+            />
+            <TextareaField
+              label={t("taskDescription")}
+              maxLength={10_000}
+              size="sm"
+              value={description}
+              onChange={setDescription}
+            />
           </>
         ) : null}
         {selection ? (
-          <Checkbox
+          <CheckboxField
             isSelected={discussion}
             onChange={(value) => {
               setDiscussion(value);
               if (!value && error === "changed") setError(null);
             }}
           >
-            <Checkbox.Control>
-              <Checkbox.Indicator />
-            </Checkbox.Control>
-            <Checkbox.Content>
-              {t(
-                selection.excerpt ? "discussionExcerpt" : "discussionSelection",
-                { count: selection.count },
-              )}
-            </Checkbox.Content>
-          </Checkbox>
+            {t(
+              selection.excerpt ? "discussionExcerpt" : "discussionSelection",
+              { count: selection.count },
+            )}
+          </CheckboxField>
         ) : null}
         {selected ? (
-          <Checkbox isSelected={artifact} onChange={setArtifact}>
-            <Checkbox.Control>
-              <Checkbox.Indicator />
-            </Checkbox.Control>
-            <Checkbox.Content>
-              {selected.title} · v{selected.number}
-            </Checkbox.Content>
-          </Checkbox>
+          <CheckboxField isSelected={artifact} onChange={setArtifact}>
+            {selected.title} · v{selected.number}
+          </CheckboxField>
         ) : null}
         {error ? (
           <p role="alert">

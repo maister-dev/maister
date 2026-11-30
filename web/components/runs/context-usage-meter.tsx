@@ -6,9 +6,11 @@ import {
   ArrowPathIcon,
   InformationCircleIcon,
 } from "@heroicons/react/24/outline";
-import { Button, Popover } from "@heroui/react";
+import { Popover } from "@heroui/react";
 import clsx from "clsx";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
+
+import { Button } from "@/components/ui/button";
 
 export function ContextUsageMeter({
   snapshot,

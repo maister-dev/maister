@@ -4,9 +4,13 @@ import type { ReactElement } from "react";
 import type { MemoryItemView } from "@/lib/librarian/memory";
 
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { useModalA11y } from "@/components/use-modal-a11y";
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField, TextareaField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 
 type MemoryKind = MemoryItemView["kind"];
@@ -22,7 +26,6 @@ export function LibrarianMemoryDialog(input: {
   onClose: () => void;
 }): ReactElement | null {
   const t = useTranslations("librarian");
-  const dialogRef = useRef<HTMLDivElement>(null);
   const [list, setList] = useState<MemoryList | null>(null);
   const [kind, setKind] = useState<MemoryKind>("fact");
   const [scope, setScope] = useState<MemoryScope>("general");
@@ -32,8 +35,6 @@ export function LibrarianMemoryDialog(input: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [pendingForgetId, setPendingForgetId] = useState<string | null>(null);
-
-  useModalA11y(dialogRef, input.onClose, input.open);
 
   const refresh = useCallback(
     (): Promise<void> =>
@@ -126,174 +127,152 @@ export function LibrarianMemoryDialog(input: {
     else await refresh().catch(() => setError(true));
   }
 
-  if (!input.open) return null;
-
   return (
-    <>
-      <div
-        aria-hidden
-        className="fixed inset-0 z-[70] bg-black/40"
-        onClick={input.onClose}
-      />
-      <div
-        ref={dialogRef}
-        aria-label={t("memoryTitle")}
-        aria-modal="true"
-        className="fixed inset-x-4 top-[8vh] z-[71] mx-auto max-h-[84vh] max-w-xl overflow-y-auto rounded-xl border border-line bg-paper p-5 text-ink shadow-2xl"
-        data-testid="librarian-memory-dialog"
-        role="dialog"
+    <ModalSurface
+      bodyClassName="space-y-4"
+      busy={busy}
+      closeLabel={t("memoryClose")}
+      isOpen={input.open}
+      size="lg"
+      testId="librarian-memory-dialog"
+      title={t("memoryTitle")}
+      onClose={input.onClose}
+    >
+      <CheckboxField
+        isSelected={list?.memoryEnabledNextSegment ?? true}
+        onChange={(nextValue) => void setNextSegmentEnabled(nextValue)}
       >
-        <header className="mb-4 flex items-center justify-between gap-3">
-          <h2 className="m-0 text-lg font-semibold">{t("memoryTitle")}</h2>
-          <button
-            className="text-sm underline"
-            type="button"
-            onClick={input.onClose}
+        {t("memoryUseNextSegment")}
+      </CheckboxField>
+      <ul aria-label={t("memoryItemsLabel")} className="my-4 space-y-2 pl-0">
+        {list?.items.map((item) => (
+          <li
+            key={item.id}
+            className="list-none rounded-lg border border-line p-3 text-sm"
           >
-            {t("memoryClose")}
-          </button>
-        </header>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            checked={list?.memoryEnabledNextSegment ?? true}
-            type="checkbox"
-            onChange={(event) =>
-              void setNextSegmentEnabled(event.target.checked)
-            }
-          />
-          {t("memoryUseNextSegment")}
-        </label>
-        <ul aria-label={t("memoryItemsLabel")} className="my-4 space-y-2 pl-0">
-          {list?.items.map((item) => (
-            <li
-              key={item.id}
-              className="list-none rounded-lg border border-line p-3 text-sm"
-            >
-              <p className="m-0">
-                {item.excludedReason === "source_unavailable"
-                  ? t("messageUnavailable")
-                  : item.content}
-              </p>
-              <p className="mt-1 text-xs text-mute">
-                {t(`memoryKind_${item.kind}`)} ·{" "}
-                {item.scope === "project"
-                  ? item.projectSlug
-                  : t("memoryGeneral")}
-                {item.excludedReason === "expired"
-                  ? ` · ${t("memoryExpired")}`
-                  : ""}
-              </p>
-              <div className="mt-2 flex gap-3">
-                <button
-                  className="underline disabled:opacity-50"
-                  disabled={
-                    busy || item.excludedReason === "source_unavailable"
-                  }
-                  type="button"
-                  onClick={() => {
-                    setEditing(item);
-                    setKind(item.kind);
-                    setContent(item.content);
-                    setScope(item.scope);
-                    setProjectSlug(item.projectSlug ?? "");
-                  }}
-                >
-                  {t("memoryEdit")}
-                </button>
-                <button
-                  className="underline disabled:opacity-50"
-                  disabled={busy}
-                  type="button"
-                  onClick={() => setPendingForgetId(item.id)}
-                >
-                  {t("memoryForget")}
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-        <form
-          className="space-y-2 border-t border-line pt-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void save();
-          }}
-        >
-          <h3 className="m-0 text-sm font-semibold">
-            {editing ? t("memoryEdit") : t("memoryAdd")}
-          </h3>
-          <textarea
-            aria-label={t("memoryContent")}
-            className="w-full rounded-md border border-line bg-canvas p-2 text-sm"
-            maxLength={2000}
-            value={content}
-            onChange={(event) => setContent(event.target.value)}
-          />
-          <div className="flex gap-2">
-            <select
-              aria-label={t("memoryKind")}
-              className="rounded-md border border-line bg-canvas p-2 text-sm"
-              value={kind}
-              onChange={(event) => setKind(event.target.value as MemoryKind)}
-            >
-              {(["preference", "goal", "commitment", "fact"] as const).map(
-                (value) => (
-                  <option key={value} value={value}>
-                    {t(`memoryKind_${value}`)}
-                  </option>
-                ),
-              )}
-            </select>
-            {!editing ? (
-              <select
-                aria-label={t("memoryScope")}
-                className="rounded-md border border-line bg-canvas p-2 text-sm"
-                value={scope}
-                onChange={(event) =>
-                  setScope(event.target.value as MemoryScope)
-                }
-              >
-                <option value="general">{t("memoryGeneral")}</option>
-                <option value="project">{t("memoryProject")}</option>
-              </select>
-            ) : null}
-          </div>
-          {!editing && scope === "project" ? (
-            <input
-              aria-label={t("memoryProjectSlug")}
-              className="w-full rounded-md border border-line bg-canvas p-2 text-sm"
-              value={projectSlug}
-              onChange={(event) => setProjectSlug(event.target.value)}
-            />
-          ) : null}
-          <div className="flex gap-3">
-            <button
-              className="rounded-md bg-ink px-3 py-1.5 text-sm text-paper disabled:opacity-50"
-              disabled={busy || !content.trim()}
-              type="submit"
-            >
-              {t("memorySave")}
-            </button>
-            {editing ? (
-              <button
-                className="text-sm underline"
+            <p className="m-0">
+              {item.excludedReason === "source_unavailable"
+                ? t("messageUnavailable")
+                : item.content}
+            </p>
+            <p className="mt-1 text-xs text-mute">
+              {t(`memoryKind_${item.kind}`)} ·{" "}
+              {item.scope === "project" ? item.projectSlug : t("memoryGeneral")}
+              {item.excludedReason === "expired"
+                ? ` · ${t("memoryExpired")}`
+                : ""}
+            </p>
+            <div className="mt-2 flex gap-3">
+              <Button
+                disabled={busy || item.excludedReason === "source_unavailable"}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => {
-                  setEditing(null);
-                  setContent("");
+                  setEditing(item);
+                  setKind(item.kind);
+                  setContent(item.content);
+                  setScope(item.scope);
+                  setProjectSlug(item.projectSlug ?? "");
                 }}
               >
-                {t("memoryCancelEdit")}
-              </button>
-            ) : null}
-          </div>
-        </form>
-        {error ? (
-          <p className="mt-3 text-sm text-red-700" role="alert">
-            {t("memoryError")}
-          </p>
+                {t("memoryEdit")}
+              </Button>
+              <Button
+                disabled={busy}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => setPendingForgetId(item.id)}
+              >
+                {t("memoryForget")}
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="space-y-2 border-t border-line pt-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <h3 className="m-0 text-sm font-semibold">
+          {editing ? t("memoryEdit") : t("memoryAdd")}
+        </h3>
+        <TextareaField
+          aria-label={t("memoryContent")}
+          font="sans"
+          maxLength={2000}
+          value={content}
+          onChange={setContent}
+        />
+        <div className="flex gap-2">
+          <SelectField
+            aria-label={t("memoryKind")}
+            options={[
+              ...(["preference", "goal", "commitment", "fact"] as const).map(
+                (value) => ({
+                  value: String(value),
+                  label: t(`memoryKind_${value}`),
+                }),
+              ),
+            ]}
+            size="sm"
+            value={kind}
+            onChange={(nextValue) => setKind(nextValue as MemoryKind)}
+          />
+          {!editing ? (
+            <SelectField
+              aria-label={t("memoryScope")}
+              options={[
+                { value: "general", label: t("memoryGeneral") },
+                { value: "project", label: t("memoryProject") },
+              ]}
+              size="sm"
+              value={scope}
+              onChange={(nextValue) => setScope(nextValue as MemoryScope)}
+            />
+          ) : null}
+        </div>
+        {!editing && scope === "project" ? (
+          <TextField
+            aria-label={t("memoryProjectSlug")}
+            size="sm"
+            value={projectSlug}
+            onChange={(nextValue) => setProjectSlug(nextValue)}
+          />
         ) : null}
-      </div>
+        <div className="flex gap-3">
+          <Button
+            disabled={busy || !content.trim()}
+            size="sm"
+            type="submit"
+            variant="primary"
+          >
+            {t("memorySave")}
+          </Button>
+          {editing ? (
+            <Button
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setEditing(null);
+                setContent("");
+              }}
+            >
+              {t("memoryCancelEdit")}
+            </Button>
+          ) : null}
+        </div>
+      </form>
+      {error ? (
+        <p className="mt-3 text-sm text-red-700" role="alert">
+          {t("memoryError")}
+        </p>
+      ) : null}
       {pendingForgetId ? (
         <ConfirmDialog
           body={t("memoryForgetConfirmBody")}
@@ -305,25 +284,27 @@ export function LibrarianMemoryDialog(input: {
           onClose={() => setPendingForgetId(null)}
         >
           <div className="flex justify-end gap-2">
-            <button
-              className="rounded-md border border-line px-3 py-1.5 text-sm"
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => setPendingForgetId(null)}
             >
               {t("cancel")}
-            </button>
-            <button
-              className="rounded-md bg-red-700 px-3 py-1.5 text-sm text-white disabled:opacity-50"
+            </Button>
+            <Button
               disabled={busy}
+              size="sm"
               type="button"
+              variant="danger"
               onClick={() => void forget(pendingForgetId)}
             >
               {t("memoryForget")}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}
-    </>
+    </ModalSurface>
   );
 }

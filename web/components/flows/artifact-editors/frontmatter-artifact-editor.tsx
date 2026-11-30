@@ -5,8 +5,11 @@ import type { ReactElement } from "react";
 
 import { useState } from "react";
 
+import { TextField, TextareaField } from "@/components/ui/text-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { SelectField } from "@/components/ui/select-field";
 import { CodeEditor } from "@/components/flows/code-editor";
-import { fieldRecipe } from "@/components/ui/primitives";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import {
   AGENT_MODE_KINDS,
   AGENT_MEMORY_KINDS,
@@ -146,10 +149,6 @@ function asList(value: unknown): string[] {
   return value.map((item) => asText(item)).filter((item) => item.length > 0);
 }
 
-const labelClass =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
-const inputClass = fieldRecipe({ size: "md" });
-const textareaClass = fieldRecipe({ multiline: true, size: "md" });
 const fieldClass = "flex flex-col gap-1.5";
 
 interface FieldProps {
@@ -160,7 +159,7 @@ interface FieldProps {
   onValue: (next: string) => void;
 }
 
-function TextField({
+function ArtifactTextField({
   label,
   value,
   readOnly,
@@ -168,17 +167,15 @@ function TextField({
   onValue,
 }: FieldProps): ReactElement {
   return (
-    <label className={fieldClass}>
-      <span className={labelClass}>{label}</span>
-      <input
-        className={inputClass}
-        readOnly={readOnly}
-        spellCheck={false}
-        type={type}
-        value={value}
-        onChange={(event) => onValue(event.target.value)}
-      />
-    </label>
+    <TextField
+      label={label}
+      readOnly={readOnly}
+      size="sm"
+      spellCheck={false}
+      type={type}
+      value={value}
+      onChange={onValue}
+    />
   );
 }
 
@@ -198,17 +195,15 @@ function ListField({
   onValue,
 }: ListFieldProps): ReactElement {
   return (
-    <label className={fieldClass}>
-      <span className={labelClass}>{label}</span>
-      <textarea
-        className={textareaClass}
-        placeholder={hint}
-        readOnly={readOnly}
-        spellCheck={false}
-        value={value}
-        onChange={(event) => onValue(event.target.value)}
-      />
-    </label>
+    <TextareaField
+      label={label}
+      placeholder={hint}
+      readOnly={readOnly}
+      size="sm"
+      spellCheck={false}
+      value={value}
+      onChange={(nextValue) => onValue(nextValue)}
+    />
   );
 }
 
@@ -223,7 +218,7 @@ interface SelectFieldProps {
 // A closed-enum control. A stored value outside the known set is preserved as an
 // extra option (lenient contract: show exactly what the document holds and let
 // the ⚠ schema badge flag it) instead of being silently dropped by the select.
-function SelectField({
+function ArtifactEnumField({
   label,
   value,
   options,
@@ -234,22 +229,17 @@ function SelectField({
     value !== "" && !options.includes(value) ? [...options, value] : options;
 
   return (
-    <label className={fieldClass}>
-      <span className={labelClass}>{label}</span>
-      <select
-        className={inputClass}
-        disabled={readOnly}
-        value={value}
-        onChange={(event) => onValue(event.target.value)}
-      >
-        <option value="">—</option>
-        {opts.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}
-          </option>
-        ))}
-      </select>
-    </label>
+    <SelectField
+      disabled={readOnly}
+      label={label}
+      options={[
+        { value: "", label: `—` },
+        ...opts.map((opt) => ({ value: String(opt), label: opt })),
+      ]}
+      size="sm"
+      value={value}
+      onChange={onValue}
+    />
   );
 }
 
@@ -281,21 +271,17 @@ function MultiSelectField({
 
   return (
     <div className={fieldClass}>
-      <span className={labelClass}>{label}</span>
+      <span className={FIELD_LABEL_CLASS}>{label}</span>
       <div className="flex flex-wrap gap-x-4 gap-y-1.5">
         {[...options, ...extras].map((option) => (
-          <label
+          <CheckboxField
             key={option}
-            className="flex items-center gap-1.5 font-mono text-[12px] text-ink"
+            disabled={readOnly}
+            isSelected={values.includes(option)}
+            onChange={(nextValue) => toggle(option, nextValue)}
           >
-            <input
-              checked={values.includes(option)}
-              disabled={readOnly}
-              type="checkbox"
-              onChange={(event) => toggle(option, event.target.checked)}
-            />
             {option}
-          </label>
+          </CheckboxField>
         ))}
       </div>
     </div>
@@ -365,22 +351,16 @@ function CapabilityProfileField({
   };
 
   return (
-    <label className={fieldClass}>
-      <span className={labelClass}>{label}</span>
-      <textarea
-        className={textareaClass}
-        data-testid="agent-capability-profile"
-        readOnly={readOnly}
-        spellCheck={false}
-        value={draft}
-        onChange={(event) => handle(event.target.value)}
-      />
-      {error ? (
-        <span className="font-mono text-[10px] text-danger" role="alert">
-          {error}
-        </span>
-      ) : null}
-    </label>
+    <TextareaField
+      className={fieldClass}
+      errorMessage={error ?? undefined}
+      label={label}
+      readOnly={readOnly}
+      spellCheck={false}
+      testId="agent-capability-profile"
+      value={draft}
+      onChange={handle}
+    />
   );
 }
 
@@ -423,7 +403,7 @@ export function FrontmatterArtifactEditor({
           {labels.malformedNotice}
         </div>
         <div className={fieldClass}>
-          <span className={labelClass}>{labels.rawHeading}</span>
+          <span className={FIELD_LABEL_CLASS}>{labels.rawHeading}</span>
           <CodeEditor
             ariaLabel={labels.rawHeading}
             kind={kind}
@@ -464,7 +444,7 @@ export function FrontmatterArtifactEditor({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 rounded-lg border border-line bg-ivory/40 px-3.5 py-3">
-        <span className={labelClass}>{labels.frontmatterHeading}</span>
+        <span className={FIELD_LABEL_CLASS}>{labels.frontmatterHeading}</span>
 
         {schemaCheck && !schemaCheck.success ? (
           <div
@@ -564,7 +544,7 @@ export function FrontmatterArtifactEditor({
       </div>
 
       <div className={fieldClass}>
-        <span className={labelClass}>{labels.bodyHeading}</span>
+        <span className={FIELD_LABEL_CLASS}>{labels.bodyHeading}</span>
         <CodeEditor
           ariaLabel={labels.bodyHeading}
           kind="readme"
@@ -654,13 +634,13 @@ function SkillAgentFields({
 
   return (
     <>
-      <TextField
+      <ArtifactTextField
         label={labels.name}
         readOnly={readOnly}
         value={asText(fm.name)}
         onValue={editTextKey("name")}
       />
-      <TextField
+      <ArtifactTextField
         label={labels.description}
         readOnly={readOnly}
         value={asText(fm.description)}
@@ -668,7 +648,7 @@ function SkillAgentFields({
       />
       {kind === "agent_definition" ? (
         <>
-          <SelectField
+          <ArtifactEnumField
             label={labels.agentKind}
             options={["code_delivery", "operational"]}
             readOnly={readOnly}
@@ -676,7 +656,7 @@ function SkillAgentFields({
             onValue={editAgentKind}
           />
           {asText(fm.kind) === "operational" ? (
-            <TextField
+            <ArtifactTextField
               readOnly
               label={labels.agentCompletion}
               value={asText(
@@ -686,7 +666,7 @@ function SkillAgentFields({
             />
           ) : null}
           {asText(fm.kind) === "operational" ? (
-            <SelectField
+            <ArtifactEnumField
               label={labels.agentQualification}
               options={["intake", "qualifier"]}
               readOnly={readOnly}
@@ -696,7 +676,7 @@ function SkillAgentFields({
               onValue={editAgentQualification}
             />
           ) : null}
-          <SelectField
+          <ArtifactEnumField
             label={labels.agentWorkspace}
             options={AGENT_WORKSPACE_KINDS}
             readOnly={readOnly}
@@ -704,7 +684,7 @@ function SkillAgentFields({
             onValue={editTextKey("workspace")}
           />
           {asText(fm.workspace) === "repo_read" ? (
-            <SelectField
+            <ArtifactEnumField
               label={labels.agentWorkspaceRef}
               options={AGENT_WORKSPACE_REF_KINDS}
               readOnly={readOnly}
@@ -712,7 +692,7 @@ function SkillAgentFields({
               onValue={editTextKey("workspace_ref")}
             />
           ) : null}
-          <SelectField
+          <ArtifactEnumField
             label={labels.agentMode}
             options={AGENT_MODE_KINDS}
             readOnly={readOnly}
@@ -728,21 +708,21 @@ function SkillAgentFields({
               editField("triggers", next.length === 0 ? undefined : next)
             }
           />
-          <SelectField
+          <ArtifactEnumField
             label={labels.agentRiskTier}
             options={AGENT_RISK_TIER_KINDS}
             readOnly={readOnly}
             value={asText(fm.risk_tier)}
             onValue={editTextKey("risk_tier")}
           />
-          <SelectField
+          <ArtifactEnumField
             label={labels.agentMemory}
             options={AGENT_MEMORY_KINDS}
             readOnly={readOnly}
             value={asText(fm.memory)}
             onValue={editTextKey("memory")}
           />
-          <TextField
+          <ArtifactTextField
             label={labels.agentRunner}
             readOnly={readOnly}
             value={asText(fm.runner)}
@@ -751,19 +731,19 @@ function SkillAgentFields({
           <p className="m-0 font-mono text-[10.5px] leading-snug text-mute">
             {labels.agentRecommendedHeading}
           </p>
-          <TextField
+          <ArtifactTextField
             label={labels.agentRecommendedRunner}
             readOnly={readOnly}
             value={asText(recommended.runner)}
             onValue={(next) => editRecommended({ runner: next })}
           />
-          <TextField
+          <ArtifactTextField
             label={labels.agentRecommendedCronExpr}
             readOnly={readOnly}
             value={asText(recommended.cron?.expr)}
             onValue={(next) => editRecommended({ cronExpr: next })}
           />
-          <TextField
+          <ArtifactTextField
             label={labels.agentRecommendedCronTz}
             readOnly={readOnly}
             value={asText(recommended.cron?.timezone)}
@@ -776,37 +756,28 @@ function SkillAgentFields({
             values={asList(recommended.events)}
             onValues={(next) => editRecommended({ events: next })}
           />
-          <label className="flex items-center gap-1.5 font-mono text-[12px] text-ink">
-            <input
-              checked={recommended.mention === true}
-              data-testid="agent-recommended-mention"
-              disabled={readOnly}
-              type="checkbox"
-              onChange={(event) =>
-                editRecommended({ mention: event.target.checked })
-              }
-            />
+          <CheckboxField
+            disabled={readOnly}
+            isSelected={recommended.mention === true}
+            testId="agent-recommended-mention"
+            onChange={(nextValue) => editRecommended({ mention: nextValue })}
+          >
             {labels.agentRecommendedMention}
-          </label>
+          </CheckboxField>
           {packageChoices &&
           profile.success &&
           labels.agentAllSkills &&
           labels.agentProfileSkills &&
           labels.agentProfileMcps ? (
             <fieldset className="grid gap-2" disabled={readOnly}>
-              <label className={labelClass}>
-                <input
-                  checked={profile.data.skills === undefined}
-                  type="checkbox"
-                  onChange={(event) =>
-                    editSelection(
-                      "skills",
-                      event.target.checked ? undefined : [],
-                    )
-                  }
-                />
+              <CheckboxField
+                isSelected={profile.data.skills === undefined}
+                onChange={(nextValue) =>
+                  editSelection("skills", nextValue ? undefined : [])
+                }
+              >
                 {labels.agentAllSkills}
-              </label>
+              </CheckboxField>
               {profile.data.skills !== undefined && (
                 <MultiSelectField
                   label={labels.agentProfileSkills}
@@ -881,20 +852,15 @@ function RuleFields({
         value={listToLines(fm.allowed_commands)}
         onValue={editListKey("allowed_commands")}
       />
-      <label className="flex items-center gap-2 text-[12px] text-mute">
-        <input
-          checked={fm.require_structured_response === true}
-          disabled={readOnly}
-          type="checkbox"
-          onChange={(event) =>
-            editField(
-              "require_structured_response",
-              event.target.checked ? true : undefined,
-            )
-          }
-        />
+      <CheckboxField
+        disabled={readOnly}
+        isSelected={fm.require_structured_response === true}
+        onChange={(nextValue) =>
+          editField("require_structured_response", nextValue ? true : undefined)
+        }
+      >
         {labels.requireStructuredResponse}
-      </label>
+      </CheckboxField>
     </>
   );
 }

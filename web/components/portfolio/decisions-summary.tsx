@@ -1,8 +1,11 @@
 import type { CrossProjectHitlItem } from "@/lib/queries/portfolio";
 import type { ReactElement } from "react";
 
+import { ArrowRightIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import clsx from "clsx";
+
+import { buttonRecipe } from "@/components/ui/primitives";
 
 const CRITICALITY_DOT: Record<string, string> = {
   critical: "bg-danger",
@@ -40,7 +43,7 @@ export function DecisionsSummary({
       <div className="flex items-center justify-between gap-3">
         <div className="inline-flex items-center gap-2.5 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-amber">
           <span
-            className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber px-1.5 font-mono text-[11px] font-bold text-white"
+            className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber px-1.5 font-mono text-[11px] font-bold text-on-amber"
             data-testid="decisions-count"
           >
             {count}
@@ -48,10 +51,11 @@ export function DecisionsSummary({
           {labels.title}
         </div>
         <Link
-          className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-mute transition-colors hover:text-amber"
+          className={buttonRecipe({ variant: "secondary", size: "sm" })}
           href={href}
         >
-          {labels.seeAll} →
+          {labels.seeAll}
+          <ArrowRightIcon aria-hidden="true" className="h-3.5 w-3.5" />
         </Link>
       </div>
       {items.length > 0 ? (

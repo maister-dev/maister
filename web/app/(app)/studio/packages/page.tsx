@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 
+import { PageHeader } from "@/components/ui/page-header";
 import { PackagesList } from "@/components/studio/packages-list";
 import { requireActiveSession } from "@/lib/authz";
 import { loadStudioPackages } from "@/lib/studio/load";
@@ -21,20 +22,19 @@ export default async function StudioPackagesPage(): Promise<ReactElement> {
 
   return (
     <div className="w-full">
-      <header className="mb-7">
-        <Link
-          className="mb-4 inline-flex font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
-          href="/studio"
-        >
-          {t("backToStudio")}
-        </Link>
-        <h1 className="m-0 text-[28px] font-semibold leading-[1.1] tracking-[-0.022em] text-ink">
-          {t("packagesTitle")}
-        </h1>
-        <p className="mt-1.5 max-w-[56ch] text-[13.5px] leading-[1.5] text-mute">
-          {t("packagesSub")}
-        </p>
-      </header>
+      <PageHeader
+        className="mb-7"
+        eyebrow={
+          <Link
+            className="mb-4 inline-flex font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
+            href="/studio"
+          >
+            {t("backToStudio")}
+          </Link>
+        }
+        subtitle={t("packagesSub")}
+        title={t("packagesTitle")}
+      />
 
       <PackagesList canManage={user.role !== "viewer"} groups={groups} />
     </div>

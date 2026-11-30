@@ -3,11 +3,11 @@
 import type { ReactElement } from "react";
 
 import { InboxArrowDownIcon } from "@heroicons/react/24/outline";
-import { Button } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
 
+import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 
 export function TaskBacklogAdmission({
@@ -72,7 +72,7 @@ export function TaskBacklogAdmission({
         isDisabled={busy || pending}
         size="sm"
         type="button"
-        variant="outline"
+        variant="secondary"
         onPress={() => void admit()}
       >
         <InboxArrowDownIcon aria-hidden="true" className="size-4" />

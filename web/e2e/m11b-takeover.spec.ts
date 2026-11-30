@@ -70,7 +70,7 @@ async function reloadUntilPendingReview(
   }).toPass({ timeout: 60_000 });
 }
 
-test("manual takeover loop: claim → board → commit → return → diff → stale+rerun → fresh review", async ({
+test("E2E-UIB-12 manual takeover loop: claim → board → commit → return → diff → stale+rerun → fresh review", async ({
   page,
 }) => {
   const fx = loadM11bFixture();

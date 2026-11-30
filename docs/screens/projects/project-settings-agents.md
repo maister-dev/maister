@@ -83,7 +83,7 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
   loaded `ifHash` too (ADR-152 D27), so an agent write that lands while the
   confirmation is open wins with a 409 showing its content instead of being
   destroyed. Save is deliberately NOT confirmed — it is reversible and
-  CAS-guarded, and Clear is guarded but not reversible. Accessibility comes from the shared `useModalFocusTrap` (focus trap,
+  CAS-guarded, and Clear is guarded but not reversible. Accessibility comes from the shared `ModalSurface` (focus trap,
   initial focus, focus restore, Esc, body scroll lock) plus `aria-labelledby`,
   `role="alert"` for errors, and `createPortal` to `document.body`. Behavior
   lives in
@@ -148,6 +148,8 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
     External input requires review.
   - Close affordance: top-right **✕** (+ Esc + backdrop), `createPortal` to body
     (shared popup convention).
+
+The agent attachment editor uses the shared large modal. Its controls have labeled fields and selections, and the action row remains visible while the settings scroll.
 
 ## States
 

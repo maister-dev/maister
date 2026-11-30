@@ -135,7 +135,10 @@ test("E2E-NAV-01 the Desk is home, and every region it promises is on it", async
       .first(),
   ).toBeVisible();
 
-  await page.getByRole("link", { name: "Projects", exact: true }).first().click();
+  await page
+    .getByRole("link", { name: "Projects", exact: true })
+    .first()
+    .click();
   await expect(page).toHaveURL(/\/projects$/);
   await expect(
     page.getByRole("heading", { level: 1, name: "Projects", exact: true }),
@@ -762,17 +765,12 @@ test("E2E-NAV-07 narrow keeps the rail toggle and every accessible name", async 
 }) => {
   await page.goto("/work");
 
-  const accountName = async (): Promise<string> =>
-    (
-      (await page
-        .locator(`${PRIMARY_NAV} summary span`)
-        .nth(1)
-        .textContent()) ?? ""
-    ).trim();
+  const account = page
+    .locator(PRIMARY_NAV)
+    .getByRole("button", { name: /E2E Admin/u });
+  const wide = await account.ariaSnapshot();
 
-  const wide = await accountName();
-
-  expect(wide.length).toBeGreaterThan(0);
+  await expect(account).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/work");
@@ -792,7 +790,8 @@ test("E2E-NAV-07 narrow keeps the rail toggle and every accessible name", async 
   // The user's name is TRUNCATED, not removed: the DOM text is what the
   // control's accessible name is computed from, so it must read identically at
   // both widths even though only part of it is painted at 390px.
-  expect(await accountName()).toBe(wide);
+  await expect(account).toBeVisible();
+  expect(await account.ariaSnapshot()).toBe(wide);
 });
 
 // The status bar is `position: fixed`, so an overflow there never widens the

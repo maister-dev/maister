@@ -13,12 +13,15 @@ import type {
 import type { ReactElement } from "react";
 
 import { DiffModeEnum, DiffView } from "@git-diff-view/react";
-import { Button, Input, ListBox, SearchField, Select } from "@heroui/react";
 import { createTwoFilesPatch } from "diff";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
+import { ChoiceList } from "@/components/ui/choice-list";
+import { Button } from "@/components/ui/button";
+import { SearchField, TextField } from "@/components/ui/text-field";
+import { SelectField } from "@/components/ui/select-field";
 import {
   parsePackageManifest,
   PACKAGE_MANIFEST_FILENAME,
@@ -268,31 +271,16 @@ function CatalogSelect({
   onChange: (value: string) => void;
 }): ReactElement {
   return (
-    <Select
+    <SelectField
       aria-label={label}
       className="min-w-32"
-      isDisabled={disabled}
+      disabled={disabled}
+      options={options}
       placeholder={label}
-      selectedKey={value || null}
-      variant="secondary"
-      onSelectionChange={(key) => {
-        if (typeof key === "string") onChange(key);
-      }}
-    >
-      <Select.Trigger>
-        <Select.Value />
-        <Select.Indicator />
-      </Select.Trigger>
-      <Select.Popover>
-        <ListBox>
-          {options.map((option) => (
-            <ListBox.Item key={option.value} id={option.value}>
-              {option.label}
-            </ListBox.Item>
-          ))}
-        </ListBox>
-      </Select.Popover>
-    </Select>
+      size="sm"
+      value={value}
+      onChange={onChange}
+    />
   );
 }
 
@@ -585,16 +573,11 @@ export function CatalogImportPanel({
         <SearchField
           aria-label={t("search")}
           className="min-w-0 grow"
-          isDisabled={applying}
+          disabled={applying}
+          placeholder={t("search")}
           value={q}
           onChange={query}
-        >
-          <SearchField.Group>
-            <SearchField.SearchIcon />
-            <SearchField.Input placeholder={t("search")} />
-            <SearchField.ClearButton />
-          </SearchField.Group>
-        </SearchField>
+        />
         <Button
           isDisabled={applying}
           size="sm"
@@ -634,33 +617,23 @@ export function CatalogImportPanel({
           aria-busy={(searching && !resultItems.length) || loadingMore}
           data-testid="catalog-results"
         >
-          <ListBox
-            disallowEmptySelection
-            aria-label={t("results")}
+          <ChoiceList
             className="max-h-44 overflow-y-auto"
-            disabledKeys={applying ? resultItems.map(resultKey) : undefined}
-            items={resultItems}
-            selectedKeys={selected ? [resultKey(selected)] : []}
-            selectionMode="single"
-            onSelectionChange={(keys) => {
-              if (keys === "all") return;
-              const [key] = keys;
+            disabled={applying}
+            label={t("results")}
+            options={resultItems.map((item) => ({
+              value: resultKey(item),
+              label: `${item.name} · ${item.publisher}`,
+            }))}
+            value={selected ? resultKey(selected) : undefined}
+            onChange={(key) => {
               const item = resultItems.find(
                 (result) => resultKey(result) === key,
               );
 
               if (item) choose(item);
             }}
-          >
-            {(r) => (
-              <ListBox.Item
-                id={resultKey(r)}
-                textValue={`${r.name} · ${r.publisher}`}
-              >
-                {r.name} · {r.publisher}
-              </ListBox.Item>
-            )}
-          </ListBox>
+          />
         </div>
       ) : null}
       {data?.nextCursor ? (
@@ -715,17 +688,15 @@ export function CatalogImportPanel({
               }}
             />
           ) : null}
-          <label>
-            {t("localName")}{" "}
-            <Input
-              disabled={applying}
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                clearPreview();
-              }}
-            />
-          </label>
+          <TextField
+            disabled={applying}
+            label={t("localName")}
+            value={name}
+            onChange={(value) => {
+              setName(value);
+              clearPreview();
+            }}
+          />
           <Button
             isDisabled={
               applying || dirty || !name || (!root && kind === "skill")

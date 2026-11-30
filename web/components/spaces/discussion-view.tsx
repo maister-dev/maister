@@ -19,7 +19,6 @@ import {
   ShieldExclamationIcon,
   StopIcon,
 } from "@heroicons/react/24/outline";
-import { Button } from "@heroui/react";
 import clsx from "clsx";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
@@ -30,6 +29,8 @@ import { SpaceProposalCard } from "./space-proposal-card";
 import { DiscussionBindModal } from "./discussion-bind-modal";
 import { useSpaceDiscussion } from "./use-space-discussion";
 
+import { TextareaField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { useLibrarianHostComposer } from "@/components/librarian/librarian-provider";
 
@@ -240,25 +241,24 @@ export function DiscussionView({
         <div className="flex flex-wrap items-center gap-2">
           {detail.canBind ? (
             <Button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-2"
               data-testid="discussion-bind-btn"
               isDisabled={Boolean(activeTurn) || thread.accessLost}
               size="sm"
               type="button"
-              onPress={() => setBindOpen(true)}
+              variant="primary"
+              onClick={() => setBindOpen(true)}
             >
               <LinkIcon aria-hidden="true" className="size-3.5" />
               {t("discussions.bindAction")}
             </Button>
           ) : null}
           <Button
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink hover:bg-ivory"
             data-testid="discussion-archive-toggle"
             isDisabled={thread.archiveBusy || thread.accessLost}
             size="sm"
             type="button"
-            variant="outline"
-            onPress={() => void handleArchiveToggle()}
+            variant="secondary"
+            onClick={() => void handleArchiveToggle()}
           >
             {discussion.archived ? (
               <>
@@ -302,8 +302,8 @@ export function DiscussionView({
               isDisabled={thread.loadingOlder}
               size="sm"
               type="button"
-              variant="outline"
-              onPress={() => void thread.loadOlder()}
+              variant="secondary"
+              onClick={() => void thread.loadOlder()}
             >
               {thread.loadingOlder
                 ? t("discussions.loadingOlder")
@@ -447,13 +447,12 @@ export function DiscussionView({
               : t("discussions.turnRunning")}
           </span>
           <Button
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1 text-xs font-medium text-ink hover:bg-ivory"
             data-testid="discussion-turn-cancel"
             isDisabled={thread.turnBusy}
             size="sm"
             type="button"
-            variant="outline"
-            onPress={() => void thread.cancelTurn(activeTurn)}
+            variant="secondary"
+            onClick={() => void thread.cancelTurn(activeTurn)}
           >
             <StopIcon aria-hidden="true" className="size-3.5" />
             {t("discussions.turnCancel")}
@@ -478,12 +477,12 @@ export function DiscussionView({
           </span>
           {detail.canSend && !thread.accessLost ? (
             <Button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-3 py-1 text-xs font-semibold text-white hover:bg-amber-2"
               data-testid="discussion-turn-retry"
               isDisabled={thread.turnBusy}
               size="sm"
               type="button"
-              onPress={() => void thread.retryTurn(retryableTurn)}
+              variant="primary"
+              onClick={() => void thread.retryTurn(retryableTurn)}
             >
               <ArrowPathIcon aria-hidden="true" className="size-3.5" />
               {t("discussions.turnRetry")}
@@ -518,16 +517,10 @@ export function DiscussionView({
                 <Button
                   key={project.projectId}
                   aria-pressed={selected}
-                  className={clsx(
-                    "h-6 min-w-0 rounded-full border px-2.5 text-[11px]",
-                    selected
-                      ? "border-amber bg-amber-soft font-semibold text-amber"
-                      : "border-line bg-paper text-ink-2 hover:border-amber",
-                  )}
                   size="sm"
                   type="button"
-                  variant="ghost"
-                  onPress={() =>
+                  variant={selected ? "primary" : "ghost"}
+                  onClick={() =>
                     thread.toggleProjectSelection(project.projectId)
                   }
                 >
@@ -538,20 +531,20 @@ export function DiscussionView({
           </div>
         ) : null}
 
-        <textarea
+        <TextareaField
           aria-label={t("discussions.composerLabel")}
-          className="block min-h-[84px] w-full resize-y rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-amber disabled:opacity-60"
-          data-testid="discussion-composer"
           disabled={!detail.canSend || thread.accessLost}
+          inputClassName="min-h-[84px] resize-y"
           placeholder={
             detail.canSend
               ? t("discussions.composerPlaceholder")
               : t("discussions.composerReadOnly")
           }
+          testId="discussion-composer"
           value={thread.draft}
-          onChange={(event) => {
+          onChange={(nextValue) => {
             thread.clearError();
-            thread.setDraft(event.target.value);
+            thread.setDraft(nextValue);
           }}
           onKeyDown={(event) => {
             if (
@@ -578,7 +571,6 @@ export function DiscussionView({
             ) : null}
           </div>
           <Button
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-2"
             data-testid="discussion-send"
             isDisabled={
               !detail.canSend ||
@@ -588,6 +580,7 @@ export function DiscussionView({
             }
             size="sm"
             type="submit"
+            variant="primary"
           >
             <PaperAirplaneIcon aria-hidden="true" className="size-3.5" />
             {thread.sending

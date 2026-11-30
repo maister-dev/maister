@@ -4,7 +4,7 @@
   on every `(app)` screen).
 - **Route:** none of its own — the panel is mounted once in
   `web/app/(app)/layout.tsx`, so it survives route changes.
-- **Status:** Designed (ADR-191; runtime ADR-185, authority ADR-186,
+- **Status:** Implemented (ADR-191; runtime ADR-185, authority ADR-186,
   operations ADR-187, memory and reset ADR-190).
 - **Source:** `web/components/librarian/librarian-trigger.tsx`,
   `web/components/librarian/librarian-panel.tsx`,
@@ -85,7 +85,7 @@ flowchart TD
 content, non-modal, and the page reflows beside it. From `md` to `xl` it opens
 as a modal sheet over the page; below `md` it takes the full screen. At a 390 px
 viewport nothing overflows horizontally and Send stays visible. Modal modes trap
-focus (`useModalFocusTrap`) and follow the shared ✕ / Esc / backdrop close
+focus (`useModalA11y` for the responsive drawer and `ModalSurface` for the memory dialog) and follow the shared ✕ / Esc / backdrop close
 ([popup conventions](../README.md#shared-popup--density-conventions)); the docked
 mode does not trap focus. An expanded reading mode widens the same conversation
 for long statements — it is not a second conversation or route.

@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 test.describe("i18n and theming", () => {
-  test("theme toggle persists across page reload", async ({
+  test("E2E-UIB-06 theme toggle persists across page reload", async ({
     page,
     context,
     baseURL,

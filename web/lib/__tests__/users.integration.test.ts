@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schemaModule from "@/lib/db/schema";
@@ -87,6 +88,24 @@ describe("user lifecycle persistence (integration)", () => {
     await expect(
       verifyPassword("SecurePassword123", row.passwordHash),
     ).resolves.toBe(true);
+
+    const { POST } = await import("@/app/api/auth/register/route");
+    const duplicate = await POST(
+      new NextRequest("http://localhost/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          name: "Duplicate",
+          email: "pending@TEST.COM",
+          password: "SecurePassword123",
+        }),
+      }),
+    );
+
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toEqual({
+      code: "CONFLICT",
+      message: "User already exists: pending@test.com",
+    });
   });
 
   it("credential verification distinguishes pending and disabled accounts", async () => {
@@ -255,7 +274,10 @@ describe("admin user management invariants (integration)", () => {
         targetUserId: "usr_bootstrap_admin",
         status: "disabled",
       }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_self_disable" },
+    });
 
     await expect(
       usersApi.updateAdminUser({
@@ -263,7 +285,10 @@ describe("admin user management invariants (integration)", () => {
         targetUserId: "usr_bootstrap_admin",
         role: "member",
       }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_self_demote" },
+    });
   });
 
   it("changes roles and prevents removing the last active admin", async () => {
@@ -301,7 +326,87 @@ describe("admin user management invariants (integration)", () => {
         targetUserId: "usr_bootstrap_admin",
         role: "member",
       }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_last_active_admin" },
+    });
+  });
+
+  it("retains one active administrator through overlapping administrator edits", async () => {
+    const firstId = "usr_bootstrap_admin";
+    const { id: secondId } = await usersApi.createAdminUser({
+      adminUserId: firstId,
+      email: "parallel-admin@test.com",
+      name: "Parallel admin",
+      role: "admin",
+      status: "active",
+    });
+
+    try {
+      const blocker = await testDatabase.pool.connect();
+      const outcomes = await (async () => {
+        await blocker.query("BEGIN");
+        await blocker.query(
+          "SELECT id FROM users WHERE id = ANY($1) FOR UPDATE",
+          [[firstId, secondId]],
+        );
+        const settled = Promise.allSettled([
+          usersApi.updateAdminUser({
+            adminUserId: firstId,
+            targetUserId: secondId,
+            role: "member",
+          }),
+          usersApi.updateAdminUser({
+            adminUserId: secondId,
+            targetUserId: firstId,
+            status: "disabled",
+          }),
+        ]);
+
+        try {
+          // Both updates must reach the transaction while the target rows are locked.
+          await vi.waitFor(
+            async () => {
+              const result = await testDatabase.pool.query<{ waiting: number }>(
+                "SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+              );
+
+              expect(result.rows[0]?.waiting).toBe(2);
+            },
+            { timeout: 5_000 },
+          );
+        } finally {
+          await blocker.query("ROLLBACK");
+          blocker.release();
+          await settled;
+        }
+
+        return settled;
+      })();
+
+      expect(outcomes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ status: "fulfilled" }),
+          expect.objectContaining({
+            status: "rejected",
+            reason: expect.objectContaining({
+              code: "PRECONDITION",
+              details: { reason: "admin_user_last_active_admin" },
+            }),
+          }),
+        ]),
+      );
+      const result = await db.execute(
+        sql`SELECT count(*)::int AS active_count FROM users WHERE role = 'admin' AND account_status = 'active'`,
+      );
+
+      expect(result.rows).toEqual([{ active_count: 1 }]);
+    } finally {
+      await db.execute(
+        sql`UPDATE users SET role = 'admin', account_status = 'active' WHERE id = ${firstId}`,
+      );
+      await db.execute(sql`DELETE FROM users WHERE id = ${secondId}`);
+    }
   });
 
   it("applies role + status + password in a single call", async () => {
@@ -394,7 +499,10 @@ describe("createAdminUser (integration)", () => {
         status: "active",
         password: "second-pass-123",
       }),
-    ).rejects.toMatchObject({ code: "CONFLICT" });
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "admin_user_email_in_use" },
+    });
   });
 });
 
@@ -448,7 +556,10 @@ describe("updateAdminUser identity edits (integration)", () => {
         targetUserId: id,
         email: "TAKEN.IDENTITY@example.com",
       }),
-    ).rejects.toMatchObject({ code: "CONFLICT" });
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "admin_user_email_in_use" },
+    });
   });
 });
 
@@ -511,6 +622,43 @@ describe("hardDeleteAdminUser (integration)", () => {
     expect(members).toHaveLength(0);
   });
 
+  it("preserves a pending account's authored Space and owned discussion", async () => {
+    const id = await seedPendingUnused();
+
+    await db.insert(schema.spaces).values({
+      slug: `hd-space-${id.slice(0, 8)}`,
+      name: "Referenced Space",
+      createdByUserId: id,
+    });
+
+    await expect(
+      usersApi.hardDeleteAdminUser({
+        adminUserId: "usr_bootstrap_admin",
+        targetUserId: id,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_referenced" },
+    });
+
+    await db.delete(schema.spaces).where(eq(schema.spaces.createdByUserId, id));
+    await db.insert(schema.spaceDiscussions).values({
+      scopeKind: "unbound",
+      title: "Owned discussion",
+      ownerUserId: id,
+    });
+
+    await expect(
+      usersApi.hardDeleteAdminUser({
+        adminUserId: "usr_bootstrap_admin",
+        targetUserId: id,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_referenced" },
+    });
+  });
+
   it("refuses with PRECONDITION when the user is referenced by content", async () => {
     const id = await seedPendingUnused();
     const projectId = await seedProject();
@@ -528,7 +676,10 @@ describe("hardDeleteAdminUser (integration)", () => {
         adminUserId: "usr_bootstrap_admin",
         targetUserId: id,
       }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_referenced" },
+    });
 
     const still = await db
       .select()
@@ -558,7 +709,10 @@ describe("hardDeleteAdminUser (integration)", () => {
         adminUserId: "usr_bootstrap_admin",
         targetUserId: id,
       }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_referenced" },
+    });
   });
 
   it("refuses with PRECONDITION when the account is not pending", async () => {
@@ -576,7 +730,10 @@ describe("hardDeleteAdminUser (integration)", () => {
         adminUserId: "usr_bootstrap_admin",
         targetUserId: id,
       }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_ineligible" },
+    });
   });
 
   it("refuses with PRECONDITION when the user has logged in", async () => {
@@ -592,7 +749,10 @@ describe("hardDeleteAdminUser (integration)", () => {
         adminUserId: "usr_bootstrap_admin",
         targetUserId: id,
       }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_ineligible" },
+    });
   });
 
   it("refuses self-delete with PRECONDITION", async () => {
@@ -600,7 +760,10 @@ describe("hardDeleteAdminUser (integration)", () => {
 
     await expect(
       usersApi.hardDeleteAdminUser({ adminUserId: id, targetUserId: id }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_self_delete" },
+    });
   });
 });
 

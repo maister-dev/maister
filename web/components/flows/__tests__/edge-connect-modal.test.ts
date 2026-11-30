@@ -1,21 +1,10 @@
-// T3.4 (RED): render tests for the typed-edge connect modal + the pure
-// duplicate-outcome helper. renderToStaticMarkup (no jsdom), mirroring
-// components/flows/__tests__/node-side-form.test.ts. The modal's connect→edge
-// behavior (focus-trap, Escape, confirm wiring) is the e2e's job (T5.1); here we
-// assert only the static markup contract + the helper logic.
-//
-// Contract (module not built yet — RED on the missing imports):
-//   web/components/flows/edge-connect-modal.tsx exports
-//     EdgeConnectModal({ labels, source, target, duplicate, onConfirm,
-//                        onCancel }): ReactElement
-//   web/lib/flows/editor/editor-state.ts exports
-//     outcomeExistsForSource(manifest, source, outcome): boolean
+// @vitest-environment jsdom
 
 import type { FlowYamlV1 } from "@/lib/config.schema";
 
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
 
 import { EdgeConnectModal } from "@/components/flows/edge-connect-modal";
 import { flowYamlV1Schema } from "@/lib/config.schema";
@@ -39,7 +28,11 @@ const labels: ModalProps["labels"] = {
   },
 };
 
-function render(overrides?: Partial<ModalProps>): string {
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function render(overrides?: Partial<ModalProps>): Promise<string> {
   const props: ModalProps = {
     labels,
     source: "plan",
@@ -50,12 +43,24 @@ function render(overrides?: Partial<ModalProps>): string {
     ...overrides,
   };
 
-  return renderToStaticMarkup(createElement(EdgeConnectModal, props));
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+
+  try {
+    await act(async () => root.render(createElement(EdgeConnectModal, props)));
+
+    return document.body.innerHTML;
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 }
 
 describe("EdgeConnectModal — markup", () => {
-  it("renders the dialog with its title, aria-labelledby, and a testid", () => {
-    const html = render();
+  it("renders the dialog with its title, aria-labelledby, and a testid", async () => {
+    const html = await render();
 
     expect(html).toContain('data-testid="edge-connect-modal"');
     expect(html).toContain('role="dialog"');
@@ -65,8 +70,8 @@ describe("EdgeConnectModal — markup", () => {
     expect(html).toContain("Connect nodes");
   });
 
-  it("renders the outcome free-text field defaulting to success", () => {
-    const html = render();
+  it("renders the outcome free-text field defaulting to success", async () => {
+    const html = await render();
 
     expect(html).toContain('data-testid="edge-connect-outcome"');
     expect(html).toContain("Outcome");
@@ -74,8 +79,8 @@ describe("EdgeConnectModal — markup", () => {
     expect(html).toContain('value="success"');
   });
 
-  it("renders a suggestion affordance for every common outcome", () => {
-    const html = render();
+  it("renders a suggestion affordance for every common outcome", async () => {
+    const html = await render();
 
     for (const outcome of ["success", "failure", "rework", "takeover"]) {
       expect(html).toContain(
@@ -84,8 +89,8 @@ describe("EdgeConnectModal — markup", () => {
     }
   });
 
-  it("renders confirm and cancel affordances", () => {
-    const html = render();
+  it("renders confirm and cancel affordances", async () => {
+    const html = await render();
 
     expect(html).toContain('data-testid="edge-connect-confirm"');
     expect(html).toContain('data-testid="edge-connect-cancel"');
@@ -93,19 +98,67 @@ describe("EdgeConnectModal — markup", () => {
     expect(html).toContain("Cancel");
   });
 
-  it("hides the retarget warning when the outcome is new", () => {
-    const html = render({ duplicate: false });
+  it("hides the retarget warning when the outcome is new", async () => {
+    const html = await render({ duplicate: false });
 
     expect(html).not.toContain('data-testid="edge-connect-retarget-warning"');
   });
 
-  it("shows the retarget warning when the outcome duplicates an existing one", () => {
-    const html = render({ duplicate: true });
+  it("shows the retarget warning when the outcome duplicates an existing one", async () => {
+    const html = await render({ duplicate: true });
 
     expect(html).toContain('data-testid="edge-connect-retarget-warning"');
     expect(html).toContain(
       "This outcome already exists and will be retargeted",
     );
+  });
+  it("closes on Escape from the outcome input and restores the graph opener", async () => {
+    const host = document.createElement("div");
+    const opener = document.createElement("button");
+
+    document.body.append(opener, host);
+    const root = createRoot(host);
+    const cancel = vi.fn(() => root.render(null));
+
+    opener.focus();
+    try {
+      await act(async () =>
+        root.render(
+          createElement(EdgeConnectModal, {
+            labels,
+            source: "plan",
+            target: "review",
+            duplicate: false,
+            onConfirm: vi.fn(),
+            onCancel: cancel,
+          }),
+        ),
+      );
+      const dialog = document.querySelector<HTMLElement>(
+        '[data-slot="modal-dialog"][data-testid="edge-connect-modal"]',
+      );
+
+      expect(dialog).not.toBeNull();
+      const input = dialog!.querySelector<HTMLInputElement>("input")!;
+
+      act(() => input.focus());
+      expect(document.activeElement).toBe(input);
+      await act(async () =>
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      );
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      opener.remove();
+    }
   });
 });
 

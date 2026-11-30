@@ -5,6 +5,9 @@ import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
+
 export function TaskQualificationSettingsControl({
   slug,
   baseline,
@@ -51,29 +54,30 @@ export function TaskQualificationSettingsControl({
     <section className="space-y-3 rounded-xl border border-line p-4">
       <h3 className="font-semibold">{t("policyTitle")}</h3>
       <p className="text-sm text-mute">{t("policyHint")}</p>
-      <label className="block text-sm">
-        {t("policyTitle")}
-        <select
-          className="ml-2 rounded-lg border border-line bg-paper p-2"
-          disabled={busy}
-          value={choice}
-          onChange={(event) => setChoice(event.target.value)}
-        >
-          <option value="inherit">
-            {t("inherit", { baseline: t(`mode.${baseline}`) })}
-          </option>
-          <option value="required">{t("mode.required")}</option>
-          <option value="legacy">{t("mode.legacy")}</option>
-        </select>
-      </label>
-      <button
-        className="rounded-lg border border-line px-3 py-2 text-sm"
+      <SelectField
         disabled={busy}
+        label={t("policyTitle")}
+        options={[
+          {
+            value: "inherit",
+            label: t("inherit", { baseline: t(`mode.${baseline}`) }),
+          },
+          { value: "required", label: t("mode.required") },
+          { value: "legacy", label: t("mode.legacy") },
+        ]}
+        size="sm"
+        value={choice}
+        onChange={(nextValue) => setChoice(nextValue)}
+      />
+      <Button
+        disabled={busy}
+        size="sm"
         type="button"
+        variant="secondary"
         onClick={() => void save()}
       >
         {t("savePolicy")}
-      </button>
+      </Button>
       {error ? <p role="alert">{error}</p> : null}
       {saved ? <p role="status">{t("saved")}</p> : null}
     </section>

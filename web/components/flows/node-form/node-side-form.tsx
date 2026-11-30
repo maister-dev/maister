@@ -27,6 +27,10 @@ import type { ReactElement } from "react";
 
 import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 
+import { SelectField } from "@/components/ui/select-field";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
+import { TextField, TextareaField } from "@/components/ui/text-field";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { GateForm } from "@/components/flows/node-form/gate-form";
 import { MultiSelectField } from "@/components/flows/node-form/multi-select-field";
@@ -35,7 +39,7 @@ import { ReferenceCombobox } from "@/components/flows/node-form/reference-combob
 import { SchemaRefField } from "@/components/flows/node-form/schema-ref-field";
 import { StringListField } from "@/components/flows/node-form/string-list-field";
 import { WaitFields } from "@/components/flows/node-form/wait-fields";
-import { fieldRecipe } from "@/components/ui/primitives";
+import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
 import { blankDecide } from "@/lib/flows/editor/node-form";
 import {
   resolveFreeTextSourceKind,
@@ -183,13 +187,6 @@ const COMPOSER_FIELD_CLS = fieldRecipe({
   multiline: true,
   size: "sm",
 });
-const TEXTAREA_FIELD_CLS = fieldRecipe({
-  className: "min-h-[90px] resize-y",
-  multiline: true,
-  size: "sm",
-});
-const LABEL_CLS =
-  "font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-mute";
 // ADR-165: the four budget keys, table-driven so the form and the loader's
 // required-key list stay one list rather than two that drift.
 const BUDGET_FIELDS = [
@@ -327,37 +324,7 @@ function nodeRunnerIsInlineObject(settings: Rec): boolean {
   return settings.runner !== undefined && typeof settings.runner !== "string";
 }
 
-function TextField({
-  testid,
-  label,
-  value,
-  type = "text",
-  readOnly = false,
-  onChange,
-}: {
-  testid: string;
-  label: string;
-  value: string;
-  type?: "text" | "number";
-  readOnly?: boolean;
-  onChange: (value: string) => void;
-}): ReactElement {
-  return (
-    <label className="grid gap-1">
-      <span className={LABEL_CLS}>{label}</span>
-      <input
-        className={FIELD_CLS}
-        data-testid={testid}
-        readOnly={readOnly}
-        type={type}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    </label>
-  );
-}
-
-function SelectField({
+function NodeTargetField({
   testid,
   label,
   value,
@@ -375,23 +342,18 @@ function SelectField({
   onChange: (value: string) => void;
 }): ReactElement {
   return (
-    <label className="grid gap-1">
-      <span className={LABEL_CLS}>{label}</span>
-      <select
-        className={FIELD_CLS}
-        data-testid={testid}
-        disabled={readOnly}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        <option value="">{noneLabel}</option>
-        {options.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}
-          </option>
-        ))}
-      </select>
-    </label>
+    <SelectField
+      disabled={readOnly}
+      label={label}
+      options={[
+        { value: "", label: noneLabel },
+        ...options.map((opt) => ({ value: String(opt), label: opt })),
+      ]}
+      size="sm"
+      testId={testid}
+      value={value}
+      onChange={onChange}
+    />
   );
 }
 
@@ -770,7 +732,7 @@ export function NodeSideForm({
         <h3 className={SECTION_CLS}>{labels.action}</h3>
         {isPromptType && promptCatalog ? (
           <div className="grid gap-1">
-            <span className={LABEL_CLS}>{labels.prompt}</span>
+            <span className={FIELD_LABEL_CLASS}>{labels.prompt}</span>
             <CapabilityComposer
               agent={promptAdapter ?? "claude"}
               ariaLabel={labels.prompt}
@@ -793,36 +755,33 @@ export function NodeSideForm({
             />
           </div>
         ) : isPromptType ? (
-          <label className="grid gap-1">
-            <span className={LABEL_CLS}>{labels.prompt}</span>
-            <textarea
-              className={TEXTAREA_FIELD_CLS}
-              data-testid="node-action-prompt"
-              readOnly={readOnly}
-              spellCheck={false}
-              value={str(action.prompt)}
-              onChange={(e) => setAction("prompt", e.target.value)}
-            />
-          </label>
+          <TextareaField
+            label={labels.prompt}
+            readOnly={readOnly}
+            size="sm"
+            spellCheck={false}
+            testId="node-action-prompt"
+            value={str(action.prompt)}
+            onChange={(nextValue) => setAction("prompt", nextValue)}
+          />
         ) : null}
         {isConsensusType ? (
-          <label className="grid gap-1">
-            <span className={LABEL_CLS}>{labels.prompt}</span>
-            <textarea
-              className={TEXTAREA_FIELD_CLS}
-              data-testid="node-consensus-prompt"
-              readOnly={readOnly}
-              spellCheck={false}
-              value={str(n.prompt)}
-              onChange={(e) => emit({ ...n, prompt: e.target.value })}
-            />
-          </label>
+          <TextareaField
+            label={labels.prompt}
+            readOnly={readOnly}
+            size="sm"
+            spellCheck={false}
+            testId="node-consensus-prompt"
+            value={str(n.prompt)}
+            onChange={(nextValue) => emit({ ...n, prompt: nextValue })}
+          />
         ) : null}
         {isCommandType ? (
           <TextField
             label={labels.command}
             readOnly={readOnly}
-            testid="node-action-command"
+            size="sm"
+            testId="node-action-command"
             value={str(action.command)}
             onChange={(v) => setAction("command", v)}
           />
@@ -873,7 +832,7 @@ export function NodeSideForm({
                 {labels.runnerInline}
               </p>
             ) : null}
-            <SelectField
+            <NodeTargetField
               label={labels.session}
               noneLabel={labels.sessionDefault}
               options={sessionOptions}
@@ -882,7 +841,7 @@ export function NodeSideForm({
               value={currentSession}
               onChange={(v) => setNodeSession(v)}
             />
-            <SelectField
+            <NodeTargetField
               label={labels.thinkingEffort}
               options={["low", "medium", "high"]}
               readOnly={readOnly}
@@ -890,7 +849,7 @@ export function NodeSideForm({
               value={str(settings.thinkingEffort)}
               onChange={(v) => setSetting("thinkingEffort", v || undefined)}
             />
-            <SelectField
+            <NodeTargetField
               label={labels.permissionMode}
               options={["ask", "allow", "deny"]}
               readOnly={readOnly}
@@ -935,7 +894,7 @@ export function NodeSideForm({
                   "hooks",
                 ] as const
               ).map((cls) => (
-                <SelectField
+                <NodeTargetField
                   key={cls}
                   label={labels.enforcement[cls]}
                   options={["strict", "instruct", "off"]}
@@ -956,7 +915,8 @@ export function NodeSideForm({
               <TextField
                 label={labels.hooks.repetitionMax}
                 readOnly={readOnly}
-                testid="node-hooks-repetition-max"
+                size="sm"
+                testId="node-hooks-repetition-max"
                 type="number"
                 value={str(asRec(hooks.repetition).max)}
                 onChange={(v) =>
@@ -968,7 +928,8 @@ export function NodeSideForm({
               <TextField
                 label={labels.hooks.noProgressMaxTurns}
                 readOnly={readOnly}
-                testid="node-hooks-no-progress-max-turns"
+                size="sm"
+                testId="node-hooks-no-progress-max-turns"
                 type="number"
                 value={str(asRec(hooks.noProgress).maxTurns)}
                 onChange={(v) =>
@@ -989,20 +950,18 @@ export function NodeSideForm({
                   })
                 }
               />
-              <label className="flex items-center gap-2">
-                <input
-                  checked={Boolean(hooks.disabled)}
-                  data-testid="node-hooks-disabled"
-                  disabled={readOnly}
-                  type="checkbox"
-                  onChange={(e) =>
-                    setHooks({
-                      disabled: e.target.checked ? true : undefined,
-                    })
-                  }
-                />
-                <span className={LABEL_CLS}>{labels.hooks.disabled}</span>
-              </label>
+              <CheckboxField
+                disabled={readOnly}
+                isSelected={Boolean(hooks.disabled)}
+                testId="node-hooks-disabled"
+                onChange={(nextValue) =>
+                  setHooks({
+                    disabled: nextValue ? true : undefined,
+                  })
+                }
+              >
+                {labels.hooks.disabled}
+              </CheckboxField>
               <p className="font-mono text-[10px] text-mute">
                 {labels.hooks.hint}
               </p>
@@ -1010,7 +969,7 @@ export function NodeSideForm({
           </>
         ) : null}
         {type === "ai_coding" || type === "orchestrator" ? (
-          <SelectField
+          <NodeTargetField
             label={labels.workspaceAccess}
             options={["read", "write", "none"]}
             readOnly={readOnly}
@@ -1031,7 +990,8 @@ export function NodeSideForm({
             <TextField
               label={labels.maxFanout}
               readOnly={readOnly}
-              testid="node-delegation-max-fanout"
+              size="sm"
+              testId="node-delegation-max-fanout"
               type="number"
               value={str(delegation.max_fanout)}
               onChange={(v) =>
@@ -1041,7 +1001,8 @@ export function NodeSideForm({
             <TextField
               label={labels.maxDepth}
               readOnly={readOnly}
-              testid="node-delegation-max-depth"
+              size="sm"
+              testId="node-delegation-max-depth"
               type="number"
               value={str(delegation.max_depth)}
               onChange={(v) =>
@@ -1051,7 +1012,8 @@ export function NodeSideForm({
             <TextField
               label={labels.maxActiveChildren}
               readOnly={readOnly}
-              testid="node-delegation-max-active-children"
+              size="sm"
+              testId="node-delegation-max-active-children"
               type="number"
               value={str(delegation.max_active_children)}
               onChange={(v) =>
@@ -1072,7 +1034,8 @@ export function NodeSideForm({
                 key={field.key}
                 label={labels[field.label]}
                 readOnly={readOnly}
-                testid={field.testid}
+                size="sm"
+                testId={field.testid}
                 type="number"
                 value={str(budget[field.key])}
                 onChange={(v) =>
@@ -1099,7 +1062,8 @@ export function NodeSideForm({
             <TextField
               label={labels.timeoutMs}
               readOnly={readOnly}
-              testid="node-timeout-ms"
+              size="sm"
+              testId="node-timeout-ms"
               type="number"
               value={str(settings.timeoutMs)}
               onChange={(v) =>
@@ -1112,7 +1076,7 @@ export function NodeSideForm({
             >
               {labels.timeoutMsHint}
             </p>
-            <SelectField
+            <NodeTargetField
               label={labels.environmentPolicy}
               options={["inherit", "clean", "whitelist"]}
               readOnly={readOnly}
@@ -1120,7 +1084,7 @@ export function NodeSideForm({
               value={str(settings.environmentPolicy)}
               onChange={(v) => setSetting("environmentPolicy", v || undefined)}
             />
-            <SelectField
+            <NodeTargetField
               label={labels.failureClass}
               options={["blocking", "advisory", "retryable"]}
               readOnly={readOnly}
@@ -1138,16 +1102,17 @@ export function NodeSideForm({
                   {labels.consensus.participants}
                 </span>
                 {readOnly ? null : (
-                  <button
+                  <Button
                     aria-label={labels.consensus.addParticipant}
-                    className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:bg-paper"
                     data-testid="node-consensus-add-participant"
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={addParticipant}
                   >
                     <PlusIcon aria-hidden="true" className="h-3 w-3" />
                     {labels.consensus.addParticipant}
-                  </button>
+                  </Button>
                 )}
               </div>
               {participants.map((participant, index) => (
@@ -1159,7 +1124,8 @@ export function NodeSideForm({
                   <TextField
                     label={labels.consensus.participantId}
                     readOnly={readOnly}
-                    testid={`node-consensus-participant-id-${index}`}
+                    size="sm"
+                    testId={`node-consensus-participant-id-${index}`}
                     value={str(participant.id)}
                     onChange={(v) => setParticipant(index, { id: v })}
                   />
@@ -1198,15 +1164,17 @@ export function NodeSideForm({
                     }
                   />
                   {readOnly ? null : (
-                    <button
+                    <Button
                       aria-label={labels.consensus.removeParticipant}
-                      className="inline-flex h-[34px] items-center self-end rounded-md border border-danger-line px-2 text-danger hover:bg-danger-soft"
+                      className="self-end"
                       data-testid={`node-consensus-remove-participant-${index}`}
+                      size="sm"
                       type="button"
+                      variant="danger-soft"
                       onClick={() => removeParticipant(index)}
                     >
                       <TrashIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                    </button>
+                    </Button>
                   )}
                 </div>
               ))}
@@ -1256,7 +1224,7 @@ export function NodeSideForm({
               />
             </div>
             <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-              <SelectField
+              <NodeTargetField
                 label={labels.consensus.roundsMode}
                 options={["single_pass", "iterate"]}
                 readOnly={readOnly}
@@ -1272,7 +1240,8 @@ export function NodeSideForm({
               <TextField
                 label={labels.consensus.roundsMax}
                 readOnly={readOnly}
-                testid="node-consensus-rounds-max"
+                size="sm"
+                testId="node-consensus-rounds-max"
                 type="number"
                 value={str(asRec(n.rounds).max)}
                 onChange={(v) =>
@@ -1285,7 +1254,7 @@ export function NodeSideForm({
                   })
                 }
               />
-              <SelectField
+              <NodeTargetField
                 label={labels.consensus.onNoConsensus}
                 options={["escalate"]}
                 readOnly={readOnly}
@@ -1310,7 +1279,7 @@ export function NodeSideForm({
                 setSetting("decisions", next.length ? next : undefined)
               }
             />
-            <SelectField
+            <NodeTargetField
               label={labels.criticality}
               options={["low", "medium", "high", "critical"]}
               readOnly={readOnly}
@@ -1338,16 +1307,14 @@ export function NodeSideForm({
                 setSetting("assignees", next.length ? next : undefined)
               }
             />
-            <label className="flex items-center gap-2">
-              <input
-                checked={Boolean(settings.allowTakeover)}
-                data-testid="node-allow-takeover"
-                disabled={readOnly}
-                type="checkbox"
-                onChange={(e) => setSetting("allowTakeover", e.target.checked)}
-              />
-              <span className={LABEL_CLS}>{labels.allowTakeover}</span>
-            </label>
+            <CheckboxField
+              disabled={readOnly}
+              isSelected={Boolean(settings.allowTakeover)}
+              testId="node-allow-takeover"
+              onChange={(nextValue) => setSetting("allowTakeover", nextValue)}
+            >
+              {labels.allowTakeover}
+            </CheckboxField>
           </>
         ) : null}
       </section>
@@ -1373,27 +1340,27 @@ export function NodeSideForm({
       {showRouting ? (
         <section className="grid gap-2" data-testid="node-decide">
           <h3 className={SECTION_CLS}>{labels.decide.title}</h3>
-          <label className="grid gap-1">
-            <span className={LABEL_CLS}>{labels.decide.source}</span>
-            <select
-              className={FIELD_CLS}
-              data-testid="node-decide-source"
-              disabled={readOnly}
-              value={decideSource}
-              onChange={(e) =>
-                setDecideSource(e.target.value as "" | "output" | "verdict")
-              }
-            >
-              <option value="">{labels.decide.sourceNone}</option>
-              <option value="output">{labels.decide.sourceOutput}</option>
-              <option value="verdict">{labels.decide.sourceVerdict}</option>
-            </select>
-          </label>
+          <SelectField
+            disabled={readOnly}
+            label={labels.decide.source}
+            options={[
+              { value: "", label: labels.decide.sourceNone },
+              { value: "output", label: labels.decide.sourceOutput },
+              { value: "verdict", label: labels.decide.sourceVerdict },
+            ]}
+            size="sm"
+            testId="node-decide-source"
+            value={decideSource}
+            onChange={(nextValue) =>
+              setDecideSource(nextValue as "" | "output" | "verdict")
+            }
+          />
           {decideSource === "output" ? (
             <TextField
               label={labels.decide.path}
               readOnly={readOnly}
-              testid="node-decide-path"
+              size="sm"
+              testId="node-decide-path"
               value={decideFrom}
               onChange={(v) => setDecide({ from: v })}
             />
@@ -1401,18 +1368,19 @@ export function NodeSideForm({
           {decideSource === "verdict" ? (
             <div className="grid gap-2">
               <div className="flex items-center justify-between">
-                <span className={LABEL_CLS}>{labels.decide.title}</span>
+                <span className={FIELD_LABEL_CLASS}>{labels.decide.title}</span>
                 {readOnly ? null : (
-                  <button
+                  <Button
                     aria-label={labels.decide.addCase}
-                    className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:bg-paper"
                     data-testid="node-decide-add-case"
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={addVerdictCase}
                   >
                     <PlusIcon aria-hidden="true" className="h-3 w-3" />
                     {labels.decide.addCase}
-                  </button>
+                  </Button>
                 )}
               </div>
               {whenCases.length === 0 ? (
@@ -1426,40 +1394,37 @@ export function NodeSideForm({
                     className="grid grid-cols-[1fr_1fr_auto] items-end gap-2"
                     data-testid={`node-decide-case-${row}`}
                   >
-                    <label className="grid gap-1">
-                      <span className={LABEL_CLS}>{labels.decide.when}</span>
-                      <input
-                        className={FIELD_CLS}
-                        data-testid={`node-decide-when-${row}`}
-                        readOnly={readOnly}
-                        value={str(c.when)}
-                        onChange={(e) =>
-                          setVerdictCase(i, e.target.value, str(c.target))
-                        }
-                      />
-                    </label>
-                    <label className="grid gap-1">
-                      <span className={LABEL_CLS}>{labels.decide.target}</span>
-                      <input
-                        className={FIELD_CLS}
-                        data-testid={`node-decide-case-target-${row}`}
-                        readOnly={readOnly}
-                        value={str(c.target)}
-                        onChange={(e) =>
-                          setVerdictCase(i, str(c.when), e.target.value)
-                        }
-                      />
-                    </label>
+                    <TextField
+                      label={labels.decide.when}
+                      readOnly={readOnly}
+                      size="sm"
+                      testId={`node-decide-when-${row}`}
+                      value={str(c.when)}
+                      onChange={(nextValue) =>
+                        setVerdictCase(i, nextValue, str(c.target))
+                      }
+                    />
+                    <TextField
+                      label={labels.decide.target}
+                      readOnly={readOnly}
+                      size="sm"
+                      testId={`node-decide-case-target-${row}`}
+                      value={str(c.target)}
+                      onChange={(nextValue) =>
+                        setVerdictCase(i, str(c.when), nextValue)
+                      }
+                    />
                     {readOnly ? null : (
-                      <button
+                      <Button
                         aria-label={labels.decide.removeCase}
-                        className="inline-flex h-[34px] items-center rounded-md border border-danger-line px-2 text-danger hover:bg-danger-soft"
                         data-testid={`node-decide-remove-case-${row}`}
+                        size="sm"
                         type="button"
+                        variant="danger-soft"
                         onClick={() => removeVerdictCase(i)}
                       >
                         <TrashIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                      </button>
+                      </Button>
                     )}
                   </div>
                 ))
@@ -1467,7 +1432,8 @@ export function NodeSideForm({
               <TextField
                 label={labels.decide.default}
                 readOnly={readOnly}
-                testid="node-decide-default"
+                size="sm"
+                testId="node-decide-default"
                 value={str(defaultCase?.target)}
                 onChange={(v) => setDefaultTarget(v)}
               />
@@ -1475,24 +1441,22 @@ export function NodeSideForm({
           ) : null}
           {hasOutputResult ? (
             <>
-              <label className="grid gap-1">
-                <span className={LABEL_CLS}>{labels.decide.onMismatch}</span>
-                <select
-                  className={FIELD_CLS}
-                  data-testid="node-decide-onmismatch"
-                  disabled={readOnly}
-                  value={onMismatch}
-                  onChange={(e) => setOnMismatch(e.target.value)}
-                >
-                  <option value="">{labels.decide.onMismatchNone}</option>
-                  <option value="retry">{labels.decide.onMismatchRetry}</option>
-                  {Object.keys(transitions).map((outcome) => (
-                    <option key={outcome} value={outcome}>
-                      {outcome}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <SelectField
+                disabled={readOnly}
+                label={labels.decide.onMismatch}
+                options={[
+                  { value: "", label: labels.decide.onMismatchNone },
+                  { value: "retry", label: labels.decide.onMismatchRetry },
+                  ...Object.keys(transitions).map((outcome) => ({
+                    value: String(outcome),
+                    label: outcome,
+                  })),
+                ]}
+                size="sm"
+                testId="node-decide-onmismatch"
+                value={onMismatch}
+                onChange={(nextValue) => setOnMismatch(nextValue)}
+              />
               <p className="font-mono text-[10px] text-mute">
                 {labels.decide.hint}
               </p>
@@ -1505,14 +1469,15 @@ export function NodeSideForm({
         <div className="flex items-center justify-between">
           <h3 className={SECTION_CLS}>{labels.transitions}</h3>
           {readOnly ? null : (
-            <button
-              className="rounded-md border border-line px-2 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:bg-paper"
+            <Button
               data-testid="add-transition"
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={addTransitionRow}
             >
               {labels.addTransition}
-            </button>
+            </Button>
           )}
         </div>
         <div className="grid gap-2" data-testid="node-transitions">
@@ -1526,43 +1491,38 @@ export function NodeSideForm({
                 key={`${index}:${outcome}`}
                 className="grid grid-cols-[1fr_1fr_auto] items-end gap-2"
               >
-                <label className="grid gap-1">
-                  <span className={LABEL_CLS}>{labels.transitionOutcome}</span>
-                  <input
-                    className={FIELD_CLS}
-                    data-testid={`transition-outcome-${index}`}
-                    readOnly={readOnly}
-                    value={outcome}
-                    onChange={(e) =>
-                      setTransitionRow(index, e.target.value, target)
-                    }
-                  />
-                </label>
-                <label className="grid gap-1">
-                  <span className={LABEL_CLS}>{labels.transitionTarget}</span>
-                  <input
-                    className={FIELD_CLS}
-                    data-testid={`transition-target-${index}`}
-                    readOnly={readOnly || typeof target !== "string"}
-                    value={
-                      typeof target === "string"
-                        ? target
-                        : JSON.stringify(target)
-                    }
-                    onChange={(e) =>
-                      setTransitionRow(index, outcome, e.target.value)
-                    }
-                  />
-                </label>
+                <TextField
+                  label={labels.transitionOutcome}
+                  readOnly={readOnly}
+                  size="sm"
+                  testId={`transition-outcome-${index}`}
+                  value={outcome}
+                  onChange={(nextValue) =>
+                    setTransitionRow(index, nextValue, target)
+                  }
+                />
+                <TextField
+                  label={labels.transitionTarget}
+                  readOnly={readOnly || typeof target !== "string"}
+                  size="sm"
+                  testId={`transition-target-${index}`}
+                  value={
+                    typeof target === "string" ? target : JSON.stringify(target)
+                  }
+                  onChange={(nextValue) =>
+                    setTransitionRow(index, outcome, nextValue)
+                  }
+                />
                 {readOnly ? null : (
-                  <button
-                    className="h-[34px] rounded-md border border-line px-2 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:bg-paper"
+                  <Button
                     data-testid={`transition-remove-${index}`}
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => removeTransitionRow(index)}
                   >
                     {labels.removeTransition}
-                  </button>
+                  </Button>
                 )}
               </div>
             ))
@@ -1590,7 +1550,8 @@ export function NodeSideForm({
         <TextField
           label={labels.reworkMaxLoops}
           readOnly={readOnly}
-          testid="node-rework-max-loops"
+          size="sm"
+          testId="node-rework-max-loops"
           type="number"
           value={str(rework.maxLoops)}
           onChange={(v) =>
@@ -1617,7 +1578,8 @@ export function NodeSideForm({
         <TextField
           label={labels.reworkCommentsVar}
           readOnly={readOnly}
-          testid="node-rework-comments-var"
+          size="sm"
+          testId="node-rework-comments-var"
           value={str(rework.commentsVar)}
           onChange={(v) => setRework({ commentsVar: v || undefined })}
         />
@@ -1635,16 +1597,14 @@ export function NodeSideForm({
           onChange={(v) => setResult({ schema: v })}
           onWriteSchemaFile={onWriteSchemaFile}
         />
-        <label className="flex items-center gap-2">
-          <input
-            checked={Boolean(result.required)}
-            data-testid="node-output-required"
-            disabled={readOnly}
-            type="checkbox"
-            onChange={(e) => setResult({ required: e.target.checked })}
-          />
-          <span className={LABEL_CLS}>{labels.outputRequired}</span>
-        </label>
+        <CheckboxField
+          disabled={readOnly}
+          isSelected={Boolean(result.required)}
+          testId="node-output-required"
+          onChange={(nextValue) => setResult({ required: nextValue })}
+        >
+          {labels.outputRequired}
+        </CheckboxField>
       </section>
 
       {onPresentationChange ? (
@@ -1653,7 +1613,8 @@ export function NodeSideForm({
           <div className="grid grid-cols-2 gap-2">
             <TextField
               label={labels.presentationWidth}
-              testid="node-presentation-width"
+              size="sm"
+              testId="node-presentation-width"
               type="number"
               value={str(presentation?.width)}
               onChange={(v) =>
@@ -1664,7 +1625,8 @@ export function NodeSideForm({
             />
             <TextField
               label={labels.presentationHeight}
-              testid="node-presentation-height"
+              size="sm"
+              testId="node-presentation-height"
               type="number"
               value={str(presentation?.height)}
               onChange={(v) =>
@@ -1675,7 +1637,9 @@ export function NodeSideForm({
             />
           </div>
           <label className="grid gap-1">
-            <span className={LABEL_CLS}>{labels.presentationColor}</span>
+            <span className={FIELD_LABEL_CLASS}>
+              {labels.presentationColor}
+            </span>
             <input
               className={FIELD_CLS}
               data-testid="node-presentation-color"

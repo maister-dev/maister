@@ -6,6 +6,10 @@ import type { FormEvent, ReactElement } from "react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextareaField } from "@/components/ui/text-field";
+
 type Labels = {
   title: string;
   blocking: string;
@@ -18,6 +22,7 @@ type Labels = {
   cancelled: string;
   superseded: string;
   answer: string;
+  chooseBoolean: string;
   submit: string;
   cancel: string;
   recipientUnavailable: string;
@@ -48,6 +53,7 @@ function UserClarificationRow({
 }: Props & { row: TaskClarificationHistory }): ReactElement {
   const router = useRouter();
   const [answer, setAnswer] = useState("");
+  const [answerError, setAnswerError] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const base = `/api/projects/${encodeURIComponent(slug)}/tasks/${taskNumber}/clarifications/${encodeURIComponent(row.id)}`;
@@ -62,6 +68,11 @@ function UserClarificationRow({
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> {
     event.preventDefault();
+    if (row.answerFormat === "yes_no" && answer !== "yes" && answer !== "no") {
+      setAnswerError(true);
+
+      return;
+    }
     setPending(true);
     setError(null);
     try {
@@ -136,45 +147,54 @@ function UserClarificationRow({
       {canAnswer ? (
         <form className="flex flex-col gap-2" onSubmit={submitAnswer}>
           {row.answerFormat === "yes_no" ? (
-            <select
+            <SelectField
               required
               aria-label={labels.answer}
-              className="rounded border border-line bg-paper p-2"
+              disabled={pending}
+              errorMessage={answerError ? labels.chooseBoolean : null}
+              options={[
+                { value: "", label: "—", disabled: true },
+                { value: "yes", label: labels.yes },
+                { value: "no", label: labels.no },
+              ]}
               value={answer}
-              onChange={(event) => setAnswer(event.target.value)}
-            >
-              <option value="">—</option>
-              <option value="yes">{labels.yes}</option>
-              <option value="no">{labels.no}</option>
-            </select>
+              onChange={(value) => {
+                setAnswer(value);
+                setAnswerError(false);
+              }}
+            />
           ) : (
-            <textarea
+            <TextareaField
               required
               aria-label={labels.answer}
-              className="min-h-20 rounded border border-line bg-paper p-2"
+              disabled={pending}
+              inputClassName="min-h-20"
               maxLength={4000}
               value={answer}
-              onChange={(event) => setAnswer(event.target.value)}
+              onChange={setAnswer}
             />
           )}
-          <button
-            className="self-start rounded border border-line px-3 py-1.5 text-[12px]"
+          <Button
+            className="self-start"
             disabled={pending}
+            size="sm"
             type="submit"
+            variant="primary"
           >
             {labels.submit}
-          </button>
+          </Button>
         </form>
       ) : null}
       {canCancel ? (
-        <button
-          className="self-start rounded border border-line px-3 py-1.5 text-[12px]"
+        <Button
+          className="self-start"
           disabled={pending}
+          size="sm"
           type="button"
           onClick={cancel}
         >
           {labels.cancel}
-        </button>
+        </Button>
       ) : null}
       {error ? (
         <p className="m-0 text-[12px] text-danger" role="alert">

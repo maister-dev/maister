@@ -812,6 +812,8 @@
 
 ## Completed
 
+- [x] A- and B-scope Web UI compliance. Shared accessible controls and dialogs adopted across the Web screens. The [B-scope specification](specs/ui-compliance-styling-b-scope.md) links the implementation and verification evidence.
+
 | Milestone                                                                    | Date       |
 | ---------------------------------------------------------------------------- | ---------- |
 | M0. Spike: ACP library + cross-process resume + codex parity                 | 2026-05-25 |

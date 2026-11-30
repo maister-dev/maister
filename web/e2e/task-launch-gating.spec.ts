@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 import { readFakeGhState } from "./_seed/fake-gh";
 import {
@@ -184,7 +185,7 @@ test.describe("Manual task admission through the real browser and controlled pro
     });
   }
 
-  test("L1 keeps one-run drafts independent of project Save and Clear", async ({
+  test("E2E-UIB-14 L1 keeps one-run drafts independent of project Save and Clear", async ({
     page,
   }) => {
     const task = await createTask(
@@ -392,10 +393,11 @@ test.describe("Manual task admission through the real browser and controlled pro
       .fill(
         "Add the controlled documentation proof, verify it with the blocking check, and obtain human review before PR delivery.",
       );
-    await page
-      .getByRole("dialog")
-      .getByLabel("Flow")
-      .selectOption(fixture.flowId);
+    await chooseSelectOption(
+      page.getByRole("dialog"),
+      /Flow$/u,
+      fixture.flowRef,
+    );
     const createdResponse = page.waitForResponse(
       (response) =>
         response.url().endsWith(`/api/projects/${fixture.slug}/tasks`) &&
@@ -480,12 +482,19 @@ test.describe("Manual task admission through the real browser and controlled pro
       { timeout: 15_000 },
     );
     await page.unroute("**/api/attention/stream**");
+    const reconnected = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/attention/stream" &&
+        response.ok() &&
+        response.headers()["content-type"]?.includes("text/event-stream") ===
+          true,
+    );
+
     await recovered
       .getByRole("button", { name: "Reconnect", exact: true })
       .click();
-    await expect(recovered.getByTestId("run-stream-liveness")).toHaveText(
-      "Live",
-    );
+    await reconnected;
+    await expect(recovered.getByTestId("run-stream-liveness")).toHaveCount(0);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toEqual(requests[0]);
     expect(originalReceipt).not.toBeNull();

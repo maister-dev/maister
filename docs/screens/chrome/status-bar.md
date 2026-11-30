@@ -27,7 +27,7 @@ a new tab.
 Left: the supervisor pill (`PlatformStatusPill`), the host origin
 (`localhost:3000`), and the supervisor version when ready. Right: the
 attention-stream liveness pill with its reconnect action, then outbound Docs
-and GitHub links. Admins also receive the same request-cached coarse status in
+and GitHub links. The Docs link uses a Heroicon to indicate an external link. Admins also receive the same request-cached coarse status in
 the left rail as a direct diagnostics link.
 
 **Narrow (Implemented — `NAV-07`).** Laid out narrow-first like the top nav:

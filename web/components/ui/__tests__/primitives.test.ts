@@ -49,7 +49,7 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
       "danger-soft",
     ] as const;
     const expectedBySize = {
-      sm: { height: "h-7", radius: "rounded-md", square: "w-7" },
+      sm: { height: "h-8", radius: "rounded-md", square: "w-8" },
       md: { height: "h-9", radius: "rounded-lg", square: "w-9" },
       lg: { height: "h-10", radius: "rounded-lg", square: "w-10" },
     } as const;
@@ -76,7 +76,7 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
     expect(buttonRecipe({ fullWidth: true })).toContain("w-full");
   });
 
-  it("enforces heights, radii, paper/ivory surfaces, multiline, and invalid tone in fieldRecipe", () => {
+  it("UT-UIB-02 enforces heights, radii, paper/ivory surfaces, multiline, and invalid tone in fieldRecipe", () => {
     const sm = fieldRecipe({ size: "sm" });
     const md = fieldRecipe({ size: "md" });
     const ivory = fieldRecipe({ size: "md", surface: "ivory" });
@@ -96,6 +96,7 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
     expect(ivory).toContain("bg-ivory");
     expect(sans).toContain("font-sans");
     expect(invalid).toContain("border-danger");
+    expect(invalid).toContain("ring-offset-0");
     expect(multiline).toContain("h-auto");
     expect(multiline).toContain("min-h-[72px]");
 
@@ -185,6 +186,8 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
 
   it("enforces placement slots and disableTransform in modalRecipe", () => {
     const center = modalRecipe({ placement: "center" });
+
+    expect(center.header()).toContain("flex-row");
     const top = modalRecipe({ placement: "top", disableTransform: true });
     const drawer = modalRecipe({ placement: "left-drawer" });
 

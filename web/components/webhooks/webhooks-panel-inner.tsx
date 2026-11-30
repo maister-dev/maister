@@ -14,6 +14,7 @@ import type { ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
 import { AddButton } from "@/components/settings/add-button";
 import { DeliveriesDrawer } from "@/components/webhooks/deliveries-drawer";
 import { SubscriptionModal } from "@/components/webhooks/subscription-modal";
@@ -289,14 +290,15 @@ export function WebhooksPanelInner({
               {t("globalToggleHint")}
             </span>
           </div>
-          <button
+          <Button
             aria-pressed={globalEnabled}
-            className="h-8 rounded-[8px] border border-line px-3 font-mono text-[12px] font-semibold text-ink hover:border-mute"
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void toggleGlobal()}
           >
             {globalEnabled ? t("globalOn") : t("globalOff")}
-          </button>
+          </Button>
         </div>
       ) : null}
 

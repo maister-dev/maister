@@ -22,6 +22,19 @@ function render(props: Parameters<typeof Tabs>[0]): string {
 }
 
 describe("Tabs", () => {
+  it("UT-UIB-03 marks disabled navigation items and removes their destinations", () => {
+    const html = render({
+      activeKey: "a",
+      disabled: true,
+      items: LINK_ITEMS,
+      mode: "nav",
+    });
+
+    expect(html.match(/aria-disabled="true"/g)).toHaveLength(2);
+    expect(html).not.toContain("href=");
+    expect(html).toContain('aria-current="page"');
+  });
+
   it("renders a tablist with one role='tab' per item", () => {
     const html = render({ items: LINK_ITEMS, activeKey: "a" });
 

@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
 
+import { PageHeader } from "@/components/ui/page-header";
 import { AgentsPanel } from "@/components/settings/agents-panel";
 import { getSessionUser } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
@@ -23,17 +24,7 @@ export default async function AgentsPage(): Promise<ReactElement> {
 
   return (
     <div className="w-full">
-      <header className="mb-7">
-        <div className="mb-2.5 inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute before:h-px before:w-[18px] before:bg-amber before:content-['']">
-          {t("title")}
-        </div>
-        <h1 className="m-0 text-[28px] font-semibold leading-[1.1] tracking-[-0.022em] text-ink">
-          {t("title")}
-        </h1>
-        <p className="mt-1.5 max-w-[56ch] text-[13.5px] leading-[1.5] text-mute">
-          {t("sub")}
-        </p>
-      </header>
+      <PageHeader className="mb-7" subtitle={t("sub")} title={t("title")} />
 
       <div className="rounded-[16px] border border-line bg-paper p-7 shadow-[0_1px_0_color-mix(in_oklab,var(--paper)_60%,transparent)_inset,0_12px_32px_-16px_rgba(0,0,0,0.12)]">
         {isAdmin && view ? (

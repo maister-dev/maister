@@ -122,3 +122,5 @@ controls call `POST /api/specialist-assignments/{id}/cancel|continue`,
 [specialist assignments](../system-analytics/specialist-assignments.md),
 [specialist cooperation](../system-analytics/specialist-cooperation.md),
 [stand maintenance](../system-analytics/stand-maintenance.md).
+
+Assignment intake and filters use shared fields and action controls. Filters keep GET submission and the existing status, owner, and mine query names. Assignment status uses the shared status colors.

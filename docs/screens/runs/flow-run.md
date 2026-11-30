@@ -1,5 +1,7 @@
 # Flow run detail
 
+Wait resolution and signal delivery require an available outcome. The first available outcome is selected when the form opens. An unavailable outcome shows an error beside the selector before the request is sent.
+
 ## ADR-140 target state (Designed)
 
 An explicitly removed workspace preserves flow-run history but disables

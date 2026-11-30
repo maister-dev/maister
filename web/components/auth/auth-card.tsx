@@ -17,7 +17,9 @@ import clsx from "clsx";
 import { authenticate, register } from "@/app/(auth)/actions";
 import { LogoMark } from "@/components/logo";
 import { Tabs } from "@/components/navigation/tabs";
+import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextField } from "@/components/ui/text-field";
 
 type Mode = "login" | "register";
 
@@ -46,22 +48,31 @@ const STRENGTH_TONE = [
   "bg-good",
 ] as const;
 
-const inputWrap = clsx(
-  "relative flex items-center rounded-lg border border-line bg-paper transition-all",
-  "focus-within:border-amber focus-within:shadow-[0_0_0_3px_var(--amber-soft)]",
-);
-const inputBase =
-  "w-full flex-1 bg-transparent py-3 pl-10 pr-4 font-sans text-sm leading-[1.4] text-ink outline-none placeholder:text-mute placeholder:opacity-70";
-const fieldLabel =
-  "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
-const inputIco =
-  "pointer-events-none absolute left-3.5 flex items-center justify-center text-mute";
-const submitBtn = clsx(
-  "mt-2 flex w-full items-center justify-center gap-2.5 rounded-full border-0 bg-amber px-5 py-3.5",
-  "font-sans text-sm font-semibold tracking-[-0.005em] text-on-amber transition-all",
-  "shadow-[0_8px_24px_-8px_var(--amber),0_2px_6px_-2px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.15)_inset]",
-  "hover:-translate-y-px hover:bg-amber-2 disabled:cursor-wait disabled:opacity-70",
-);
+const FIELD_ICON_CLASS = "h-4 w-4 shrink-0 text-mute";
+
+function PasswordVisibility({
+  label,
+  onToggle,
+  visible,
+}: {
+  label: string;
+  onToggle: () => void;
+  visible: boolean;
+}): ReactElement {
+  const Icon = visible ? EyeSlashIcon : EyeIcon;
+
+  return (
+    <Button
+      isIconOnly
+      aria-label={label}
+      size="sm"
+      variant="ghost"
+      onPress={onToggle}
+    >
+      <Icon aria-hidden className="h-4 w-4" />
+    </Button>
+  );
+}
 
 export interface AuthCardProps {
   redirectTo: string;
@@ -174,73 +185,57 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
         <form
           key="auth-login"
           action={loginAction}
+          aria-busy={loginPending}
           className="flex flex-col gap-3.5"
         >
           <input name="redirectTo" type="hidden" value={redirectTo} />
 
-          <div className="flex flex-col gap-1.5">
-            <label className={fieldLabel} htmlFor="li-email">
-              {t("email")}
-            </label>
-            <div className={inputWrap}>
-              <span className={inputIco}>
-                <EnvelopeIcon aria-hidden="true" className="h-4 w-4" />
-              </span>
-              <input
-                required
-                autoComplete="email"
-                className={inputBase}
-                id="li-email"
-                name="email"
-                placeholder="you@instance.local"
-                type="email"
-              />
-            </div>
-          </div>
+          <TextField
+            required
+            autoComplete="email"
+            font="sans"
+            id="li-email"
+            label={t("email")}
+            name="email"
+            placeholder="you@instance.local"
+            startContent={
+              <EnvelopeIcon aria-hidden className={FIELD_ICON_CLASS} />
+            }
+            type="email"
+          />
 
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between gap-3">
-              <label className={fieldLabel} htmlFor="li-pwd">
-                {t("password")}
-              </label>
-              <button
-                className="relative font-sans text-xs font-medium text-amber hover:text-amber-2"
-                type="button"
-                onClick={() => setForgotOpen((v) => !v)}
-              >
-                {t("forgot")}
-              </button>
-            </div>
-            <div className={inputWrap}>
-              <span className={inputIco}>
-                <LockClosedIcon aria-hidden="true" className="h-4 w-4" />
-              </span>
-              <input
-                required
-                autoComplete="current-password"
-                className={inputBase}
-                id="li-pwd"
-                name="password"
-                placeholder={t("passwordPlaceholder")}
-                type={showLoginPwd ? "text" : "password"}
-              />
-              <button
-                aria-label={
-                  showLoginPwd ? t("hidePassword") : t("showPassword")
-                }
-                className="absolute right-2.5 flex items-center justify-center rounded-md border-0 bg-transparent p-1.5 text-mute hover:bg-ivory hover:text-ink"
-                type="button"
-                onClick={() => setShowLoginPwd((v) => !v)}
-              >
-                {showLoginPwd ? (
-                  <EyeSlashIcon aria-hidden="true" className="h-4 w-4" />
-                ) : (
-                  <EyeIcon aria-hidden="true" className="h-4 w-4" />
-                )}
-              </button>
-            </div>
+          <div className="flex flex-col gap-1">
+            <TextField
+              required
+              autoComplete="current-password"
+              endContent={
+                <PasswordVisibility
+                  label={t(showLoginPwd ? "hidePassword" : "showPassword")}
+                  visible={showLoginPwd}
+                  onToggle={() => setShowLoginPwd((value) => !value)}
+                />
+              }
+              font="sans"
+              id="li-pwd"
+              label={t("password")}
+              name="password"
+              placeholder={t("passwordPlaceholder")}
+              startContent={
+                <LockClosedIcon aria-hidden className={FIELD_ICON_CLASS} />
+              }
+              type={showLoginPwd ? "text" : "password"}
+            />
+            <Button
+              aria-expanded={forgotOpen}
+              className="self-end text-amber"
+              size="sm"
+              variant="ghost"
+              onClick={() => setForgotOpen((value) => !value)}
+            >
+              {t("forgot")}
+            </Button>
             {forgotOpen ? (
-              <span className="mt-0.5 text-[11.5px] leading-[1.5] text-mute">
+              <span className="text-[11.5px] leading-[1.5] text-mute">
                 {t("forgotPlaceholder")}
               </span>
             ) : null}
@@ -256,100 +251,87 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
           </CheckboxField>
 
           {loginState?.error ? (
-            <p className="text-[11.5px] leading-[1.5] text-danger">
+            <p className="text-[11.5px] leading-[1.5] text-danger" role="alert">
               {errorKey(loginState.error)}
             </p>
           ) : null}
 
-          <button className={submitBtn} disabled={loginPending} type="submit">
+          <Button
+            fullWidth
+            className="mt-2"
+            disabled={loginPending}
+            size="lg"
+            type="submit"
+            variant="primary"
+          >
             <span>{t("submitLogin")}</span>
             <ArrowRightIcon aria-hidden="true" className="h-4 w-4 opacity-85" />
-          </button>
+          </Button>
         </form>
       ) : (
         <form
           key="auth-register"
+          aria-busy={regPending}
           className="flex flex-col gap-3.5"
           onSubmit={handleRegisterSubmit}
         >
           {registeredPending ? (
-            <p className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2.5 text-[12.5px] leading-[1.5] text-amber">
+            <p
+              className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2.5 text-[12.5px] leading-[1.5] text-amber"
+              role="status"
+            >
               {t("registerPending")}
             </p>
           ) : null}
 
-          <div className="flex flex-col gap-1.5">
-            <label className={fieldLabel} htmlFor="rg-name">
-              {t("fullName")}
-            </label>
-            <div className={inputWrap}>
-              <span className={inputIco}>
-                <UserIcon aria-hidden="true" className="h-4 w-4" />
-              </span>
-              <input
-                required
-                autoComplete="name"
-                className={inputBase}
-                id="rg-name"
-                name="name"
-                placeholder="Alex Maister"
-                type="text"
-              />
-            </div>
-          </div>
+          <TextField
+            required
+            autoComplete="name"
+            font="sans"
+            id="rg-name"
+            label={t("fullName")}
+            name="name"
+            placeholder="Alex Maister"
+            startContent={<UserIcon aria-hidden className={FIELD_ICON_CLASS} />}
+          />
+
+          <TextField
+            required
+            autoComplete="email"
+            font="sans"
+            id="rg-email"
+            label={t("email")}
+            name="email"
+            placeholder="you@instance.local"
+            startContent={
+              <EnvelopeIcon aria-hidden className={FIELD_ICON_CLASS} />
+            }
+            type="email"
+          />
 
           <div className="flex flex-col gap-1.5">
-            <label className={fieldLabel} htmlFor="rg-email">
-              {t("email")}
-            </label>
-            <div className={inputWrap}>
-              <span className={inputIco}>
-                <EnvelopeIcon aria-hidden="true" className="h-4 w-4" />
-              </span>
-              <input
-                required
-                autoComplete="email"
-                className={inputBase}
-                id="rg-email"
-                name="email"
-                placeholder="you@instance.local"
-                type="email"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label className={fieldLabel} htmlFor="rg-pwd">
-              {t("password")}
-            </label>
-            <div className={inputWrap}>
-              <span className={inputIco}>
-                <LockClosedIcon aria-hidden="true" className="h-4 w-4" />
-              </span>
-              <input
-                required
-                autoComplete="new-password"
-                className={inputBase}
-                id="rg-pwd"
-                name="password"
-                placeholder={t("regPwdPlaceholder")}
-                type={showRegPwd ? "text" : "password"}
-                value={pwdValue}
-                onChange={(e) => setPwdValue(e.target.value)}
-              />
-              <button
-                aria-label={showRegPwd ? t("hidePassword") : t("showPassword")}
-                className="absolute right-2.5 flex items-center justify-center rounded-md border-0 bg-transparent p-1.5 text-mute hover:bg-ivory hover:text-ink"
-                type="button"
-                onClick={() => setShowRegPwd((v) => !v)}
-              >
-                {showRegPwd ? (
-                  <EyeSlashIcon aria-hidden="true" className="h-4 w-4" />
-                ) : (
-                  <EyeIcon aria-hidden="true" className="h-4 w-4" />
-                )}
-              </button>
-            </div>
+            <TextField
+              required
+              autoComplete="new-password"
+              endContent={
+                <PasswordVisibility
+                  label={t(showRegPwd ? "hidePassword" : "showPassword")}
+                  visible={showRegPwd}
+                  onToggle={() => setShowRegPwd((value) => !value)}
+                />
+              }
+              font="sans"
+              id="rg-pwd"
+              label={t("password")}
+              name="password"
+              placeholder={t("regPwdPlaceholder")}
+              startContent={
+                <LockClosedIcon aria-hidden className={FIELD_ICON_CLASS} />
+              }
+              type={showRegPwd ? "text" : "password"}
+              value={pwdValue}
+              onChange={setPwdValue}
+            />
             <div className="mt-1.5 flex gap-[3px]">
               {[1, 2, 3, 4].map((seg) => (
                 <span
@@ -380,23 +362,31 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
           </CheckboxField>
 
           {regError ? (
-            <p className="text-[11.5px] leading-[1.5] text-danger">
+            <p className="text-[11.5px] leading-[1.5] text-danger" role="alert">
               {errorKey(regError)}
             </p>
           ) : null}
 
-          <button className={submitBtn} disabled={regPending} type="submit">
+          <Button
+            fullWidth
+            className="mt-2"
+            disabled={regPending}
+            size="lg"
+            type="submit"
+            variant="primary"
+          >
             <span>{t("submitRegister")}</span>
             <ArrowRightIcon aria-hidden="true" className="h-4 w-4 opacity-85" />
-          </button>
+          </Button>
         </form>
       )}
 
       <div className="-mx-9 mt-6 border-t border-line-soft px-9 pt-[18px] text-center text-[13px] text-mute">
         <span>{isLogin ? t("swapToRegister") : t("swapToLogin")}</span>
-        <button
-          className="group relative ml-1 inline-flex items-center gap-1.5 border-0 bg-transparent font-semibold text-amber hover:text-amber-2"
-          type="button"
+        <Button
+          className="group ml-1 text-amber"
+          size="sm"
+          variant="ghost"
           onClick={() => setMode(isLogin ? "register" : "login")}
         >
           <span>{isLogin ? t("swapSignup") : t("swapSignin")}</span>
@@ -404,7 +394,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             aria-hidden="true"
             className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1"
           />
-        </button>
+        </Button>
       </div>
     </div>
   );

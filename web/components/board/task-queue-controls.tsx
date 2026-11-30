@@ -8,6 +8,8 @@ import clsx from "clsx";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
+import { Button } from "@/components/ui/button";
+
 export interface TaskQueueControlsLabels {
   priorityLow: string;
   priorityNormal: string;
@@ -112,11 +114,13 @@ export function TaskQueueControls({
         </span>
       ) : null}
       {canAct ? (
-        <button
+        <Button
+          isIconOnly
           aria-label={queuePaused ? labels.resume : labels.pause}
-          className="inline-flex h-6 w-6 flex-none items-center justify-center rounded-md border border-line bg-paper text-mute transition hover:border-amber hover:text-amber disabled:cursor-not-allowed disabled:opacity-50"
           disabled={busy || pending}
+          size="sm"
           type="button"
+          variant="secondary"
           onClick={() => void togglePause()}
         >
           {queuePaused ? (
@@ -124,7 +128,7 @@ export function TaskQueueControls({
           ) : (
             <PauseIcon className="h-3.5 w-3.5" />
           )}
-        </button>
+        </Button>
       ) : null}
       {error ? (
         <span className="font-mono text-[10px] text-danger" role="alert">

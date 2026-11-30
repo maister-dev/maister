@@ -33,6 +33,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { Button } from "@/components/ui/button";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { AssignmentActions } from "@/components/board/assignment-actions";
 import { RunHitlResponse } from "@/components/board/run-hitl-response";
@@ -166,7 +168,7 @@ export function HitlPanel({
       <div className="flex flex-wrap items-center gap-2 px-4 pb-3.5 pt-2.5">
         {isReview && item.answerState === "open" ? (
           <a
-            className="inline-flex items-center gap-1.5 rounded-md border border-amber bg-amber px-2.5 py-1 font-mono text-[11px] font-semibold text-on-amber transition-colors hover:bg-amber-2"
+            className={buttonRecipe({ variant: "primary", size: "sm" })}
             href={reviewHref}
           >
             {t("reviewCode")}
@@ -201,15 +203,16 @@ export function HitlPanel({
             onRespond={() => router.refresh()}
           />
         ) : canAct ? (
-          <button
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-ivory px-2.5 py-1 font-mono text-[11px] font-semibold text-ink-2 transition-colors hover:bg-paper"
+          <Button
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => {
               if (!expanded) onRequestExpand?.();
             }}
           >
             {isAgentQuestion ? t("answerClarification") : t("respond")}
-          </button>
+          </Button>
         ) : null}
 
         <AssignmentActions
@@ -252,13 +255,14 @@ export function HitlPanel({
               role="alert"
             >
               {t("contextError")}
-              <button
-                className="rounded border border-line bg-paper px-2 py-0.5 text-ink-2 hover:bg-ivory"
+              <Button
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => void loadContext()}
               >
                 {t("retry")}
-              </button>
+              </Button>
             </div>
           ) : context ? (
             <ExpandedContext context={context} stale={stale} t={t} />

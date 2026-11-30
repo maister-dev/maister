@@ -23,4 +23,28 @@ test.describe("authentication and redirects", () => {
     await expect(emailInput).toBeVisible();
     await expect(passwordInput).toBeVisible();
   });
+
+  test("password visibility and Remember me support keyboard activation", async ({
+    page,
+  }) => {
+    await page.goto("/login");
+    const password = page.locator('input[name="password"]');
+    const visibility = page.getByRole("button", { name: /show password/i });
+    const remember = page.getByRole("checkbox", {
+      name: "Keep me signed in for 30 days on this device",
+    });
+
+    await password.press("Tab");
+    await expect(visibility).toBeFocused();
+    await visibility.press("Enter");
+    await expect(password).toHaveAttribute("type", "text");
+    await page.getByRole("button", { name: /hide password/i }).press("Space");
+    await expect(password).toHaveAttribute("type", "password");
+
+    await page.getByRole("button", { name: /forgot/i }).press("Tab");
+    await expect(remember).toBeFocused();
+    await expect(remember).toBeChecked();
+    await remember.press("Space");
+    await expect(remember).not.toBeChecked();
+  });
 });

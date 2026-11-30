@@ -21,6 +21,7 @@ const labels = {
   submit: "Send answer",
   cancel: "Cancel request",
   recipientUnavailable: "Recipient can no longer answer",
+  chooseBoolean: "Choose Yes or No.",
   yes: "Yes",
   no: "No",
 };

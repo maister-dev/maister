@@ -1,5 +1,5 @@
 import type { ChipRecipeProps } from "@/components/ui/primitives";
-import type { ReactElement, ReactNode } from "react";
+import type { MouseEventHandler, ReactElement, ReactNode } from "react";
 
 import Link from "next/link";
 
@@ -17,6 +17,7 @@ export interface StatusChipProps {
   size?: StatusChipSize;
   casing?: StatusChipCasing;
   href?: string;
+  onClick?: MouseEventHandler<HTMLAnchorElement>;
   title?: string;
   className?: string;
   "aria-label"?: string;
@@ -36,6 +37,7 @@ export function StatusChip({
   className,
   "data-testid": testId,
   href,
+  onClick,
   shape = "pill",
   size = "sm",
   title,
@@ -63,6 +65,7 @@ export function StatusChip({
         data-testid={testId}
         href={href}
         title={title}
+        onClick={onClick}
       >
         {children}
       </Link>

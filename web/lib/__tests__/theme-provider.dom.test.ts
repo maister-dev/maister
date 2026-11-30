@@ -6,7 +6,7 @@
 
 import type { Root } from "react-dom/client";
 
-import { act, createElement } from "react";
+import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,7 +24,11 @@ let prefersDark = false;
 const mediaListeners = new Set<() => void>();
 
 function Probe() {
-  api.current = useTheme();
+  const theme = useTheme();
+
+  useLayoutEffect(() => {
+    api.current = theme;
+  }, [theme]);
 
   return null;
 }

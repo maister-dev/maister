@@ -1,16 +1,18 @@
 "use client";
 
 import type { ReadinessDTO } from "@/lib/queries/readiness";
-import type { Key, ReactElement, ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
-import { Button, Input, ListBox, Select } from "@heroui/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import {
   DiffView,
   type PreparedFile,
@@ -183,12 +185,6 @@ function OperationStatus({
   );
 }
 
-function selectionKey(key: Key | null, fallback: PromotionMode): PromotionMode {
-  if (key === null) return fallback;
-
-  return String(key) as PromotionMode;
-}
-
 export function ReviewPanel({
   id,
   runId,
@@ -248,7 +244,6 @@ export function ReviewPanel({
           }
         : null,
     );
-  const modeLabelId = useId();
   const readinessReady = readiness
     ? publishesBranch
       ? isPhaseReady(readiness.readiness)
@@ -661,11 +656,11 @@ export function ReviewPanel({
             {labels.diffTruncated}
           </p>
           <Button
-            className="border-amber bg-amber font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2"
+            className="border-amber bg-amber font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-on-amber hover:bg-amber-2"
             data-testid="review-promote-truncated"
             size="sm"
             type="button"
-            variant="outline"
+            variant="secondary"
             onClick={() => setTruncationAck(true)}
           >
             {labels.promoteTruncated}
@@ -693,79 +688,43 @@ export function ReviewPanel({
           ) : null}
 
           {!publishesBranch ? (
-            <label className="flex flex-col gap-1">
-              <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
-                {labels.promotionMode}
-              </span>
-              <span className="sr-only" id={modeLabelId}>
-                {labels.promotionMode}
-              </span>
-              <Select
-                aria-labelledby={modeLabelId}
-                className="w-full max-w-[260px]"
-                selectedKey={mode}
-                variant="secondary"
-                onSelectionChange={(key) => setMode(selectionKey(key, mode))}
-              >
-                <Select.Trigger className="h-9 rounded-md border-line bg-paper px-2 font-mono text-[11px] text-ink">
-                  <Select.Value />
-                  <Select.Indicator />
-                </Select.Trigger>
-                <Select.Popover className="rounded-md border border-line bg-paper p-1 shadow-lg">
-                  <ListBox aria-label={labels.promotionMode}>
-                    <ListBox.Item id="merge" textValue={labels.promotionMerge}>
-                      {labels.promotionMerge}
-                    </ListBox.Item>
-                    <ListBox.Item
-                      id="rebase_merge"
-                      textValue={labels.promotionRebaseMerge}
-                    >
-                      {labels.promotionRebaseMerge}
-                    </ListBox.Item>
-                    <ListBox.Item
-                      id="pull_request"
-                      textValue={labels.promotionPullRequest}
-                    >
-                      {labels.promotionPullRequest}
-                    </ListBox.Item>
-                    <ListBox.Item
-                      id="ai_rebase_merge"
-                      textValue={labels.promotionAiRebaseMerge}
-                    >
-                      {labels.promotionAiRebaseMerge}
-                    </ListBox.Item>
-                  </ListBox>
-                </Select.Popover>
-              </Select>
-            </label>
+            <SelectField
+              className="w-full max-w-[260px]"
+              label={labels.promotionMode}
+              options={[
+                { value: "merge", label: labels.promotionMerge },
+                { value: "rebase_merge", label: labels.promotionRebaseMerge },
+                { value: "pull_request", label: labels.promotionPullRequest },
+                {
+                  value: "ai_rebase_merge",
+                  label: labels.promotionAiRebaseMerge,
+                },
+              ]}
+              value={mode}
+              onChange={(value) => setMode(value as PromotionMode)}
+            />
           ) : null}
 
           {offersPartialWork ? (
-            <label
-              className="flex items-center gap-2 font-mono text-[11px] text-ink-2"
-              data-testid="review-partial-work"
+            <CheckboxField
+              isSelected={partialWork}
+              testId="review-partial-work"
+              onChange={(nextValue) => setPartialWork(nextValue)}
             >
-              <input
-                checked={partialWork}
-                type="checkbox"
-                onChange={(e) => setPartialWork(e.target.checked)}
-              />
               {t("promotePartialWork")}
-            </label>
+            </CheckboxField>
           ) : null}
 
           {/* ADR-141 (decision 19): ai_rebase_merge one-click chaining — OFF by
               default (two-step: the resolver returns the run to Review). */}
           {mode === "ai_rebase_merge" ? (
             <div data-testid="review-auto-finalize">
-              <label className="flex items-center gap-2 font-mono text-[11px] text-ink-2">
-                <input
-                  checked={autoFinalize}
-                  type="checkbox"
-                  onChange={(e) => setAutoFinalize(e.target.checked)}
-                />
+              <CheckboxField
+                isSelected={autoFinalize}
+                onChange={(nextValue) => setAutoFinalize(nextValue)}
+              >
                 {labels.autoFinalize}
-              </label>
+              </CheckboxField>
               <p className="ml-6 mt-0.5 font-mono text-[10.5px] text-mute">
                 {labels.autoFinalizeHint}
               </p>
@@ -786,7 +745,7 @@ export function ReviewPanel({
                   <Link
                     className={clsx(
                       syncLink,
-                      "border-amber bg-amber text-white hover:bg-amber-2",
+                      "border-amber bg-amber text-on-amber hover:bg-amber-2",
                     )}
                     data-testid="review-drift-sync"
                     href={updateHref}
@@ -804,7 +763,7 @@ export function ReviewPanel({
                   isDisabled={busy || syncClaimed}
                   size="sm"
                   type="button"
-                  variant="outline"
+                  variant="secondary"
                   onClick={() => void promote(true)}
                 >
                   {busy ? (
@@ -820,7 +779,7 @@ export function ReviewPanel({
           ) : (
             <Button
               className={clsx(
-                "w-max bg-amber font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2",
+                "w-max bg-amber font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-on-amber hover:bg-amber-2",
                 busy && "opacity-60",
               )}
               data-testid="review-promote"
@@ -854,7 +813,7 @@ export function ReviewPanel({
 
           {/* The live target HEAD this panel rendered against — carried into the
               promote payload as the optimistic-concurrency drift token. */}
-          <Input
+          <input
             data-testid="reviewed-target-commit"
             name="reviewedTargetCommit"
             type="hidden"

@@ -574,6 +574,8 @@ describe("BudgetScopeFields — input group render", () => {
       }),
     );
 
+    expect(html).toContain('for="budget-run-maxTokens"');
+    expect(html).toContain('id="budget-run-maxTokens"');
     expect(html).toContain('aria-invalid="true"');
     expect(html).toContain('role="alert"');
     expect(html).toContain("Positive integer only");

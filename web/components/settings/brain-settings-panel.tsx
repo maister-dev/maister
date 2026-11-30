@@ -3,11 +3,13 @@
 import type { BrainSettings } from "@/lib/brain/settings";
 import type { ReactElement } from "react";
 
-import { Button, Input } from "@heroui/react";
 import { CheckIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { PanelSection } from "@/components/settings/panel-section";
 
 type Props = { settings: BrainSettings };
@@ -114,8 +116,6 @@ export function BrainSettingsPanel({ settings }: Props): ReactElement {
   const [error, setError] = useState<string | null>(null);
 
   const changed = formKey(form) !== savedKey;
-  const labelClass =
-    "font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute";
 
   function edit(patch: Partial<FormState>): void {
     setShowSaved(false);
@@ -189,18 +189,18 @@ export function BrainSettingsPanel({ settings }: Props): ReactElement {
 
   function renderField(field: FieldSpec): ReactElement {
     return (
-      <label key={field.key} className="flex min-w-[220px] flex-col gap-1.5">
-        <span className={labelClass}>{field.label}</span>
-        <Input
+      <div key={field.key} className="flex min-w-[220px] flex-col gap-1.5">
+        <span className={FIELD_LABEL_CLASS}>{field.label}</span>
+        <TextField
           aria-label={field.label}
-          className="h-10 rounded-[8px] border-line bg-canvas px-3 text-[13px] text-ink"
           inputMode={field.numeric ? "numeric" : undefined}
           placeholder={field.placeholder}
+          size="sm"
           type={field.numeric ? "number" : "text"}
           value={form[field.key]}
-          onChange={(event) => edit({ [field.key]: event.target.value })}
+          onChange={(nextValue) => edit({ [field.key]: nextValue })}
         />
-      </label>
+      </div>
     );
   }
 
@@ -211,14 +211,14 @@ export function BrainSettingsPanel({ settings }: Props): ReactElement {
       </p>
       <div className="grid gap-4">
         <div className="grid gap-2">
-          <h3 className={labelClass}>{t("brainEmbeddingSection")}</h3>
+          <h3 className={FIELD_LABEL_CLASS}>{t("brainEmbeddingSection")}</h3>
           <div className="flex flex-wrap items-end gap-3">
             {embeddingFields.map(renderField)}
           </div>
         </div>
 
         <div className="grid gap-2">
-          <h3 className={labelClass}>{t("brainDistillSection")}</h3>
+          <h3 className={FIELD_LABEL_CLASS}>{t("brainDistillSection")}</h3>
           <div className="flex flex-wrap items-end gap-3">
             {distillFields.map(renderField)}
           </div>
@@ -230,7 +230,7 @@ export function BrainSettingsPanel({ settings }: Props): ReactElement {
             isDisabled={pending || !changed}
             size="sm"
             type="button"
-            variant="outline"
+            variant="secondary"
             onClick={() => void save()}
           >
             {pending ? t("saving") : t("save")}

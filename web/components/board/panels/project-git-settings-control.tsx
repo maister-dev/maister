@@ -2,10 +2,16 @@
 
 import type { ReactElement } from "react";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
+import { TrashIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { ModalSurface } from "@/components/ui/modal";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import { ConfigPersistControl } from "@/components/projects/config-persist-control";
 import { readApiError } from "@/lib/api-error";
 
@@ -43,6 +49,7 @@ export function ProjectGitSettingsControl(
   const refresh = (): void => startTransition(() => router.refresh());
 
   const [modal, setModal] = useState<Modal>(null);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [pending, setPending] = useState(false);
@@ -58,8 +65,6 @@ export function ProjectGitSettingsControl(
   const [syncSaving, setSyncSaving] = useState(false);
   const [syncSaved, setSyncSaved] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
-
-  const firstFieldRef = useRef<HTMLInputElement>(null);
 
   async function saveSync(): Promise<void> {
     setSyncSaving(true);
@@ -89,18 +94,6 @@ export function ProjectGitSettingsControl(
       setSyncSaving(false);
     }
   }
-
-  useEffect(() => {
-    if (modal === null) return;
-    firstFieldRef.current?.focus();
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") setModal(null);
-    };
-
-    window.addEventListener("keydown", onKey);
-
-    return () => window.removeEventListener("keydown", onKey);
-  }, [modal]);
 
   function openAdd(): void {
     setName("");
@@ -168,6 +161,7 @@ export function ProjectGitSettingsControl(
 
   async function removeRemote(remote: RemoteItem): Promise<void> {
     if ((await callRemotes("DELETE", { name: remote.name })) !== null) {
+      setConfirmingRemove(false);
       setModal(null);
       refresh();
     }
@@ -206,55 +200,49 @@ export function ProjectGitSettingsControl(
           {t("git.syncDesc")}
         </p>
         <div className="flex flex-wrap items-end gap-4">
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-ink-2">
-              {t("git.syncStrategyLabel")}
-            </span>
-            <select
-              className="rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[12.5px]"
-              data-testid="branch-sync-strategy"
-              value={syncStrategy}
-              onChange={(e) => {
-                // The ✓ describes what was SAVED, so any edit retires it —
-                // otherwise it sits there asserting that a now-dirty form is
-                // persisted.
-                setSyncSaved(false);
-                setSyncStrategy(e.target.value as "rebase" | "merge");
-              }}
-            >
-              <option value="rebase">{t("git.syncStrategyRebase")}</option>
-              <option value="merge">{t("git.syncStrategyMerge")}</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-ink-2">
-              {t("git.syncRunnerLabel")}
-            </span>
-            <select
-              className="rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[12.5px]"
-              data-testid="branch-sync-runner"
-              value={syncRunner}
-              onChange={(e) => {
-                setSyncSaved(false);
-                setSyncRunner(e.target.value);
-              }}
-            >
-              <option value="">{t("git.syncRunnerDefault")}</option>
-              {props.syncRunnerOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className="rounded-lg bg-amber px-3 py-2 text-[12.5px] font-semibold text-white hover:bg-amber-2 disabled:opacity-60"
+          <SelectField
+            label={t("git.syncStrategyLabel")}
+            options={[
+              { value: "rebase", label: t("git.syncStrategyRebase") },
+              { value: "merge", label: t("git.syncStrategyMerge") },
+            ]}
+            size="sm"
+            testId="branch-sync-strategy"
+            value={syncStrategy}
+            onChange={(nextValue) => {
+              // The ✓ describes what was SAVED, so any edit retires it —
+              // otherwise it sits there asserting that a now-dirty form is
+              // persisted.
+              setSyncSaved(false);
+              setSyncStrategy(nextValue as "rebase" | "merge");
+            }}
+          />
+          <SelectField
+            label={t("git.syncRunnerLabel")}
+            options={[
+              { value: "", label: t("git.syncRunnerDefault") },
+              ...props.syncRunnerOptions.map((opt) => ({
+                value: opt.id,
+                label: opt.label,
+              })),
+            ]}
+            size="sm"
+            testId="branch-sync-runner"
+            value={syncRunner}
+            onChange={(nextValue) => {
+              setSyncSaved(false);
+              setSyncRunner(nextValue);
+            }}
+          />
+          <Button
             disabled={syncSaving}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => void saveSync()}
           >
             {syncSaving ? t("git.pending") : t("git.save")}
-          </button>
+          </Button>
           {syncSaved ? (
             <span
               className="text-[16px] text-good"
@@ -286,13 +274,9 @@ export function ProjectGitSettingsControl(
               {t("git.remotesDesc")}
             </p>
           </div>
-          <button
-            className="rounded-lg bg-amber px-3 py-1.5 text-[12.5px] font-semibold text-white hover:bg-amber-2"
-            type="button"
-            onClick={openAdd}
-          >
+          <Button size="sm" type="button" variant="primary" onClick={openAdd}>
             {t("git.addRemote")}
-          </button>
+          </Button>
         </div>
 
         <ConfigPersistControl
@@ -325,13 +309,14 @@ export function ProjectGitSettingsControl(
                       {remote.url}
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <button
-                        className="rounded-md border border-line px-2 py-1 text-[11.5px] font-medium text-ink-2 hover:bg-line/40"
+                      <Button
+                        size="sm"
                         type="button"
+                        variant="secondary"
                         onClick={() => openManage(remote)}
                       >
                         {t("git.manage")}
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -341,124 +326,139 @@ export function ProjectGitSettingsControl(
         )}
 
         {modal !== null ? (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            {/* role="dialog" belongs on the panel, not the backdrop; close via
-              Escape (window listener) + Cancel — no backdrop-click handler so
-              the overlay stays a11y-clean (no listener on a non-interactive el). */}
-            <div
-              aria-labelledby="git-remote-modal-title"
-              aria-modal="true"
-              className="w-full max-w-[480px] rounded-xl border border-line bg-paper p-5 text-[13px] text-ink shadow-xl"
-              role="dialog"
-            >
-              <h4
-                className="m-0 mb-3 text-[14px] font-semibold"
-                id="git-remote-modal-title"
-              >
-                {modal.mode === "add"
-                  ? t("git.addTitle")
-                  : t("git.manageTitle")}
-              </h4>
-
-              {modal.mode === "add" ? (
-                <label className="mb-3 block">
-                  <span className="mb-1 block text-[12px] text-ink-2">
-                    {t("git.nameLabel")}
-                  </span>
-                  <input
-                    ref={firstFieldRef}
-                    className="w-full rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[12.5px]"
-                    placeholder="origin"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                  />
-                </label>
-              ) : (
-                <div className="mb-3 font-mono text-[12.5px] text-ink-2">
-                  {modal.remote.name}
-                </div>
-              )}
-
-              <label className="mb-3 block">
-                <span className="mb-1 block text-[12px] text-ink-2">
-                  {t("git.urlLabel")}
-                </span>
-                <input
-                  ref={modal.mode === "add" ? undefined : firstFieldRef}
-                  className="w-full rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[12.5px]"
-                  placeholder="git@github.com:org/app.git"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                />
-              </label>
-
-              {error ? (
-                <p className="mb-3 text-[12px] text-danger" role="alert">
-                  {error}
-                </p>
-              ) : null}
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
+          <ModalSurface
+            isOpen
+            bodyClassName="space-y-3"
+            busy={pending}
+            closeLabel={t("git.cancel")}
+            footer={
+              <div className="flex w-full flex-wrap items-center justify-between gap-2">
                 <div className="flex gap-2">
                   {modal.mode === "add" ? (
-                    <button
-                      className="rounded-lg bg-amber px-3 py-1.5 text-[12.5px] font-semibold text-white hover:bg-amber-2 disabled:opacity-60"
+                    <Button
                       disabled={pending}
+                      size="sm"
                       type="button"
+                      variant="primary"
                       onClick={() => void submitAdd()}
                     >
                       {pending ? t("git.pending") : t("git.addRemote")}
-                    </button>
+                    </Button>
                   ) : (
-                    <button
-                      className="rounded-lg bg-amber px-3 py-1.5 text-[12.5px] font-semibold text-white hover:bg-amber-2 disabled:opacity-60"
+                    <Button
                       disabled={pending}
+                      size="sm"
                       type="button"
+                      variant="primary"
                       onClick={() => void submitSetUrl(modal.remote)}
                     >
                       {pending ? t("git.pending") : t("git.save")}
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    className="rounded-lg border border-line px-3 py-1.5 text-[12.5px] font-medium text-ink-2 hover:bg-line/40"
+                  <Button
+                    disabled={pending}
+                    size="sm"
                     type="button"
+                    variant="secondary"
                     onClick={() => setModal(null)}
                   >
                     {t("git.cancel")}
-                  </button>
+                  </Button>
                 </div>
 
                 {modal.mode === "manage" ? (
                   <div className="flex gap-2">
-                    <button
-                      className="rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-2 hover:bg-line/40 disabled:opacity-60"
+                    <Button
                       disabled={pending}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => void action(modal.remote, "fetch")}
                     >
                       {t("git.fetch")}
-                    </button>
-                    <button
-                      className="rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-2 hover:bg-line/40 disabled:opacity-60"
+                    </Button>
+                    <Button
                       disabled={pending}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => void action(modal.remote, "push")}
                     >
                       {t("git.push")}
-                    </button>
-                    <button
-                      className="rounded-lg border border-danger/40 px-2.5 py-1.5 text-[12px] font-medium text-danger hover:bg-danger/10 disabled:opacity-60"
+                    </Button>
+                    <Button
                       disabled={pending}
+                      size="sm"
                       type="button"
-                      onClick={() => void removeRemote(modal.remote)}
+                      variant="danger-soft"
+                      onClick={() => {
+                        setError(null);
+                        setConfirmingRemove(true);
+                      }}
                     >
+                      <TrashIcon aria-hidden className="h-3.5 w-3.5" />
                       {t("git.remove")}
-                    </button>
+                    </Button>
                   </div>
                 ) : null}
               </div>
-            </div>
-          </div>
+            }
+            size="md"
+            title={
+              modal.mode === "add" ? t("git.addTitle") : t("git.manageTitle")
+            }
+            titleId="git-remote-modal-title"
+            onClose={() => setModal(null)}
+          >
+            {modal.mode === "add" ? (
+              <TextField
+                // eslint-disable-next-line jsx-a11y-x/no-autofocus -- User-opened remote dialog.
+                autoFocus
+                disabled={pending}
+                label={t("git.nameLabel")}
+                placeholder="origin"
+                size="sm"
+                value={name}
+                onChange={(nextValue) => setName(nextValue)}
+              />
+            ) : (
+              <div className="mb-3 font-mono text-[12.5px] text-ink-2">
+                {modal.remote.name}
+              </div>
+            )}
+
+            <TextField
+              autoFocus={modal.mode === "manage"}
+              disabled={pending}
+              label={t("git.urlLabel")}
+              placeholder="git@github.com:org/app.git"
+              size="sm"
+              value={url}
+              onChange={(nextValue) => setUrl(nextValue)}
+            />
+
+            {error && !confirmingRemove ? (
+              <p className="mb-3 text-[12px] text-danger" role="alert">
+                {error}
+              </p>
+            ) : null}
+          </ModalSurface>
+        ) : null}
+        {confirmingRemove && modal?.mode === "manage" ? (
+          <ConfirmDeleteDialog
+            body={t("git.removeBody", { name: modal.remote.name })}
+            busy={pending}
+            cancelLabel={t("git.cancel")}
+            confirmLabel={t("git.remove")}
+            error={error}
+            testId="project-remote-remove-confirm"
+            title={t("git.removeTitle")}
+            onClose={() => {
+              setConfirmingRemove(false);
+              setError(null);
+            }}
+            onConfirm={() => void removeRemote(modal.remote)}
+          />
         ) : null}
       </div>
     </>

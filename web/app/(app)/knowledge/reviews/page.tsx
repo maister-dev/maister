@@ -2,14 +2,12 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
-import { Button } from "@heroui/react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
-import {
-  KnowledgeHeader,
-  knowledgeFieldClass,
-} from "@/components/brain/knowledge-view";
+import { SelectField } from "@/components/ui/select-field";
+import { Button } from "@/components/ui/button";
+import { KnowledgeHeader } from "@/components/brain/knowledge-view";
 import { ProposalReviews } from "@/components/inbox/proposal-reviews";
 import { requireActiveSession } from "@/lib/authz";
 import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
@@ -93,21 +91,19 @@ export default async function KnowledgeReviewPage({
         {filters.kind ? (
           <input name="kind" type="hidden" value={filters.kind} />
         ) : null}
-        <label className="text-sm">
-          {t("owner")}
-          <select
-            className={`mt-1 ${knowledgeFieldClass}`}
-            defaultValue={selectedOwner}
-            name="owner"
-          >
-            <option value="">{t("allAccessible")}</option>
-            {owners.map((choice) => (
-              <option key={choice.value} value={choice.value}>
-                {choice.projectName ?? t("company")}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          defaultValue={selectedOwner}
+          label={t("owner")}
+          name="owner"
+          options={[
+            { value: "", label: t("allAccessible") },
+            ...owners.map((choice) => ({
+              value: String(choice.value),
+              label: choice.projectName ?? t("company"),
+            })),
+          ]}
+          size="sm"
+        />
         <Button type="submit" variant="secondary">
           {t("searchAction")}
         </Button>

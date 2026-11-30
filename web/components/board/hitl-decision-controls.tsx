@@ -29,6 +29,9 @@ import clsx from "clsx";
 
 import { isAcpContextFailureReason } from "../../../runtime/acp-context-failure";
 
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextareaField, TextField } from "@/components/ui/text-field";
 import { ContextLimitMessage } from "@/components/runs/context-limit-message";
 import {
   parseNoProgressDiagnostics,
@@ -824,19 +827,18 @@ export function FormFieldControl({
   onChange: (v: string) => void;
 }): ReactElement {
   const options = field.options ?? [];
+  const fieldLabel = `${field.label ?? field.name}${field.required ? " *" : ""}`;
 
   return (
     <div className="flex flex-col gap-1.5">
-      <label
-        className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute"
-        htmlFor={
-          field.type === "enum" ? undefined : `${idPrefix}-field-${field.name}`
-        }
-        id={`${idPrefix}-label-${field.name}`}
-      >
-        {field.label ?? field.name}
-        {field.required ? " *" : ""}
-      </label>
+      {field.type === "enum" ? (
+        <span
+          className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute"
+          id={`${idPrefix}-label-${field.name}`}
+        >
+          {fieldLabel}
+        </span>
+      ) : null}
       {options.length > 0 ? (
         <div
           aria-labelledby={`${idPrefix}-label-${field.name}`}
@@ -844,18 +846,13 @@ export function FormFieldControl({
           role="group"
         >
           {options.map((opt) => (
-            <button
+            <Button
               key={opt}
               aria-pressed={value === opt}
-              className={clsx(
-                "rounded-lg border px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em]",
-                value === opt
-                  ? "border-amber bg-amber text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2"
-                  : "border-line bg-paper text-mute hover:border-mute hover:text-ink-2",
-                disabled && "opacity-60",
-              )}
               disabled={disabled}
+              size="sm"
               type="button"
+              variant={value === opt ? "primary" : "secondary"}
               onClick={() =>
                 onChange(
                   field.type === "enum" && !field.required && value === opt
@@ -865,19 +862,20 @@ export function FormFieldControl({
               }
             >
               {opt}
-            </button>
+            </Button>
           ))}
         </div>
       ) : null}
       {field.type === "enum" ? null : field.type === "json" ? (
         <>
-          <textarea
-            className="min-h-[80px] rounded-[7px] border border-line bg-paper px-2 py-1.5 font-mono text-[12.5px] text-ink outline-none focus:border-amber"
+          <TextareaField
             disabled={disabled}
             id={`${idPrefix}-field-${field.name}`}
+            inputClassName="min-h-20"
+            label={fieldLabel}
             placeholder={placeholder}
             value={value}
-            onChange={(e) => onChange(e.target.value)}
+            onChange={onChange}
           />
           {value.trim().length > 0 ? (
             <p
@@ -895,14 +893,15 @@ export function FormFieldControl({
           ) : null}
         </>
       ) : (
-        <input
-          className="rounded-[7px] border border-line bg-paper px-2 py-1.5 text-[12.5px] text-ink outline-none focus:border-amber"
+        <TextField
           disabled={disabled}
+          font="sans"
           id={`${idPrefix}-field-${field.name}`}
+          label={fieldLabel}
           placeholder={placeholder}
           type="text"
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={onChange}
         />
       )}
     </div>
@@ -1100,27 +1099,21 @@ function ConsensusDraftCard({
           </span>
         )}
         {pickAllowed ? (
-          <button
+          <Button
             aria-describedby={pickable ? undefined : reasonId}
             aria-disabled={pickable ? undefined : true}
-            className={clsx(
-              "ml-auto rounded-lg border px-3 py-1.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em]",
-              // A partial or unusable draft is never the visually primary choice.
-              pickable && !partial
-                ? "border-amber bg-amber text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2"
-                : "border-amber-line bg-paper text-amber hover:border-amber",
-              (disabled || !pickable) && "opacity-60",
-            )}
             data-testid={`consensus-pick-draft-${draft.slot}`}
             disabled={disabled || !pickable}
+            size="sm"
             type="button"
+            variant={pickable && !partial ? "primary" : "secondary"}
             onClick={() => onDecision(draft.decision)}
           >
             {labeledNumber(
               labels.consensusPickDraft ?? "Use draft $n",
               draft.slot,
             )}
-          </button>
+          </Button>
         ) : null}
       </div>
       {isAcpContextFailureReason(draft.reason) ? (
@@ -1377,72 +1370,58 @@ function ConsensusHitlCard({
 
       {canProvideResolution ? (
         <div className="grid gap-1.5">
-          <label
-            className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute"
-            htmlFor="hitl-consensus-resolution"
-          >
-            {labels.consensusResolutionLabel ?? "Human resolution"}
-          </label>
-          <textarea
-            className={clsx(
-              "rounded-[10px] border border-line bg-paper p-3 text-[12.5px] text-ink outline-none focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)]",
-              compact ? "min-h-[72px]" : "min-h-[110px]",
-            )}
-            data-testid="consensus-resolution-input"
+          <TextareaField
             disabled={disabled}
             id="hitl-consensus-resolution"
+            inputClassName={compact ? "min-h-[72px]" : "min-h-[110px]"}
+            label={labels.consensusResolutionLabel ?? "Human resolution"}
             placeholder={
               labels.consensusResolutionPlaceholder ??
               "Write the trusted resolution for synthesis."
             }
+            testId="consensus-resolution-input"
             value={comments}
-            onChange={(e) => onCommentsChange(e.target.value)}
+            onChange={onCommentsChange}
           />
         </div>
       ) : null}
 
       <div className="flex flex-wrap gap-2">
         {canProvideResolution ? (
-          <button
-            className={clsx(
-              "rounded-lg border border-amber bg-amber px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-              (disabled || resolutionBlank) && "opacity-60",
-            )}
+          <Button
             data-testid="consensus-provide-resolution"
             disabled={disabled || resolutionBlank}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => onDecision("provide-resolution")}
           >
             {labels.consensusProvideResolution ?? "Use resolution"}
-          </button>
+          </Button>
         ) : null}
         {canRerunRound ? (
-          <button
-            className={clsx(
-              "rounded-lg border border-line bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2",
-              disabled && "opacity-60",
-            )}
+          <Button
             data-testid="consensus-rerun-round"
             disabled={disabled}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => onDecision("re-run-round")}
           >
             {labels.consensusRerunRound ?? "Run another round"}
-          </button>
+          </Button>
         ) : null}
         {canAbort ? (
-          <button
-            className={clsx(
-              "rounded-lg border border-rose-300 bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-rose-600 hover:border-rose-400 hover:bg-rose-50",
-              disabled && "opacity-60",
-            )}
+          <Button
             data-testid="consensus-abort"
             disabled={disabled}
+            size="sm"
             type="button"
+            variant="danger-soft"
             onClick={() => onDecision("abort")}
           >
             {labels.consensusAbort ?? "Abort"}
-          </button>
+          </Button>
         ) : null}
       </div>
     </div>
@@ -1609,22 +1588,14 @@ export function HitlDecisionControls({
               ) : null}
             </div>
           ) : null}
-          <label
-            className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute"
-            htmlFor="hitl-review-comments"
-          >
-            {labels.reviewComments}
-          </label>
-          <textarea
-            className={clsx(
-              "rounded-[10px] border border-line bg-paper p-3 text-[12.5px] text-ink outline-none focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)]",
-              compact ? "min-h-[60px]" : "min-h-[90px]",
-            )}
+          <TextareaField
             disabled={disabled}
             id="hitl-review-comments"
+            inputClassName={compact ? "min-h-[60px]" : "min-h-[90px]"}
+            label={labels.reviewComments}
             placeholder={labels.reviewCommentsPlaceholder}
             value={comments}
-            onChange={(e) => onCommentsChange(e.target.value)}
+            onChange={onCommentsChange}
           />
           {openCount > 0 && labels.reviewApproveOpenWarn ? (
             <p
@@ -1638,46 +1609,35 @@ export function HitlDecisionControls({
           ) : null}
           <div className="flex flex-wrap gap-2">
             {(reviewSchema.allowedDecisions ?? []).map((d) => (
-              <button
+              <Button
                 key={d}
-                className={clsx(
-                  "rounded-lg border px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em]",
-                  isReworkDecision(d)
-                    ? "border-line bg-paper text-mute hover:border-mute hover:text-ink-2"
-                    : "border-amber bg-amber text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-                  (disabled ||
-                    reworkLocked(d) ||
-                    (d === "approve" &&
-                      (planReviewParent?.decisionCount ?? 0) > 0)) &&
-                    "opacity-60",
-                )}
                 disabled={
                   disabled ||
                   reworkLocked(d) ||
                   (d === "approve" &&
                     (planReviewParent?.decisionCount ?? 0) > 0)
                 }
+                size="sm"
                 title={
                   reworkLocked(d) ? (exhaustedText ?? undefined) : undefined
                 }
                 type="button"
+                variant={isReworkDecision(d) ? "secondary" : "primary"}
                 onClick={() => onDecision(d)}
               >
                 {decisionLabel(d)}
-              </button>
+              </Button>
             ))}
-            <button
-              className={clsx(
-                "rounded-lg border border-line bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2",
-                (disabled || reworkExhausted) && "opacity-60",
-              )}
+            <Button
               disabled={disabled || reworkExhausted}
+              size="sm"
               title={reworkExhausted ? (exhaustedText ?? undefined) : undefined}
               type="button"
+              variant="secondary"
               onClick={onSendBack}
             >
               {labels.sendBackWithComments}
-            </button>
+            </Button>
           </div>
           {exhaustedText ? (
             <p
@@ -1709,14 +1669,13 @@ export function HitlDecisionControls({
           </p>
           <div className="flex flex-col gap-2">
             {planReviewDecision.options.map((option) => (
-              <button
+              <Button
                 key={option.id}
-                className={clsx(
-                  "rounded-[8px] border border-line bg-paper px-3 py-2 text-left hover:border-amber disabled:opacity-60",
-                  disabled && "opacity-60",
-                )}
+                className="h-auto justify-start whitespace-normal py-2 text-left"
                 disabled={disabled}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => onOption(option.id)}
               >
                 <span className="block text-[12.5px] font-semibold text-ink">
@@ -1730,54 +1689,45 @@ export function HitlDecisionControls({
                 <span className="mt-1 block text-[11.5px] leading-[1.45] text-mute">
                   {option.consequences}
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
         </div>
       ) : kind === "permission" ? (
         <div className="flex flex-wrap gap-2">
           {options.map((opt) => (
-            <button
+            <Button
               key={opt.optionId}
-              className={clsx(
-                "rounded-lg border px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em]",
-                isRejectPermissionOption(opt)
-                  ? "border-line bg-paper text-mute hover:border-mute hover:text-ink-2"
-                  : "border-amber bg-amber text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-                disabled && "opacity-60",
-              )}
               disabled={disabled}
+              size="sm"
               type="button"
+              variant={isRejectPermissionOption(opt) ? "secondary" : "primary"}
               onClick={() => onOption(opt.optionId)}
             >
               {permissionOptionLabel(opt, labels)}
-            </button>
+            </Button>
           ))}
         </div>
       ) : kind === "infra_recovery" ? (
         <div className="flex flex-wrap gap-2">
-          <button
-            className={clsx(
-              "rounded-lg border border-amber bg-amber px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-              disabled && "opacity-60",
-            )}
+          <Button
             disabled={disabled}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => onOption("retry")}
           >
             {labels.infraRecoveryRetry ?? "Retry"}
-          </button>
-          <button
-            className={clsx(
-              "rounded-lg border border-line bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-mute hover:border-mute hover:text-ink-2",
-              disabled && "opacity-60",
-            )}
+          </Button>
+          <Button
             disabled={disabled}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => onOption("abandon")}
           >
             {labels.infraRecoveryAbandon ?? "Abandon"}
-          </button>
+          </Button>
         </div>
       ) : kind === "budget_breach" && budgetBreach ? (
         <div className="flex flex-col gap-3" data-testid="budget-breach-card">
@@ -1825,21 +1775,16 @@ export function HitlDecisionControls({
           ) : null}
           {budgetRaiseOption ? (
             <div className="flex flex-col gap-1.5">
-              <label
-                className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute"
-                htmlFor="hitl-budget-ceiling"
-              >
-                {labels.budgetNewCeiling ?? "New ceiling"}
-              </label>
-              <input
-                className="w-40 rounded-[7px] border border-line bg-paper px-2 py-1.5 font-mono text-[12.5px] text-ink outline-none focus:border-amber"
-                data-testid="budget-breach-ceiling"
+              <TextField
+                className="w-40"
                 disabled={disabled}
                 id="hitl-budget-ceiling"
                 inputMode="numeric"
+                label={labels.budgetNewCeiling ?? "New ceiling"}
+                testId="budget-breach-ceiling"
                 type="text"
                 value={budgetCeiling ?? ""}
-                onChange={(e) => onBudgetCeilingChange?.(e.target.value)}
+                onChange={onBudgetCeilingChange}
               />
             </div>
           ) : null}
@@ -1847,131 +1792,109 @@ export function HitlDecisionControls({
             <div className="flex flex-col gap-2 rounded-[8px] border border-line bg-paper px-3 py-2">
               <div className="flex flex-wrap gap-1.5">
                 {budgetParkOption.modes.includes("snapshot") ? (
-                  <button
-                    className={clsx(
-                      "rounded-md border px-2.5 py-1 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em]",
-                      selectedParkMode === "snapshot"
-                        ? "border-amber bg-amber text-white"
-                        : "border-line bg-ivory text-ink-2 hover:bg-paper",
-                      disabled && "opacity-60",
-                    )}
+                  <Button
+                    aria-pressed={selectedParkMode === "snapshot"}
                     data-testid="budget-park-mode-snapshot"
                     disabled={disabled}
+                    size="sm"
                     type="button"
+                    variant={
+                      selectedParkMode === "snapshot" ? "primary" : "secondary"
+                    }
                     onClick={() => onBudgetParkModeChange?.("snapshot")}
                   >
                     {labels.budgetParkModeSnapshot ?? "Snapshot"}
-                  </button>
+                  </Button>
                 ) : null}
                 {budgetParkOption.modes.includes("export") ? (
-                  <button
-                    className={clsx(
-                      "rounded-md border px-2.5 py-1 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em]",
-                      selectedParkMode === "export"
-                        ? "border-amber bg-amber text-white"
-                        : "border-line bg-ivory text-ink-2 hover:bg-paper",
-                      disabled && "opacity-60",
-                    )}
+                  <Button
+                    aria-pressed={selectedParkMode === "export"}
                     data-testid="budget-park-mode-export"
                     disabled={disabled}
+                    size="sm"
                     type="button"
+                    variant={
+                      selectedParkMode === "export" ? "primary" : "secondary"
+                    }
                     onClick={() => onBudgetParkModeChange?.("export")}
                   >
                     {labels.budgetParkModeExport ?? "Export branch"}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
               {selectedParkMode === "export" ? (
-                <label className="flex flex-col gap-1.5">
-                  <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-                    {labels.budgetParkBranchName ?? "Branch name"}
-                  </span>
-                  <input
-                    className="rounded-[7px] border border-line bg-paper px-2 py-1.5 font-mono text-[12.5px] text-ink outline-none focus:border-amber"
-                    data-testid="budget-park-branch"
-                    disabled={disabled}
-                    placeholder={
-                      labels.budgetParkBranchPlaceholder ??
-                      "maister/budget-parked"
-                    }
-                    type="text"
-                    value={budgetBranchName ?? ""}
-                    onChange={(e) => onBudgetBranchNameChange?.(e.target.value)}
-                  />
-                </label>
+                <TextField
+                  disabled={disabled}
+                  label={labels.budgetParkBranchName ?? "Branch name"}
+                  placeholder={
+                    labels.budgetParkBranchPlaceholder ??
+                    "maister/budget-parked"
+                  }
+                  testId="budget-park-branch"
+                  type="text"
+                  value={budgetBranchName ?? ""}
+                  onChange={onBudgetBranchNameChange}
+                />
               ) : null}
             </div>
           ) : null}
           {budgetAbandonOption?.dropAllowed ? (
-            <label className="inline-flex items-center gap-2 font-mono text-[11px] text-mute">
-              <input
-                checked={budgetDropWorkspace === true}
-                className="h-3.5 w-3.5"
-                data-testid="budget-drop-workspace"
-                disabled={disabled}
-                type="checkbox"
-                onChange={(e) =>
-                  onBudgetDropWorkspaceChange?.(e.target.checked)
-                }
-              />
+            <CheckboxField
+              disabled={disabled}
+              isSelected={budgetDropWorkspace === true}
+              testId="budget-drop-workspace"
+              onChange={onBudgetDropWorkspaceChange}
+            >
               {labels.budgetDropWorkspace ?? "Drop workspace now"}
-            </label>
+            </CheckboxField>
           ) : null}
           <div className="flex flex-wrap gap-2">
             {budgetRaiseOption ? (
-              <button
-                className={clsx(
-                  "inline-flex items-center gap-1.5 rounded-lg border border-amber bg-amber px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-                  disabled && "opacity-60",
-                )}
+              <Button
                 data-testid="budget-breach-raise"
                 disabled={disabled}
+                size="sm"
                 type="button"
+                variant="primary"
                 onClick={() => onBudgetRaise?.()}
               >
                 <ArrowUturnRightIcon className="h-3.5 w-3.5" />
                 {labels.budgetRaiseResume ?? budgetRaiseOption.label}
-              </button>
+              </Button>
             ) : null}
             {budgetRestartOption ? (
-              <button
-                className={clsx(
-                  "inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:border-mute hover:text-ink",
-                  disabled && "opacity-60",
-                )}
+              <Button
                 data-testid="budget-breach-restart"
                 disabled={disabled}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => onBudgetRestart?.()}
               >
                 <ArrowPathIcon className="h-3.5 w-3.5" />
                 {labels.budgetRestart ?? budgetRestartOption.label}
-              </button>
+              </Button>
             ) : null}
             {budgetParkOption ? (
-              <button
-                className={clsx(
-                  "inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-ink-2 hover:border-mute hover:text-ink",
-                  disabled && "opacity-60",
-                )}
+              <Button
                 data-testid="budget-breach-park"
                 disabled={disabled}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => onBudgetPark?.()}
               >
                 <ArchiveBoxIcon className="h-3.5 w-3.5" />
                 {labels.budgetPark ?? budgetParkOption.label}
-              </button>
+              </Button>
             ) : null}
             {budgetAbandonOption ? (
-              <button
-                className={clsx(
-                  "inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-rose-600 hover:border-rose-400 hover:bg-rose-50",
-                  disabled && "opacity-60",
-                )}
+              <Button
                 data-testid="budget-breach-abandon"
                 disabled={disabled}
+                size="sm"
                 type="button"
+                variant="danger-soft"
                 onClick={() => {
                   if (onBudgetAbandon) onBudgetAbandon();
                   else onOption("abandon");
@@ -1983,7 +1906,7 @@ export function HitlDecisionControls({
                   <ExclamationTriangleIcon className="h-3.5 w-3.5" />
                 )}
                 {labels.budgetAbandon ?? budgetAbandonOption.label}
-              </button>
+              </Button>
             ) : null}
           </div>
         </div>
@@ -2059,30 +1982,26 @@ export function HitlDecisionControls({
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            <button
-              className={clsx(
-                "rounded-lg border border-amber bg-amber px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white shadow-[0_4px_12px_-6px_var(--amber)] hover:bg-amber-2",
-                disabled && "opacity-60",
-              )}
+            <Button
               data-testid="hook-trip-resume"
               disabled={disabled}
+              size="sm"
               type="button"
+              variant="primary"
               onClick={() => onOption("resume")}
             >
               {labels.hookTripResume ?? "Resume"}
-            </button>
-            <button
-              className={clsx(
-                "rounded-lg border border-rose-300 bg-paper px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-rose-600 hover:border-rose-400 hover:bg-rose-50",
-                disabled && "opacity-60",
-              )}
+            </Button>
+            <Button
               data-testid="hook-trip-abort"
               disabled={disabled}
+              size="sm"
               type="button"
+              variant="danger-soft"
               onClick={() => onOption("abort")}
             >
               {labels.hookTripAbort ?? "Abort"}
-            </button>
+            </Button>
           </div>
         </div>
       ) : formFields ? (
@@ -2108,34 +2027,27 @@ export function HitlDecisionControls({
               onChange={(v) => onFormFieldChange(field.name, v)}
             />
           ))}
-          <button
-            className="mt-1 inline-flex w-max items-center rounded-full bg-amber px-5 py-2.5 text-[13px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-all hover:bg-amber-2 disabled:opacity-60"
+          <Button
+            className="w-max mt-1"
             disabled={disabled}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={onSubmitForm}
           >
             {labels.submit}
-          </button>
+          </Button>
         </div>
       ) : (
         <>
-          <label
-            className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute"
-            htmlFor="hitl-json-response"
-          >
-            {labels.responseLabel}
-          </label>
           <p className="text-[12px] text-mute">{labels.responseHint}</p>
-          <textarea
-            aria-label={labels.responseLabel}
-            className={clsx(
-              "rounded-[10px] border border-line bg-paper p-3 font-mono text-[12.5px] text-ink outline-none focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)]",
-              compact ? "min-h-[60px]" : "min-h-[120px]",
-            )}
+          <TextareaField
             disabled={disabled}
             id="hitl-json-response"
+            inputClassName={compact ? "min-h-[60px]" : "min-h-[120px]"}
+            label={labels.responseLabel}
             value={jsonValue}
-            onChange={(e) => onJsonChange(e.target.value)}
+            onChange={onJsonChange}
           />
           {schema != null ? (
             <details className="text-[11.5px] text-mute">
@@ -2147,14 +2059,16 @@ export function HitlDecisionControls({
               </pre>
             </details>
           ) : null}
-          <button
-            className="mt-1 inline-flex w-max items-center rounded-full bg-amber px-5 py-2.5 text-[13px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--amber)] transition-all hover:bg-amber-2 disabled:opacity-60"
+          <Button
+            className="w-max mt-1"
             disabled={disabled}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={onSubmitJson}
           >
             {labels.submit}
-          </button>
+          </Button>
         </>
       )}
 

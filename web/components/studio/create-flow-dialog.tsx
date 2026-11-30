@@ -6,6 +6,10 @@ import type { ReactElement } from "react";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { ModalSurface } from "@/components/ui/modal";
+import { TextareaField } from "@/components/ui/text-field";
+import { TextField } from "@/components/ui/text-field";
+import { Button } from "@/components/ui/button";
 import {
   createFlowInputSchema,
   localPackageNameSchema,
@@ -140,106 +144,81 @@ export function CreateFlowDialog({
   }
 
   return (
-    <section
-      aria-label={mode === "new-package" ? t("newTitle") : t("addTitle")}
-      className="w-full rounded-[14px] border border-amber-line bg-amber-soft p-4"
-      data-testid="create-flow-dialog"
-      role="dialog"
+    <ModalSurface
+      isOpen
+      bodyClassName="space-y-3"
+      busy={busy}
+      closeLabel={tLocal("cancel")}
+      size="lg"
+      testId="create-flow-dialog"
+      title={mode === "new-package" ? t("newTitle") : t("addTitle")}
+      onClose={onClose}
     >
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="m-0 text-[15px] font-semibold text-ink">
-          {mode === "new-package" ? t("newTitle") : t("addTitle")}
-        </h2>
-        <button
-          className="rounded-md border border-line bg-paper px-2 py-1 font-mono text-[10px] text-mute hover:text-ink"
-          disabled={busy}
-          type="button"
-          onClick={onClose}
-        >
-          {tLocal("cancel")}
-        </button>
-      </div>
       <div className="grid gap-3 md:grid-cols-2">
         {mode === "new-package" ? (
-          <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-2">
-            {t("packageName")}
-            <input
-              className="rounded-[8px] border border-line bg-paper px-2.5 py-2 text-[13px] text-ink"
-              data-testid="create-flow-package-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </label>
+          <TextField
+            label={t("packageName")}
+            size="sm"
+            testId="create-flow-package-name"
+            value={name}
+            onChange={(nextValue) => setName(nextValue)}
+          />
         ) : null}
-        <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-2">
-          {t("flowId")}
-          <input
-            className="rounded-[8px] border border-line bg-paper px-2.5 py-2 text-[13px] text-ink"
-            data-testid="create-flow-id"
-            value={id}
-            onChange={(event) => setId(event.target.value)}
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-2">
-          {t("displayTitle")}
-          <input
-            className="rounded-[8px] border border-line bg-paper px-2.5 py-2 text-[13px] text-ink"
-            data-testid="create-flow-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-2">
-          {t("summary")}
-          <textarea
-            className="min-h-[72px] rounded-[8px] border border-line bg-paper px-2.5 py-2 text-[13px] text-ink"
-            data-testid="create-flow-summary"
-            value={summary}
-            onChange={(event) => setSummary(event.target.value)}
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-2">
-          {t("routeWhen")}
-          <textarea
-            className="min-h-[72px] rounded-[8px] border border-line bg-paper px-2.5 py-2 text-[13px] text-ink"
-            data-testid="create-flow-route-when"
-            value={routeWhen}
-            onChange={(event) => setRouteWhen(event.target.value)}
-          />
-        </label>
+        <TextField
+          label={t("flowId")}
+          size="sm"
+          testId="create-flow-id"
+          value={id}
+          onChange={(nextValue) => setId(nextValue)}
+        />
+        <TextField
+          label={t("displayTitle")}
+          size="sm"
+          testId="create-flow-title"
+          value={title}
+          onChange={(nextValue) => setTitle(nextValue)}
+        />
+        <TextareaField
+          label={t("summary")}
+          size="sm"
+          testId="create-flow-summary"
+          value={summary}
+          onChange={(nextValue) => setSummary(nextValue)}
+        />
+        <TextareaField
+          label={t("routeWhen")}
+          size="sm"
+          testId="create-flow-route-when"
+          value={routeWhen}
+          onChange={(nextValue) => setRouteWhen(nextValue)}
+        />
       </div>
       <details className="mt-3 rounded-[8px] border border-line bg-paper p-3">
         <summary className="cursor-pointer text-[12px] font-medium text-ink-2">
           {t("optionalMetadata")}
         </summary>
         <div className="mt-3 grid gap-3 md:grid-cols-3">
-          <label className="flex flex-col gap-1 text-[11px] text-ink-2">
-            {t("labels")}
-            <input
-              className="rounded-[8px] border border-line bg-paper px-2 py-1.5 text-[12px] text-ink"
-              placeholder={t("labelsHint")}
-              value={labels}
-              onChange={(event) => setLabels(event.target.value)}
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-[11px] text-ink-2">
-            {t("links")}
-            <textarea
-              className="min-h-[88px] rounded-[8px] border border-line bg-paper px-2 py-1.5 font-mono text-[11px] text-ink"
-              placeholder={t.raw("linksHint")}
-              value={links}
-              onChange={(event) => setLinks(event.target.value)}
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-[11px] text-ink-2">
-            {t("sources")}
-            <textarea
-              className="min-h-[88px] rounded-[8px] border border-line bg-paper px-2 py-1.5 font-mono text-[11px] text-ink"
-              placeholder={t.raw("sourcesHint")}
-              value={sources}
-              onChange={(event) => setSources(event.target.value)}
-            />
-          </label>
+          <TextField
+            label={t("labels")}
+            placeholder={t("labelsHint")}
+            size="sm"
+            value={labels}
+            onChange={(nextValue) => setLabels(nextValue)}
+          />
+          <TextareaField
+            label={t("links")}
+            placeholder={t.raw("linksHint")}
+            size="sm"
+            value={links}
+            onChange={(nextValue) => setLinks(nextValue)}
+          />
+          <TextareaField
+            label={t("sources")}
+            placeholder={t.raw("sourcesHint")}
+            size="sm"
+            value={sources}
+            onChange={(nextValue) => setSources(nextValue)}
+          />
         </div>
       </details>
       {validationError || requestError ? (
@@ -248,11 +227,12 @@ export function CreateFlowDialog({
         </p>
       ) : null}
       <div className="mt-3 flex justify-end">
-        <button
-          className="rounded-[10px] border border-amber bg-amber px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-white hover:bg-amber-2 disabled:opacity-60"
+        <Button
           data-testid="create-flow-submit"
           disabled={busy}
+          size="sm"
           type="button"
+          variant="primary"
           onClick={() => void submit()}
         >
           {busy
@@ -260,8 +240,8 @@ export function CreateFlowDialog({
             : mode === "new-package"
               ? t("createPackage")
               : t("createFlow")}
-        </button>
+        </Button>
       </div>
-    </section>
+    </ModalSurface>
   );
 }
