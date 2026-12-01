@@ -1136,6 +1136,26 @@ type}`; the stage `type` MUST be resolved by compiling each distinct flow
   or server-only handles, and degrade any unreadable field to `null` (never 500
   for a missing peek).
 
+### Structured Ask and personal acceptance (Designed)
+
+[Structured Ask](structured-ask.md) adds a strict declaration and canonical values to the native question owners. First acceptance includes the note and immutable responder channel. The owning transaction commits the claim, answer, and required audit. Delivery completion records the native receipt. A replay compares the canonical answer including its note and native retry witnesses. An authorized same-content replay retains the original channel. A different answer conflicts.
+
+| Owner | Pending and open | Accepted and delivery | Terminal or stale |
+| --- | --- | --- | --- |
+| Flow form and ordinary Human review | The persisted request belongs to the current attempt and native waiting state. Review additionally validates transition and readiness. Rework requires exact source and feedback fingerprints. | Claim under the request lock. Stage the existing input artifact, record delivery and wake the Flow resume queue. Reconcile a committed claim or a matching already-produced artifact. | Close superseded attempts. Stale review witnesses refuse before claim. A recorded response remains visible under current disclosure. |
+| Ordinary Flow node question | Open only after the exact prompt has checkpointed and the attempt is still eligible. | Accept under native run/attempt/request locks. Request the existing idle resume and reconcile against the host prompt receipt. | Closed node/turn cannot accept a new answer. Host reassignment fences delivery to an old prompt. |
+| Task agent question | Activate only after the original execution is quiescent. | Update HITL and linked task clarification and schedule the existing retrigger once. | A newer task run supersedes the prior open question. |
+| Specialist assignment | Active waiting question binds assignment, run and input revision. | Persist the answer and new input revision with the existing continuation intent. Check native idempotency key and content digest on replay. | Lost claimant, changed revision, or terminal assignment refuses new adoption. |
+| User-origin task clarification | Only the current addressed recipient with task authority can answer. | Store using the native clarification CAS and emit its existing activity event. | A closed clarification retains its native refusal. |
+| Personal Librarian | Private checkpoint-owned card becomes open after checkpoint. | Native owner authorizes the session, commits the card answer and resumes the turn once. | Reset, expiry or lost owner/source access closes or redacts the card. |
+| Space discussion | One valid structured question may be published by a settled source turn in its current scope generation and context epoch. | Session, initiating respondent and live source authority are required. Commit accepted answer message and one new native turn in the same transaction. | Reject an old generation or context epoch and redact inaccessible history. |
+| Scratch | Bind to the admitted run, current prompt and incarnation. Persist before checkpointing. | Use the Scratch owner and existing prompt dispatch. Recover by exact prompt receipt and current incarnation. | Stop or terminal closes open questions and fences late delivery. |
+
+**R1-06.** Each accepted answer must have one immutable provenance record and at most one native continuation, including after a crash between claim and delivery.
+
+**R1-07.** An eligible personal review decision must satisfy all ordinary review guards. Plan-review parents/children, restart and dirty-worktree mutation remain on their existing session paths. A live gate chat, stale fingerprints or outstanding required dirty resolution refuses adoption.
+
+
 ## Expectations
 
 - **ASK-01:** Each scoped route exercised by `IT-ASK-01` must derive the `ask_human` owner and allowed origin from the current execution credential.

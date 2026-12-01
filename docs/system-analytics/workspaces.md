@@ -568,6 +568,11 @@ current `readRepoFiles` before capture and before response, and renders the
 same bounded bytes. Review-source and checkpoint scopes require their own
 owner evidence.
 
+### Read-only run evidence (Designed)
+
+An addressed bounded text preview uses the selected allocation and current generation. Review keeps its full source witness. [R1 contract](external-operations.md).
+
+
 ## Expectations
 
 - Exactly one worktree per run, rooted at

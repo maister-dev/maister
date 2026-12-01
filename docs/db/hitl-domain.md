@@ -361,3 +361,7 @@ successor fields. The closing transaction also system-closes any active
 assignment. See the [detailed row contract](../database-schema.md#hitl_requests).
 
 Migration `0409` adds cross-process notifications for committed prompt, incarnation and question ownership changes. It does not add a persisted question field.
+
+### HITL first acceptance and immutable channel (Designed)
+
+See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).

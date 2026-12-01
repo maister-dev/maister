@@ -25,6 +25,9 @@ info:
     (`space_discussion_events.seq`). `discussion.changed` and `discussion.reset`
     frames emit `id` equal to that canonical decimal string; `discussion.heartbeat`
     carries NO `id` and never advances the client's replay cursor.
+
+    Structured Ask (Designed, ADR-231) publishes a question or answer with the existing discussion change frame after the message transaction. The authorized history read supplies the projected card.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster

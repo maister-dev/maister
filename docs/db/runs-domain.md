@@ -1145,3 +1145,7 @@ Account and Run both own the personal archive relation. Both foreign keys cascad
 ## Scoped Space Librarian runtime and cross-project task provenance (Implemented — ADR-229, ADR-230)
 
 Migrations `0422` and `0423` add `runs.run_kind = 'space_librarian'` (persistent `false`, `project_id IS NULL`, excluded from `ProjectRunKind` and `/api/runs/{runId}/*`), `execution_commands.owner_kind = 'space_discussion_turn'` (extending `execution_commands_owner_shape_check`, `execution_commands_request_v2_check` with full `ownerRef` spine keys `version`, `runId`, `runSessionId`, `incarnationId`, `assignmentId`, `assignmentEpoch`, `discussionId`, `turnId`, `scopeGeneration`, `promptOrdinal`), `create_intent.owner.variant = 'space_discussion'` (including the `NOT (payload ? 'nodeAttemptId')` exclusion arm on `execution_commands_create_intent_check`), and nullable `task_relations.space_id` / `initiative_id` (`ON DELETE SET NULL`) for cross-project provenance without bypassing `takeGatingRelationLock(tx)`. See [`spaces-domain.md`](spaces-domain.md).
+
+### Scratch prompt-bound question (Designed)
+
+See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).

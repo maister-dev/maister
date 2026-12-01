@@ -1980,3 +1980,9 @@ private to that supervisor. A cold install reclaims a bounded number of old
 staging directories whose owning processes are confirmed dead in that
 supervisor's runtime cache. A corrupt completed cache fails verification.
 Stop sessions using the entry before removing it for a fresh verified install.
+
+### Personal Human response policy (Designed)
+
+The web process reads `MAISTER_HUMAN_HITL_SESSION_ONLY`. Unset and `false` allow the existing exact Human scope subject to live authorization. `true` requires an authorized browser session for new eligible Human answers. Any other configured value fails startup explicitly. Previously accepted answers still complete through the existing owner. The flag leaves read scopes available.
+
+Set the value in the web process environment or `web/.env.local` for host development. For a separately deployed web container, pass the same variable in the web service environment. The repository's `compose.yml` runs PostgreSQL. Its production overlay configures the supervisor, and the public composition builds the site and documentation. Those services do not consume this variable.

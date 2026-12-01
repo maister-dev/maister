@@ -3409,6 +3409,160 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SupervisorErrorBody" }
 
+  /v1/workspaces/{id}/change-preview:
+    get:
+      operationId: stageCGetWorkspaceChangePreview
+      summary: Read file inventory or bounded UTF-8 from an addressed workspace
+      description: The addressed owner and generation must match. Exact base and source witness select the workspace tree. This preview does not replace the strong review fingerprint.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - name: X-Maister-Execution-Host-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - name: generation
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: base
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: mode
+          in: query
+          required: true
+          schema:
+            type: string
+            enum:
+              - changes
+              - diff
+              - file
+        - name: path
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 4096
+        - name: sourceWitness
+          in: query
+          schema:
+            type: string
+            pattern: ^[a-f0-9]{64}$
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: Authorized result.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/R1ChangePage"
+                  - $ref: "#/components/schemas/R1Patch"
+                  - $ref: "#/components/schemas/R1ChangedFile"
+        "400":
+          description: invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFIG
+                message: invalid request
+                details:
+                  reason: invalid_request
+        "404":
+          description: resource unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: NOT_FOUND
+                message: resource unavailable
+                details:
+                  reason: resource_unavailable
+        "409":
+          description: stale source.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFLICT
+                message: stale source
+                details:
+                  reason: stale_source
+        "410":
+          description: payload gone.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: PRECONDITION
+                message: payload gone
+                details:
+                  reason: payload_gone
+        "415":
+          description: unsupported representation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFIG
+                message: unsupported representation
+                details:
+                  reason: unsupported_representation
+        "422":
+          description: invalid value.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: NEEDS_INPUT
+                message: invalid value
+                details:
+                  reason: invalid_value
+        "503":
+          description: host unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: EXECUTOR_UNAVAILABLE
+                message: host unavailable
+                details:
+                  reason: host_unavailable
+      x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/ChangePreviewQuery
+
 components:
   parameters:
     RuntimeObjectId:
@@ -3493,6 +3647,205 @@ components:
         type: string
         enum: ["true"]
   schemas:
+    R1TextPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - text
+        - truncated
+        - bytesReturned
+        - byteLimit
+      properties:
+        text:
+          type: string
+        truncated:
+          type: boolean
+        bytesReturned:
+          type: integer
+          minimum: 0
+          maximum: 65536
+        byteLimit:
+          type: integer
+          enum:
+            - 65536
+    R1Change:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - status
+      properties:
+        path: &a1
+          type: string
+          minLength: 1
+          maxLength: 4096
+        status:
+          type: string
+          enum:
+            - added
+            - modified
+            - deleted
+            - renamed
+            - type_changed
+        oldPath: *a1
+    R1Patch:
+      type: object
+      additionalProperties: false
+      required:
+        - workspaceId
+        - sourceWitness
+        - preview
+      properties:
+        workspaceId:
+          type: string
+          minLength: 1
+          maxLength: 192
+        sourceWitness: &a2
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        preview:
+          $ref: "#/components/schemas/R1TextPreview"
+    R1ChangePage:
+      type: object
+      additionalProperties: false
+      required:
+        - workspaceId
+        - sourceWitness
+        - items
+        - nextCursor
+      properties:
+        workspaceId:
+          type: string
+          minLength: 1
+          maxLength: 192
+        sourceWitness: *a2
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/R1Change"
+          maxItems: 50
+          minItems: 0
+        nextCursor:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          nullable: true
+    R1ChangedFile:
+      type: object
+      additionalProperties: false
+      required:
+        - workspaceId
+        - sourceWitness
+        - entry
+        - preview
+      properties:
+        workspaceId:
+          type: string
+          minLength: 1
+          maxLength: 192
+        sourceWitness: *a2
+        entry:
+          $ref: "#/components/schemas/R1Change"
+        preview:
+          $ref: "#/components/schemas/R1TextPreview"
+    R1Artifact:
+      type: object
+      additionalProperties: false
+      required:
+        - artifactId
+        - kind
+        - validity
+        - contentType
+        - size
+        - availability
+        - representations
+      properties:
+        artifactId:
+          type: string
+          minLength: 1
+          maxLength: 192
+        kind:
+          type: string
+          minLength: 1
+          maxLength: 128
+        validity:
+          type: string
+          enum:
+            - current
+            - stale
+            - superseded
+            - failed
+            - skipped
+        contentType:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        size:
+          type: integer
+          minimum: 0
+          nullable: true
+        availability:
+          type: string
+          enum:
+            - available
+            - gone
+            - unavailable
+        representations:
+          type: array
+          items:
+            type: string
+            enum:
+              - text
+          maxItems: 1
+          minItems: 0
+    R1ArtifactPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/R1Artifact"
+          maxItems: 50
+          minItems: 0
+        nextCursor:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          nullable: true
+    R1ArtifactText:
+      type: object
+      additionalProperties: false
+      required:
+        - artifact
+        - preview
+      properties:
+        artifact:
+          $ref: "#/components/schemas/R1Artifact"
+        preview:
+          $ref: "#/components/schemas/R1TextPreview"
+    R1Error:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        message:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        details:
+          type: object
+          additionalProperties: true
     SupervisorHealthResponse:
       type: object
       required: [status, version, uptimeMs, sessions, checkedAt, host]

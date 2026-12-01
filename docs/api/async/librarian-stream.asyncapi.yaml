@@ -35,6 +35,9 @@ info:
     `librarian.settings`, `librarian.work` and `librarian.heartbeat` carry no SSE `id` and never
     advance a message replay cursor. Settings notifications contain no runner
     configuration, credentials or runner identity.
+
+    Structured Ask (Designed, ADR-231) uses the existing librarian.work invalidation for private question updates. The authorized private card read supplies the answer and checkpoint state.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster

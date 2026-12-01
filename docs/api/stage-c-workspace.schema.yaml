@@ -68,6 +68,7 @@ x-operations:
       response: WorkspaceStatus,
       status: 200
     }
+  stageCGetWorkspaceChangePreview: { method: GET, path: "/v1/workspaces/{id}/change-preview", request: ChangePreviewQuery, response: ChangePreview, status: 200 }
   stageCGetWorkspaceDiff: { method: GET, path: "/v1/workspaces/{id}/diff", request: DiffQuery, response: ObjectReference, status: 200 }
   stageCGetReviewFingerprint: { method: GET, path: "/v1/workspaces/{id}/review-fingerprint", request: ReviewFingerprintQuery, response: ReviewFingerprint, status: 200 }
   stageCGetWorkspaceLog: { method: GET, path: "/v1/workspaces/{id}/log", request: LogQuery, response: ObjectReference, status: 200 }
@@ -369,6 +370,52 @@ definitions:
       generation: { $ref: "#/definitions/Positive" }
       baseCommit: { $ref: "#/definitions/GitObjectId" }
       sha256: { $ref: "#/definitions/Digest" }
+  ChangePreviewQuery:
+    type: object
+    additionalProperties: false
+    required: [generation, base, mode]
+    properties:
+      generation: { $ref: "#/definitions/Positive" }
+      base: { $ref: "#/definitions/GitObjectId" }
+      mode: { enum: [changes, diff, file] }
+      path: { type: string, minLength: 1, maxLength: 4096 }
+      sourceWitness: { $ref: "#/definitions/Digest" }
+      cursor: { type: string, minLength: 1, maxLength: 2048 }
+      limit: { type: integer, minimum: 1, maximum: 50 }
+    if: { properties: { mode: { const: file } } }
+    then: { required: [path, sourceWitness] }
+  ChangePreview:
+    type: object
+    additionalProperties: false
+    required: [workspaceId, sourceWitness]
+    properties:
+      workspaceId: { type: string, pattern: "^ws_[a-f0-9]{32}$" }
+      sourceWitness: { $ref: "#/definitions/Digest" }
+      nextCursor: { type: [string, "null"] }
+      items: { type: array, maxItems: 50, items: { $ref: "#/definitions/ExternalChangeEntry" } }
+      entry: { $ref: "#/definitions/ExternalChangeEntry" }
+      preview:
+        type: object
+        additionalProperties: false
+        required: [text, truncated, bytesReturned, byteLimit]
+        properties:
+          text: { type: string }
+          truncated: { type: boolean }
+          bytesReturned: { type: integer, minimum: 0, maximum: 65536 }
+          byteLimit: { const: 65536 }
+    oneOf:
+      - required: [items, nextCursor]
+        not: { anyOf: [{ required: [preview] }, { required: [entry] }] }
+      - required: [preview]
+        not: { anyOf: [{ required: [items] }, { required: [nextCursor] }] }
+  ExternalChangeEntry:
+    type: object
+    additionalProperties: false
+    required: [path, status]
+    properties:
+      path: { type: string, minLength: 1, maxLength: 4096 }
+      oldPath: { type: string, minLength: 1, maxLength: 4096 }
+      status: { enum: [added, modified, deleted, renamed, type_changed] }
   DiffQuery:
     description: Exact commits reachable from the prepared checkout, or its retained checkpoint. A checkpointId selects the snapshot as the sole base. For an omitted base use the selected head. An omitted head reads the tracked and non-ignored untracked worktree against the base using a private temporary index. Patches above 65536 bytes are refused.
     type: object

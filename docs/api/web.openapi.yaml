@@ -1011,6 +1011,7 @@ paths:
               required:
                 - answer
               properties:
+                additionalNote: { type: string, maxLength: 2000 }
                 answer:
                   type: object
                   additionalProperties: true
@@ -11316,6 +11317,7 @@ paths:
                 oneOf:
                   - required: [questionId, state, runStatus]
                     properties:
+                      additionalNote: { type: string, maxLength: 2000 }
                       state: {type: string, enum: [delivered]}
                   - not: {required: [questionId]}
                 properties:
@@ -27871,6 +27873,428 @@ paths:
         "409": { $ref: "#/components/responses/SpaceConflict" }
         "422": { $ref: "#/components/responses/SpaceConfig" }
 
+  /api/runs/{runId}/hitl/{hitlRequestId}/lookup/{questionId}:
+    get:
+      operationId: lookupStructuredAsk
+      summary: Search an authorized Structured Ask catalog
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - name: hitlRequestId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - name: questionId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - &a1
+          name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - &a2
+          name: cursor
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        - &a3
+          name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: Authorized result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1LookupPage"
+              example:
+                items:
+                  - id: TASK-1
+                    label: Update documentation
+                nextCursor: null
+        "400":
+          description: invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFIG
+                message: invalid request
+                details:
+                  reason: invalid_request
+        "401":
+          description: credential required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: UNAUTHENTICATED
+                message: credential required
+                details:
+                  reason: credential_required
+        "403":
+          description: authority required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: UNAUTHORIZED
+                message: authority required
+                details:
+                  reason: authority_required
+        "404":
+          description: resource unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: NOT_FOUND
+                message: resource unavailable
+                details:
+                  reason: resource_unavailable
+        "409":
+          description: stale source.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFLICT
+                message: stale source
+                details:
+                  reason: stale_source
+  /api/librarian/cards/{cardId}/lookup/{questionId}:
+    get:
+      operationId: lookupPrivateStructuredAsk
+      summary: Search a private Librarian question catalog
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: cardId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - name: questionId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - *a1
+        - *a2
+        - *a3
+      responses:
+        "200":
+          description: Authorized result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1LookupPage"
+        "400":
+          description: invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFIG
+                message: invalid request
+                details:
+                  reason: invalid_request
+        "401":
+          description: credential required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: UNAUTHENTICATED
+                message: credential required
+                details:
+                  reason: credential_required
+        "403":
+          description: authority required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: UNAUTHORIZED
+                message: authority required
+                details:
+                  reason: authority_required
+        "404":
+          description: resource unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: NOT_FOUND
+                message: resource unavailable
+                details:
+                  reason: resource_unavailable
+        "409":
+          description: stale source.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFLICT
+                message: stale source
+                details:
+                  reason: stale_source
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/lookup/{questionId}:
+    get:
+      operationId: lookupSpaceStructuredAsk
+      summary: Search a Space discussion question catalog
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: discussionId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - name: questionId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - *a1
+        - *a2
+        - *a3
+      responses:
+        "200":
+          description: Authorized result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1LookupPage"
+        "400":
+          description: invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFIG
+                message: invalid request
+                details:
+                  reason: invalid_request
+        "401":
+          description: credential required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: UNAUTHENTICATED
+                message: credential required
+                details:
+                  reason: credential_required
+        "403":
+          description: authority required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: UNAUTHORIZED
+                message: authority required
+                details:
+                  reason: authority_required
+        "404":
+          description: resource unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: NOT_FOUND
+                message: resource unavailable
+                details:
+                  reason: resource_unavailable
+        "409":
+          description: stale source.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFLICT
+                message: stale source
+                details:
+                  reason: stale_source
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/answer:
+    post:
+      operationId: answerSpaceStructuredAsk
+      summary: Answer the question attached to a Space discussion message
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: discussionId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 192
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/R1PrivateAnswer"
+      responses:
+        "200":
+          description: Authorized result.
+          content:
+            application/json:
+              schema: &a4
+                $ref: "#/components/schemas/R1QuestionAnswerReceipt"
+        "202":
+          description: Answer committed. Native continuation is queued.
+          content:
+            application/json:
+              schema: *a4
+        "400":
+          description: invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFIG
+                message: invalid request
+                details:
+                  reason: invalid_request
+        "401":
+          description: credential required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: UNAUTHENTICATED
+                message: credential required
+                details:
+                  reason: credential_required
+        "403":
+          description: authority required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: UNAUTHORIZED
+                message: authority required
+                details:
+                  reason: authority_required
+        "404":
+          description: resource unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: NOT_FOUND
+                message: resource unavailable
+                details:
+                  reason: resource_unavailable
+        "409":
+          description: stale source.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFLICT
+                message: stale source
+                details:
+                  reason: stale_source
+        "410":
+          description: payload gone.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: PRECONDITION
+                message: payload gone
+                details:
+                  reason: payload_gone
+        "413":
+          description: json body too large.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: CONFIG
+                message: json body too large
+                details:
+                  reason: json_body_too_large
+        "422":
+          description: invalid value.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/R1Error"
+              example:
+                code: NEEDS_INPUT
+                message: invalid value
+                details:
+                  reason: invalid_value
+
 components:
   securitySchemes:
     cbHelperCredential:
@@ -28322,6 +28746,697 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    StructuredAsk:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - version
+        - sections
+      properties:
+        kind:
+          type: string
+          enum:
+            - structured_ask
+        version:
+          type: integer
+          enum:
+            - 1
+        sections:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - title
+              - questions
+            properties:
+              title:
+                type: string
+                minLength: 1
+                maxLength: 256
+              description: &a1
+                type: string
+                minLength: 1
+                maxLength: 1000
+              questions:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StructuredAskQuestion"
+                maxItems: 32
+                minItems: 1
+          maxItems: 8
+          minItems: 1
+        contextRefs:
+          type: array
+          items:
+            $ref: "#/components/schemas/StructuredAskContext"
+          maxItems: 16
+          minItems: 0
+    StructuredAskQuestion:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+            - options
+          properties:
+            id: &a4
+              type: string
+              pattern: ^[a-zA-Z][a-zA-Z0-9_-]{0,63}$
+            label: &a5
+              type: string
+              minLength: 1
+              maxLength: 256
+            required: &a2
+              type: boolean
+            description: *a1
+            type:
+              type: string
+              enum:
+                - single_select
+            options:
+              type: array
+              items: &a6
+                type: object
+                additionalProperties: false
+                required:
+                  - value
+                  - label
+                properties:
+                  value:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  description: *a1
+                  recommended: *a2
+                  pros:
+                    type: array
+                    items: *a1
+                    maxItems: 8
+                    minItems: 0
+                  cons:
+                    type: array
+                    items: *a1
+                    maxItems: 8
+                    minItems: 0
+                  consequence: *a1
+              maxItems: 32
+              minItems: 1
+            allowCustom: *a2
+            defaultValue: &a3
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - value
+                  properties:
+                    value:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - custom
+                  properties:
+                    custom:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+            recommended: *a3
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+            - options
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - multi_select
+            options:
+              type: array
+              items: *a6
+              maxItems: 32
+              minItems: 1
+            allowCustom: *a2
+            defaultValue: &a7
+              type: array
+              items: *a3
+              maxItems: 32
+              minItems: 0
+            recommended: *a7
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - text
+            minLength:
+              type: integer
+              minimum: 0
+              maximum: 4096
+            maxLength:
+              type: integer
+              minimum: 0
+              maximum: 4096
+            placeholder:
+              type: string
+              minLength: 1
+              maxLength: 256
+            pattern:
+              type: string
+              minLength: 1
+              maxLength: 64
+            defaultValue: &a8
+              type: string
+              maxLength: 4096
+            recommended: *a8
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - textarea
+            minLength:
+              type: integer
+              minimum: 0
+              maximum: 4096
+            maxLength:
+              type: integer
+              minimum: 0
+              maximum: 4096
+            placeholder:
+              type: string
+              minLength: 1
+              maxLength: 256
+            pattern:
+              type: string
+              minLength: 1
+              maxLength: 64
+            defaultValue: *a8
+            recommended: *a8
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - number
+            min: &a9
+              type: number
+            max: *a9
+            step: &a10
+              type: number
+              minimum: 0.000001
+            unit: &a11
+              type: string
+              minLength: 1
+              maxLength: 32
+            defaultValue: *a9
+            recommended: *a9
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+            - min
+            - max
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - range
+            min: *a9
+            max: *a9
+            step: *a10
+            unit: *a11
+            defaultValue: *a9
+            recommended: *a9
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - date
+            min: &a12
+              type: string
+              format: date
+            max: *a12
+            defaultValue: *a12
+            recommended: *a12
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - time
+            min: &a13
+              type: string
+              pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+            max: *a13
+            defaultValue: *a13
+            recommended: *a13
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - datetime
+            min: &a14
+              type: string
+              format: date-time
+            max: *a14
+            defaultValue: *a14
+            recommended: *a14
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - boolean
+            trueLabel:
+              type: string
+              minLength: 1
+              maxLength: 256
+            falseLabel:
+              type: string
+              minLength: 1
+              maxLength: 256
+            defaultValue: *a2
+            recommended: *a2
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+            - items
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - ranking
+            items:
+              type: array
+              items: &a16
+                type: object
+                additionalProperties: false
+                required:
+                  - id
+                  - label
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+              maxItems: 32
+              minItems: 2
+            defaultValue: &a15
+              type: array
+              items:
+                type: string
+                minLength: 1
+                maxLength: 256
+              maxItems: 32
+              minItems: 2
+            recommended: *a15
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+            - mode
+            - source
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - lookup
+            mode:
+              type: string
+              enum:
+                - single
+            source: &a18
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - options
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - static
+                    options:
+                      type: array
+                      items: *a16
+                      maxItems: 256
+                      minItems: 1
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - catalog
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - server
+                    catalog:
+                      type: string
+                      enum:
+                        - projects
+                        - tasks
+                        - branches
+                        - repo_files
+                        - users
+                        - runners
+                        - flows
+                        - brain_records
+            defaultValue: &a17
+              type: string
+              minLength: 1
+              maxLength: 256
+            recommended: *a17
+        - type: object
+          additionalProperties: false
+          required:
+            - id
+            - type
+            - label
+            - required
+            - mode
+            - source
+          properties:
+            id: *a4
+            label: *a5
+            required: *a2
+            description: *a1
+            type:
+              type: string
+              enum:
+                - lookup
+            mode:
+              type: string
+              enum:
+                - multiple
+            source: *a18
+            defaultValue: &a19
+              type: array
+              items:
+                type: string
+                minLength: 1
+                maxLength: 256
+              maxItems: 32
+              minItems: 0
+            recommended: *a19
+    StructuredAskContext:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - path
+          properties:
+            kind:
+              type: string
+              enum:
+                - file
+            path: &a20
+              type: string
+              minLength: 1
+              maxLength: 4096
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - path
+            - startLine
+            - endLine
+          properties:
+            kind:
+              type: string
+              enum:
+                - hunk
+            path: *a20
+            startLine:
+              type: integer
+              minimum: 1
+            endLine:
+              type: integer
+              minimum: 1
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - key
+          properties:
+            kind:
+              type: string
+              enum:
+                - task
+            key:
+              type: string
+              minLength: 1
+              maxLength: 128
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - recordId
+            - revisionId
+          properties:
+            kind:
+              type: string
+              enum:
+                - brain_record
+            recordId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            revisionId:
+              type: string
+              minLength: 1
+              maxLength: 128
+    StructuredAskResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - answers
+      properties:
+        answers:
+          type: object
+          additionalProperties: {}
+          maxProperties: 32
+    R1AnswerAttribution:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - answeredVia
+            - ownerUserId
+          properties:
+            answeredVia:
+              type: string
+              enum:
+                - session
+            ownerUserId:
+              type: string
+              minLength: 1
+              maxLength: 192
+        - type: object
+          additionalProperties: false
+          required:
+            - answeredVia
+            - ownerUserId
+            - tokenId
+            - tokenLabel
+          properties:
+            answeredVia:
+              type: string
+              enum:
+                - personal_token
+            ownerUserId:
+              type: string
+              minLength: 1
+              maxLength: 192
+            tokenId:
+              type: string
+              minLength: 1
+              maxLength: 192
+            tokenLabel:
+              type: string
+              minLength: 1
+              maxLength: 256
+    R1LookupPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items: *a16
+          maxItems: 50
+          minItems: 0
+        nextCursor:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          nullable: true
+    R1Error:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        message:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        details:
+          type: object
+          additionalProperties: true
+    R1PrivateAnswer:
+      type: object
+      additionalProperties: false
+      required:
+        - answer
+      properties:
+        answer:
+          $ref: "#/components/schemas/StructuredAskResponse"
+        additionalNote:
+          type: string
+          maxLength: 2000
+    R1QuestionAnswerReceipt:
+      type: object
+      additionalProperties: false
+      required:
+        - questionId
+        - state
+      properties:
+        questionId:
+          type: string
+          minLength: 1
+          maxLength: 192
+        state:
+          type: string
+          enum:
+            - accepted
+            - delivered
     ProductTaskMaterialConflict:
       type: object
       additionalProperties: false
@@ -48387,23 +49502,25 @@ components:
           minLength: 1
           maxLength: 10000
         schema:
-          type: object
-          properties:
-            schemaVersion:
-              type: number
-              enum:
-                - 1
-            fields:
-              type: array
-              items:
-                $ref: "#/components/schemas/CBFormNode0"
-          required:
-            - schemaVersion
-            - fields
-          additionalProperties: {}
-          description: "MAIster form schema: {schemaVersion:1,fields:[{name,type,required?,label?,options?}]}. This is
-            not JSON Schema. For open questions use string fields with optional suggested options. Nested object
-            fields use fields; arrays use items."
+          oneOf:
+            - type: object
+              properties:
+                schemaVersion:
+                  type: number
+                  enum:
+                    - 1
+                fields:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/CBFormNode0"
+              required:
+                - schemaVersion
+                - fields
+              additionalProperties: {}
+              description: "MAIster form schema: {schemaVersion:1,fields:[{name,type,required?,label?,options?}]}. This is
+                not JSON Schema. For open questions use string fields with optional suggested options. Nested object
+                fields use fields; arrays use items."
+            - { $ref: "#/components/schemas/StructuredAsk" }
         reTriggerMode:
           type: string
           enum:
@@ -48486,6 +49603,7 @@ components:
         - response
         - idempotencyKey
       properties:
+        additionalNote: { type: string, maxLength: 2000 }
         expectedRevision:
           type: integer
           minimum: 1

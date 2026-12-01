@@ -401,6 +401,11 @@ sequenceDiagram
 | Payload | The scoped payload route enforces access and retention. `view=preview` returns at most 64 KiB and declares truncation before rendering. File and Git reads are bounded. The host verifies the full sealed execution object before transferring the server-selected range. Render complete Markdown, diffs and known reports with their respective viewers. Show clipped content as text with a link to the original download. |
 | Graph | Start-time edges denote temporal order. Artifact, gate and supersession edges retain their recorded association semantics. |
 
+### External text previews (Designed)
+
+The external reader projects authorized metadata separately from verified bounded text and preserves validity and source identity. [R1 contract](external-operations.md).
+
+
 ## Expectations
 
 - Every `artifact_instances` row MUST belong to exactly one `run_id`; node-attempt

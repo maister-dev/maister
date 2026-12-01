@@ -25,6 +25,9 @@ info:
     current Run authority. Question and answer content stay in the authorized
     read model.
 
+
+    Structured Ask (Designed, ADR-231) uses existing run change wakes to refetch authorized transcript and question views after persistence, acceptance or delivery. A wake alone proves no decision or delivery.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster

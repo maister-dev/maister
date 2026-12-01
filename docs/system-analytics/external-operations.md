@@ -740,6 +740,23 @@ Proposal preview cursors bind the exact proposal snapshot and the issuing PAT. A
 
 Global personal tokens must include explicit `agent_memory:read` to read vault-dependent knowledge. Native search, records, revisions, evidence, conflicts, witnesses and proposal reads apply the grant to the complete current source graph before response metadata and pagination. Proposal inspection also requires the current owner review permission or originating-author propose permission as applicable. A missing or concealed exact reference returns `404`. Concealed members of a collection contribute no item or continuation. The personal MCP profile inherits these checks through the same HTTP routes.
 
+### Personal Human decisions and run evidence (Designed)
+
+[Structured Ask](structured-ask.md) uses the exact global personal scope `hitl:respond:human`. A plain legacy form or permission still uses its established grant. All tagged v1 Human questions and forms use the exact human grant. Eligible ordinary human review uses the same transition and source/preflight guards as the session path. Assignment question response additionally requires `assignments:answer` and the live owner, claimant and source checks at both entry points. User-origin task clarification uses the addressed recipient action. Company questions use explicit Company and source grants. Space and personal Librarian questions remain native session operations. Existing machine tools do not gain these permissions.
+
+The instance switch `MAISTER_HUMAN_HITL_SESSION_ONLY` rejects new personal Human answers when true. The switch leaves permitted reads available. Previously accepted answers finish through their native recovery. Credential kind, ID, label and owner derive from verification. The audit entry correlates the attempt and accepted decision without answer text, credentials or notes. Public attribution reports the actual first channel without inferring operator identity.
+
+An external client opts in to company inbox items with `includeCompany=true`. Default items keep project identifiers. Cursor pages include complete authorized v1 declarations and applicable source links. Each item distinguishes displayable answer from safely replayable envelope.
+
+**R1-05.** A current exact-scoped global personal credential must still pass domain and source entitlement before each eligible Human write. Wildcards or revocation must not confer a write.
+
+**R1-08.** Exact `runs:changes:read` and live run/repository access must hold for changed paths and patches. Resolve the workspace from the run and require a selected authorized workspace if ambiguous. Compare exact source witnesses across list, patch and file reads.
+
+**R1-09.** Exact `runs:artifacts:read` and current source disclosure must hold before returning allowlisted metadata or bounded text. Preserve every validity state and the actual revision bytes. Private conversation runtime payloads are excluded.
+
+Worktree and artifact disclosure uses private/no-store caching and a 64 KiB text limit. Deny materialized agent settings, control directories (`.git`, `.maister`), dotenv secrets, key files and credential configuration, including both sides of renames. Reject symlink/submodule targets and binary previews. Apply protected-content screening before serializing excerpts or computing visible totals. When a preview cannot be safely screened within producer limits, refuse the content and retain only independently authorized metadata. Use the same policy for local and addressed hosts.
+
+
 ## Expectations
 
 - `project_tokens.token_hash` MUST be `sha256_hex(fullTokenString)` — never bcrypt,
@@ -1020,3 +1037,13 @@ audit/operation-ledger and attention invalidation; no client polling is added.
 ## Scheduled request privacy (Implemented)
 
 Existing runs:read and MCP run_get/run_collect exclude raw scheduled input and snapshots; no schedule CRUD tool or extra scope is introduced. The [owning request contract](scheduled-agent-requests.md) requires readRepoFiles for web history disclosure.
+
+Personal clients map MCP tools to the matching REST operation and surface its JSON errors unchanged. `hitl_inbox` accepts `cursor`, `limit` and `includeCompany`. `hitl_list` accepts `runId`. `hitl_lookup_options` takes `runId`, `hitlRequestId`, `questionId` and optional `q`, `cursor`, `limit`. `hitl_review_preview` takes `runId`, `hitlRequestId` and `response`. `hitl_respond` preserves its existing inputs and adds `additionalNote`, `reviewSourceFingerprint` and `reviewFeedbackFingerprint` where the Human subtype admits them. Never send synthetic omitted keys.
+
+| MCP tool | Selectors |
+| --- | --- |
+| `run_changes` | `runId`, optional `workspaceId`, `sourceWitness`, `cursor`, `limit` |
+| `run_changed_file` | `runId`, `path`, `sourceWitness`, optional `workspaceId` |
+| `run_diff` | `runId`, optional `workspaceId`, `path`, `sourceWitness` |
+| `run_artifacts` | `runId`, optional `cursor`, `limit` |
+| `run_artifact_text` | `runId`, `artifactId` |
