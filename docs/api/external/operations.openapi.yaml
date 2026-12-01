@@ -17476,6 +17476,11 @@ components:
           minLength: 1
           maxLength: 2048
           nullable: true
+        retrievalMode:
+          type: string
+          enum:
+            - hybrid
+            - lexical-only
     CBKnowledgeRecord:
       type: object
       additionalProperties: false
@@ -18118,6 +18123,18 @@ components:
             - duplicate
         duplicate:
           type: boolean
+        confirmationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        confirmationStatus:
+          type: string
+          enum:
+            - confirmed
+            - revoked
+            - null
+          nullable: true
     CBProposalDecision:
       type: object
       additionalProperties: false
@@ -18146,6 +18163,20 @@ components:
           minLength: 8
           maxLength: 128
           pattern: ^[A-Za-z0-9._:-]+$
+        acceptAndConfirm:
+          type: boolean
+        confirmWitnessIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 64
+        confirmReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
     CBConfirmationInput:
       type: object
       additionalProperties: false
@@ -22887,6 +22918,15 @@ components:
         freshnessState: {type: string, enum: [current, stale, unknown]}
         conflict: {$ref: "#/components/schemas/CBKnowledgeRecord/properties/conflict"}
         updatedAt: {type: string, format: date-time}
+        snippet:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [text, match]
+            properties:
+              text: {type: string}
+              match: {type: boolean}
     CBEvidenceWitnessSummary:
       type: object
       additionalProperties: false

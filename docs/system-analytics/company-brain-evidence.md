@@ -93,6 +93,24 @@ Witness rows and evidence links are immutable; source deletion retires capture a
 
 The record revision list must gate the head and each retained revision before pagination (K06). It links to the exact revision and its reviewable witnesses under current source policy. A correction can select an exact available witness or capture text using the existing evidence intake. The proposal retains the relation, version and digest. Derived evidence remains inspectable when authorized. Only qualifying `supports` evidence can enable confirmation. See the [record lifecycle](company-brain.md) and [session API](../api/web.openapi.yaml).
 
+### Non-destructive freshness overrides and atomic confirmation evidence (Designed — ADR-231, ADR-233)
+
+Marking a record `stale` or `current` via `POST /api/knowledge/{recordId}/freshness` appends an immutable row to `brain_freshness_overrides` keyed to `(record_id, record_revision)` (`0014` composite FK + immutability trigger) without incrementing `current_revision`. Consequently, `brain_confirmations`, `brain_revision_evidence`, and `brain_edges` conflict claims bound to that exact revision remain intact while `readKnowledgeRecord` and `searchKnowledge` overlay the latest override (`override_sequence DESC`) onto `freshnessState` (`direct-authoring.integration.test.ts`).
+
+Non-destructive freshness overrides update projected `freshnessState` while leaving the exact confirmed revision and its evidence links intact (Designed).
+
+```mermaid
+flowchart LR
+    REC["brain_items (current_revision = R)"] --> REV["brain_record_revisions (record_id, R)"]
+    REV --> CONF["brain_confirmations (Verified receipt preserved)"]
+    REV --> EV["brain_revision_evidence (supports witnesses preserved)"]
+    REV --> EDGE["brain_edges (declared/potential conflicts preserved)"]
+    OVR["brain_freshness_overrides (state=stale, record_revision=R)"] --> PROJ["Projected freshnessState = stale without bumping R"]
+    REV --> PROJ
+```
+
+When `acceptAndConfirm: true` is submitted on `CBProposalDecision`, the single review transaction verifies live `knowledge:review` and `knowledge:confirm` plus at least one available `supports` witness in server state (`brain_proposals` + `brain_evidence_witnesses`); any missing or unavailable witness fails with `409 knowledge_evidence_unavailable` and rolls back both publication and confirmation atomically (`atomic-accept-confirm.integration.test.ts`). In search results, `CBKnowledgeSummary.snippet` returns bounded highlight tokens alongside `CBKnowledgePage.retrievalMode` without altering conflict disclosure or evidence-independence guarantees.
+
 ## Expectations
 
 - **CBE-01:** Original witnesses survive source edits/reindex/deletion with explicit availability, enforced by immutable witness rows separate from current anchors (`IT-CBE-01`).
@@ -107,7 +125,7 @@ The record revision list must gate the head and each retained revision before pa
 
 ## Linked artifacts
 
-- [Records and authority](company-brain.md), [persistence](../db/company-brain-domain.md), [ADR-202](../decisions.md#adr-202-company-ownership-and-evidence-linked-knowledge-revisions).
+- [Records and authority](company-brain.md), [persistence](../db/company-brain-domain.md), [ADR-202](../decisions.md#adr-202-company-ownership-and-evidence-linked-knowledge-revisions), [ADR-231](../decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Designed), [ADR-233](../decisions.md#adr-233-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) (Designed).
 - [Project Brain](project-brain.md), [web API](../api/web.openapi.yaml), [error taxonomy](../error-taxonomy.md).
 - Owning implementation: `web/lib/brain/{sources,edges,retain,recall,indexer,reindex}.ts` and result reference validation.
 

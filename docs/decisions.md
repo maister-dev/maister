@@ -270,6 +270,9 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-228](#adr-228-failed-and-crashed-flow-node-rework-claim) | Failed and Crashed flow node rework claim | Accepted (Implemented) | 2026-11-29 |
 | [ADR-229](#adr-229-shared-space-scope-discussion-binding-and-source-gated-disclosure) | Shared Space scope, discussion binding, and source-gated disclosure | Implemented | 2026-11-29 |
 | [ADR-230](#adr-230-cross-repo-initiative-confirmation-review-evidence-release-qualification-and-target-scoped-rollout) | Cross-repo initiative confirmation, review evidence, release qualification, and target-scoped rollout | Implemented | 2026-11-29 |
+| [ADR-231](#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) | Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing | Designed | 2026-12-01 |
+| [ADR-232](#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) | Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure | Designed | 2026-12-01 |
+| [ADR-233](#adr-233-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) | Two-track human authoring, non-destructive freshness overrides, atomic Accept and Confirm, and unified Memory and Knowledge UX | Designed | 2026-12-01 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2623,5 +2626,32 @@ Full record: [`decisions/adr-229.md`](decisions/adr-229.md)
 **Date:** 2026-11-29
 
 Full record: [`decisions/adr-230.md`](decisions/adr-230.md)
+
+---
+
+### ADR-231: Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing
+
+**Status:** Designed
+**Date:** 2026-12-01
+
+Full record: [`decisions/adr-231.md`](decisions/adr-231.md)
+
+---
+
+### ADR-232: Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure
+
+**Status:** Designed
+**Date:** 2026-12-01
+
+Full record: [`decisions/adr-232.md`](decisions/adr-232.md)
+
+---
+
+### ADR-233: Two-track human authoring, non-destructive freshness overrides, atomic Accept and Confirm, and unified Memory and Knowledge UX
+
+**Status:** Designed
+**Date:** 2026-12-01
+
+Full record: [`decisions/adr-233.md`](decisions/adr-233.md)
 
 ---

@@ -98,6 +98,30 @@ Cancellation while a turn is running retains the requested outcome, revokes its 
 
 Scoped MCP exposes knowledge search, exact knowledge records, and repository tree and text-file reads. Project and task context is assembled from the selected projects. Repository tools require the live turn token, an actively selected project, and the actor's native `readRepoFiles` grant. The first successful read pins the registered default branch commit per project and turn. Tree reads expose at most 200 entries per page and file reads return at most 32 KiB of tracked text. The tool commits the exact project, path, revision, and disclosure digest before returning data. Knowledge reads likewise commit exact revisions and source restrictions before return. Later replies inherit earlier message restrictions. Viewers must pass every recorded source check even when the UI shows only 40 citations. Replies written before complete tool capture remain restricted.
 
+## Ambient workspace and company knowledge retrieval and inline disclosure (Designed — ADR-231, ADR-232)
+
+| Capability | Designed behavior | Concrete enforcement |
+| --- | --- | --- |
+| Query-aware hybrid retrieval | Replace unranked `q: ""` knowledge dumps in `web/lib/spaces/source-context.ts` with query-aware multilingual hybrid retrieval (`hybrid-search.ts`) across `selectedProjectIds` and authorized Company Brain records | `ambient-librarians.integration.test.ts` ranking assertions |
+| First-class request budget reservation | Reserve system prompt + `## Current Request` character budget FIRST before appending retrieved tasks, Brain context, and transcript history so tail truncation never clips the request | `source-context.ts` budget reservation + `60,000`-char overflow test |
+| Four-gate company knowledge boundary | Admit Company Brain records into Space turns ONLY when `spaces.ambient_company_knowledge_enabled = true` AND the actor holds live company `knowledge:read` | (1) `0430` `space_discussion_turn_sources_kind_check` (`'company_knowledge'`) + `SPACE_DISCUSSION_SOURCE_KINDS`, (2) `visibility-refs.ts` `projectId === null` company-grant branch, (3) `spaces/knowledge-disclosure.ts`, (4) `brain/knowledge-records.ts` `spaceRead` gate |
+| Snapshot provenance & inline disclosure | `scoped-turns.ts` persists `brain_snapshots` (`surface='space_discussion'`, `space_discussion_turn_id`) BEFORE prompt dispatch; `spaces/conversations.ts` attaches live-RBAC `injectedMemory` ONLY to `role === "assistant"` messages (suppressing when `restricted === true` or `restrictedOnBind && !isBindRestrictedOwner`) | `0014` `brain_snapshots` FK + CHECK, `loadInjectedMemoryForViewer` (`injected-memory-read.ts`), `transcript-memory-disclosure.integration.test.ts` |
+
+Space Librarian context assembly reserves the current request budget first, blends query-ranked project and company records across all four disclosure gates, and attaches live-RBAC inline memory disclosure only to assistant replies (Designed).
+
+```mermaid
+flowchart LR
+    REQ["User Message + Selected Projects"] --> RES["Reserve System + ## Current Request Budget First"]
+    REQ --> PRJ["Project Brain Hybrid Search (selectedProjectIds)"]
+    REQ --> CMP{"ambient_company_knowledge_enabled AND live company knowledge:read?"}
+    CMP -- yes --> CB["Company Brain Hybrid Search + source_kind = company_knowledge"]
+    CMP -- no --> SKIP["Skip Company Brain"]
+    PRJ --> MERGE["Bounded Ambient Block + brain_snapshots (space_discussion_turn_id)"]
+    CB --> MERGE
+    RES --> PROMPT["Dispatch space_librarian Prompt"]
+    MERGE --> PROMPT
+```
+
 ## Expectations
 
 - **SDS-01:** Personal `librarian_conversations` singletons, personal memory, and legacy native Run URLs MUST remain isolated from `space_discussions` and `space_discussion_turns`.
@@ -122,6 +146,8 @@ Scoped MCP exposes knowledge search, exact knowledge records, and repository tre
 ## Linked artifacts
 
 - [ADR-229: Shared Space scope, discussion binding, and source-gated disclosure](../decisions/adr-229.md)
+- [ADR-231: Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing](../decisions/adr-231.md) (Designed)
+- [ADR-232: Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure](../decisions/adr-232.md) (Designed)
 - [Multi-project Spaces analytics](multi-project-spaces.md)
 - [Multi-project Spaces traceability matrix](multi-project-spaces-traceability.md)
 - [Librarian authority analytics](librarian-authority.md)

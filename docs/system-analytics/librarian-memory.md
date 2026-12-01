@@ -180,6 +180,33 @@ sequenceDiagram
 
 When the owner confirms a specific edit card, the destination policy determines whether the card links to an applied operation or a pending proposal. Record only the actual returned effect. Resolve the link under current visibility and source access. A second human decision is required for a pending proposal. Turn credentials do not gain authority to settle it. Personal remember/forget remains in the owner’s memory dialog (K10). See the [card effects owner](../../web/lib/librarian/knowledge-card-effects.ts) and [vault lifecycle](agent-memory.md).
 
+## Ambient workspace recall, ADR-213 policy-axis guard, and live-RBAC inline disclosure (Designed — ADR-231, ADR-232)
+
+Personal Librarian blends relevance-ranked personal memory (`librarian_memory_item_revisions` GIN `maister_build_multilingual_tsv` and `pg_trgm` `gin_trgm_ops` indexes from main `0430`) with bounded authorized Project/Company Brain facts without breaking personal-memory turns under ADR-213 (`governed_memory_source`) (Designed).
+
+| Turn state / input | ADR-213 guard & ambient decision | Enforcement & persistence |
+| --- | --- | --- |
+| User toggle `includeWorkspaceKnowledge = false` | Skip governed Brain injection; inject ranked personal memory only | `retrieval.ts` + `ambient-librarians.integration.test.ts` |
+| Pure personal directive (`isPurePersonalMemoryDirective` true, e.g. `"Remember that I prefer..."` with no project/knowledge subject) | Skip governed Brain injection so `librarian_memory_remember` succeeds and ACP resume remains eligible | Pure `isPurePersonalMemoryDirective` classifier + `runtime.ts` |
+| Workspace-relevant query, no Brain hit above RRF floor | Skip governed Brain injection; avoid false `governed_memory_source` fence | `hybrid-search.ts` RRF floor calibration |
+| Workspace-relevant query with `>= 1` authorized Brain hit above RRF floor | Inject `## Relevant workspace knowledge` (capped by `MAISTER_AMBIENT_MEMORY_MAX_CHARS`), persist `librarian_turns.knowledge_access` + `brain_snapshots` (`surface='librarian'`, `librarian_turn_id`) BEFORE prompt dispatch, force `mode="new"`, and block `librarian_memory_remember` (`governed_memory_source`) | `0014` `brain_snapshots` surface anchor + `runtime.ts` pre-dispatch persistence + ESLint `librarianGovernedImports` allowlist (`brain/ambient-context`, `brain/hybrid-search`, `brain/injected-memory-read` read-only only; all Brain write modules forbidden) |
+| Transcript render (`librarian/view.ts`, `conversation.ts`) | Join `brain_snapshots.librarian_turn_id` to `librarian_messages.turn_id` ONLY for `authorKind === "librarian"` (suppress when `options.masked === true`); re-evaluate live `company_grants`, `project_members`, `source_restrictions`, tombstones, and vault redactions | `loadInjectedMemoryForViewer` (`injected-memory-read.ts`); revoked items render `{ masked: true, maskReason }` with zero title/excerpt/ID leak (`injected-memory-disclosure.integration.test.ts`) |
+
+The ADR-213 policy-axis guard skips governed Brain injection on user opt-out, pure personal-memory directives, or sub-threshold matches so personal remember turns succeed cleanly while workspace queries record full snapshot provenance before dispatch (Designed).
+
+```mermaid
+flowchart TD
+    M["Owner Message + Turn"] --> TOG{"includeWorkspaceKnowledge?"}
+    TOG -- no --> PERS["Personal memory only (resume eligible)"]
+    TOG -- yes --> DIR{"isPurePersonalMemoryDirective?"}
+    DIR -- yes --> PERS
+    DIR -- no --> HYB["Hybrid search across authorized Project + Company Brain"]
+    HYB --> THR{"Hit >= calibrated RRF floor?"}
+    THR -- no --> PERS
+    THR -- yes --> SNAP["Persist librarian_turns.knowledge_access + brain_snapshots before dispatch"]
+    SNAP --> FENCE["Force mode=new + active governed_memory_source fence"]
+```
+
 ## Expectations
 
 - **LMM-01:** Direct memory writes MUST require an owner-message turn token. Instructions require an explicit owner "remember" request, but the server cannot infer the meaning of free-form text; other inferred items MUST remain visible suggestions until the owner accepts a card. The turn-kind gate on `POST /api/v1/ext/librarian/memory` and the card decide route enforce the server-observable boundary (Implemented).
@@ -205,6 +232,7 @@ When the owner confirms a specific edit card, the destination policy determines 
 ## Linked artifacts
 
 - [ADR-190 — memory, summaries, reset barrier and history deletion](../decisions.md#adr-190-librarian-memory-summaries-reset-barrier-and-history-deletion) · [record](../decisions/adr-190.md)
+- [ADR-231](../decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Designed) · [ADR-232](../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) (Designed)
 - [ADR-185 — librarian runtime](../decisions.md#adr-185-librarian-runtime-a-project-less-run-kind-with-per-turn-acp-sessions) · [ADR-166 — execution-host contract](../decisions.md#adr-166)
 - [Librarian requirement traceability](librarian-traceability.md)
 - [Product brief — personal librarian](../pv/personal-librarian.md)

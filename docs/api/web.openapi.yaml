@@ -22739,6 +22739,175 @@ paths:
             minimum: 1
             maximum: 2147483647
           description: Exact accepted revision; absent selects current authorized head.
+    patch:
+      operationId: knowledgeUpdateDirect
+      summary: Direct human edit of an accessible record (Designed — ADR-233)
+      description: Session-human-only direct authoring (403 human_only_direct_authoring for agent/machine principals).
+        Derives owner strictly from server state (brain_items FOR UPDATE), enforces live edit grant and
+        current_revision === expectedRevision CAS (409 stale_record_revision), writes provenance=human_direct.
+      x-implementation-status: Designed
+      x-required-scope: knowledge:write
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          description: URL selector resolved and authorized against server state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DirectKnowledgeUpdateInput"
+      responses:
+        "200":
+          description: Updated record at new revision or idempotent exact replay.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBKnowledgeRecord"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+        "409":
+          $ref: "#/components/responses/CBFailure"
+        "413":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
+  /api/knowledge/records:
+    post:
+      operationId: knowledgeCreateDirect
+      summary: Direct human creation of a knowledge record (Designed — ADR-233)
+      description: Session-human-only direct authoring (403 human_only_direct_authoring for agent/machine principals).
+        Derives singleton companyId server-side, verifies live domain edit authority inside transaction,
+        writes provenance=human_direct and source_restrictions=[], and maps duplicate content_hash (23505) to 409 CONFLICT.
+      x-implementation-status: Designed
+      x-required-scope: knowledge:write
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DirectKnowledgeCreateInput"
+      responses:
+        "200":
+          description: Exact content-guarded replay returns the currently accessible prior record without repeating
+            work; state remains explicit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBKnowledgeRecord"
+        "201":
+          description: Created direct record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBKnowledgeRecord"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+        "409":
+          $ref: "#/components/responses/CBFailure"
+        "413":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
+  /api/knowledge/{recordId}/freshness:
+    post:
+      operationId: knowledgeUpdateFreshness
+      summary: Non-destructively mark a record stale or current (Designed — ADR-233)
+      description: Appends an immutable override to brain_freshness_overrides keyed to (record_id, record_revision)
+        without bumping current_revision, preserving Verified confirmations, evidence, and conflicts.
+      x-implementation-status: Designed
+      x-required-scope: knowledge:write
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeFreshnessInput"
+      responses:
+        "200":
+          description: Record with updated projected freshnessState.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBKnowledgeRecord"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+        "409":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
+  /api/knowledge/status:
+    get:
+      operationId: knowledgeStatusGet
+      summary: Inspect retrieval mode, authorized counts, and indexing freshness (Designed — ADR-231, ADR-233)
+      description: Returns active retrievalMode (hybrid or lexical-only), authorized item/chunk counts, and lastIndexedAt
+        strictly scoped to owners on which the session caller holds current knowledge:read.
+      x-implementation-status: Designed
+      x-required-scope: knowledge:read
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: projectId
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        "200":
+          description: Authorized retrieval status summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeStatusResponse"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
   /api/knowledge/{recordId}/evidence:
     get:
       operationId: knowledgeEvidence
@@ -27701,6 +27870,79 @@ paths:
         "409": { $ref: "#/components/responses/SpaceConflict" }
         "422": { $ref: "#/components/responses/SpaceConfig" }
 
+  /api/runs/{runId}/memory-context:
+    get:
+      tags: [runs]
+      operationId: getRunMemoryContext
+      summary: Inspect live-RBAC re-evaluated injected memory blocks for a run (Designed — ADR-232)
+      description: Derives projectId/companyId from server-state runs, enforces assertRunKnowledgeDisclosure,
+        and masks any revoked or redacted record/vault/personal memory item before response.
+      x-implementation-status: Designed
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        "200":
+          description: Live-RBAC masked memory context blocks for the run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunMemoryContextResponse"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Precondition"
+
+  /api/brain/snapshots/{snapshotId}/feedback:
+    post:
+      operationId: submitBrainSnapshotFeedback
+      summary: Record inline dismissal or usefulness feedback on a snapshot item (Designed — ADR-232)
+      description: Derives owning run/turn/conversation from server-state brain_snapshots, authorizes the caller
+        on that owner, and verifies itemKey exists in snapshot.returned_items.
+      x-implementation-status: Designed
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: snapshotId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnapshotFeedbackInput"
+      responses:
+        "200":
+          description: Snapshot feedback persisted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotFeedbackResponse"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+
 components:
   securitySchemes:
     cbHelperCredential:
@@ -28363,6 +28605,7 @@ components:
         author: { type: string, nullable: true }
         domainState: { type: string }
         outcomeAvailable: { type: boolean }
+        canAcceptAndConfirm: { type: boolean }
     HumanKnowledgeReviewPage:
       type: object
       additionalProperties: false
@@ -28440,6 +28683,7 @@ components:
             summary: { type: string }
             sourceRevisionId: { type: string, nullable: true }
             nextCursor: { type: string, nullable: true }
+            canAcceptAndConfirm: { type: boolean }
         - type: object
           additionalProperties: false
           required:
@@ -28598,6 +28842,20 @@ components:
             maxLength: 2000,
             description: Required for rejection and for native knowledge.
           }
+        acceptAndConfirm:
+          type: boolean
+        confirmWitnessIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 64
+        confirmReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
     HumanKnowledgeDecisionReceipt:
       type: object
       additionalProperties: false
@@ -28612,6 +28870,18 @@ components:
         outcome: { $ref: "#/components/schemas/HumanKnowledgeOutcome" }
         receiptId: { type: string, minLength: 1, maxLength: 192 }
         replayed: { type: boolean }
+        confirmationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        confirmationStatus:
+          type: string
+          enum:
+            - confirmed
+            - revoked
+            - null
+          nullable: true
     HumanKnowledgeVaultLocation:
       type: object
       additionalProperties: false
@@ -31282,6 +31552,13 @@ components:
           enum: [user, assistant, tool, system]
         content: { type: string }
         createdAt: { type: string }
+        attemptId: { type: string, nullable: true }
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
         preview:
           type: object
           additionalProperties: false
@@ -36654,6 +36931,12 @@ components:
             injected into a running turn; `prompted` — sent as its own turn.
             Null for rows written before the steering contract and for
             non-user rows.
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
     ScratchRun:
       type: object
       required:
@@ -37634,6 +37917,13 @@ components:
         role: { type: string, enum: [user, assistant, tool, system] }
         content: { type: string }
         createdAt: { type: string, format: date-time }
+        attemptId: { type: string, nullable: true }
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
     RunTranscriptResponse:
       oneOf:
         - type: object
@@ -42516,9 +42806,11 @@ components:
           nullable: true
           enum: [Backlog, InFlight, Done, Abandoned, null]
         workStage:
-          allOf:
+          oneOf:
             - $ref: "#/components/schemas/WorkStage"
-          nullable: true
+            - type: string
+              nullable: true
+              enum: [null]
 
     LibrarianUpdateCard:
       type: object
@@ -42560,15 +42852,19 @@ components:
               task.clarification_cancelled,
             ]
         task:
-          allOf:
+          oneOf:
             - $ref: "#/components/schemas/LibrarianTaskChip"
-          nullable: true
+            - type: object
+              nullable: true
+              enum: [null]
         runId: { type: string, format: uuid, nullable: true }
         runStatus: { type: string, nullable: true }
         workStage:
-          allOf:
+          oneOf:
             - $ref: "#/components/schemas/WorkStage"
-          nullable: true
+            - type: string
+              nullable: true
+              enum: [null]
         promotedKind:
           type: string
           nullable: true
@@ -42904,9 +43200,11 @@ components:
           type: string
           enum: [accepted, queued, withdrawn, withdrawn_by_reset, processed]
         subject:
-          allOf:
+          oneOf:
             - $ref: "#/components/schemas/LibrarianSubject"
-          nullable: true
+            - type: object
+              nullable: true
+              enum: [null]
         turnId: { type: string, format: uuid, nullable: true }
         card:
           type: object
@@ -42920,9 +43218,11 @@ components:
             schema: {type: object, description: Version-one MAIster form grammar.}
             answer: {type: object, nullable: true, additionalProperties: true}
         update:
-          allOf:
+          oneOf:
             - $ref: "#/components/schemas/LibrarianUpdateCard"
-          nullable: true
+            - type: object
+              nullable: true
+              enum: [null]
         taskChips:
           type: array
           items: { $ref: "#/components/schemas/LibrarianTaskChip" }
@@ -42932,6 +43232,12 @@ components:
           description: |
             (`LMM-12`) The memory items the reply's context snapshot used; empty
             for every message that is not a librarian reply.
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
         createdAt: { type: string, format: date-time }
 
     LibrarianMessagePage:
@@ -43906,6 +44212,18 @@ components:
             - duplicate
         duplicate:
           type: boolean
+        confirmationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        confirmationStatus:
+          type: string
+          enum:
+            - confirmed
+            - revoked
+            - null
+          nullable: true
     CBKnowledgePage:
       type: object
       additionalProperties: false
@@ -43923,6 +44241,11 @@ components:
           minLength: 1
           maxLength: 2048
           nullable: true
+        retrievalMode:
+          type: string
+          enum:
+            - hybrid
+            - lexical-only
     CBKnowledgeRecord:
       type: object
       additionalProperties: false
@@ -44559,6 +44882,20 @@ components:
           minLength: 8
           maxLength: 128
           pattern: ^[A-Za-z0-9._:-]+$
+        acceptAndConfirm:
+          type: boolean
+        confirmWitnessIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 64
+        confirmReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
     CBConfirmationInput:
       type: object
       additionalProperties: false
@@ -49895,6 +50232,15 @@ components:
         freshnessState: {type: string, enum: [current, stale, unknown]}
         conflict: {$ref: "#/components/schemas/CBKnowledgeRecord/properties/conflict"}
         updatedAt: {type: string, format: date-time}
+        snippet:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [text, match]
+            properties:
+              text: {type: string}
+              match: {type: boolean}
     CBEvidenceWitnessSummary:
       type: object
       additionalProperties: false
@@ -51283,7 +51629,7 @@ components:
       additionalProperties: false
       required: [sourceKind, sourceId, available]
       properties:
-        sourceKind: { type: string, enum: [board, repo_file, brain, artifact, discussion, reference] }
+        sourceKind: { type: string, enum: [board, repo_file, brain, company_knowledge, artifact, discussion, reference] }
         projectId: { type: string, format: uuid, nullable: true }
         sourceId: { type: string, minLength: 1, maxLength: 256 }
         sourceRevision: { type: string, nullable: true, maxLength: 128 }
@@ -51307,6 +51653,12 @@ components:
           type: array
           maxItems: 40
           items: { $ref: "#/components/schemas/SpaceDiscussionCitation" }
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
         createdAt: { type: string, format: date-time }
     SpaceDiscussionMessagePage:
       type: object
@@ -51967,3 +52319,197 @@ components:
         observedRef: { type: string, minLength: 1, maxLength: 256 }
         recordedAt: { type: string, format: date-time }
         replayed: { type: boolean }
+    DirectKnowledgeCreateInput:
+      type: object
+      additionalProperties: false
+      required: [owner, kind, title, content, idempotencyKey]
+      properties:
+        owner:
+          $ref: "#/components/schemas/CBOwner"
+        kind:
+          type: string
+          enum: [assertion, observation, decision, procedure, lesson, state_fact, direction]
+        title:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        content:
+          type: string
+          minLength: 1
+          maxLength: 32000
+          pattern: '^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        basis:
+          type: string
+          enum: [observed, inferred, unknown]
+        tags:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
+    DirectKnowledgeUpdateInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, title, content, reason, idempotencyKey]
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        title:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        content:
+          type: string
+          minLength: 1
+          maxLength: 32000
+          pattern: '^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        tags:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
+    KnowledgeFreshnessInput:
+      type: object
+      additionalProperties: false
+      required: [state, expectedRevision, reason, idempotencyKey]
+      properties:
+        state:
+          type: string
+          enum: [stale, current]
+        expectedRevision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
+    KnowledgeStatusResponse:
+      type: object
+      additionalProperties: false
+      required: [retrievalMode, indexedCount, lastIndexedAt]
+      properties:
+        retrievalMode:
+          type: string
+          enum: [hybrid, lexical-only]
+        indexedCount:
+          type: integer
+          minimum: 0
+        chunkCount:
+          type: integer
+          minimum: 0
+        lastIndexedAt:
+          type: string
+          format: date-time
+          nullable: true
+        embeddingModel:
+          type: string
+          nullable: true
+        embeddingDimensions:
+          type: integer
+          nullable: true
+    InjectedMemoryItem:
+      type: object
+      additionalProperties: false
+      required: [itemKey, scope, masked]
+      properties:
+        itemKey: { type: string }
+        scope:
+          type: string
+          enum: [personal, project, company, vault]
+        masked: { type: boolean }
+        maskReason: { type: string, nullable: true }
+        title: { type: string, nullable: true }
+        excerpt: { type: string, nullable: true }
+        statusBadge:
+          type: string
+          enum: [note, active, verified, stale, null]
+          nullable: true
+        sourceHref: { type: string, nullable: true }
+        recordId: { type: string, nullable: true }
+        recordRevision: { type: integer, nullable: true }
+        canMarkStale: { type: boolean }
+        canEdit: { type: boolean }
+        canForget: { type: boolean }
+        canDismiss: { type: boolean }
+    InjectedMemoryBlock:
+      type: object
+      additionalProperties: false
+      required: [snapshotId, surface, retrievalMode, totalFacts, renderedChars, scopeCounts, items]
+      properties:
+        snapshotId: { type: string }
+        surface:
+          type: string
+          enum: [flow, scratch, agent, company_agent, company_flow, librarian, space_discussion, explicit]
+        nodeAttemptId: { type: string, nullable: true }
+        retrievalMode:
+          type: string
+          enum: [hybrid, lexical-only]
+        totalFacts: { type: integer, minimum: 0 }
+        renderedChars: { type: integer, minimum: 0 }
+        scopeCounts:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/InjectedMemoryItem" }
+    RunMemoryContextResponse:
+      type: object
+      additionalProperties: false
+      required: [runId, blocks]
+      properties:
+        runId: { type: string }
+        blocks:
+          type: array
+          items: { $ref: "#/components/schemas/InjectedMemoryBlock" }
+        agentMemoryHash: { type: string, nullable: true }
+    SnapshotFeedbackInput:
+      type: object
+      additionalProperties: false
+      required: [itemKey, action]
+      properties:
+        itemKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        action:
+          type: string
+          enum: [dismiss, useful]
+    SnapshotFeedbackResponse:
+      type: object
+      additionalProperties: false
+      required: [snapshotId, itemKey, action]
+      properties:
+        snapshotId: { type: string }
+        itemKey: { type: string }
+        action:
+          type: string
+          enum: [dismiss, useful]

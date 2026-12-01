@@ -121,7 +121,7 @@ Namespace: `brain.*` in `web/messages/en.json` and `web/messages/ru.json`.
 
 ## Linked artifacts
 
-- ADR-127, ADR-128
+- ADR-127, ADR-128, [ADR-231](../../decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Designed), [ADR-232](../../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) (Designed), [ADR-233](../../decisions.md#adr-233-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) (Designed)
 - [`docs/api/web.openapi.yaml`](../../api/web.openapi.yaml)
 - [`docs/api/external/operations.openapi.yaml`](../../api/external/operations.openapi.yaml)
 - [`docs/db/brain-domain.md`](../../db/brain-domain.md)
@@ -129,3 +129,9 @@ Namespace: `brain.*` in `web/messages/en.json` and `web/messages/ru.json`.
 ## Proposal review (Implemented)
 
 Read authorized proposal and decision history here. Pending items link to the filtered Inbox review group.
+
+## Lexical-first tab visibility, default items, and Brain Status Strip (Designed — ADR-231, ADR-232, ADR-233)
+
+- **Lexical-first visibility:** `canShowProjectBrainTab` requires ONLY that Brain migrations are applied (no embedding provider or `distillModel` block). When `brainEnabled === false`, the tab renders an enable CTA calling `PATCH /api/projects/{slug}/settings` (which succeeds without embedding configuration) (Designed).
+- **No search-only blank wall:** When `brain_query === ""`, `<ProjectBrainPanel>` renders recent/top project items by default rather than an instruction-only wall; when `brain_query !== ""`, hits render highlighted `<mark>` snippets from structured tokens (never `dangerouslySetInnerHTML`) (Designed).
+- **Status strip & reindex feedback:** `<BrainStatusStrip>` displays `Hybrid Vector + FTS` vs `Lexical-only`, item/chunk counts, last indexed timestamp, and one-click `Reindex now` (`BrainSourceReindexAction` calling `router.refresh()` + localized toast) (Designed).

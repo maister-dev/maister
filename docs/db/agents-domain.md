@@ -364,3 +364,34 @@ The checked `ref_id` is a safe path segment of 1–128 characters. Persona and
 MCP additions share the link revision precondition. `runs.project_agent_profile`
 is nullable JSONB recording the standalone Run's admitted profile for recovery.
 See the [migration sequence](../database-schema.md#studio-package-delivery-project-agent-profiles-and-human-questions).
+
+## Multilingual vault index and ambient snapshots (Designed — ADR-231, ADR-232)
+
+Main migration `0430_ambient_memory_defaults` extends `agent_memory_note_index` with `body_snippet` and multilingual FTS/trigram GIN indexes so Agent Vault search shares the hybrid core (`hybrid-search.ts`) alongside mean-pooled HNSW vectors in `agent_memory_embeddings` (Designed).
+
+```mermaid
+erDiagram
+    AGENT_MEMORY_REVISIONS ||--o| AGENT_MEMORY_NOTE_INDEX : "head lexical+trgm projection (0346 + 0430)"
+    AGENT_MEMORY_REVISIONS ||--o{ AGENT_MEMORY_EMBEDDINGS : "mean-pooled HNSW vector (0012)"
+    AGENT_MEMORY_NOTE_INDEX {
+        text vault_id PK
+        text note_id PK
+        text revision_id FK
+        text path "pg_trgm GIN"
+        text body_snippet "Designed (0430): left(content, 4000) backfilled from payloads"
+        tsvector document "0346"
+    }
+    AGENT_MEMORY_EMBEDDINGS {
+        text vault_id PK
+        text note_id PK
+        text revision_id PK
+        text model PK
+        integer dimensions PK
+        integer generation PK
+        vector vector "L2-normalized mean of splitForEmbedding segments + partial HNSW"
+    }
+```
+
+- **Main `0430` (`agent_memory_note_index.body_snippet`):** Nullable `text` populated as `content.slice(0, 4000)` by `agent-memory-vault/indexes.ts` and backfilled from `agent_memory_revision_payloads` during migration `0430`; indexed with GIN `maister_build_multilingual_tsv(path, body_snippet, ...)` and GIN `gin_trgm_ops` on `path` and `left(body_snippet, 4000)`.
+- **HNSW & mean-pooling (`agent_memory_embeddings`):** Retains primary key `(vault_id, note_id, revision_id, model, dimensions, generation)` untouched; `embedding-sweep.ts` embeds `splitForEmbedding` segments for notes >8,000 chars and stores their L2-normalized mean vector with partial expression HNSW index (`ensureAgentMemoryEmbeddingIndex`).
+- **Decision records (Designed):** [ADR-231](../decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing), [ADR-232](../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).

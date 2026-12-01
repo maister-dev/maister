@@ -278,3 +278,7 @@ Long USER disclosure presentation: [workbench contract](../../system-analytics/w
 ## Product workspace (Implemented)
 
 See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.
+
+## Inline injected memory disclosure (Designed — ADR-232)
+
+- `GET /api/scratch-runs/{runId}` joins `brain_snapshots` via `(scratch_message_id, scratch_turn_seq)` and attaches live-RBAC `injectedMemory` (`loadInjectedMemoryForViewer`) per assistant turn. `ScratchTranscript` renders the shared collapsed-by-default `<InjectedMemoryDisclosure>` inline with live revocation masking and snapshot feedback (`POST /api/brain/snapshots/{snapshotId}/feedback`) ([ADR-232](../../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure), Designed).

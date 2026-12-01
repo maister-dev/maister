@@ -678,3 +678,123 @@ cases:
           state: accepted
           references: []
       idempotencyKey: context_accepted_001
+
+  - id: knowledge-page-lexical-only-mode-is-valid
+    surfaces: [web, external]
+    schema: CBKnowledgePage
+    valid: true
+    value:
+      items:
+        - id: record_example
+          owner: { kind: company, companyId: company_example }
+          revision: 1
+          title: Retry backoff policy
+          assertionPreview: Use exponential backoff on transient 503 responses.
+          assertionTruncated: false
+          kind: procedure
+          basis: observed
+          lifecycle: active
+          visibility: owner_grants
+          confirmationState: confirmed
+          freshnessState: current
+          conflict: { state: none_known, accessibleRecordIds: [], incomplete: false }
+          updatedAt: "2026-12-01T00:00:00.000Z"
+          snippet:
+            - { text: "Use exponential ", match: false }
+            - { text: "backoff", match: true }
+            - { text: " on transient 503 responses.", match: false }
+      nextCursor: null
+      retrievalMode: lexical-only
+
+  - id: knowledge-page-unknown-retrieval-mode-is-rejected
+    surfaces: [web, external]
+    schema: CBKnowledgePage
+    valid: false
+    value:
+      items: []
+      nextCursor: null
+      retrievalMode: fuzzy-only
+
+  - id: knowledge-summary-snippet-requires-match-flag
+    surfaces: [web, external]
+    schema: CBKnowledgeSummary
+    valid: false
+    value:
+      id: record_example
+      owner: { kind: company, companyId: company_example }
+      revision: 1
+      title: Retry backoff policy
+      assertionPreview: Use exponential backoff.
+      assertionTruncated: false
+      kind: procedure
+      basis: observed
+      lifecycle: active
+      visibility: owner_grants
+      confirmationState: unconfirmed
+      freshnessState: current
+      conflict: { state: none_known, accessibleRecordIds: [], incomplete: false }
+      updatedAt: "2026-12-01T00:00:00.000Z"
+      snippet:
+        - { text: "backoff" }
+
+  - id: proposal-decision-accept-and-confirm-is-valid
+    surfaces: [web, external]
+    schema: CBProposalDecision
+    valid: true
+    value:
+      expectedRevision: 1
+      decision: accept
+      reason: Accepted with supporting witness evidence.
+      idempotencyKey: accept_confirm_example_001
+      acceptAndConfirm: true
+      confirmWitnessIds: [witness_example]
+      confirmReason: Verified against captured stand observation.
+
+  - id: proposal-decision-confirm-reason-cannot-be-blank
+    surfaces: [web, external]
+    schema: CBProposalDecision
+    valid: false
+    value:
+      expectedRevision: 1
+      decision: accept
+      reason: Accepted with witness.
+      idempotencyKey: accept_confirm_example_002
+      acceptAndConfirm: true
+      confirmWitnessIds: [witness_example]
+      confirmReason: "   "
+
+  - id: receipt-may-include-atomic-confirmation-fields
+    surfaces: [web, external]
+    schema: CBReceipt
+    valid: true
+    value:
+      id: proposal_example
+      revision: 2
+      status: accepted
+      duplicate: false
+      confirmationId: confirmation_example
+      confirmationStatus: confirmed
+
+  - id: receipt-confirmation-status-cannot-be-pending
+    surfaces: [web, external]
+    schema: CBReceipt
+    valid: false
+    value:
+      id: proposal_example
+      revision: 2
+      status: accepted
+      duplicate: false
+      confirmationId: confirmation_example
+      confirmationStatus: pending
+
+  - id: receipt-may-have-null-confirmation-fields
+    surfaces: [web, external]
+    schema: CBReceipt
+    valid: true
+    value:
+      id: proposal_example
+      revision: 2
+      status: accepted
+      duplicate: false
+      confirmationId: null
+      confirmationStatus: null

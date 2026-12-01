@@ -456,3 +456,27 @@ shape check excludes question fields on every earlier card kind. See the
 ## Isolation from shared Space discussions (Implemented — ADR-229)
 
 Migrations `0421`–`0422` place shared and unbound Product discussions and their turns in dedicated `space_discussions` and `space_discussion_turns` tables (`run_kind = 'space_librarian'`). Personal `librarian_conversations`, `librarian_turns`, personal memory, and `runs_librarian_shape_check` remain completely untouched. See [`spaces-domain.md`](spaces-domain.md).
+
+## Multilingual memory indexes and ambient snapshots (Designed — ADR-231, ADR-232)
+
+Main migration `0430_ambient_memory_defaults` adds GIN multilingual FTS and `pg_trgm` indexes on `librarian_memory_item_revisions`, and Brain migration `0014_ambient_snapshots_and_direct_authoring` links `brain_snapshots.librarian_turn_id` (`ON DELETE CASCADE`) for ambient workspace recall disclosure (Designed).
+
+```mermaid
+erDiagram
+    LIBRARIAN_MEMORY_ITEMS ||--o{ LIBRARIAN_MEMORY_ITEM_REVISIONS : "indexed via 0430 GIN FTS + pg_trgm"
+    LIBRARIAN_TURNS ||--o{ BRAIN_SNAPSHOTS : "librarian_turn_id (CASCADE, 0014)"
+    LIBRARIAN_MEMORY_ITEM_REVISIONS {
+        text item_id PK
+        integer revision PK
+        text content "0430 GIN maister_build_multilingual_tsv + gin_trgm_ops"
+    }
+    BRAIN_SNAPSHOTS {
+        text id PK
+        text surface "librarian"
+        text librarian_turn_id FK "NULLABLE -> librarian_turns(id) CASCADE"
+        text retrieval_mode "hybrid|lexical-only"
+    }
+```
+
+- **Main `0430` (`librarian_memory_item_revisions`):** Adds GIN `maister_build_multilingual_tsv('', content, '', '')` and GIN `gin_trgm_ops` (`left(content, 4000)`) indexes so Personal Librarian memory retrieval ranks RU/EN/code/typo queries alongside Brain facts without schema-changing `librarian_memory_item_revisions` columns.
+- **Brain `0014` (`brain_snapshots.librarian_turn_id`):** Links ambient librarian recall snapshots directly to `librarian_turns(id)` with `ON DELETE CASCADE` and partial unique dedup per turn, supporting live-RBAC inline `<InjectedMemoryDisclosure>` rendering on `authorKind === "librarian"` messages. See [ADR-231](../decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) and [ADR-232](../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).

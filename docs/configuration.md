@@ -197,7 +197,7 @@ Brain` (`GET/PATCH /api/admin/brain-settings`):
 | `embedding_dimensions`  | Embedding dimensions, capped at 2000 (pgvector HNSW index limit). Changing enqueues a non-destructive reindex generation (never a schema migration).             | placeholder (no default — `1536` is the suggested UI placeholder)                   |
 | `embedding_api_key_ref` | `env:NAME` reference to the API-key env var (regex `^env:[A-Za-z_][A-Za-z0-9_]*$`). **Names only** — never the secret.                                           | placeholder (no default — `env:EMBEDDING_API_KEY` is the suggested UI placeholder)  |
 | `distill_base_url`      | OpenAI-compatible base URL for `/chat/completions`. Empty falls back to `embedding_base_url`; set this for GLM/Z.ai or another cheaper distillation provider.    | —                                                                                   |
-| `distill_model`         | Completion model for harvest distillation. Required to enable ANY project's Brain (enable-gate → 422 `CONFIG` otherwise).                                        | —                                                                                   |
+| `distill_model`         | Completion model for harvest distillation (used when harvest distillation runs; lexical-first project Brain activation requires only `assertBrainSchemaApplied` — `ADR-232` Designed). | —                                                                                   |
 | `distill_api_key_ref`   | `env:NAME` reference to the distillation API-key env var. Empty falls back to `embedding_api_key_ref` only when no dedicated distillation provider field is set. | placeholder (no default — `env:GLM_API_KEY` is the suggested UI placeholder)        |
 
 Unlike MCP/runner secrets (resolved supervisor-side), the Brain embedding client
@@ -1326,6 +1326,8 @@ Read by Next.js (`web/`) and `supervisor/` at startup:
 > | `MAISTER_ASSISTANT_ACTIVITY_WAITING_TOOL_AFTER_SECONDS` | no | `90` | Assistant-activity liveness threshold (seconds). Once the latest semantic action is still pending/in-progress for at least this age, `/api/v1/ext/activity` and `/api/v1/ext/runs/{runId}/activity` synthesize `waiting_on_tool` instead of `working`. Read by the web tier at request time (`web/lib/instance-config.ts` → `web/lib/ext-activity/liveness.ts`). Host/service-env only ([ADR-023](decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres)); never a compose var. |
 > | `MAISTER_ASSISTANT_ACTIVITY_SILENT_AFTER_SECONDS` | no | `180` | Assistant-activity liveness threshold (seconds). If no later meaningful action arrives and no human/tool wait outranks it, the assistant activity surface reports `silent` after this age. Read by the web tier at request time; invalid/non-positive values fall back to the default with a one-time WARN. |
 > | `MAISTER_AGENT_MEMORY_MAX_CHARS` | no | `32768` | (ADR-152) Cap, in **characters**, on one agent's memory file (`.maister/<project-slug>/agents/<enc(packageName)>/<enc(stem)>/memory.md`). Read by the web tier through `agentMemoryMaxChars()` (`web/lib/instance-config.ts`, `positiveIntFromEnv`); invalid or non-positive values fall back to the default with a one-time WARN. Enforced at both ends: an over-cap **write** refuses `MaisterError("CONFIG")` → 422, while an over-cap **read** degrades (no MEMORY section, `log.warn`, launch proceeds). Host/service-env only ([ADR-023](decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres)); never a compose var. |
+> | `MAISTER_AMBIENT_MEMORY_MAX_CHARS` | no | `6000` | **(Designed, [ADR-232](decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).)** Hard character ceiling for the bounded untrusted ambient memory context plane assembled by `web/lib/brain/ambient-context.ts` (at most 8 facts, 600 chars/excerpt). Wired in `.env.example`, `compose.yml`, and `compose.production.yml`. |
+> | `MAISTER_AMBIENT_MEMORY_TIMEOUT_MS` | no | `1500` | **(Designed, [ADR-232](decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).)** Retrieval deadline (ms) for ambient memory assembly before failing open (with a 60s negative provider cache) so run/turn dispatch is never blocked. Wired in `.env.example`, `compose.yml`, and `compose.production.yml`. |
 > | `MAISTER_ASSISTANT_ACTIVITY_STALLED_AFTER_SECONDS` | no | `900` | Assistant-activity liveness threshold (seconds). Active `Running` work that stays quiet past this age is escalated from `silent` to `stalled`; non-active runs instead return `liveness.state = inactive` with a status-specific summary. Host/service-env only; never a compose var. |
 > | `MAISTER_NEEDSINPUTIDLE_TTL_HOURS` | no | `24` | NeedsInputIdle abandonment TTL (hours). Sweeper pass 2 flips `NeedsInputIdle` rows whose `checkpoint_at + ttl < now()` to `Abandoned` and closes any open `hitl_requests.respondedAt`. |
 > | `MAISTER_RESUME_PROMPT_TIMEOUT_SECONDS` | no | `60` | Resume-prompt watchdog (seconds). After a `NeedsInputIdle` row is resumed (ACP `session/resume`), the runner-agent must receive `session.permission_request` within this window or `crashResumedRun` transitions the run to `Crashed`. (Helper exists; runner-agent enforcement is a follow-up patch.) |
@@ -1839,11 +1841,14 @@ state toward the configured quota can proceed. The launch refuses if the
 escaped protocol and index alone exceed the injection budget. These settings
 are for the host web service and its environment template.
 
-`MAISTER_AGENT_MEMORY_VECTOR_ENABLED` defaults to `0`. Set it to `1` only after
-applying the optional Brain migration `0012` and configuring the Brain
-embedding provider. This opts in to sending private current note bodies and
-vector search queries to that provider. Lexical search runs entirely in the
-main database. A vector request reports provider failures after bounded retry.
+`MAISTER_AGENT_MEMORY_VECTOR_ENABLED` defaults to `auto` **(Designed — [ADR-231](decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing))**: when unset or `auto`, vault vector embeddings automatically enable once Brain migration `0012`+ is applied and a Brain embedding provider is configured. Set `0` to explicitly disable vault vector embeddings (keeping lexical FTS + `pg_trgm` search active). Notes longer than 8,000 characters are embedded per segment via `splitForEmbedding` and stored as their L2-normalized mean vector in `agent_memory_embeddings`.
+
+### Ambient memory injection (Designed — ADR-232)
+
+| Setting | Default | Purpose |
+| --- | ---: | --- |
+| `MAISTER_AMBIENT_MEMORY_MAX_CHARS` | `6000` | Hard character cap on the bounded untrusted ambient memory block (`--- BEGIN INJECTED MEMORY CONTEXT ... ---`) injected across Flow, Scratch, Agent, Company Specialist, Personal Librarian, and Space Librarian prompts (max 8 facts, 600 chars/excerpt). |
+| `MAISTER_AMBIENT_MEMORY_TIMEOUT_MS` | `1500` | Retrieval timeout (ms) for `assembleAmbientMemoryContext`; timeout or provider failure degrades transparently to `lexical-only` or empty ambient context with a 60s negative cache without failing the run. |
 
 
 ## Workspace integrity checks

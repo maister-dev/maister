@@ -269,3 +269,9 @@ that exceeds the preview limit is refused before the card is created.
 A retained card with an incomplete preview has no confirm action. Owner
 confirmation commits a result or exposes a refusal through the existing card
 refresh.
+
+## Ambient disclosure and workspace knowledge toggle (Designed — ADR-232)
+
+- **Inline memory disclosure:** `authorKind === "librarian"` messages in the transcript render the shared collapsed-by-default `<InjectedMemoryDisclosure>` component (`Memory context · N facts`, scope chips `Personal`/`Project`/`Company`/`Vault`, `Hybrid`/`Lexical` badge, distinct `--memory-*` semantic tokens) joined via `brain_snapshots.librarian_turn_id` and suppressed when `options.masked === true`. Expanding via click or keyboard (`Enter`/`Space`) shows live-RBAC re-evaluated items (revoked items render strictly as `{ masked: true, maskReason }` placeholders without title, excerpt, or ID) and permission-gated **Mark stale**, **Edit**, **Forget**, and **Dismiss** (`POST /api/brain/snapshots/{snapshotId}/feedback`) controls (Designed).
+- **Workspace knowledge toggle:** The composer exposes a subtle `"Include workspace knowledge"` toggle; when disabled, `librarian/retrieval.ts` skips governed Brain injection per the ADR-213 policy-axis guard (Designed).
+- **Decision record:** [ADR-232](../../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).

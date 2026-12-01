@@ -411,6 +411,27 @@ conceals the withdrawn source and its dependent review content.
 
 The catalog, historical identity and decision-rationale contracts are implemented. K04, K05 and K08–K10 define their acceptance checks. A conflict on a version, generation or selected head leaves the change atomic and the browser draft recoverable. The [vault review owner](../../web/lib/agent-memory-vault/review.ts) checks current source authority. The [redaction owner](../../web/lib/agent-memory-vault/redaction.ts) invalidates dependent content. For pending promotion see [Project Brain disposition](project-brain.md#human-review-and-disposition) or the [knowledge publication lifecycle](company-brain.md).
 
+## Multilingual vault hybrid search, mean-pooled HNSW parity, and ambient disclosure (Designed — ADR-231, ADR-232)
+
+| Capability | Designed behavior | Concrete enforcement |
+| --- | --- | --- |
+| Multilingual vault lexical & trigram index | `agent_memory_note_index` gains `body_snippet` (`content.slice(0, 4000)`, backfilled from `agent_memory_revision_payloads`) plus GIN `maister_build_multilingual_tsv` and `pg_trgm` `gin_trgm_ops` indexes | Main `0430` schema + backfill + GIN indexes; `agent-memory-vault/indexes.ts` writer; `ambient-memory-defaults-migration.integration.test.ts` |
+| Auto-enabled mean-pooled HNSW vectors | `MAISTER_AGENT_MEMORY_VECTOR_ENABLED` defaults to `auto` (active whenever Brain schema + embedding provider are configured, disabled only when `'0'`); notes `> 8000` chars split via `splitForEmbedding` and store L2-normalized mean vector (`averageAndNormalizeVectors`) in the existing `agent_memory_embeddings` PK with partial expression HNSW index | `agent-memory-vault/embedding-profile.ts`, `embedding-sweep.ts`, `brain/embedding-index.ts` (`ensureAgentMemoryEmbeddingIndex`), `dual-owner-indexing.integration.test.ts` |
+| Shared hybrid search & fallback | `agent-memory-vault/search.ts` routes through `hybrid-search.ts` (`hybrid-rrf-v2`, `bigint` `score_scaled`, pre-`LIMIT` live revision & redaction CTE) and degrades transparently to `lexical-only` without throwing | `hybrid-wiring.integration.test.ts` and `multilingual-hybrid-eval.integration.test.ts` |
+| Ambient context & live-RBAC masking | Project standalone agents, Flow/Scratch runs, and Company specialists inject bounded ambient facts (`MAISTER_AMBIENT_MEMORY_MAX_CHARS = 6000`) alongside vault manifests, committing `runs.knowledge_access` (`schemaVersion = 2` via `recordKnowledgeDisclosure` when vault refs appear) + `brain_snapshots` BEFORE dispatch; `loadInjectedMemoryForViewer` (`GET /api/runs/{runId}/memory-context`) masks redacted/revoked vault items without leaking title, excerpt, or ID | `0014` `brain_snapshots`, `runs.knowledge_access` CHECK, `injected-memory-read.ts` (`agent_memory_redactions` live check), `injected-memory-disclosure.integration.test.ts` |
+
+Agent vault search combines multilingual FTS, trigram similarity, and mean-pooled HNSW vectors inside pre-`LIMIT` visibility CTEs while gracefully degrading to `lexical-only` mode (Designed).
+
+```mermaid
+flowchart LR
+    NOTE["Agent Vault Revision (>8000 chars)"] --> SPL["splitForEmbedding segments"]
+    SPL --> MEAN["L2-normalized mean vector in agent_memory_embeddings PK + HNSW"]
+    NOTE --> SNIP["body_snippet (4000 chars) in agent_memory_note_index"]
+    SNIP --> FTS["maister_build_multilingual_tsv + pg_trgm GIN"]
+    MEAN --> HYB["hybrid-search.ts (pre-LIMIT live revision + redaction CTE)"]
+    FTS --> HYB
+```
+
 ## Expectations
 
 The ADR-152 expectations in this section apply to the pre-cutover file store.
@@ -525,8 +546,9 @@ notes through governed proposals that reference the exact source revision.
 - ADR: [ADR-152](../decisions.md#adr-152-assistant-pulse-promotion-readiness--summonable-agent-metadata-and-per-attachment-agent-memory-files),
   building on [ADR-089](../decisions.md#adr-089-platform-agent-catalog-with-per-agent-runner-and-a-five-source-trigger-model)
   (platform agents), [ADR-106](../decisions.md#adr-106-package-based-platform-agents--package-identity-attachment-gating-optional-flow-enrichment-and-per-agent-runner-policy)
-  (package-based agents) and [ADR-151](../decisions.md#adr-151-agent-mentions-in-task-comments-as-directed-summons)
-  (directed summons).
+  (package-based agents), [ADR-151](../decisions.md#adr-151-agent-mentions-in-task-comments-as-directed-summons)
+  (directed summons), [ADR-231](../decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Designed),
+  and [ADR-232](../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) (Designed).
 - Sibling domains: [`agents.md`](agents.md) (catalog, launch gates, workspace
   axis), [`agent-mentions.md`](agent-mentions.md) (the summon path this memory
   serves), [`project-brain.md`](project-brain.md) (the *other* memory store —

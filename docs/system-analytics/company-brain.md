@@ -153,6 +153,39 @@ the same filters. Every renewed read applies current owner and source authorizat
 
 The native proposal read owner is [knowledge-proposal-read.ts](../../web/lib/brain/knowledge-proposal-read.ts). The shared write boundary is [inbox-review-actions.ts](../../web/lib/queries/inbox-review-actions.ts). See the [session API](../api/web.openapi.yaml) and [attention contract](../api/async/attention-stream.asyncapi.yaml).
 
+## Direct authoring, non-destructive freshness, atomic Accept and Confirm, and hybrid search (Designed — ADR-231, ADR-232, ADR-233)
+
+Wave 1 adds one-step human authoring (`human_direct`), non-destructive `brain_freshness_overrides`, single-transaction `acceptAndConfirm`, shared multilingual hybrid search (`retrievalMode`, `snippet`), and ambient company-specialist injection while keeping all existing proposal-queue and authority invariants intact (Designed).
+
+| Operation | Authority & Preconditions | Atomic Effect & Enforcement | Refusal |
+| --- | --- | --- | --- |
+| Direct create (`POST /api/knowledge/records`) | Session human principal ONLY; project `writeBrain` (or `editSettings` for `procedure`) or explicit `company_grants` (`knowledge:propose` + `knowledge:review`); unused `idempotencyKey` | Insert `brain_items` + `brain_record_revisions` (`provenance = 'human_direct'`, `source_restrictions = '[]'::jsonb`) + `brain_direct_write_deliveries` in one tx; post-commit `enqueueKnowledgeItemEmbedJob` (`0014`, `knowledge-direct.ts`) | Agent/machine token `403 human_only_direct_authoring`; missing grant `403`; duplicate active `content_hash` (`23505`) `409 CONFLICT`; changed digest `409 idempotency_payload_mismatch` |
+| Direct edit (`PATCH /api/knowledge/[recordId]`) | Session human principal ONLY; owner derived strictly from `brain_items FOR UPDATE`; live edit grant + `source_restrictions`; `current_revision === expectedRevision` | Append revision `N+1` (`provenance = 'human_direct'`), advance `current_revision` (resetting confirmation on new revision), record `brain_direct_write_deliveries` (`0014`, `knowledge-direct.ts`) | Agent token `403 human_only_direct_authoring`; revision drift `409 stale_record_revision`; hidden/missing `404` |
+| Mark stale / current (`POST /api/knowledge/[recordId]/freshness`) | Session human principal with live edit/review authority + `source_restrictions`; owner derived from `brain_items FOR SHARE`; `current_revision === expectedRevision` | Append immutable row to `brain_freshness_overrides` keyed to `(record_id, record_revision)` WITHOUT bumping `current_revision` — preserves `Verified` confirmation, evidence, and conflicts (`0014` trigger + composite FK) | Revision drift `409 stale_record_revision`; missing grant `403`; `UPDATE`/`DELETE` refused by trigger |
+| Atomic Accept & Confirm (`acceptAndConfirm: true` on decision routes) | `decision === 'accept'`, human user (`actor.kind === 'user'`), live `knowledge:review` AND `knowledge:confirm`, `>= 1` available `supports` witness in `server-state` | Publish revision + `brain_record_changes` AND call `confirmKnowledgeRecordInTransaction` (`confirm:${sha256(proposalId:idempotencyKey).slice(0, 56)}`) + emit both `domain_events` in ONE tx; returns `CBReceipt` (`confirmationId`, `confirmationStatus`) | `reject` + `acceptAndConfirm` `400 CONFIG`; agent self-confirm `403 UNAUTHORIZED`; missing `knowledge:confirm` `403 confirm_authority_required`; missing `supports` witness `409 knowledge_evidence_unavailable` (rolls back all writes) |
+| Multilingual hybrid search & Cursor v2 | Live `knowledgeReadPolicyCte` + `sourceDependencyPolicy` executed inside every leg BEFORE `LIMIT` | Weighted RRF (`hybrid-rrf-v2`, `bigint` `score_scaled`) with `retrievalMode` (`hybrid` \| `lexical-only`), bounded `snippet` tokens, and Cursor v2 (`knowledgeCursorScope` hashes `retrievalMode`, `embeddingModel`, `embeddingDimensions`); `0013` dual-owner `brain_index_jobs` | Mode/model drift mid-pagination raises `InvalidKeysetCursorError`; provider outage degrades transparently to `lexical-only` without throwing |
+| Company specialist ambient injection | Intersected live authority (`role actionLimits ∩ agent grant ∩ initiating user grant ∩ source_restrictions`) | Inject bounded untrusted prompt plane matching `(objective, targetIds, input)` into `company-session-context.ts` / `company-flow-session-context.ts`, committing `runs.knowledge_access` + company `brain_snapshots` BEFORE prompt dispatch | Revoked agent/user/source grant excludes record immediately; live viewer masking hides revoked items on transcript/Run Inspector |
+
+Track 1 direct human authoring and non-destructive freshness overrides bypass the proposal queue for authorized human editors while Track 2 atomic Accept & Confirm collapses proposal acceptance and witness-bound confirmation into one rollback-safe transaction (Designed).
+
+```mermaid
+sequenceDiagram
+    actor H as Authorized Human Editor
+    participant API as Knowledge API
+    participant DB as PostgreSQL 0013 and 0014
+    H->>API: POST /api/knowledge/records (idempotencyKey)
+    API->>DB: Verify human session and grant, insert brain_items, human_direct rev 1, receipt
+    DB-->>API: Committed (201 record)
+    H->>API: POST /api/knowledge/{id}/freshness (stale, expectedRevision=1)
+    API->>DB: Append brain_freshness_overrides (rev=1), current_revision stays 1
+    H->>API: POST /api/knowledge/proposals/{pid}/decision (accept, acceptAndConfirm=true)
+    API->>DB: Lock proposal and record, check review, confirm, and supports witness
+    API->>DB: Publish rev, brain_record_changes, brain_confirmations, outbox events in 1 tx
+    DB-->>API: CBReceipt (confirmationId, confirmationStatus=confirmed)
+```
+
+`inspectKnowledgeProposal` (`web/lib/brain/knowledge-proposal-read.ts`) exposes `canAcceptAndConfirm` alongside `canReview` outside `CBKnowledgeProposal` so `CBKnowledgeProposal` remains closed (`additionalProperties: false`). Both `docs/api/web.openapi.yaml` and `docs/api/external/operations.openapi.yaml` share identical `CBKnowledgePage`, `CBKnowledgeSummary`, `CBProposalDecision`, and `CBReceipt` schemas (enforced by `validate-contracts.mjs` `isDeepStrictEqual` + Ajv examples + `direct-authoring.integration.test.ts` + `atomic-accept-confirm.integration.test.ts`).
+
 ## Expectations
 
 - **CBK-01:** Company/project ownership is exclusive and repository-free for company records, while current explicit grants independently gate access, enforced by owner CHECKs and the knowledge access service (`IT-CBK-01`).
@@ -174,7 +207,7 @@ The native proposal read owner is [knowledge-proposal-read.ts](../../web/lib/bra
 
 ## Linked artifacts
 
-- [ADR-202](../decisions.md#adr-202-company-ownership-and-evidence-linked-knowledge-revisions), [Company Brain persistence](../db/company-brain-domain.md).
+- [ADR-202](../decisions.md#adr-202-company-ownership-and-evidence-linked-knowledge-revisions), [ADR-231](../decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Designed), [ADR-232](../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) (Designed), [ADR-233](../decisions.md#adr-233-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) (Designed), [Company Brain persistence](../db/company-brain-domain.md).
 - [Evidence](company-brain-evidence.md), [Project Brain](project-brain.md), [web API](../api/web.openapi.yaml), [external operations](../api/external/operations.openapi.yaml).
 - Owning implementation: `web/lib/brain/`, `web/lib/authz.ts`, `web/lib/tokens/`, `mcp/src/`; separate [private agent memory](agent-memory.md) and [personal librarian memory](librarian-memory.md).
 
@@ -183,7 +216,7 @@ The native proposal read owner is [knowledge-proposal-read.ts](../../web/lib/bra
 
 `/api/knowledge` and `/api/v1/ext/knowledge` share current principal/owner/source-closure gates. Search uses literal text matching and stable creation-time/identity keysets. Signed cursors bind credentials, filters and the current principal authority snapshot; every page also resolves current object/source access. Exact record, evidence and conflict reads revalidate current head policy as well as retained revision restrictions. A project-limited user token cannot widen its resource boundary to company knowledge. Company operations do not require a project; the existing token audit records a nullable project identity.
 
-The MCP `knowledge_search`, `knowledge_get`, `knowledge_evidence`, `knowledge_conflicts` and `knowledge_capture_source` tools publish generated nested schemas from the native input contract, validate them before routing, and retain structured refusal reasons. They are excluded from the personal librarian toolset. Native agent disclosure commits the source-access union under the existing run lock before returning bytes; historical/unknown run capture profiles refuse this path. Native launch-profile creation and derived-output guards are implemented and platform-qualified through the [findings boundary](evidence-findings.md). Actual package release proof remains governed by the [qualification contract](company-brain-specialists-qualification.md).
+The MCP `knowledge_search`, `knowledge_get`, `knowledge_evidence`, `knowledge_conflicts` and `knowledge_capture_source` tools publish generated nested schemas from the native input contract, validate them before routing, and retain structured refusal reasons. Personal Librarian turns receive read-only access to authorized `knowledge_search`, `knowledge_get`, `knowledge_evidence`, `knowledge_witness_get`, and `knowledge_conflicts` inspection under live turn-bound owner authorization (see [Librarian authority](librarian-authority.md#knowledge-and-agent-vault-authority-implemented--adr-213)) and receive bounded ambient recall under [ADR-232](../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure), while `knowledge_capture_source` and all governed write paths remain excluded from the Personal Librarian toolset. Native agent disclosure commits the source-access union under the existing run lock before returning bytes; historical/unknown run capture profiles refuse this path. Native launch-profile creation and derived-output guards are implemented and platform-qualified through the [findings boundary](evidence-findings.md). Actual package release proof remains governed by the [qualification contract](company-brain-specialists-qualification.md).
 
 
 ## Native review and explicit company authority (Implemented locally)
