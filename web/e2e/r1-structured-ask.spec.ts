@@ -165,6 +165,8 @@ for (const locale of ["en", "ru"] as const) {
       await expect(
         ask.getByRole("textbox", { name: "Environment" }),
       ).toHaveValue("staging");
+      const staleTab = locale === "en" ? await session.newPage() : null;
+      if (staleTab) await staleTab.goto(runUrl);
       const response = await request.post(
         `/api/v1/ext/runs/${runId}/hitl/${questionId}/respond`,
         {
@@ -182,6 +184,26 @@ for (const locale of ["en", "ru"] as const) {
         },
       );
       expect(response.status(), await response.text()).toBe(200);
+      if (staleTab) {
+        const competing = await staleTab.request.post(
+          `/api/runs/${runId}/hitl/${questionId}/respond`,
+          {
+            data: {
+              response: {
+                answers: {
+                  target: "staging",
+                  language: "ru",
+                  order: ["rollout", "observe"],
+                },
+              },
+              additionalNote: "A competing draft from another tab.",
+            },
+          },
+        );
+
+        expect(competing.status()).toBe(409);
+        await staleTab.close();
+      }
       const answered = transcript.getByTestId("structured-ask-answered");
       await expect(answered).toContainText(note, { timeout: 15_000 });
       await page.reload();
@@ -277,6 +299,14 @@ test("R1-11 answers the Space assistant question at its original message", async
     expect((await accepted).status()).toBe(202);
     await expect(
       page.getByTestId("structured-ask-answered").filter({ hasText: title }),
+    ).toContainText("Observe the pilot first.");
+    await page.getByTestId("librarian-trigger").click();
+    const drawer = page.getByTestId("librarian-panel");
+    await expect(
+      drawer.getByTestId("librarian-space-context-badge"),
+    ).toBeVisible();
+    await expect(
+      drawer.getByTestId("structured-ask-answered").filter({ hasText: title }),
     ).toContainText("Observe the pilot first.");
     const receipts = await withE2EDb(
       async (pool) =>

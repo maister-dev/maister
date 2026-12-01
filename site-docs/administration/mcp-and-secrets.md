@@ -140,7 +140,9 @@ permission to discover requests. Select changed-file or artifact read access
 only if the client needs to inspect the originating Run. MAIster checks the
 token owner's current permissions on each call.
 
-In the personal MCP toolset, start with `hitl_inbox`. Use `run_changes` to get
+In the personal MCP toolset, start with `hitl_inbox`. Enable `hitl:read` to use
+`hitl_list` and search a question's catalogs with `hitl_lookup_options`. Some
+catalogs have an additional scope. Use `run_changes` to get
 the changed paths and a source witness. Pass that witness to `run_diff` or
 `run_changed_file`. Use `run_artifacts` and `run_artifact_text` for text
 evidence. If the source changes, refresh the list before using its preview.

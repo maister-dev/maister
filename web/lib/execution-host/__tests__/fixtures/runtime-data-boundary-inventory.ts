@@ -124,6 +124,15 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "../runtime/git-preview-objects.ts",
+      "repository-worktree",
+      "Create a disposable object store beside the temporary index for an authorized worktree read.",
+      [
+        ["isolatedGitPreviewObjects", "node:fs/promises.mkdir", "write"],
+        ["isolatedGitPreviewObjects", "node:fs/promises.writeFile", "write"],
+      ],
+    ),
+    ...classified(
       "lib/agents/package-contract.ts",
       "repository-worktree",
       "Inspect the declared skill and MCP references in a local package before cutting the revision.",
@@ -3129,6 +3138,11 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["verifyPreviewWorktreePath", "node:fs/promises.realpath", "stat"],
         ["readLocalWorktreeChangePreview", "node:fs/promises.utimes", "write"],
         [
+          "readLocalWorktreeChangePreview",
+          "../runtime/git-preview-objects.ts#isolatedGitPreviewObjects",
+          "wrapper",
+        ],
+        [
           "withIntentToAddTempIndex",
           "node:child_process.execFile",
           "spawn",
@@ -4115,6 +4129,9 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["restoreWorktreeToCommit", false],
     ["syncOperationInProgress", false],
     ["writeRescueRef", false],
+  ]),
+  ...wrappers("../runtime/git-preview-objects.ts", "repository-worktree", [
+    ["isolatedGitPreviewObjects", true],
   ]),
   // ADR-181 D14: path-generic — the caller chooses which recorded paths to
   // stat, so each caller is enumerated above.

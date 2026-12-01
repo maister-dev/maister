@@ -1,5 +1,9 @@
 # Run inspector
 
+The pending-input panel opens Structured Ask with the draft associated with
+that Run request. The transcript keeps the recorded decision after delivery.
+[Decision controls in Inbox](../inbox.md#structured-ask)
+
 ## ADR-140 target state (Designed)
 
 The inspector consumes one workspace-presence model. `removed_at` renders

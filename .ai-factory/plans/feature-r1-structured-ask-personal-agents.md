@@ -192,9 +192,45 @@ The real PostgreSQL and Git suite resolves all eight dynamic catalogs, refuses e
 
 Compiled MCP stdio passes discovery, lookup, witnessed file inspection, answer submission, and the two review fingerprints against its HTTP transport. PostgreSQL tests separately verify that the matching public REST operations enforce grants and preserve the durable receipts. The full MCP stdio integration run passed all 22 tests.
 
-- [ ] **17. Run the user journeys through real entry points** (after 12–16). Run the EN/RU Playwright journeys added with the UI tasks in `web/e2e`. Exercise each named inline surface plus Inbox/Inspector through its normal entry point. Use one deep multi-surface journey per locale; cover remaining host layouts with small mounting, authorized submission or read-only summary checks according to their role. Exercise keyboard-only ranking/lookup, draft restore after navigation and reload, untouched recommendations/manual overrides, note, token submission from a separate client and immutable summary on SSE update/reconnect in both themes. Include accessible read-only states, stale/denied lookup and same-request cross-tab conflict. Use real Postgres and authenticated test tokens for round trips. Capture sanitized status/IDs and test names. Exercise stock host keyboard/focus and both themes across the two locale journeys, without running all field-type or RBAC permutations on each host.
-- [ ] **18. Verify contract conformance and publish user guidance** (after 17). Run the frozen task 02 examples against real HTTP responses and MCP stdio and compare persisted receipts, redaction, replay/error fields and source witnesses. Validate surfaced SSE events against their existing channel specs. Resolve any discrepancy in the owning spec and repeat its RED/GREEN acceptance case. Finish `docs/system-analytics/{hitl,external-operations}.md`, `docs/screens/inbox.md`, affected conversation/Run screen docs, `docs/flow-dsl.md`, `docs/configuration.md`, `docs/database-schema.md`, owning `docs/db` diagrams, error taxonomy and relevant EN/RU operator/user guidance. Include scope/policy setup, legacy assignment client upgrade, external inspection example and sequential-round example. Validate agent-facing JSON mirrors, actual tool descriptions, the ADR record/index links and generated ERDs. Keep implementation status pending through qualification. Record validator outcomes.
+- [x] **17. Run the user journeys through real entry points** (after 12–16). Run the EN/RU Playwright journeys added with the UI tasks in `web/e2e`. Exercise each named inline surface plus Inbox/Inspector through its normal entry point. Use one deep multi-surface journey per locale; cover remaining host layouts with small mounting, authorized submission or read-only summary checks according to their role. Exercise keyboard-only ranking/lookup, draft restore after navigation and reload, untouched recommendations/manual overrides, note, token submission from a separate client and immutable summary on SSE update/reconnect in both themes. Include accessible read-only states, stale/denied lookup and same-request cross-tab conflict. Use real Postgres and authenticated test tokens for round trips. Capture sanitized status/IDs and test names. Exercise stock host keyboard/focus and both themes across the two locale journeys, without running all field-type or RBAC permutations on each host.
+- [x] **18. Verify contract conformance and publish user guidance** (after 17). Run the frozen task 02 examples against real HTTP responses and MCP stdio and compare persisted receipts, redaction, replay/error fields and source witnesses. Validate surfaced SSE events against their existing channel specs. Resolve any discrepancy in the owning spec and repeat its RED/GREEN acceptance case. Finish `docs/system-analytics/{hitl,external-operations}.md`, `docs/screens/inbox.md`, affected conversation/Run screen docs, `docs/flow-dsl.md`, `docs/configuration.md`, `docs/database-schema.md`, owning `docs/db` diagrams, error taxonomy and relevant EN/RU operator/user guidance. Include scope/policy setup, legacy assignment client upgrade, external inspection example and sequential-round example. Validate agent-facing JSON mirrors, actual tool descriptions, the ADR record/index links and generated ERDs. Keep implementation status pending through qualification. Record validator outcomes.
 - [ ] **19. Qualify the final revision** (after 18). Recheck ADR/migration IDs against current master after integration. Verify migration SQL, journal, snapshot, schema checks, generated ERDs and a clean second `db:generate`. For changed packages (`maister-web`, `@maister/mcp`, `@maister/supervisor`) run typecheck, lint, unit and integration via their package scripts. Build the actual MCP distribution and run `pnpm --filter @maister/mcp verify:stdio-contract`. Run `pnpm --filter maister-web validate:ask-human-schema`, `pnpm validate:contracts`, `pnpm validate:docs:all`, `pnpm --filter maister-web test:e2e` and the applicable Flow/Librarian/execution-host E2E projects. Confirm new specs actually execute. Record exact revision, runner, pass/fail and any outstanding gate. Cross-check every R1 ID against a named passing test, including novel failure modes and the positive path for every new grant. Update the implemented R1/R8 boundary in the roadmap and product gap analysis only after all required gates pass; rerun docs/contracts on that final revision.
+
+The EN/RU Chromium journeys passed with a real token answer, a competing
+browser tab refused with 409, and the original recorded decision unchanged.
+The Space page and its Librarian drawer showed the same accepted note.
+The full Librarian suite passed all 16 tests, including `E2E-ASK-02` through
+real Supervisor and Web restarts. The Flow browser suite passed all nine
+tests and the execution-host browser suite passed all six.
+
+The complete Web unit suite passed 9,898 tests. Supervisor passed 569 unit
+and 448 integration tests. MCP passed 608 unit and 22 integration tests, its
+built stdio inventory check, and its generated ask-human schema check.
+Typecheck and ESLint reported zero errors for the three affected packages.
+The contract and docs validators passed, the ERD is current, and a second
+Drizzle generation produced no migration. Mintlify validation and link
+checks passed. Local master `104138bd1` still ends at migration 0429 and
+ADR-230, leaving this plan's IDs unoccupied.
+
+## Acceptance evidence
+
+The qualification record maps each specification to its primary witness.
+The browser journeys cover rendering and interaction. The PostgreSQL
+integration tests own authorization, write ordering and durable results.
+
+| Requirement | Primary witness |
+| --- | --- |
+| R1-01 | `R1-01 persists and delivers the same canonical answer through an actual Human form`, with the invalid declaration and answer vectors in `structured-ask-validation.test.ts`. |
+| R1-02 | `R1-02 installs a Structured Ask as a pinned form node schema`, with the existing producer and runtime-schema parity checks. |
+| R1-03 | `R1-03 applies each catalog grant to live scoped results in one project`, the cross-project selection refusal, the pinned-hunk REST parity case, and the compiled stdio discovery journey. |
+| R1-04 | `R1-04 preserves historic answers and rejects a partial personal token snapshot`. |
+| R1-05 | `R1-05/R1-06 exact personal token answer retains first channel, owner and note`. |
+| R1-06 | The same acceptance/replay witness plus the real Scratch host hold and the private Librarian restart. |
+| R1-07 | `R1-07 requires both fresh preview witnesses before a personal rework claim`. |
+| R1-08 | `R1-08 preserves the exact dirty source, confines literal file reads, and bounds patches`, plus the addressed workspace integration. |
+| R1-09 | `R1-09 serves only authorized bounded artifact text and preserves stale history`. |
+| R1-10 | `R1-10 R1-11 shares a Structured Ask draft and shows the token answer` in both locales. |
+| R1-11 | The EN/RU journeys, Space answer and Agent/Scratch history, `E2E-ASK-02` for private restart, and the real-host Scratch test for sequential delivery. |
 
 ## Existing tests to extend
 
