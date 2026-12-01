@@ -5,11 +5,10 @@ import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
-import { SelectField } from "@/components/ui/select-field";
-import { Button } from "@/components/ui/button";
 import { KnowledgeHeader } from "@/components/brain/knowledge-view";
 import { ProposalReviews } from "@/components/inbox/proposal-reviews";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
 import {
   knowledgeOwnerChoices,
@@ -17,7 +16,7 @@ import {
 } from "@/lib/brain/knowledge-ui";
 import { getDb } from "@/lib/db/client";
 import {
-  listProposalReviews,
+  readProposalReviewPage,
   parseReviewFilters,
   parseReviewSelector,
 } from "@/lib/queries/knowledge-memory-reviews";
@@ -35,23 +34,22 @@ export default async function KnowledgeReviewPage({
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
   const t = await getTranslations("knowledge");
-  const params = knowledgePageParams(await searchParams);
+  const params = knowledgePageParams(await searchParams, ["cursor"]);
+  const cursor = parseBrowserPageCursor(params.getAll("cursor"));
   const owner = knowledgeOwnerSelection(params.get("owner") ?? undefined);
   const candidate: Record<string, string> = {};
 
-  for (const key of [
-    "kind",
-    "projectId",
-    "companyId",
-    "agentId",
-    "cursor",
-    "view",
-  ]) {
+  for (const key of ["kind", "projectId", "companyId", "agentId", "view"]) {
     const value = params.get(key);
 
     if (value !== null) candidate[key] = value;
   }
+  if (cursor.value) candidate.cursor = cursor.value;
 
+  if (owner) {
+    delete candidate.projectId;
+    delete candidate.companyId;
+  }
   if (owner?.kind === "project") candidate.projectId = owner.projectId;
   if (owner?.kind === "company") candidate.companyId = owner.companyId;
   const { limit, ...filters } = parseReviewFilters(candidate);
@@ -63,8 +61,8 @@ export default async function KnowledgeReviewPage({
       })
     : undefined;
   const db = getDb();
-  const [page, owners] = await Promise.all([
-    listProposalReviews(db, user.id, { ...filters, limit }),
+  const [{ page, pageExpired }, owners] = await Promise.all([
+    readProposalReviewPage(db, user.id, { ...filters, limit }, cursor),
     knowledgeOwnerChoices(
       db,
       { kind: "user", userId: user.id },
@@ -84,36 +82,24 @@ export default async function KnowledgeReviewPage({
         <Link href="/knowledge/proposals">{t("proposals")}</Link>
         <Link href="/inbox">{t("inboxLink")}</Link>
       </KnowledgeHeader>
-      <form className="mb-4 flex flex-wrap items-end gap-3" method="get">
-        {filters.view ? (
-          <input name="view" type="hidden" value={filters.view} />
-        ) : null}
-        {filters.kind ? (
-          <input name="kind" type="hidden" value={filters.kind} />
-        ) : null}
-        <SelectField
-          defaultValue={selectedOwner}
-          label={t("owner")}
-          name="owner"
-          options={[
-            { value: "", label: t("allAccessible") },
-            ...owners.map((choice) => ({
-              value: String(choice.value),
-              label: choice.projectName ?? t("company"),
-            })),
-          ]}
-          size="sm"
-        />
-        <Button type="submit" variant="secondary">
-          {t("searchAction")}
-        </Button>
-      </form>
       <ProposalReviews
         key={JSON.stringify(filters)}
         workspace
         filters={filters}
         initial={initial}
+        ownerFilter={{
+          value: selectedOwner,
+          label: t("owner"),
+          options: [
+            { value: "", label: t("allAccessible") },
+            ...owners.map((choice) => ({
+              value: choice.value,
+              label: choice.projectName ?? t("company"),
+            })),
+          ],
+        }}
         page={page}
+        pageExpired={pageExpired}
       />
     </>
   );

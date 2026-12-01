@@ -196,7 +196,19 @@ cursor-paginated discriminated union:
 
 Rows sort active records by `nextActionAt ASC`, kind rank, then ID; rows with
 no next action or terminal one-time state sort by `updatedAt DESC`, kind rank,
-then ID. The opaque versioned cursor encodes this complete tuple. Every row has
+then ID. The opaque versioned cursor encodes this complete tuple.
+
+The list groups select one-time launches, recurring task schedules,
+or both agent trigger types before looking ahead at the source. The unfiltered
+reader includes every eligible source. The signed version 2 cursor binds project and kind, uses
+the exact database timestamp for the continuation, and retains display dates.
+An omitted-kind request can still read a version 1 continuation. Every
+selected execution is checked against the recipient’s current evidence grants.
+Cursor IDs must be valid PostgreSQL text and cursor timestamps must use a
+calendar year accepted by PostgreSQL. This applies to version 1 as well as
+version 2 so a malformed boundary produces `CONFIG` before the database read.
+The versioned boundary is live across requests, so concurrent scheduling
+changes can move a row across it. Every row has
 a name, effective target, trigger/timezone when meaningful, state, safe latest
 outcome, result Run link when any, and a type-specific read-only `detailHref`.
 Recurring mutation stays in `/schedules`; agent rows only link to their
@@ -254,6 +266,12 @@ Per-cron current input and immutable claim/run retention are specified in [sched
   compatibility refusals require a human repair and terminalize promptly.
 - The aggregate must preserve recurrence and agent ownership semantics. An
   agent binding row never implies a Phase-1 Run now action.
+- **C12:** The requested kind must constrain evidence disclosure, with an
+  inaccessible selected row refusing the page, as exercised by the
+  [PostgreSQL-backed route test](../../web/lib/run-results/__tests__/findings-history.integration.test.ts).
+- **C12:** The browser must keep kind navigation during a disclosure refusal
+  and refresh the current group's rows and continuation after a successful
+  mutation, as exercised by the [Automation browser test](../../web/e2e/project-automations.spec.ts).
 - Route contracts must authenticate and authorize before body parsing or
   resource lookup, project-scope every identifier, return explicit safe DTOs,
   and enforce canonical `Idempotency-Key` and quoted ETag/`If-Match` behavior.

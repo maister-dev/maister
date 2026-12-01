@@ -75,9 +75,10 @@ As built (`web/lib/queries/activity-feed.ts`, `getCrossProjectActivityFeed`):
 - **A project filter naming a project the reader cannot see** resolves to no id
   and drops the feed to empty, rather than refusing and revealing that the
   project exists.
-- **No paging.** One bounded page (100, capped at 200) with a `hasMore` flag;
-  the surface says "showing the latest N" rather than inventing a cursor
-  contract nothing asks for.
+- **C2 browser continuation (Implemented).** The browser reads at most 100
+  events on a page. Next preserves the filters. First clears the continuation
+  and keeps the filters. The Desk and bearer Activity feed retain their
+  bounded head reads.
 
 Freshness comes from the attention stream (ADR-171): `AttentionLiveRefresh`
 holds one `EventSource`, and a pushed tick becomes `router.refresh()`. There is
@@ -88,7 +89,10 @@ The rail's Activity badge shows `updates` in a **neutral** tone: it says
 "N things happened you have not seen", never "N things need you". Only the Inbox
 badge wears the attention tone.
 
-The Mine checkbox submits `mine=1` when selected and follows the filters in the URL when the page renders again. Mark all as read updates the existing cursor. A failed update appears in an alert.
+C2 (Implemented): selections and the Mine checkbox apply immediately. Clear
+filters restarts the unfiltered feed. Mark all as read is available on the
+first page. Reading an older page leaves the separate read cursor in place.
+A failed watermark update appears in an alert.
 
 ## States
 

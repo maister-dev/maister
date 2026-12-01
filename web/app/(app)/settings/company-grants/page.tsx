@@ -5,6 +5,7 @@ import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { PageHeader } from "@/components/ui/page-header";
 import {
   KnowledgeDate,
@@ -12,6 +13,7 @@ import {
 } from "@/components/brain/knowledge-view";
 import { CompanyGrantRevoke } from "@/components/brain/company-grant-revoke";
 import { requireGlobalRole } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
 import { listCompanyGrants } from "@/lib/company/grants";
 import { companyGrantPageInputSchema } from "@/lib/company/grant-types";
@@ -21,6 +23,7 @@ import {
 } from "@/lib/brain/knowledge-page-query";
 import { requireKnowledgeQueryKeys } from "@/lib/brain/knowledge-url";
 import { MaisterError } from "@/lib/errors";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge");
@@ -35,21 +38,26 @@ export default async function CompanyGrantsPage({
 }): Promise<ReactElement> {
   const user = await requireGlobalRole("admin");
   const t = await getTranslations("knowledge");
-  const params = knowledgePageParams(await searchParams);
+  const common = await getTranslations("common");
+  const params = knowledgePageParams(await searchParams, ["cursor"]);
+  const cursor = parseBrowserPageCursor(params.getAll("cursor"));
 
-  requireKnowledgeQueryKeys(params, ["limit", "cursor"]);
+  params.delete("cursor");
+  requireKnowledgeQueryKeys(params, ["limit"]);
   const limit = params.get("limit");
 
   if (limit !== null && !/^[1-9][0-9]*$/.test(limit))
     throw new MaisterError("CONFIG", "Invalid company policy page size");
   const parsed = companyGrantPageInputSchema.safeParse({
     limit: limit === null ? undefined : Number(limit),
-    cursor: params.get("cursor") ?? undefined,
+    cursor: cursor.value,
   });
 
   if (!parsed.success)
     throw new MaisterError("CONFIG", "Invalid company authority page selector");
-  const page = await listCompanyGrants(getDb(), user.id, parsed.data);
+  const page = await readBrowserCursorPage(cursor, () =>
+    listCompanyGrants(getDb(), user.id, parsed.data),
+  );
 
   return (
     <>
@@ -68,7 +76,7 @@ export default async function CompanyGrantsPage({
         subtitle={t("grantSubtitle")}
         title={t("grantTitle")}
       />
-      {page.items.length === 0 ? (
+      {page === null ? null : page.items.length === 0 ? (
         <p className={`${knowledgePanelClass} text-sm text-mute`}>
           {t("noGrants")}
         </p>
@@ -154,18 +162,30 @@ export default async function CompanyGrantsPage({
           </table>
         </div>
       )}
-      {page.nextCursor ? (
-        <Link
-          className="mt-5 inline-block text-sm underline"
-          href={knowledgeContinuationHref(
-            "/settings/company-grants",
-            params,
-            page.nextCursor,
-          )}
-        >
-          {t("next")}
-        </Link>
-      ) : null}
+      <CursorPager
+        className="mt-5"
+        firstHref={
+          cursor.present
+            ? knowledgeContinuationHref("/settings/company-grants", params)
+            : undefined
+        }
+        labels={{
+          ariaLabel: t("companyAccess"),
+          first: common("firstPage"),
+          next: common("nextPage"),
+          pageExpired: common("pageExpired"),
+        }}
+        nextHref={
+          page?.nextCursor
+            ? knowledgeContinuationHref(
+                "/settings/company-grants",
+                params,
+                page.nextCursor,
+              )
+            : undefined
+        }
+        pageExpired={page === null}
+      />
     </>
   );
 }

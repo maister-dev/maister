@@ -5,7 +5,7 @@ Status: Implemented (ADR-127/ADR-128)
 Source components: `web/app/(app)/projects/[slug]/page.tsx`,
 `web/components/brain/*`, `web/lib/brain/ui-queries.ts`
 
-Brain search and proposal controls use the shared inputs. A missing proposal owner shows a field error before the request is sent.
+Memory search applies as the reader types. Clearing the field removes `brain_query` and the selected `brainItem`. Search keeps the source list’s `sourceQuery` and `sourcePage`. A missing proposal owner shows a field error before the request is sent.
 
 ## JTBD
 

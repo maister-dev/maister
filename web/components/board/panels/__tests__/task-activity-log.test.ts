@@ -2,13 +2,21 @@ import type { TaskActivityLogRow } from "@/lib/queries/activity";
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { TaskActivityLog } from "@/components/board/panels/task-activity-log";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/projects/demo",
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 
 const labels = {
   title: "Task log",
   empty: "No task activity yet.",
+  invalidTask: "Enter a task number or task key for this project.",
   colWhen: "When",
   colTask: "Task",
   colEvent: "Event",
@@ -18,14 +26,18 @@ const labels = {
   filterEvent: "Event",
   filterTask: "Task",
   filterAny: "any",
-  apply: "Apply",
   pagePrev: "← prev",
   pageNext: "next →",
   pageLabel: "Page {page}",
   paginationLabel: "Task log pages",
   formerUser: "former user",
   system: "system",
-  eventKind: { relation_added: "relation added", run_launched: "run launched" },
+  actorType: { user: "User", agent: "Agent", system: "System" },
+  eventKind: {
+    relation_added: "relation added",
+    run_launched: "run launched",
+    statement_accepted: "statement accepted",
+  },
 };
 
 function row(over: Partial<TaskActivityLogRow> = {}): TaskActivityLogRow {
@@ -71,11 +83,12 @@ describe("TaskActivityLog (read-only view-table)", () => {
     expect(html).toContain("#2");
     expect(html).toContain("Alice");
     expect(html).toContain("system");
-    // URL-synchronized filters live in a plain GET form on the activity tab.
+    // The toolbar applies URL filters without native form submission.
     expect(html).toContain('name="actor_type"');
     expect(html).toContain('name="event_kind"');
     expect(html).toContain('name="task"');
-    expect(html).toContain('value="activity"');
+    expect(html).not.toContain("<form");
+    expect(html).toContain('type="search"');
     // No mutate affordances — view-only table.
     expect(html).not.toContain("delete");
   });
@@ -88,14 +101,17 @@ describe("TaskActivityLog (read-only view-table)", () => {
         total: 120,
         page: 2,
         pageSize: 50,
-        filters: { eventKind: "relation_added" },
+        filters: { eventKind: "statement_accepted" },
         labels,
       }),
     );
 
     expect(html).toContain('aria-current="page"');
     expect(html).toContain('data-testid="pagination-page-2"');
-    expect(html).toContain("event_kind=relation_added");
+    expect(html.match(/<input[^>]*name="event_kind"[^>]*>/u)?.[0]).toContain(
+      'value="statement_accepted"',
+    );
+    expect(html).toContain("event_kind=statement_accepted");
     expect(html).toContain("page=3");
   });
 

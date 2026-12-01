@@ -6,6 +6,13 @@
 - **Source:** `web/app/(app)/admin/execution-host/page.tsx`,
   `web/components/admin/execution-host-status.tsx`.
 
+## Poison diagnostics navigation
+
+The poison pager keeps the exact total. First returns to the head.
+Previous and Next seek across groups of 20 using the same ordered poison
+population. A continuation can become empty while operators rearm or delete
+rows. First remains available there.
+
 ## JTBD
 
 When an execution run appears stuck, I need one platform page that says whether

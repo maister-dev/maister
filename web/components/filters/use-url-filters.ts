@@ -25,6 +25,7 @@ import { useLatestRef } from "@/lib/use-latest-ref";
 const EMPTY_PARAMS: readonly string[] = [];
 
 export interface UseUrlFiltersOptions<T extends FilterValues> {
+  appliedValues?: T;
   defaults: T;
   debounceMs?: number;
   preserveParams?: readonly string[];
@@ -41,13 +42,8 @@ export interface UseUrlFiltersReturn<T extends FilterValues> {
   clearFilters: () => void;
 }
 
-function queryOf(url: string): string {
-  const qIndex = url.indexOf("?");
-
-  return qIndex === -1 ? "" : url.slice(qIndex + 1);
-}
-
 export function useUrlFilters<T extends FilterValues>({
+  appliedValues,
   debounceMs = 300,
   defaults,
   preserveParams = EMPTY_PARAMS,
@@ -57,12 +53,13 @@ export function useUrlFilters<T extends FilterValues>({
   const router = useRouter();
   const searchParams = useSearchParams();
   const searchKey = searchParams.toString();
+  const currentUrl = searchKey ? `${pathname}?${searchKey}` : pathname;
   const [isPending, startTransition] = useTransition();
 
   const serverValues = useMemo(
-    () => parseUrlFilters(searchParams, defaults),
+    () => appliedValues ?? parseUrlFilters(searchParams, defaults),
     // searchKey tracks searchParams identity across Next.js renders.
-    [searchKey, defaults],
+    [appliedValues, searchKey, defaults],
   );
 
   const [pending, setPending] = useState<Partial<T>>({});
@@ -70,9 +67,10 @@ export function useUrlFilters<T extends FilterValues>({
 
   const pendingRef = useRef<Partial<T>>({});
   const draftRef = useRef<Partial<T>>({});
-  const expectedSearchRef = useRef<string | null>(null);
+  const expectedUrl = useRef<string | null>(null);
+  const requestedUrls = useRef(new Set<string>());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prevSearchKeyRef = useRef(searchKey);
+  const previousUrl = useRef(currentUrl);
 
   const cancelTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -81,27 +79,31 @@ export function useUrlFilters<T extends FilterValues>({
     }
   }, []);
 
+  const resetEdits = useCallback(() => {
+    cancelTimer();
+    expectedUrl.current = null;
+    requestedUrls.current.clear();
+    pendingRef.current = {};
+    draftRef.current = {};
+    setPending({});
+    setDraft({});
+  }, [cancelTimer]);
+
   useLayoutEffect(() => {
-    if (prevSearchKeyRef.current === searchKey) return;
-    prevSearchKeyRef.current = searchKey;
+    if (previousUrl.current === currentUrl) return;
+    previousUrl.current = currentUrl;
 
-    const expected = expectedSearchRef.current;
-
-    if (expected === null) {
-      // External navigation (Back/Forward or link): drop drafts and cancel armed debounce.
-      cancelTimer();
-      pendingRef.current = {};
-      draftRef.current = {};
-      setPending({});
-      setDraft({});
+    if (!requestedUrls.current.has(currentUrl)) {
+      resetEdits();
 
       return;
     }
 
-    if (searchKey === expected) {
+    if (currentUrl === expectedUrl.current) {
       // Our latest committed navigation landed: clear pending but preserve any
       // text typed while the previous navigation was in flight.
-      expectedSearchRef.current = null;
+      expectedUrl.current = null;
+      requestedUrls.current.clear();
       pendingRef.current = {};
       setPending({});
 
@@ -120,9 +122,17 @@ export function useUrlFilters<T extends FilterValues>({
 
     pendingRef.current = remaining;
     setPending(remaining);
-  }, [cancelTimer, searchKey, serverValues]);
+  }, [currentUrl, resetEdits, serverValues]);
 
-  useEffect(() => cancelTimer, [cancelTimer]);
+  useEffect(() => {
+    // History can land on the same URL as an in-flight replacement.
+    window.addEventListener("popstate", resetEdits);
+
+    return () => {
+      window.removeEventListener("popstate", resetEdits);
+      cancelTimer();
+    };
+  }, [cancelTimer, resetEdits]);
 
   const commitPatch = useCallback(
     (patch: Partial<T>, replacePending = false) => {
@@ -143,19 +153,24 @@ export function useUrlFilters<T extends FilterValues>({
         preserveParams,
         resetParams,
       });
-      const currentUrl = searchKey ? `${pathname}?${searchKey}` : pathname;
 
       if (nextUrl === currentUrl) {
-        expectedSearchRef.current = null;
-        pendingRef.current = {};
-        draftRef.current = {};
-        setPending({});
-        setDraft({});
+        const supersedesNavigation =
+          expectedUrl.current !== null && expectedUrl.current !== currentUrl;
+
+        resetEdits();
+
+        if (supersedesNavigation) {
+          startTransition(() => {
+            router.replace(nextUrl, { scroll: false });
+          });
+        }
 
         return;
       }
 
-      expectedSearchRef.current = queryOf(nextUrl);
+      expectedUrl.current = nextUrl;
+      requestedUrls.current.add(nextUrl);
       pendingRef.current = mergedPatch;
       draftRef.current = {};
       setPending(mergedPatch);
@@ -167,12 +182,13 @@ export function useUrlFilters<T extends FilterValues>({
     },
     [
       cancelTimer,
+      currentUrl,
       defaults,
       pathname,
       preserveParams,
+      resetEdits,
       resetParams,
       router,
-      searchKey,
       searchParams,
       serverValues,
     ],

@@ -27,6 +27,218 @@ async function enableKnowledgeProject(
   return z.object({ id: z.string() }).parse(result.rows[0]).id;
 }
 
+test("C20 pages conflicts and revisions independently on an exact Knowledge revision", async ({
+  page,
+}) => {
+  const pool = createE2EDbPool(resolvePostgresDbUrl());
+  const { byKey, users } = loadFixtures();
+  const recordId = randomUUID();
+  const path = `/knowledge/${recordId}`;
+
+  try {
+    const projectId = await enableKnowledgeProject(
+      pool,
+      byKey.m11a.projectSlug,
+    );
+
+    await pool.query(
+      `INSERT INTO brain_items(id,project_id,kind,title,content,content_hash,confidence)
+       SELECT $1 || '-' || n,$2,'assertion','Conflicting observation',$1 || '-' || n,$1 || '-' || n,0.3
+       FROM generate_series(1,21) n
+       UNION ALL SELECT $1,$2,'assertion','Retained observation 1',$1,$1,0.9`,
+      [recordId, projectId],
+    );
+    for (let revision = 2; revision <= 21; revision++) {
+      await pool.query("UPDATE brain_items SET title=$2 WHERE id=$1", [
+        recordId,
+        `Retained observation ${revision}`,
+      ]);
+    }
+    await pool.query(
+      `INSERT INTO brain_edges(id,project_id,from_ref,to_ref,relation,confidence,claim_state,from_revision,to_revision,claim_actor)
+       SELECT $1 || '-edge-' || n,$2,jsonb_build_object('type','item','id',$1),
+              jsonb_build_object('type','item','id',$1 || '-' || n),
+              'contradicts',0.3,'declared_conflict',1,1,jsonb_build_object('kind','user','id',$3::text)
+       FROM generate_series(1,21) n`,
+      [recordId, projectId, users.admin.id],
+    );
+
+    await page.goto(`${path}?revision=1#conflicts`);
+    const main = page.getByRole("main");
+    const history = main.locator("#revisions");
+    const conflicts = main.locator("#conflicts");
+    const nextRevision = history.getByRole("link", { name: "Next" });
+    const nextConflict = conflicts.getByRole("link", { name: "Next" });
+    const firstRevision = history.getByRole("link", { name: "First page" });
+    const firstConflict = conflicts.getByRole("link", { name: "First page" });
+    const currentRevision = main.getByRole("heading", {
+      name: "Retained observation 1",
+      exact: true,
+    });
+
+    await nextConflict.click();
+    await expect(conflicts.locator(":scope > ul > li")).toHaveCount(1);
+    await firstConflict.click();
+    await expect(page).toHaveURL(`${path}?revision=1#conflicts`);
+    await expect(conflicts.locator(":scope > ul > li")).toHaveCount(20);
+    await history.locator("summary").click();
+    await expect(history.locator(":scope > ul > li")).toHaveCount(20);
+    await expect(conflicts.locator(":scope > ul > li")).toHaveCount(20);
+    await nextRevision.click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.has("revisionCursor") && url.hash === "#revisions",
+    );
+    const revisionCursor = new URL(page.url()).searchParams.get(
+      "revisionCursor",
+    );
+
+    await nextConflict.click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.has("conflictCursor") && url.hash === "#conflicts",
+    );
+    const conflictCursor = new URL(page.url()).searchParams.get(
+      "conflictCursor",
+    );
+
+    await expect(currentRevision).toBeVisible();
+    await expect(history).toHaveAttribute("open", "");
+    await expect(history.locator(":scope > ul > li")).toHaveCount(1);
+    await expect(conflicts.locator(":scope > ul > li")).toHaveCount(1);
+    await expect(nextRevision).toHaveCount(0);
+    await expect(nextConflict).toHaveCount(0);
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get("revisionCursor") === revisionCursor &&
+        url.searchParams.get("revision") === "1",
+    );
+
+    await firstRevision.click();
+    await expect(page).toHaveURL(
+      (url) =>
+        !url.searchParams.has("revisionCursor") &&
+        url.searchParams.get("conflictCursor") === conflictCursor &&
+        url.searchParams.get("revision") === "1" &&
+        url.hash === "#revisions",
+    );
+    await expect(history).toHaveAttribute("open", "");
+    await expect(nextRevision).toBeVisible();
+    await nextRevision.click();
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get("revisionCursor") === revisionCursor,
+    );
+    await firstConflict.click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get("revisionCursor") === revisionCursor &&
+        !url.searchParams.has("conflictCursor") &&
+        url.searchParams.get("revision") === "1" &&
+        url.hash === "#conflicts",
+    );
+    await expect(currentRevision).toBeVisible();
+    await expect(nextConflict).toBeVisible();
+    const malformed = new URL(page.url());
+
+    malformed.searchParams.append("conflictCursor", "one");
+    malformed.searchParams.append("conflictCursor", "two");
+    await page.goto(malformed.href);
+    await expect(
+      conflicts.getByText("This page link is no longer valid."),
+    ).toBeVisible();
+    await expect(history.locator(":scope > ul > li")).toHaveCount(1);
+    await firstConflict.click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get("revision") === "1" &&
+        url.searchParams.get("revisionCursor") === revisionCursor &&
+        !url.searchParams.has("conflictCursor") &&
+        url.hash === "#conflicts",
+    );
+    await expect(nextConflict).toBeVisible();
+  } finally {
+    await pool.end();
+  }
+});
+
+test("C5 changes the Review owner from a legacy History continuation", async ({
+  page,
+}) => {
+  const pool = createE2EDbPool(resolvePostgresDbUrl());
+  const path = "/knowledge/reviews";
+  const owners = [randomUUID(), randomUUID()] as const;
+  const selectedTitle = "Prior owner decision";
+  const nextTitle = "Selected owner decision";
+
+  try {
+    for (const [index, projectId] of owners.entries()) {
+      const slug = `review-owner-${projectId}`;
+      const title = index === 0 ? selectedTitle : nextTitle;
+
+      await pool.query(
+        `INSERT INTO projects(id,slug,name,repo_path,task_key,brain_enabled)
+         VALUES($1,$2,$3,$4,$5,true)`,
+        [
+          projectId,
+          slug,
+          title,
+          `/tmp/${slug}`,
+          `RV${projectId.slice(0, 7).toUpperCase()}`,
+        ],
+      );
+      await pool.query(
+        `INSERT INTO brain_proposals
+           (id,project_id,kind,evidence_item_ids,draft,status,blast_radius,autonomy_decision,actor)
+         SELECT $1 || '-' || n,$1,'rule','[]',
+                jsonb_build_object('slug',$1 || '-' || n,'title',$2::text || ' ' || n,
+                  'body',jsonb_build_object('markdown','Review the scoped result.')),
+                'rejected','low','manual','{"type":"system","id":"owner-review-fixture"}'
+         FROM generate_series(1,$3::int) n`,
+        [projectId, title, index === 0 ? 21 : 1],
+      );
+    }
+
+    const query = new URLSearchParams({
+      kind: "brain",
+      projectId: owners[0],
+      view: "history",
+    });
+
+    await page.goto(`${path}?${query}#knowledge-memory`);
+    const reviews = page.locator("#knowledge-memory");
+    const pager = reviews.getByRole("navigation", {
+      name: "Knowledge & memory",
+    });
+
+    await pager.getByRole("link", { name: "More proposals" }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.has("cursor"));
+    query.set("cursor", new URL(page.url()).searchParams.get("cursor")!);
+    query.set("proposalKind", "brain");
+    query.set("proposalId", `${owners[0]}-1`);
+    await page.goto(`${path}?${query}#knowledge-memory`);
+    await expect(pager.getByRole("link", { name: "First page" })).toBeVisible();
+
+    await chooseSelectOption(reviews, "Ownership", { value: `p:${owners[1]}` });
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === path &&
+        url.hash === "#knowledge-memory" &&
+        url.searchParams.get("owner") === `p:${owners[1]}` &&
+        url.searchParams.get("kind") === "brain" &&
+        url.searchParams.get("view") === "history" &&
+        url.searchParams.size === 3,
+    );
+    await expect(
+      reviews.getByText(`${nextTitle} 1`, { exact: true }),
+    ).toBeVisible();
+    await expect(reviews.getByText(/Prior owner decision [0-9]/)).toHaveCount(
+      0,
+    );
+  } finally {
+    await pool.end();
+  }
+});
+
 test("K07 opens authored rule and skill outcomes with their original Markdown", async ({
   page,
 }) => {
@@ -585,6 +797,18 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     .getByRole("button", { name: "Grant access", exact: true })
     .click();
   await expect(page).toHaveURL(/\/settings\/company-grants$/);
+  await page.goto("/settings/company-grants?limit=1");
+  const grantsPager = surface.getByRole("navigation", {
+    name: "Company access",
+  });
+
+  await grantsPager.getByRole("link", { name: "Next", exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("limit") === "1" && url.searchParams.has("cursor"),
+  );
+  await grantsPager.getByRole("link", { name: "First page" }).click();
+  await expect(page).toHaveURL("/settings/company-grants?limit=1");
   await page.goto("/knowledge");
   await expect(
     surface.getByRole("heading", { name: "Company Brain", exact: true }),
@@ -711,14 +935,71 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(surface.getByText("Confirmed", { exact: true })).toBeVisible();
   const recordUrl = page.url();
 
-  await page.goto(`/knowledge?q=${encodeURIComponent(title)}`);
+  await page.goto("/knowledge?limit=1");
+  const search = surface.getByRole("searchbox", {
+    name: "Search knowledge",
+    exact: true,
+  });
+
+  await search.fill(title);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("q") === title &&
+      url.searchParams.get("limit") === "1",
+  );
   await expect(
     surface.getByRole("link", { name: title, exact: true }),
   ).toBeVisible();
+  const knowledgeFilters = surface.getByRole("region", {
+    name: "Company Brain",
+    exact: true,
+  });
+
+  await chooseSelectOption(knowledgeFilters, "Factual confirmation", {
+    value: "confirmed",
+  });
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("confirmation") === "confirmed",
+  );
   await page.reload();
   await expect(
     surface.getByRole("searchbox", { name: "Search knowledge", exact: true }),
   ).toHaveValue(title);
+  await knowledgeFilters.getByRole("button", { name: "Clear search" }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("q") &&
+      url.searchParams.get("confirmation") === "confirmed",
+  );
+  await surface
+    .getByRole("button", { name: "Clear filters", exact: true })
+    .click();
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("q") && url.searchParams.get("limit") === "1",
+  );
+  await page.goto("/knowledge?cursor=invalid&limit=1");
+  await surface.getByRole("link", { name: "First page", exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("cursor") && url.searchParams.get("limit") === "1",
+  );
+  await page.goto("/knowledge/proposals?limit=1");
+  const proposalFilters = surface.getByRole("region", {
+    name: "Proposal review",
+    exact: true,
+  });
+
+  await chooseSelectOption(proposalFilters, "Publication state", {
+    value: "pending",
+  });
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("status") === "pending" &&
+      url.searchParams.get("limit") === "1",
+  );
+  await proposalFilters.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL("/knowledge/proposals?limit=1");
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "ru", url: new URL(recordUrl).origin },
   ]);
@@ -853,6 +1134,58 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     }),
   ).toBeVisible();
   await revokedPage.close();
+});
+
+test("C5-C7 browser cursor recovery preserves Knowledge and Inbox selection", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await context.addCookies([
+    { name: "NEXT_LOCALE", value: "en", url: baseURL! },
+  ]);
+
+  const cases = [
+    ["/knowledge?q=retained&limit=1", "cursor=one&cursor=two"],
+    [
+      "/knowledge/proposals?status=pending&limit=1",
+      `cursor=${"a".repeat(2049)}`,
+    ],
+    ["/knowledge/reviews?view=history&kind=knowledge", "cursor=one&cursor=two"],
+    ["/inbox?view=history&kind=brain", `cursor=${"a".repeat(2049)}`],
+    ["/knowledge/memory", "cursor=one&cursor=two"],
+    ["/settings/company-grants?limit=1", "cursor=one&cursor=two"],
+  ] as const;
+
+  for (const [selection, malformed] of cases) {
+    await test.step(selection, async () => {
+      await page.goto(
+        `${selection}${selection.includes("?") ? "&" : "?"}${malformed}`,
+      );
+      const main = page.getByRole("main");
+
+      await expect(
+        main
+          .getByText("This page link is no longer valid.", { exact: true })
+          .filter({ visible: true }),
+      ).toBeVisible();
+      await main
+        .getByRole("link", { name: "First page", exact: true })
+        .filter({ visible: true })
+        .click();
+      await expect(page).toHaveURL((url) => {
+        const expected = new URL(selection, baseURL);
+
+        return (
+          url.pathname === expected.pathname &&
+          !url.searchParams.has("cursor") &&
+          [...expected.searchParams].every(
+            ([key, value]) => url.searchParams.get(key) === value,
+          )
+        );
+      });
+    });
+  }
 });
 
 test("K11 issues an account token with independently selected review and vault scopes", async ({

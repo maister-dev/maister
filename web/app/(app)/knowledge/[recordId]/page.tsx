@@ -5,6 +5,7 @@ import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import {
   KnowledgeActor,
   KnowledgeDate,
@@ -16,7 +17,9 @@ import {
 } from "@/components/brain/knowledge-view";
 import { KnowledgeConfirmation } from "@/components/brain/knowledge-decision-controls";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { listKnowledgeRevisions } from "@/lib/brain/knowledge-revisions";
 import { getKnowledgeConflictsPage } from "@/lib/brain/knowledge-conflicts";
@@ -43,15 +46,21 @@ export default async function KnowledgeRecordPage({
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
   const t = await getTranslations("knowledge");
+  const common = await getTranslations("common");
   const { recordId } = await params;
-  const query = knowledgePageParams(await searchParams);
-
-  requireKnowledgeQueryKeys(query, [
-    "revision",
+  const query = knowledgePageParams(await searchParams, [
     "conflictCursor",
     "revisionCursor",
   ]);
+
+  const filters = new URLSearchParams(query);
+
+  filters.delete("conflictCursor");
+  filters.delete("revisionCursor");
+  requireKnowledgeQueryKeys(filters, ["revision", "history"]);
   const selector = knowledgeRecordSelector(recordId, query.get("revision"));
+  const conflictCursor = parseBrowserPageCursor(query.getAll("conflictCursor"));
+  const revisionCursor = parseBrowserPageCursor(query.getAll("revisionCursor"));
   const principal = { kind: "user" as const, userId: user.id };
   const db = getDb();
 
@@ -59,16 +68,20 @@ export default async function KnowledgeRecordPage({
     const record = await getKnowledgeRecord(db, principal, selector);
     const [actions, conflicts, history] = await Promise.all([
       knowledgeRecordActions(db, principal, record.owner, recordId),
-      getKnowledgeConflictsPage(
-        db,
-        principal,
-        { recordId, revision: record.revision },
-        { limit: 20, cursor: query.get("conflictCursor") ?? undefined },
+      readBrowserCursorPage(conflictCursor, () =>
+        getKnowledgeConflictsPage(
+          db,
+          principal,
+          { recordId, revision: record.revision },
+          { limit: 20, cursor: conflictCursor.value },
+        ),
       ),
-      listKnowledgeRevisions(db, principal, recordId, {
-        limit: 20,
-        cursor: query.get("revisionCursor") ?? undefined,
-      }),
+      readBrowserCursorPage(revisionCursor, () =>
+        listKnowledgeRevisions(db, principal, recordId, {
+          limit: 20,
+          cursor: revisionCursor.value,
+        }),
+      ),
     ]);
 
     return { record, actions, conflicts, history };
@@ -76,14 +89,20 @@ export default async function KnowledgeRecordPage({
 
   if (view.state === "unavailable") return <KnowledgeUnavailable />;
   const { record, actions, conflicts, history } = view.value;
-  const historyParams = new URLSearchParams(query);
+  const path = `/knowledge/${encodeURIComponent(recordId)}`;
+  const cursorHref = (
+    key: "revisionCursor" | "conflictCursor",
+    cursor?: string,
+  ) => {
+    const next = new URLSearchParams(query);
+    const revisionHistory = key === "revisionCursor";
 
-  if (history.nextCursor)
-    historyParams.set("revisionCursor", history.nextCursor);
-  const conflictParams = new URLSearchParams(query);
+    if (cursor) next.set(key, cursor);
+    else next.delete(key);
+    if (revisionHistory) next.set("history", "open");
 
-  if (conflicts.nextCursor !== null)
-    conflictParams.set("conflictCursor", conflicts.nextCursor);
+    return `${path}${next.size ? `?${next}` : ""}#${revisionHistory ? "revisions" : "conflicts"}`;
+  };
 
   return (
     <>
@@ -98,13 +117,18 @@ export default async function KnowledgeRecordPage({
       </KnowledgeHeader>
       <details
         className={`${knowledgePanelClass} mb-5`}
-        open={query.has("revisionCursor") || undefined}
+        id="revisions"
+        open={
+          query.has("revisionCursor") ||
+          query.get("history") === "open" ||
+          undefined
+        }
       >
         <summary className="cursor-pointer font-semibold">
           {t("recordRevisions")}
         </summary>
         <ul className="mt-3 space-y-1 text-sm">
-          {history.items.map((entry) => (
+          {history?.items.map((entry) => (
             <li key={entry.revision}>
               <Link
                 aria-current={
@@ -118,14 +142,26 @@ export default async function KnowledgeRecordPage({
             </li>
           ))}
         </ul>
-        {history.nextCursor ? (
-          <Link
-            className="mt-3 inline-block underline"
-            href={`?${historyParams}`}
-          >
-            {t("next")}
-          </Link>
-        ) : null}
+        <CursorPager
+          className="mt-3"
+          firstHref={
+            query.has("revisionCursor")
+              ? cursorHref("revisionCursor")
+              : undefined
+          }
+          labels={{
+            ariaLabel: t("recordRevisions"),
+            first: common("firstPage"),
+            next: common("nextPage"),
+            pageExpired: common("pageExpired"),
+          }}
+          nextHref={
+            history?.nextCursor
+              ? cursorHref("revisionCursor", history.nextCursor)
+              : undefined
+          }
+          pageExpired={history === null}
+        />
       </details>
       {query.has("revision") ? (
         <p className={`${knowledgePanelClass} mb-5 text-sm`}>
@@ -193,9 +229,9 @@ export default async function KnowledgeRecordPage({
               </ul>
             )}
           </section>
-          <section className={knowledgePanelClass}>
+          <section className={knowledgePanelClass} id="conflicts">
             <h2 className="mb-3 font-semibold text-ink">{t("conflicts")}</h2>
-            {conflicts.items.length === 0 ? (
+            {conflicts === null ? null : conflicts.items.length === 0 ? (
               <p className="text-sm text-mute">{t("noConflicts")}</p>
             ) : (
               <ul className="space-y-2 text-sm">
@@ -213,14 +249,26 @@ export default async function KnowledgeRecordPage({
               </ul>
             )}
             <p className="mt-3 text-xs text-mute">{t("conflictLimited")}</p>
-            {conflicts.nextCursor ? (
-              <Link
-                className="mt-3 inline-block text-sm underline"
-                href={`/knowledge/${encodeURIComponent(recordId)}?${conflictParams.toString()}`}
-              >
-                {t("next")}
-              </Link>
-            ) : null}
+            <CursorPager
+              className="mt-3"
+              firstHref={
+                query.has("conflictCursor")
+                  ? cursorHref("conflictCursor")
+                  : undefined
+              }
+              labels={{
+                ariaLabel: t("conflicts"),
+                first: common("firstPage"),
+                next: common("nextPage"),
+                pageExpired: common("pageExpired"),
+              }}
+              nextHref={
+                conflicts?.nextCursor
+                  ? cursorHref("conflictCursor", conflicts.nextCursor)
+                  : undefined
+              }
+              pageExpired={conflicts === null}
+            />
           </section>
           {actions.confirm && !query.has("revision") ? (
             <section className={knowledgePanelClass}>

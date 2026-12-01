@@ -6,11 +6,15 @@ import type {
   WorkTableGroup,
 } from "@/lib/work/work-table-view";
 import type { ReactElement } from "react";
+import type { NumberedPaginationLabels } from "@/components/navigation/numbered-pagination";
 
 import { BookmarkIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 
+import { FilterBar } from "@/components/filters/filter-bar";
+import { useUrlFilters } from "@/components/filters/use-url-filters";
+import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
@@ -31,7 +35,7 @@ export interface WorkTableProjectOption {
 export interface WorkTableLabels extends WorkRowsLabels {
   rowCount: string;
   filters: Record<
-    "project" | "allProjects" | "stage" | "allStages" | "group" | "apply",
+    "project" | "allProjects" | "stage" | "allStages" | "group",
     string
   >;
   empty: Record<"noProjects" | "noRows", string>;
@@ -50,6 +54,11 @@ export interface WorkTableProps {
   labels: WorkTableLabels;
   locale: string;
   now: Date;
+  pagination: {
+    currentPage: number;
+    pageCount: number;
+    labels: NumberedPaginationLabels;
+  };
 }
 
 interface SavedView {
@@ -58,6 +67,7 @@ interface SavedView {
 }
 
 const SAVED_VIEWS_KEY = "maister.work.savedViews";
+const FILTER_DEFAULTS = { project: "", stage: "", group: "none" };
 
 function readSavedViews(): SavedView[] {
   try {
@@ -93,7 +103,17 @@ export function WorkTable({
   labels,
   locale,
   now,
+  pagination,
 }: WorkTableProps): ReactElement {
+  const { clearFilters, hasActiveFilters, isPending, setFilter, values } =
+    useUrlFilters({
+      appliedValues: {
+        project: filters.projectSlug ?? "",
+        stage: filters.stage ?? "",
+        group: filters.groupBy,
+      },
+      defaults: FILTER_DEFAULTS,
+    });
   const isClient = useIsClient();
   // localStorage is read once the client takes over so the server and the first
   // client render agree; saved views are a per-browser convenience, never filter
@@ -132,24 +152,30 @@ export function WorkTable({
     // A container, not a viewport breakpoint: from `md` the rail takes 260px,
     // so this box is 436px wide at a 768px viewport — narrower than at 767.
     <div className="@container flex w-full flex-col gap-4">
-      <form
-        action="/work"
-        className="grid gap-3 rounded-[14px] border border-line bg-paper px-4 py-4 shadow-[var(--shadow-sm)] @min-[640px]:grid-cols-[minmax(160px,1.1fr)_minmax(150px,0.9fr)_minmax(150px,0.9fr)_auto]"
+      <FilterBar
+        hasActiveFilters={hasActiveFilters}
+        isPending={isPending}
+        onClear={clearFilters}
       >
         <SelectField
-          defaultValue={filters.projectSlug ?? ""}
           label={labels.filters.project}
           name="project"
           options={[
             { value: "", label: labels.filters.allProjects },
+            ...(values.project &&
+            !projectOptions.some(({ slug }) => slug === values.project)
+              ? [{ value: values.project, label: labels.empty.noRows }]
+              : []),
             ...projectOptions.map((project) => ({
               value: project.slug,
               label: project.name,
             })),
           ]}
+          size="sm"
+          value={values.project}
+          onChange={(value) => setFilter("project", value)}
         />
         <SelectField
-          defaultValue={filters.stage ?? ""}
           label={labels.filters.stage}
           name="stage"
           options={[
@@ -159,22 +185,22 @@ export function WorkTable({
               label: labels.stage[stage],
             })),
           ]}
+          size="sm"
+          value={values.stage}
+          onChange={(value) => setFilter("stage", value)}
         />
         <SelectField
-          defaultValue={filters.groupBy}
           label={labels.filters.group}
           name="group"
           options={WORK_GROUP_BYS.map((groupBy) => ({
             value: groupBy,
             label: labels.group[groupBy],
           }))}
+          size="sm"
+          value={values.group}
+          onChange={(value) => setFilter("group", value)}
         />
-        <div className="flex items-end">
-          <Button size="md" type="submit" variant="secondary">
-            {labels.filters.apply}
-          </Button>
-        </div>
-      </form>
+      </FilterBar>
 
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-[11px] text-mute">
@@ -256,6 +282,17 @@ export function WorkTable({
           now={now}
         />
       )}
+      <NumberedPagination
+        {...pagination}
+        hrefForPage={(page) => {
+          const query = new URLSearchParams(workTableFiltersToQuery(filters));
+
+          if (page > 1) query.set("page", String(page));
+
+          return query.size ? `/work?${query.toString()}` : "/work";
+        }}
+        surface="inline"
+      />
     </div>
   );
 }

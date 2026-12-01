@@ -10,7 +10,9 @@ Find execution history or fix the specific blocker without confusing an agent in
 
 
 Agent detail uses shared navigation tabs and history filter controls. The
-filters submit the current tab, status, trigger, and outcome as a GET request.
+history controls apply status, trigger, and outcome immediately.
+Clear restores the unfiltered History tab. First keeps the current filters.
+History and Attempts offer First on a continuation and Next when available.
 The retry dialog keeps focus inside while a batch is submitting. The history
 selection controls preserve each selected failed run until the operator clears it.
 
@@ -37,6 +39,9 @@ prompts the user to reload. A successful save gives a check-mark notification.
 
 The Memory tab browses current notes by path and shows revisions for the
 selected note. Links retain the selected path, page or revision in the URL.
+Search applies after a short pause. Results, tags and backlinks each have
+First and Next links that keep the other streams’ selections. An expired
+continuation offers First on the affected stream.
 Readers with `readRepoFiles` can view content. Users with `editSettings` can
 create, edit, rename, delete, clear or restore a revision. Markdown edits use
 a modal with the loaded revision and hash. On a conflict, the modal keeps

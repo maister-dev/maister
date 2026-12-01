@@ -10,7 +10,7 @@ import type { OverviewTable as OverviewTableModel } from "@/lib/queries/observat
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import en from "@/messages/en.json";
 import ru from "@/messages/ru.json";
@@ -25,6 +25,10 @@ import {
 } from "@/components/observatory/quality-tables";
 import { emptyOverviewCounts } from "@/lib/queries/observatory-overview";
 import { parseObservatorySearchParams } from "@/lib/observatory/filters";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn() }),
+}));
 
 const NOW = new Date("2026-06-05T12:00:00.000Z");
 const labels = labelsForTest();

@@ -22,6 +22,7 @@ import {
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { RunSourceUnavailable } from "@/components/runs/run-source-unavailable";
 import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import {
   AgentRunHistory,
   AgentAttemptHistory,
@@ -30,6 +31,7 @@ import { AgentMemoryControl } from "@/components/agents/agent-memory-control";
 import { LegacyMemoryReader } from "@/components/agents/legacy-memory-reader";
 import { ProjectAgentDefinitionEditor } from "@/components/agents/project-agent-definition-editor";
 import { ProjectAgentSettings } from "@/components/agents/project-agent-settings";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { listHumanVaultLocations } from "@/lib/agent-memory-vault/human-catalog";
 
 const querySchema = z
@@ -42,14 +44,13 @@ const querySchema = z
     memoryHistoryCursor: z.string().min(1).max(2048).optional(),
     memorySearch: z.string().min(1).max(2000).optional(),
     memoryTag: z.string().min(1).max(128).optional(),
-    memorySearchCursor: z.string().min(1).max(2048).optional(),
-    memoryTagCursor: z.string().min(1).max(2048).optional(),
-    memoryBacklinkCursor: z.string().min(1).max(2048).optional(),
+    memorySearchCursor: z.union([z.string(), z.array(z.string())]).optional(),
+    memoryTagCursor: z.union([z.string(), z.array(z.string())]).optional(),
+    memoryBacklinkCursor: z.union([z.string(), z.array(z.string())]).optional(),
     compare: z.literal("1").optional(),
     tab: z
       .enum(["history", "attempts", "memory", "definition", "settings"])
       .default("history"),
-    cursor: z.string().min(1).max(2048).optional(),
     status: z.preprocess(
       (value) => (value === "" ? undefined : value),
       z.enum(RUN_STATUS_VALUES).optional(),
@@ -97,7 +98,9 @@ export default async function ProjectAgentPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }): Promise<ReactElement> {
   const { slug, agentId } = await params;
-  const parsed = querySchema.safeParse(await searchParams);
+  const { cursor: rawCursor, ...selection } = await searchParams;
+  const cursor = parseBrowserPageCursor(rawCursor);
+  const parsed = querySchema.safeParse(selection);
 
   if (!parsed.success) notFound();
   const query = parsed.data;
@@ -124,22 +127,26 @@ export default async function ProjectAgentPage({
       : null;
   const rawHistory =
     query.tab === "history"
-      ? await getAgentRunHistory(access.db, {
-          projectId: access.projectId,
-          agentId: access.agentId,
-          cursor: query.cursor,
-          status: query.status,
-          triggerSource: query.triggerSource,
-          outcome: query.outcome,
-        })
+      ? await readBrowserCursorPage(cursor, () =>
+          getAgentRunHistory(access.db, {
+            projectId: access.projectId,
+            agentId: access.agentId,
+            cursor: cursor.value,
+            status: query.status,
+            triggerSource: query.triggerSource,
+            outcome: query.outcome,
+          }),
+        )
       : null;
   const rawAttempts =
     query.tab === "attempts"
-      ? await getAgentAttemptHistory(access.db, {
-          projectId: access.projectId,
-          agentId: access.agentId,
-          cursor: query.cursor,
-        })
+      ? await readBrowserCursorPage(cursor, () =>
+          getAgentAttemptHistory(access.db, {
+            projectId: access.projectId,
+            agentId: access.agentId,
+            cursor: cursor.value,
+          }),
+        )
       : null;
 
   const scope = {
@@ -289,12 +296,14 @@ export default async function ProjectAgentPage({
         mode="nav"
       />
       {evidence.unavailable ? <RunSourceUnavailable /> : null}
-      {history ? (
+      {query.tab === "history" ? (
         <AgentRunHistory
           agentId={access.agentId}
           canRetry={access.canRetry}
+          continued={cursor.present}
           newerRunsAvailable={Boolean(
-            query.cursor &&
+            cursor.value &&
+            history &&
             detail.activity.lastLaunched &&
             detail.activity.lastLaunched.at > history.asOf,
           )}
@@ -305,9 +314,10 @@ export default async function ProjectAgentPage({
           triggerSource={query.triggerSource}
         />
       ) : null}
-      {attempts ? (
+      {query.tab === "attempts" ? (
         <AgentAttemptHistory
           agentId={access.agentId}
+          continued={cursor.present}
           page={attempts}
           slug={slug}
         />

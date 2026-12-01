@@ -42,9 +42,8 @@ export interface NowTilesProps {
  * Filtering happens IN PLACE on `/` (`REQ-D3`) — a tile that navigated to
  * `/work` would answer the reader's question by taking the question away.
  *
- * The active tile links back to `/`, so the filter is always reversible from
- * the control that set it. Without that, a filter matching rows would be a trap:
- * `REQ-D6`'s clear affordance only appears when the result is EMPTY.
+ * The active tile links back to `/`, so the filter is reversible from
+ * both the tile and the Desk header.
  */
 function tileHref(stage: WorkInFlightStage, active: boolean): string {
   return active ? "/" : `/?stage=${stage}`;

@@ -2,21 +2,20 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { SpecialistAssignmentStatus } from "@/lib/specialist-assignments/types";
 
-import { FunnelIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getFormatter, getTranslations } from "next-intl/server";
 
-import { SelectField } from "@/components/ui/select-field";
-import { CheckboxField } from "@/components/ui/checkbox-field";
-import { Button } from "@/components/ui/button";
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SpecialistAssignmentForm } from "@/components/specialist-assignments/assignment-form";
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
 import { PageHeader } from "@/components/ui/page-header";
 import { getProjectRole, requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getProjectBySlug } from "@/lib/queries/project";
 import { listAccessibleSpecialistAssignments } from "@/lib/specialist-assignments/pages";
 import { SPECIALIST_ASSIGNMENT_STATUSES } from "@/lib/specialist-assignments/types";
@@ -28,7 +27,7 @@ type SearchParams = {
   status?: string;
   owner?: string;
   mine?: string;
-  cursor?: string;
+  cursor?: string | string[];
 };
 
 const pageSize = 25;
@@ -91,45 +90,43 @@ export default async function SpecialistAssignmentsPage({
     notFound();
   const status = isStatus(query.status) ? query.status : undefined;
   const owner =
-    query.owner === "company" || query.owner === "project"
+    !project && (query.owner === "company" || query.owner === "project")
       ? query.owner
       : undefined;
   const mine = query.mine === "1";
+  const cursor = parseBrowserPageCursor(query.cursor);
   const db = getDb();
   const [choices, page, targets] = await Promise.all([
     listManualSpecialistChoices(db, user.id, project?.id),
-    listAccessibleSpecialistAssignments(
-      db,
-      user.id,
-      {
-        limit: pageSize,
-        ...(query.cursor ? { cursor: query.cursor } : {}),
-      },
-      {
-        ...(project ? { projectId: project.id } : {}),
-        ...(status ? { status } : {}),
-        ...(owner ? { owner } : {}),
-        ...(mine ? { requestedBy: user.id } : {}),
-      },
-    ).catch((error: unknown) => {
-      // A cursor minted for other filters or an older authority starts over.
-      if (isMaisterError(error) && error.code === "CONFIG" && query.cursor)
-        return null;
-      throw error;
-    }),
+    readBrowserCursorPage(cursor, () =>
+      listAccessibleSpecialistAssignments(
+        db,
+        user.id,
+        {
+          limit: pageSize,
+          ...(cursor.value ? { cursor: cursor.value } : {}),
+        },
+        {
+          ...(project ? { projectId: project.id } : {}),
+          ...(status ? { status } : {}),
+          ...(owner ? { owner } : {}),
+          ...(mine ? { requestedBy: user.id } : {}),
+        },
+      ),
+    ),
     listEnabledStandTargets(db, user.id).catch((error: unknown) => {
       if (isMaisterError(error) && error.code === "UNAUTHORIZED") return [];
       throw error;
     }),
   ]);
-  const filterHref = (cursor?: string) => {
+  const filterHref = (nextCursor?: string) => {
     const params = new URLSearchParams();
 
     if (slug) params.set("project", slug);
     if (status) params.set("status", status);
     if (owner) params.set("owner", owner);
     if (mine) params.set("mine", "1");
-    if (cursor) params.set("cursor", cursor);
+    if (nextCursor) params.set("cursor", nextCursor);
     const value = params.toString();
 
     return value
@@ -159,58 +156,42 @@ export default async function SpecialistAssignmentsPage({
           )}
         </div>
       </details>
-      <form
-        action="/specialist-assignments"
-        className="flex flex-wrap items-end gap-3"
-        method="get"
-      >
-        {slug ? <input name="project" type="hidden" value={slug} /> : null}
-        <SelectField
-          defaultValue={status ?? ""}
-          label={t("filterStatus")}
-          name="status"
-          options={[
-            { value: "", label: t("filterAny") },
-            ...SPECIALIST_ASSIGNMENT_STATUSES.map((value) => ({
-              value: String(value),
-              label: t(`status.${value}`),
-            })),
-          ]}
-          size="sm"
-        />
-        {slug ? null : (
-          <SelectField
-            defaultValue={owner ?? ""}
-            label={t("owner")}
-            name="owner"
-            options={[
+      <ListFilterControls
+        applied={{
+          status: status ?? "",
+          ...(!project ? { owner: owner ?? "" } : {}),
+          mine: mine ? "1" : "",
+        }}
+        checkbox={{ key: "mine", label: t("filterMine") }}
+        label={t("title")}
+        preserveParams={["project"]}
+        selects={[
+          {
+            key: "status",
+            label: t("filterStatus"),
+            options: [
               { value: "", label: t("filterAny") },
-              { value: "company", label: t("company") },
-              { value: "project", label: t("project") },
-            ]}
-            size="sm"
-          />
-        )}
-        <CheckboxField defaultSelected={mine} name="mine" value="1">
-          {t("filterMine")}
-        </CheckboxField>
-        <Button size="md" type="submit" variant="secondary">
-          <FunnelIcon aria-hidden="true" className="size-4" />
-          {t("applyFilters")}
-        </Button>
-        {status || owner || mine ? (
-          <Link
-            className="pb-2 text-sm underline"
-            href={
-              slug
-                ? `/specialist-assignments?project=${encodeURIComponent(slug)}`
-                : "/specialist-assignments"
-            }
-          >
-            {t("clearFilters")}
-          </Link>
-        ) : null}
-      </form>
+              ...SPECIALIST_ASSIGNMENT_STATUSES.map((value) => ({
+                value: String(value),
+                label: t(`status.${value}`),
+              })),
+            ],
+          },
+          ...(!project
+            ? [
+                {
+                  key: "owner",
+                  label: t("owner"),
+                  options: [
+                    { value: "", label: t("filterAny") },
+                    { value: "company", label: t("company") },
+                    { value: "project", label: t("project") },
+                  ],
+                },
+              ]
+            : []),
+        ]}
+      />
       {page === null ? (
         <CursorPager
           pageExpired
@@ -277,7 +258,7 @@ export default async function SpecialistAssignmentsPage({
       )}
       {page ? (
         <CursorPager
-          firstHref={query.cursor ? filterHref() : undefined}
+          firstHref={cursor.present ? filterHref() : undefined}
           labels={{
             ariaLabel: t("pagination"),
             first: t("firstPage"),

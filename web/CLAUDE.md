@@ -1056,7 +1056,7 @@ keeps long human reviews from being penalized for thinking time.
 
 ### Styling
 
-- Tailwind 4 utility classes. Use HeroUI `Button`, `Card`, `Modal`, `Input`, `Navbar` etc. via the shared wrappers in `components/ui/*` (`button.tsx`, `select-field.tsx`, `text-field.tsx`, `checkbox-field.tsx`, `status-chip.tsx`, `modal.tsx` `ModalSurface`, `popover-surface.tsx` `PopoverSurface`, `page-header.tsx`), `components/filters/*` (`FilterBar`, `useUrlFilters`, `ClearFiltersButton`), and `components/navigation/*` (`Tabs`, `NumberedPagination`, `CursorPager` — use `NumberedPagination` when `total` is known and `CursorPager` only for cursor-only lists) instead of hand-rolling. Exception: `components/workbench/lifecycle-actions.tsx` owns a custom accessible lifecycle dialog matched to the compact workbench surface; preserve that convention unless the whole surface is redesigned.
+- Tailwind 4 utility classes. Use HeroUI `Button`, `Card`, `Modal`, `Input`, `Navbar` etc. via the shared wrappers in `components/ui/*` (`button.tsx`, `select-field.tsx`, `text-field.tsx`, `checkbox-field.tsx`, `status-chip.tsx`, `modal.tsx` `ModalSurface`, `popover-surface.tsx` `PopoverSurface`, `page-header.tsx`), `components/filters/*` (`FilterBar`, `useUrlFilters`, `ClearFiltersButton`), and `components/navigation/*` (`Tabs`, `NumberedPagination`, `CursorPager` — use `NumberedPagination` for page-number-addressable readers with a filtered total and `CursorPager` for keyset readers, including those that report totals) instead of hand-rolling. Exception: `components/workbench/lifecycle-actions.tsx` owns a custom accessible lifecycle dialog matched to the compact workbench surface; preserve that convention unless the whole surface is redesigned.
 - For variant-based class composition use `tailwind-variants` (`tv(...)`), mirroring `components/ui/primitives.ts`.
 - Dark variant is declared in `styles/globals.css` as `@custom-variant dark (&:is(.dark *))`. Use `dark:` prefix as usual.
 - Class merging: `clsx` is fine for ad-hoc combos (already in the layout); for variant APIs use `tailwind-variants`.
@@ -1135,7 +1135,15 @@ Reach for it before hand-rolling another `Record<string, string>` editor.
   app-wide via the `@layer base` rule in `styles/globals.css` — don't add
   per-button `cursor-pointer`.
 
-### UI affordance conventions
+#### Panel continuation
+
+Use a compact secondary `Button` for bounded, in-place exploration inside a
+panel, drawer, or popover. Set `isPending` and guard repeat activation while
+a continuation is in flight. Hide the action on the last page. Preserve each
+surface's established replacement or append behavior and its focus and retry
+handling. Use the shared numbered or cursor pager for full-page lists.
+
+## UI affordance conventions
 
 A visual affordance is read faster than a word — favour glyphs.
 

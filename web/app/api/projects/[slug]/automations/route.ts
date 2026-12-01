@@ -7,6 +7,7 @@ import { z } from "zod";
 import { errorResponse, resolveProject } from "@/lib/api/project-route-helpers";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
+import { automationListKindSchema } from "@/lib/scheduled-launches/automation-list-selection";
 import { listProjectAutomations } from "@/lib/scheduled-launches/queries";
 
 const log = pino({
@@ -16,6 +17,7 @@ const log = pino({
 
 const querySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(25),
+  kind: automationListKindSchema.optional(),
   cursor: z.string().min(1).max(512).optional(),
 });
 
@@ -32,12 +34,14 @@ export async function GET(
     const project = await resolveProject(slug);
 
     await requireProjectAction(project.id, "readBoard");
+    const kinds = req.nextUrl.searchParams.getAll("kind");
     const parsedQuery = querySchema.safeParse({
       limit: req.nextUrl.searchParams.get("limit") ?? undefined,
       cursor: req.nextUrl.searchParams.get("cursor") ?? undefined,
+      kind: kinds[0],
     });
 
-    if (!parsedQuery.success) {
+    if (kinds.length > 1 || !parsedQuery.success) {
       throw new MaisterError("CONFIG", "automation page query is invalid");
     }
     const query = parsedQuery.data;
@@ -47,6 +51,7 @@ export async function GET(
       projectSlug: slug,
       limit: query.limit,
       cursor: query.cursor,
+      ...(query.kind && { kind: query.kind }),
     });
 
     return NextResponse.json(page);

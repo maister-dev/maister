@@ -448,6 +448,63 @@ describe("execution event lag read model", () => {
     ).toBe(22);
   });
 
+  it("C18 seeks backward from a third poison page and from an empty continuation", async () => {
+    await database.pool.query(
+      `INSERT INTO execution_event_consumers (consumer_name, run_id, state)
+       SELECT 'test-reverse-' || n, $1, 'poisoned' FROM generate_series(1, 21) n`,
+      [runIds[0]],
+    );
+    try {
+      const args = { db: database.db, health, now: NOW };
+      const first = (await collectExecutionEventLag(args)).poison;
+      const second = (
+        await collectExecutionEventLag({
+          ...args,
+          poisonAfter: first.nextAfter!,
+        })
+      ).poison;
+      const third = (
+        await collectExecutionEventLag({
+          ...args,
+          poisonAfter: second.nextAfter!,
+        })
+      ).poison;
+
+      expect(second).toMatchObject({
+        total: 43,
+        displayed: 20,
+        previousAfter: null,
+      });
+      expect(third).toMatchObject({
+        total: 43,
+        displayed: 3,
+        nextAfter: null,
+        previousAfter: first.nextAfter,
+      });
+      const resumed = (
+        await collectExecutionEventLag({
+          ...args,
+          poisonAfter: third.previousAfter!,
+        })
+      ).poison;
+
+      expect(resumed.rows).toEqual(second.rows);
+      const empty = (
+        await collectExecutionEventLag({
+          ...args,
+          poisonAfter: { runId: "zzzz", consumerName: "zzzz" },
+        })
+      ).poison;
+
+      expect(empty).toMatchObject({ total: 43, rows: [], nextAfter: null });
+      expect(empty.previousAfter).not.toBeNull();
+    } finally {
+      await database.pool.query(
+        "DELETE FROM execution_event_consumers WHERE consumer_name LIKE 'test-reverse-%'",
+      );
+    }
+  });
+
   it("uses the run-sequence index for bounded horizon reads", async () => {
     await database.pool.query("ANALYZE execution_events");
     const explained = await database.db.execute(

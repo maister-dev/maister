@@ -14,13 +14,13 @@ Project viewers see safe metadata/statuses. Members need `readRepoFiles` for pro
 
 ## Navigation
 
-Enter from the project Incoming tab. Request rows link to task details, where the original source prompt, assessment evidence and local clarification are separate. URL incoming_state/page survives navigation and reload. Assessment bodies require editTask plus readRepoFiles.
+Enter from the project Incoming tab. Request rows link to task details, where the original source prompt, assessment evidence and local clarification are separate. URL incoming_state/page survives navigation and reload. The list controls apply state changes immediately and return to page one. Assessment bodies require editTask plus readRepoFiles.
 
 ## Layout & regions
 
 Incoming is separate from accepted Backlog and personal Inbox. URL incoming_state
 filters: unassessed, needs_information, needs_review, not_actionable; page contains
-25 rows, bounded to 1,000 pages. Rows show source, qualification state/freshness,
+25 rows, bounded to 1,000 pages. The numbered pager uses the count of the same filtered requests. A page beyond the reachable results renders the last reachable page. Rows show source, qualification state/freshness,
 next action and task link. Details show immutable assessment history, evidence
 SHA, targeted question and qualified routing separately.
 

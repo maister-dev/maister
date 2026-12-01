@@ -2,30 +2,19 @@ import type { TokenAuditEntry } from "@/lib/tokens/audit-list";
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-
-// ---------------------------------------------------------------------------
-// CONTRACT under test — surfacing token_audit_log in the project Integrations
-// tab (point 2). The implementor MUST create
-// `@/components/board/panels/token-audit-table` exporting:
-//
-//   1. TokenAuditLabels — the prop type carrying every visible string.
-//   2. TokenAuditTable({ slug, rows, total, page, pageSize, filters,
-//        tokenOptions, labels }) — a PURE, hook-free presentational component
-//        (renderToStaticMarkup-safe). It renders, per row, the actor label,
-//        method, endpoint, scope used, a result label, and status code.
-//        Renders the `empty` message when rows=[]. Renders a GET-form filter
-//        (token + result) and URL-synchronized pagination links that ALWAYS
-//        carry `tab=integrations` and preserve the active filters.
-//
-// The audit log is read-only and admin-only; the async Server Component that
-// wires getTranslations is NOT tested here (not renderToStaticMarkup-safe).
-// ---------------------------------------------------------------------------
+import { describe, expect, it, vi } from "vitest";
 
 import {
   TokenAuditTable,
   type TokenAuditLabels,
 } from "@/components/board/panels/token-audit-table";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/projects/demo",
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 
 const labels: TokenAuditLabels = {
   title: "Token activity",
@@ -43,7 +32,7 @@ const labels: TokenAuditLabels = {
   filterAny: "Any",
   resultOk: "OK",
   resultError: "Error",
-  apply: "Apply",
+  unavailableToken: "Unavailable token",
   pagePrev: "Prev",
   pageNext: "Next",
   pageLabel: "Page {page}",
@@ -122,8 +111,19 @@ describe("TokenAuditTable — renders audit entries", () => {
   it("renders the token filter option names and result filter labels", () => {
     expect(html).toContain("personal-agent");
     expect(html).toContain(labels.filterResult);
-    expect(html).toContain(labels.apply);
+    expect(html).not.toContain("<form");
   });
+});
+
+it("shows an unavailable token as the active filter and keeps Clear available", () => {
+  const html = render({
+    rows: [],
+    total: 0,
+    filters: { tokenId: "recently-retired" },
+  });
+
+  expect(html).toContain(labels.unavailableToken);
+  expect(html).toContain("clearFilters");
 });
 
 describe("TokenAuditTable — empty state", () => {

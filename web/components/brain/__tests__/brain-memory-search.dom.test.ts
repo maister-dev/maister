@@ -8,14 +8,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const router = vi.hoisted(() => ({ replace: vi.fn() }));
 
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
+  usePathname: () => "/projects/demo%20project",
+  useSearchParams: () =>
+    new URLSearchParams(
+      "tab=brain&sourceQuery=reference&sourcePage=2&brainItem=selected",
+    ),
 }));
 
-import {
-  BrainMemorySearch,
-  projectBrainSearchHref,
-} from "@/components/brain/brain-memory-search";
+import { BrainMemorySearch } from "@/components/brain/brain-memory-search";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -33,10 +37,8 @@ function mount(): HTMLDivElement {
   act(() => {
     root.render(
       createElement(BrainMemorySearch, {
-        action: "Search",
         placeholder: "Search memory",
         query: "",
-        slug: "demo project",
       }),
     );
   });
@@ -58,6 +60,7 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 
 afterEach(async () => {
   router.replace.mockReset();
+  vi.useRealTimers();
 
   for (const root of roots.splice(0)) {
     await act(async () => root.unmount());
@@ -65,38 +68,23 @@ afterEach(async () => {
 });
 
 describe("BrainMemorySearch", () => {
-  it("updates the query through client navigation without a native submit", () => {
+  it("debounces memory search, resets the selected memory and preserves sources", async () => {
+    vi.useFakeTimers();
     const container = mount();
-    const form = container.querySelector<HTMLFormElement>(
-      '[data-testid="brain-memory-search"]',
-    );
-    const input = form?.querySelector<HTMLInputElement>(
+    const input = container.querySelector<HTMLInputElement>(
       'input[name="brain_query"]',
     );
 
-    expect(form).not.toBeNull();
     expect(input).not.toBeNull();
-    setInputValue(input as HTMLInputElement, "architecture & memory");
+    setInputValue(input!, "architecture & memory");
 
-    const submitEvent = new Event("submit", {
-      bubbles: true,
-      cancelable: true,
-    });
+    await act(() => vi.advanceTimersByTimeAsync(299));
+    expect(router.replace).not.toHaveBeenCalled();
 
-    act(() => {
-      form?.dispatchEvent(submitEvent);
-    });
-
-    expect(submitEvent.defaultPrevented).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1));
     expect(router.replace).toHaveBeenCalledWith(
-      "/projects/demo%20project?tab=brain&brain_query=architecture+%26+memory",
+      "/projects/demo%20project?brain_query=architecture+%26+memory&sourcePage=2&sourceQuery=reference&tab=brain",
       { scroll: false },
-    );
-  });
-
-  it("omits an empty query from the client-navigation URL", () => {
-    expect(projectBrainSearchHref("demo", "   ")).toBe(
-      "/projects/demo?tab=brain",
     );
   });
 });

@@ -8,6 +8,13 @@
   `web/components/board/launch-popover.tsx`, and
   `web/components/board/project-tabs.tsx`.
 
+## List navigation
+
+The tabs apply the group on the server. All omits `kind`. One-time
+launches, recurring schedules and agent automations use their own URL selection
+and continuation. Reload and browser history restore the selected tab.
+Load More and refresh after a mutation use the current selection.
+
 ## JTBD
 
 When I need a configured task to start later, I want to create and understand
@@ -54,8 +61,10 @@ documented future retirement, not a second surface.
   one-time task launch, recurring task schedule, agent cron, and agent event.
   It shows only effective target, timing, state, safe latest outcome, and a
   resulting Run link when present. The initial bounded page exposes **Load
-  more** while its opaque cursor has another page; a mutation refreshes the
-  first page and replaces that cursor.
+  more** while its opaque cursor has another page. A successful mutation
+  refreshes the first page for the group selected when it completes. If the
+  current page's evidence is unavailable, the group tabs stay available so a
+  reader can switch to an allowed group.
 - **One-time detail/actions** retain the latest ETag/revision. Pending rows may
   edit, cancel, or Run now; claimed and terminal rows expose their outcome but
   no misleading action. Conflicts refresh the safe latest DTO.
@@ -93,7 +102,9 @@ message is displayed as user-facing text.
 
 ## Data and APIs
 
-- Aggregate: `GET /api/projects/{slug}/automations?limit=&cursor=`.
+- Aggregate: `GET /api/projects/{slug}/automations?kind=&limit=&cursor=`.
+  `kind` is optional and accepts `one_time_task_launch`,
+  `recurring_task_schedule`, or `agent`. Omit it for All.
 - Detail: `GET /api/projects/{slug}/automations/{kind}/{id}`.
 - One-time intent: `POST /api/projects/{slug}/scheduled-launches`, then
   `GET/PATCH /api/projects/{slug}/scheduled-launches/{id}` and

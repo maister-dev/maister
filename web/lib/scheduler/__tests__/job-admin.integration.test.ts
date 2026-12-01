@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "@/lib/db/schema";
 import {
   listCoreSchedulerStatusRows,
+  listSchedulerStatusPage,
   listSchedulerStatusRows,
 } from "@/lib/queries/scheduler";
 import {
@@ -105,6 +106,58 @@ describe("scheduler job admin service integration", () => {
     for (const row of core) {
       expect(row.nextRunAt).toBeInstanceOf(Date);
     }
+  });
+
+  it("C17 counts before paging and finds disabled jobs beyond the old limit", async () => {
+    await pool.query(
+      `INSERT INTO scheduler_jobs(id, job_kind, cadence_interval_seconds, next_run_at)
+       SELECT 'due-' || lpad(n::text, 3, '0'), 'system_sweep', 60, '2026-01-01'::timestamptz
+       FROM generate_series(1, 203) n`,
+    );
+    await pool.query(
+      `INSERT INTO scheduler_jobs(id, job_kind, cadence_interval_seconds, next_run_at, disabled_at)
+       VALUES ('disabled-match', 'domain_event_dispatch', 60, '2026-02-01', '2026-02-01')`,
+    );
+    await pool.query(
+      `INSERT INTO scheduler_job_runs(id,job_id,job_kind,status,claimed_at,lease_expires_at,error_code)
+       VALUES ('attempt-a','disabled-match','domain_event_dispatch','Succeeded','2026-02-01','2026-02-01',NULL),
+              ('attempt-b','disabled-match','domain_event_dispatch','Failed','2026-02-01','2026-02-01','fixture-failure')`,
+    );
+    const head = await listSchedulerStatusRows({ db, limit: 200 });
+    const input = { db: testDatabase.db, page: 999 };
+    const all = await listSchedulerStatusPage(input);
+    const disabled = await listSchedulerStatusPage({
+      ...input,
+      jobKind: "domain_event_dispatch",
+      state: "disabled",
+    });
+    const empty = await listSchedulerStatusPage({
+      ...input,
+      jobKind: "domain_event_dispatch",
+      state: "active",
+    });
+
+    expect(head).toHaveLength(200);
+    expect(head.map(({ id }) => id)).not.toContain("disabled-match");
+    expect(all).toMatchObject({ total: 204, page: 5, pageCount: 5 });
+    expect(all.rows.map(({ id }) => id)).toEqual([
+      "due-201",
+      "due-202",
+      "due-203",
+      "disabled-match",
+    ]);
+    expect(disabled).toMatchObject({
+      total: 1,
+      page: 1,
+      rows: [
+        {
+          id: "disabled-match",
+          lastStatus: "Failed",
+          lastErrorCode: "fixture-failure",
+        },
+      ],
+    });
+    expect(empty).toMatchObject({ total: 0, page: 1, rows: [] });
   });
 
   it("creates a job that surfaces in the status list", async () => {

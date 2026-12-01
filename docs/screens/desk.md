@@ -51,6 +51,8 @@ One column at **every** width, top to bottom (`REQ-D21`, ADR-174 D1) — **(Impl
 1. **Header** — eyebrow and title. No digest sentence, no period, no window
    selector: the Desk answers "what is true now", and a windowed number answers a
    different question (ADR-174 D3).
+   C4 (Implemented): Clear filters appears here for an active in-flight stage,
+   including when the filtered list is empty.
 2. **Now strip** — five tiles, one per `WORK_IN_FLIGHT_STAGES` member
    (`Queued`, `Executing`, `WaitingOnHuman`, `Review`, `Crashed`), in that order.
    All five render at zero; tiles that appear and disappear destroy the fixed

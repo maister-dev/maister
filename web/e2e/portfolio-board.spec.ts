@@ -67,6 +67,30 @@ test("E2E-NAV-03 portfolio and project board expose seeded acceptance work", asy
     "Acceptance review pending",
   );
 
+  const layouts = page.getByRole("group", { name: "layout" });
+  const retainedTask = board.getByRole("link", {
+    name: "Acceptance backlog launch",
+    exact: true,
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    page.getByRole("button", { name: /^(flow|agent|prio|touched):/i }),
+  ).toHaveCount(0);
+  for (const [name, layout] of [
+    ["swimlanes", "swimlanes"],
+    ["list", "list"],
+    ["board", "board"],
+  ] as const) {
+    const button = layouts.getByRole("button", { name, exact: true });
+
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect(board).toHaveAttribute("data-layout", layout);
+    await expect(retainedTask).toBeVisible();
+  }
+  await page.setViewportSize({ width: 1366, height: 768 });
+
   await page.getByRole("tab", { name: /Activity/i }).click();
   await expect(page).toHaveURL(/tab=activity/);
   await expect(page.getByText("Activity").first()).toBeVisible();

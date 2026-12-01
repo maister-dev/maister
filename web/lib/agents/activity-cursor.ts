@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 import { z } from "zod";
 
-import { MaisterError } from "@/lib/errors";
+import { InvalidKeysetCursorError } from "@/lib/keyset-cursor";
 import { cursorSignature } from "@/lib/cursor-signature";
 
 const cursorSchema = z.tuple([
@@ -51,7 +51,7 @@ export function decodeAgentActivityCursor(
     parts.length !== 2 ||
     !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))
   ) {
-    throw new MaisterError("CONFIG", "Invalid agent history cursor");
+    throw new InvalidKeysetCursorError("Invalid agent history cursor");
   }
   const expected = cursorSignature("maister.agent-activity.v1", parts[0]);
   const signature = Buffer.from(parts[1], "base64url");
@@ -60,14 +60,16 @@ export function decodeAgentActivityCursor(
     signature.length !== expected.length ||
     !timingSafeEqual(signature, expected)
   ) {
-    throw new MaisterError("CONFIG", "Invalid agent history cursor signature");
+    throw new InvalidKeysetCursorError(
+      "Invalid agent history cursor signature",
+    );
   }
   let value: unknown;
 
   try {
     value = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
   } catch {
-    throw new MaisterError("CONFIG", "Invalid agent history cursor payload");
+    throw new InvalidKeysetCursorError("Invalid agent history cursor payload");
   }
   const parsed = cursorSchema.safeParse(value);
 
@@ -76,8 +78,7 @@ export function decodeAgentActivityCursor(
     parsed.data[1] !== cursorScope(scope) ||
     parsed.data[3] > parsed.data[2]
   ) {
-    throw new MaisterError(
-      "CONFIG",
+    throw new InvalidKeysetCursorError(
       "Agent history cursor does not match this project, agent or filters",
     );
   }

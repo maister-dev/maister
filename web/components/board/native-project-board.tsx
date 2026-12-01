@@ -14,12 +14,6 @@ export async function NativeProjectBoard(
   return (
     <BoardTools
       labels={{
-        filterFlow: t("filterFlow"),
-        filterAgent: t("filterAgent"),
-        filterPrio: t("filterPrio"),
-        filterTouched: t("filterTouched"),
-        filterAny: t("filterAny"),
-        touchedValue: "7d",
         layout: t("layout"),
         layoutBoard: t("layoutBoard"),
         layoutSwimlanes: t("layoutSwimlanes"),

@@ -15,20 +15,27 @@ export type KnowledgePageQuery = Readonly<
 
 export function knowledgePageParams(
   query: KnowledgePageQuery,
+  cursorKeys: readonly string[] = [],
 ): URLSearchParams {
   const params = new URLSearchParams();
 
   for (const [key, value] of Object.entries(query)) {
-    if (Array.isArray(value))
+    if (value === undefined) continue;
+    if (cursorKeys.includes(key)) {
+      for (const occurrence of typeof value === "string" ? [value] : value)
+        params.append(key, occurrence);
+    } else if (typeof value !== "string") {
       throw new MaisterError("CONFIG", "Repeated knowledge filter");
-    if (typeof value === "string" && value !== "") params.set(key, value);
+    } else if (value !== "") {
+      params.set(key, value);
+    }
   }
 
   return params;
 }
 
-function nativeParams(query: KnowledgePageQuery): URLSearchParams {
-  const params = knowledgePageParams(query);
+function nativeParams(query: URLSearchParams): URLSearchParams {
+  const params = new URLSearchParams(query);
   const owner = knowledgeOwnerSelection(params.get("owner") ?? undefined);
 
   params.delete("owner");
@@ -46,12 +53,12 @@ function nativeParams(query: KnowledgePageQuery): URLSearchParams {
 }
 
 export function knowledgeSearchPageQuery(
-  query: KnowledgePageQuery,
+  query: URLSearchParams,
 ): KnowledgeSearch {
   return knowledgeSearchFromUrl(nativeParams(query));
 }
 export function knowledgeReviewPageQuery(
-  query: KnowledgePageQuery,
+  query: URLSearchParams,
 ): KnowledgeProposalList {
   return knowledgeProposalsFromUrl(nativeParams(query));
 }
@@ -59,11 +66,12 @@ export function knowledgeReviewPageQuery(
 export function knowledgeContinuationHref(
   path: string,
   params: URLSearchParams,
-  cursor: string,
+  cursor?: string,
 ): string {
   const next = new URLSearchParams(params);
 
-  next.set("cursor", cursor);
+  if (cursor !== undefined) next.set("cursor", cursor);
+  else next.delete("cursor");
 
-  return `${path}?${next.toString()}`;
+  return next.size ? `${path}?${next.toString()}` : path;
 }

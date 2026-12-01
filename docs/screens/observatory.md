@@ -119,20 +119,14 @@ That table is the FILTER contract, not just the render one: a param the view
 does not own is dropped when the URL is parsed, so a bookmark or a stale link
 cannot narrow the page through a control it does not show.
 
-Presets, selects and date inputs commit on `change`; free-text fields commit on
-blur or Enter. Clearing a field removes its param. Changing a second control
-before the first has come back keeps BOTH changes: each commit composes onto the
-edits still in flight, so a fast reader never watches one of their own choices
-disappear. The view tabs read the same in-flight patch, so clicking one right
-after a filter change — or clicking one WHILE a text field is focused, which
-blurs and commits it — lands on the new view with that change applied, not
-merely displayed. The bar renders the
-**effective** period, so a clamped or dropped custom range is visible rather than
-silently ignored. A free-text field whose text is NOT in the URL — typed but not
-committed, or stranded by the blur-then-tab sequence a view click causes — keeps
-its text (that is the point of mounting the bar once) and says so in a hint
-beside it, so the bar never shows a filter the page is not applying. The behavioral contract for this pattern lives in
-[`components.md`](components.md) → "Auto-apply filter bar".
+Presets and selects apply immediately. The date controls apply a complete
+range together and show the effective UTC dates after clamping. Flow, node and
+artifact search apply after 300 ms of inactivity. A field’s Clear removes that
+field immediately. The bar’s Clear restores the 30-day period, the default Run
+kind, all visible projects in the portfolio, and no drill-down filters. It
+keeps the current view and project path. View links carry pending changes and
+drafts that the destination supports. Browser history discards unapplied
+drafts and restores the URL selection. See [shared filter controls](components.md).
 
 ### Existing regions
 
@@ -185,7 +179,7 @@ insufficient, never estimated.
   previous content stays visible and nothing is cleared.
 - **Uncommitted draft** — a free-text field holds text the URL does not carry.
   The value stays on screen and an accessible hint (`aria-describedby`) says it
-  is not applied; blur or Enter commits it.
+  is awaiting the debounce or navigation.
 - **View × run kind not applicable** — with `runKind ∈ {scratch, agent}`, the
   Quality and Harness views render the flow-ledger not-applicable state as the
   **whole** view. Overview and Cost stay fully populated for those kinds.

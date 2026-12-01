@@ -286,7 +286,7 @@ export async function listAdminUsers(
     })
     .from(users)
     .where(built.where)
-    .orderBy(desc(users.createdAt))
+    .orderBy(desc(users.createdAt), desc(users.id))
     .$dynamic();
 
   if (input.limit !== undefined) query = query.limit(input.limit);

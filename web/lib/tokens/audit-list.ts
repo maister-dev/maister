@@ -3,6 +3,7 @@ import "server-only";
 import { and, desc, eq, sql } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
+import { resolveOffsetPage } from "@/lib/numbered-page";
 import * as schemaModule from "@/lib/db/schema";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -43,7 +44,6 @@ export async function listTokenAudit(
 ): Promise<{ rows: TokenAuditEntry[]; total: number; page: number }> {
   const d = (db ?? getDb()) as unknown as { select: any };
 
-  const page = Math.max(filters.page ?? 1, 1);
   const conditions: unknown[] = [eq(tokenAuditLog.project_id, projectId)];
 
   if (filters.tokenId) {
@@ -59,6 +59,13 @@ export async function listTokenAudit(
     .select({ count: sql`count(*)::int` })
     .from(tokenAuditLog)
     .where(where)) as Array<{ count: number }>;
+
+  const total = Number(totalRows[0]?.count ?? 0);
+  const { page } = resolveOffsetPage(
+    filters.page ?? 1,
+    total,
+    TOKEN_AUDIT_PAGE_SIZE,
+  );
 
   const rows = (await d
     .select({
@@ -100,7 +107,7 @@ export async function listTokenAudit(
       statusCode: r.statusCode,
       createdAt: r.createdAt,
     })),
-    total: Number(totalRows[0]?.count ?? 0),
+    total,
     page,
   };
 }

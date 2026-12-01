@@ -4,59 +4,63 @@ import type {
   ObservatoryCurrent,
   ObservatoryHrefPatch,
 } from "@/lib/observatory/href";
+import type { ObservatoryDrilldownKey } from "@/lib/observatory/views";
 import type { ReactElement, ReactNode } from "react";
 
+import { useRouter } from "next/navigation";
 import {
   createContext,
+  useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  useTransition,
 } from "react";
 
-import { buildObservatoryHref } from "@/lib/observatory/href";
+import {
+  buildObservatoryHref,
+  observatoryResetPatch,
+} from "@/lib/observatory/href";
+import { OBSERVATORY_DRILLDOWN_KEYS } from "@/lib/observatory/views";
+import { useLatestRef } from "@/lib/use-latest-ref";
 
-/**
- * The filter edits that have been committed but have not come back yet
- * (ADR-178 D7).
- *
- * `current` is a SERVER value: it only changes when a round-trip lands. Anything
- * that builds a URL from it alone — a second control, or a view tab whose
- * `<Link>` href the server rendered — builds it from a state the reader has
- * already moved on from, and silently drops what they did in between. Clicking
- * a period preset and then a view tab lost the period; the tab's href predated
- * the preset by construction.
- *
- * So the patch lives ABOVE both the bar and the tabs. It is held as state, not
- * only as a ref, because the tab hrefs have to re-render once it changes — a
- * ref would keep the bar correct and leave the tabs exactly as wrong as before.
- * The ref mirror exists for the other half: two commits inside one tick must
- * compose, and `useState` has not applied the first yet when the second runs.
- */
+type Drafts = Partial<Record<ObservatoryDrilldownKey, string>>;
 interface ObservatoryFilterStateValue {
-  /** Committed, not yet reflected by a server render. */
   pending: ObservatoryHrefPatch;
-  /** Merge `patch` in; returns the composed patch to navigate with. */
-  commit: (patch: ObservatoryHrefPatch) => ObservatoryHrefPatch;
+  drafts: Drafts;
+  isPending: boolean;
+  commit: (patch: ObservatoryHrefPatch) => void;
+  setDraft: (key: ObservatoryDrilldownKey, value: string) => void;
+  clear: () => void;
+  prepareView: (href: string) => void;
 }
 
-// No default value. A permissive one would let a surface that forgot the
-// provider keep working while silently dropping every composed edit — the same
-// shape of invisible degradation this whole change removes. A missing provider
-// is a wiring mistake and says so at the first render.
 const ObservatoryFilterStateContext =
   createContext<ObservatoryFilterStateValue | null>(null);
 
 export function useObservatoryFilterState(): ObservatoryFilterStateValue {
   const value = useContext(ObservatoryFilterStateContext);
 
-  if (value === null) {
+  if (value === null)
     throw new Error(
       "Observatory filter controls must render inside <ObservatoryFilterState>",
     );
-  }
 
   return value;
+}
+
+function textPatch(drafts: Drafts): ObservatoryHrefPatch {
+  const result: ObservatoryHrefPatch = {};
+
+  for (const key of OBSERVATORY_DRILLDOWN_KEYS) {
+    const value = drafts[key];
+
+    if (value !== undefined) result[key] = value.trim() || null;
+  }
+
+  return result;
 }
 
 export function ObservatoryFilterState({
@@ -68,38 +72,120 @@ export function ObservatoryFilterState({
   current: ObservatoryCurrent;
   pathname: string;
 }): ReactElement {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
   const [pending, setPending] = useState<ObservatoryHrefPatch>({});
+  const [drafts, setDrafts] = useState<Drafts>({});
   const pendingRef = useRef<ObservatoryHrefPatch>({});
-  // The URL this server state represents. Its changing is the ONLY evidence a
-  // navigation landed: a transition whose scope schedules no state update
-  // settles before the page it asked for arrives, so `isPending` is not.
+  const draftRef = useRef<Drafts>({});
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requested = useRef(new Set<string>());
+  const target = useRef<string | null>(null);
   const currentHref = buildObservatoryHref(pathname, current);
+  const landed = useRef(currentHref);
 
-  // Either the patch arrived, or the reader went somewhere else entirely (Back,
-  // a heatmap drill-down). Both spend it — replaying it onto the next edit would
-  // re-impose a filter the URL no longer carries. Leaving an already-empty
-  // patch alone keeps React from re-rendering the tabs on every landing.
-  const [landedHref, setLandedHref] = useState(currentHref);
-
-  if (landedHref !== currentHref) {
-    setLandedHref(currentHref);
-    if (Object.keys(pending).length > 0) setPending({});
-  }
-  useLayoutEffect(() => {
+  const cancelTimer = useCallback(() => {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+  }, []);
+  const clearDrafts = useCallback(() => {
+    cancelTimer();
+    draftRef.current = {};
+    setDrafts({});
+  }, [cancelTimer]);
+  const clearPending = useCallback(() => {
     pendingRef.current = {};
-  }, [currentHref]);
+    target.current = null;
+    requested.current.clear();
+    setPending({});
+  }, []);
 
-  const commit = (patch: ObservatoryHrefPatch): ObservatoryHrefPatch => {
-    const merged = { ...pendingRef.current, ...patch };
+  useLayoutEffect(() => {
+    if (currentHref === landed.current) return;
+    landed.current = currentHref;
 
-    pendingRef.current = merged;
-    setPending(merged);
+    if (currentHref === target.current) clearPending();
+    else if (!requested.current.has(currentHref)) {
+      clearPending();
+      clearDrafts();
+    }
+  }, [clearDrafts, clearPending, currentHref]);
 
-    return merged;
-  };
+  useEffect(() => {
+    const reset = () => {
+      clearDrafts();
+      clearPending();
+    };
+
+    window.addEventListener("popstate", reset);
+
+    return () => {
+      window.removeEventListener("popstate", reset);
+      cancelTimer();
+    };
+  }, [cancelTimer, clearDrafts, clearPending]);
+
+  function navigate(patch: ObservatoryHrefPatch): void {
+    const href = buildObservatoryHref(pathname, current, patch);
+    const superseding = target.current !== null;
+
+    clearDrafts();
+    if (href === currentHref && !superseding) {
+      clearPending();
+
+      return;
+    }
+
+    target.current = href;
+    requested.current.add(href);
+    pendingRef.current = patch;
+    setPending(patch);
+    startTransition(() => router.replace(href, { scroll: false }));
+  }
+
+  function commit(patch: ObservatoryHrefPatch): void {
+    const merged = {
+      ...pendingRef.current,
+      ...textPatch(draftRef.current),
+      ...patch,
+    };
+
+    if (patch.windowDays !== undefined) {
+      delete merged.from;
+      delete merged.to;
+    }
+    navigate(merged);
+  }
+
+  const commitRef = useLatestRef(commit);
+
+  function setDraft(key: ObservatoryDrilldownKey, value: string): void {
+    const next = { ...draftRef.current, [key]: value };
+
+    draftRef.current = next;
+    setDrafts(next);
+    cancelTimer();
+    timer.current = setTimeout(() => commitRef.current({}), 300);
+  }
+
+  function prepareView(href: string): void {
+    clearDrafts();
+    target.current = href;
+    requested.current.add(href);
+  }
 
   return (
-    <ObservatoryFilterStateContext.Provider value={{ pending, commit }}>
+    <ObservatoryFilterStateContext.Provider
+      value={{
+        pending: { ...pending, ...textPatch(drafts) },
+        drafts,
+        isPending,
+        commit,
+        setDraft,
+        clear: () => navigate(observatoryResetPatch),
+        prepareView,
+      }}
+    >
       {children}
     </ObservatoryFilterStateContext.Provider>
   );

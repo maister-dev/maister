@@ -413,8 +413,18 @@ reused under verified workspace ownership. A late receipt can settle historical
 evidence under its original epoch. It cannot mutate a successor.
 The competing-worker and partition scenarios C-14 and C-15 own these proofs.
 
+## Engine Jobs read
+
+The admin cockpit counts the selection by job kind and disabled state, clamps
+the page, and reads a 50-row window in one read-only snapshot. The last-attempt
+projection runs on the selected window. The scheduler jobs GET retains its
+bounded `{ jobs }` response. [Scheduler queries](../../web/lib/queries/scheduler.ts)
+own both read shapes. [C17 PostgreSQL coverage](../../web/lib/scheduler/__tests__/job-admin.integration.test.ts)
+exercises the filtered count, ordering, latest attempts, and page clamp.
+
 ## Expectations
 
+- **C17:** The Engine Jobs page must report the filtered count and render the corresponding slice from the same snapshot, including jobs past the legacy API cap and the effective last page after a mutation.
 - The tick route MUST be stateless; all idempotence comes from DB claims and
   attempt leases.
 - `scheduler_jobs.cadence_interval_seconds` MUST be the only `scheduler_jobs`

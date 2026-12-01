@@ -5,7 +5,7 @@ import type { ReactElement } from "react";
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
@@ -13,7 +13,8 @@ import { SchedulerJobEditModal } from "@/components/admin/scheduler-job-edit-mod
 import { FILTERABLE_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
 import { summarizeSchedulerTargetForDisplay } from "@/lib/scheduler/job-targets";
 import { Button } from "@/components/ui/button";
-import { SelectField } from "@/components/ui/select-field";
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
+import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 import { StatusChip } from "@/components/ui/status-chip";
 
 export interface SchedulerJobRow {
@@ -42,6 +43,8 @@ export interface SchedulerJobsFilters {
 export interface SchedulerJobsTableProps {
   filters: SchedulerJobsFilters;
   jobs: SchedulerJobRow[];
+  page: number;
+  pageCount: number;
 }
 
 function formatTime(iso: string | null, fallback: string): string {
@@ -56,40 +59,30 @@ function formatTime(iso: string | null, fallback: string): string {
 export function SchedulerJobsTable({
   filters,
   jobs,
+  page,
+  pageCount,
 }: SchedulerJobsTableProps): ReactElement {
   const t = useTranslations("adminScheduler");
   const router = useRouter();
-  const pathname = usePathname();
+  const common = useTranslations("common");
   const [pending, startTransition] = useTransition();
 
-  const [jobKind, setJobKind] = useState(filters.jobKind);
-  const [state, setState] = useState(filters.state);
   const [editing, setEditing] = useState<SchedulerJobRow | null>(null);
   const [creating, setCreating] = useState(false);
 
-  // Back/forward re-derives the URL filters; re-seed the inputs from them.
-  const [seeded, setSeeded] = useState(filters);
-
-  if (seeded.jobKind !== filters.jobKind || seeded.state !== filters.state) {
-    setSeeded(filters);
-    setJobKind(filters.jobKind);
-    setState(filters.state);
-  }
-
-  function syncUrl(next: SchedulerJobsFilters): void {
+  const applied = {
+    jobKind: filters.jobKind === "all" ? "" : filters.jobKind,
+    state: filters.state === "all" ? "" : filters.state,
+  };
+  const pageHref = (target: number) => {
     const params = new URLSearchParams();
 
-    if (next.jobKind !== "all") params.set("jobKind", next.jobKind);
-    if (next.state !== "all") params.set("state", next.state);
+    if (applied.jobKind) params.set("jobKind", applied.jobKind);
+    if (applied.state) params.set("state", applied.state);
+    if (target > 1) params.set("page", String(target));
 
-    const query = params.toString();
-
-    startTransition(() => {
-      router.replace(query ? `${pathname}?${query}` : pathname, {
-        scroll: false,
-      });
-    });
-  }
+    return params.size ? `/admin/scheduler?${params}` : "/admin/scheduler";
+  };
 
   return (
     <section className="rounded-[14px] border border-line bg-paper shadow-[var(--shadow-sm)]">
@@ -113,42 +106,32 @@ export function SchedulerJobsTable({
           </Button>
         </div>
 
-        <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
-          <SelectField
-            aria-label={t("filterKindAll")}
-            options={[
-              { label: t("filterKindAll"), value: "all" },
-              ...FILTERABLE_SCHEDULER_JOB_KINDS.map((kind) => ({
-                label: t(`kind.${kind}`),
-                value: kind,
-              })),
-            ]}
-            size="sm"
-            value={jobKind}
-            onChange={(nextValue) => {
-              const next = nextValue as SchedulerJobKind | "all";
-
-              setJobKind(next);
-              syncUrl({ jobKind: next, state });
-            }}
-          />
-          <SelectField
-            aria-label={t("filterStateAll")}
-            options={[
-              { label: t("filterStateAll"), value: "all" },
-              { label: t("state.active"), value: "active" },
-              { label: t("state.disabled"), value: "disabled" },
-            ]}
-            size="sm"
-            value={state}
-            onChange={(nextValue) => {
-              const next = nextValue as SchedulerJobsFilters["state"];
-
-              setState(next);
-              syncUrl({ jobKind, state: next });
-            }}
-          />
-        </div>
+        <ListFilterControls
+          applied={applied}
+          label={t("tableTitle")}
+          selects={[
+            {
+              key: "jobKind",
+              label: t("filterKindAll"),
+              options: [
+                { value: "", label: t("filterKindAll") },
+                ...FILTERABLE_SCHEDULER_JOB_KINDS.map((value) => ({
+                  value,
+                  label: t(`kind.${value}`),
+                })),
+              ],
+            },
+            {
+              key: "state",
+              label: t("filterStateAll"),
+              options: [
+                { value: "", label: t("filterStateAll") },
+                { value: "active", label: t("state.active") },
+                { value: "disabled", label: t("state.disabled") },
+              ],
+            },
+          ]}
+        />
       </div>
 
       <div className="overflow-x-auto">
@@ -202,6 +185,19 @@ export function SchedulerJobsTable({
           </tbody>
         </table>
       </div>
+
+      <NumberedPagination
+        currentPage={page}
+        hrefForPage={pageHref}
+        labels={{
+          ariaLabel: t("tableTitle"),
+          next: common("nextPage"),
+          page: common.raw("pageNumber"),
+          previous: common("previousPage"),
+        }}
+        pageCount={pageCount}
+        surface="panel"
+      />
 
       {creating ? (
         <SchedulerJobEditModal

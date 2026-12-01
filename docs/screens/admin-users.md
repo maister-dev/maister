@@ -21,8 +21,11 @@ choose **Edit** on an account row.
 
 ## Layout & regions
 
-Search by name or email and filter by role, status, and project. Applying a
-filter preserves the other filters and starts at the first page. Account
+Search by name or email and filter by role, status, and project. C16 (Implemented):
+the shared filter bar applies selections immediately and debounces name or
+email searches by 300 ms. Changes preserve the page size and start at the first
+page. Clear filters appears when a filter is active, resets all filters, and
+keeps the page size. An out-of-range page shows the last matching page. Account
 creation displays the temporary password once and offers a copy action. Edit
 shows identity, role, status, optional password reset, and project membership.
 

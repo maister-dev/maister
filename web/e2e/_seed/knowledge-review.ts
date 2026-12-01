@@ -38,6 +38,7 @@ export async function prepareKnowledgeReview(
   await preview
     .getByRole("button", { name: labels.close, exact: true })
     .click();
+  await expect(preview).toBeHidden();
   const reviews = page.getByRole("region", { name: labels.group, exact: true });
 
   const selected = reviews.getByRole("checkbox", { name: title, exact: true });

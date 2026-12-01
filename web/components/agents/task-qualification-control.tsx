@@ -8,7 +8,7 @@ import type {
 import type { ActivityPage } from "@/lib/agents/activity-queries";
 import type { HumanAssessmentDraft } from "@/lib/tasks/human-assessment-schema";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -36,10 +36,15 @@ export function TaskQualificationControl({
     useState<ActivityPage<TaskQualificationHistoryItem> | null>(null);
   const [draft, setDraft] = useState<HumanAssessmentDraft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const historyInFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const endpoint = `/api/projects/${slug}/tasks/${taskId}`;
   const load = async (cursor?: string): Promise<void> => {
+    if (busy || historyInFlight.current) return;
+    historyInFlight.current = true;
+    setLoadingOlder(Boolean(cursor));
     setBusy(true);
     setError(null);
     try {
@@ -58,6 +63,8 @@ export function TaskQualificationControl({
     } catch {
       setError(t("loadError"));
     } finally {
+      historyInFlight.current = false;
+      setLoadingOlder(false);
       setBusy(false);
     }
   };
@@ -214,7 +221,8 @@ export function TaskQualificationControl({
               </ul>
               {history.nextCursor ? (
                 <Button
-                  disabled={busy}
+                  isDisabled={busy && !loadingOlder}
+                  isPending={loadingOlder}
                   size="sm"
                   type="button"
                   variant="secondary"

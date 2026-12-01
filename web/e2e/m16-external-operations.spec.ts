@@ -97,7 +97,16 @@ test("external-operations API: token → task → qualified launch receipt → r
 
   // (1a) The Integrations tab renders for the seeded admin (nice-to-have UI
   // touch): the "API tokens" panel + the admin-only create affordance.
-  await page.goto(`/projects/${fx.projectSlug}?tab=integrations`);
+  await page.goto(
+    `/projects/${fx.projectSlug}?tab=integrations&audit_token=retired-token&audit_page=9`,
+  );
+  const audit = page.getByRole("region", { name: "Token activity" });
+
+  await expect(
+    audit.getByRole("button", { name: /Unavailable token/ }),
+  ).toBeVisible();
+  await audit.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(`/projects/${fx.projectSlug}?tab=integrations`);
   await expect(
     page.getByRole("heading", { name: "API tokens", exact: true }),
   ).toBeVisible();

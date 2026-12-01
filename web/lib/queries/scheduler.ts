@@ -19,6 +19,7 @@ import type {
 import { sql, type SQL } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
+import { resolveOffsetPage } from "@/lib/numbered-page";
 import { getSchedulerClockHealth } from "@/lib/scheduler/clock-health";
 import {
   DEFAULT_DOMAIN_EVENT_DISPATCH_JOB_ID,
@@ -201,9 +202,51 @@ export async function listCoreSchedulerStatusRows(
   });
 }
 
+export async function listSchedulerStatusPage(input: {
+  jobKind?: SchedulerJobKind;
+  state?: "active" | "disabled";
+  page: number;
+  db?: ReturnType<typeof getDb>;
+}): Promise<{
+  rows: SchedulerStatusRow[];
+  page: number;
+  pageCount: number;
+  total: number;
+}> {
+  const db = input.db ?? getDb();
+  const limit = 50;
+  const predicate = sql`true
+    ${input.jobKind ? sql`AND j.job_kind = ${input.jobKind}` : sql``}
+    ${input.state === "active" ? sql`AND j.disabled_at IS NULL` : sql``}
+    ${input.state === "disabled" ? sql`AND j.disabled_at IS NOT NULL` : sql``}
+  `;
+
+  return db.transaction(
+    async (tx) => {
+      const counted = await tx.execute<{ total: number }>(sql`
+      SELECT COUNT(*)::int AS total FROM scheduler_jobs j WHERE ${predicate}
+    `);
+      const total = counted.rows[0]!.total;
+      const page = resolveOffsetPage(input.page, total, limit);
+      const rows = total
+        ? await querySchedulerStatusRows({
+            db: tx,
+            limit,
+            offset: (page.page - 1) * limit,
+            predicate,
+          })
+        : [];
+
+      return { ...page, rows, total };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
 async function querySchedulerStatusRows(input: {
   db: SchedulerQueryDb;
   limit: number;
+  offset?: number;
   predicate: SQL;
 }): Promise<SchedulerStatusRow[]> {
   const result = await input.db.execute(sql`
@@ -224,7 +267,13 @@ async function querySchedulerStatusRows(input: {
       r.started_at AS last_started_at,
       r.finished_at AS last_finished_at,
       r.error_code AS last_error_code
-    FROM scheduler_jobs j
+    FROM (
+      SELECT * FROM scheduler_jobs j
+      WHERE ${input.predicate}
+      ORDER BY j.next_run_at ASC, j.id ASC
+      LIMIT ${input.limit}
+      ${input.offset === undefined ? sql`` : sql`OFFSET ${input.offset}`}
+    ) j
     LEFT JOIN projects p ON p.id = j.project_id
     LEFT JOIN LATERAL (
       SELECT status, started_at, finished_at, error_code
@@ -233,9 +282,7 @@ async function querySchedulerStatusRows(input: {
       ORDER BY claimed_at DESC, id DESC
       LIMIT 1
     ) r ON true
-    WHERE ${input.predicate}
     ORDER BY j.next_run_at ASC, j.id ASC
-    LIMIT ${input.limit}
   `);
 
   return (result.rows ?? []).map((row) =>

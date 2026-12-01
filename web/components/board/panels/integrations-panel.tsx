@@ -547,7 +547,7 @@ export async function IntegrationsPanel({
     filterAny: t("audit.filterAny"),
     resultOk: t("audit.resultOk"),
     resultError: t("audit.resultError"),
-    apply: t("audit.apply"),
+    unavailableToken: t("audit.unavailableToken"),
     pagePrev: t("audit.pagePrev"),
     pageNext: t("audit.pageNext"),
     // RAW: `NumberedPagination` interpolates `{page}` itself.

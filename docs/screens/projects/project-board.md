@@ -1,5 +1,23 @@
 # Project board
 
+## List controls
+
+The Board layout switch changes how the same authorized tasks are grouped.
+The toolbar keeps Board, Swimlanes and List plus the current status
+indicator.
+
+Activity and Integrations apply discrete filters immediately. The task
+reference accepts a task number or key and applies after a short pause.
+Actor and event choices reflect the persisted activity taxonomy. Unsupported
+or repeated selections are ignored. A task reference must be a positive
+PostgreSQL integer, either alone or prefixed by the current project key. The
+control keeps invalid text visible with an explanation and skips the read.
+[Activity browser coverage](../../../web/e2e/activity-feed.spec.ts) exercises
+deep links and filtering from a continuation page.
+The last reachable page matches the filtered rows, including on a direct
+page link. Clear keeps the current tab. A token outside the selectable
+catalog stays visibly selected until cleared.
+
 ## ADR-140 target state (Designed)
 
 The board receives workspace presence alongside latest-run status. An archived

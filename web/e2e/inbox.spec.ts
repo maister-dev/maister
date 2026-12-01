@@ -165,6 +165,46 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
     dialog.getByText("+Permanent after review", { exact: false }),
   ).toBeVisible();
   await dialog.getByRole("button", { name: "Close proposal" }).click();
+  const historyTab = group.getByRole("link", { name: "History", exact: true });
+
+  await historyTab.click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("kind") === "vault" &&
+      url.searchParams.get("view") === "history",
+  );
+  await expect(historyTab).toHaveAttribute("aria-current", "page");
+  await group.getByRole("link", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL("/inbox#knowledge-memory");
+  await page.goto(`/inbox?proposalKind=vault&proposalId=${receipt.proposalId}`);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Close proposal" }).click();
+
+  await page.goto(
+    `/knowledge/memory?${new URLSearchParams({ projectId, agentId })}`,
+  );
+  const catalog = page.getByRole("region", {
+    name: "Agent memory",
+    exact: true,
+  });
+
+  await expect(
+    page.getByRole("link", { name: "Webhook Vault", exact: true }),
+  ).toBeVisible();
+  await catalog.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("projectId") &&
+      url.searchParams.get("agentId") === agentId,
+  );
+  await page.getByRole("link", { name: "Webhook Vault", exact: true }).click();
+  await page.getByRole("link", { name: "Back to vaults" }).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("locationId") &&
+      url.searchParams.get("agentId") === agentId,
+  );
+
   await page.setViewportSize({ width: 390, height: 844 });
   const direct = `/api/inbox/reviews/vault/${receipt.proposalId}`;
   const workspace = `/knowledge/reviews?${new URLSearchParams({ kind: "vault", projectId })}`;

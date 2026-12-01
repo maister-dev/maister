@@ -12,6 +12,7 @@ import { InboxPanel } from "@/components/portfolio/inbox-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import {
   decisionQueueReadsRepoFiles,
   getDecisionsQueue,
@@ -20,7 +21,7 @@ import {
 import { getInboxItems, getUnreadInboxCount } from "@/lib/queries/inbox";
 import { getDb } from "@/lib/db/client";
 import {
-  listProposalReviews,
+  readProposalReviewPage,
   parseReviewFilters,
   parseReviewSelector,
 } from "@/lib/queries/knowledge-memory-reviews";
@@ -41,34 +42,53 @@ export default async function InboxPage({
   const tp = await getTranslations("portfolio");
   const tSpaces = await getTranslations("spaces");
   const tStage = await getTranslations("workStage");
-  const { proposalId, kind, projectId, companyId, agentId, cursor, view } =
-    await searchParams;
+  const {
+    proposalId,
+    proposalKind,
+    kind,
+    projectId,
+    companyId,
+    agentId,
+    cursor: rawCursor,
+    view,
+  } = await searchParams;
+  const cursor = parseBrowserPageCursor(rawCursor);
   const { limit, ...reviewFilters } = parseReviewFilters({
     kind,
     projectId,
     companyId,
     agentId,
-    cursor,
+    cursor: cursor.value,
     view,
   });
   const initialReview =
     proposalId === undefined
       ? undefined
-      : parseReviewSelector({ kind, id: proposalId });
+      : parseReviewSelector({ kind: proposalKind ?? kind, id: proposalId });
 
   // ADR-169 D8/ATN-05: the ONE canonical queue. Its `count` is the number the
   // rail badge shows — React-`cache`d, so this is the same computation, not a
   // second one free to disagree with it.
-  const [inboxItems, unreadInbox, queue, reviews, spaceDecisions] =
-    await Promise.all([
-      getInboxItems(user.id, user.role),
-      // The notifications panel's own population — unread mentions and comments,
-      // which are `updates`, not `decisions`. Keeping them separate is the point.
-      getUnreadInboxCount(user.id, user.role),
-      getDecisionsQueue(user.id, user.role),
-      listProposalReviews(getDb(), user.id, { ...reviewFilters, limit }),
-      listSpacePendingDecisions(getDb(), user),
-    ]);
+  const [
+    inboxItems,
+    unreadInbox,
+    queue,
+    { page: reviews, pageExpired },
+    spaceDecisions,
+  ] = await Promise.all([
+    getInboxItems(user.id, user.role),
+    // The notifications panel's own population — unread mentions and comments,
+    // which are `updates`, not `decisions`. Keeping them separate is the point.
+    getUnreadInboxCount(user.id, user.role),
+    getDecisionsQueue(user.id, user.role),
+    readProposalReviewPage(
+      getDb(),
+      user.id,
+      { ...reviewFilters, limit },
+      cursor,
+    ),
+    listSpacePendingDecisions(getDb(), user),
+  ]);
   const decisions = queue.count;
   // ATN-01: the HITL cards come from the queue the count is the length of, not
   // from a second, wider query printing its own number beside it.
@@ -86,10 +106,11 @@ export default async function InboxPage({
 
       <div className="mb-8">
         <ProposalReviews
-          key={JSON.stringify([reviewFilters, proposalId])}
+          key={JSON.stringify([reviewFilters, initialReview])}
           filters={reviewFilters}
           initial={initialReview}
           page={reviews}
+          pageExpired={pageExpired}
         />
       </div>
       <SpaceAttentionList

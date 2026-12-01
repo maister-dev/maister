@@ -3,13 +3,15 @@
 import type { AccountStatus, GlobalRole, ProjectRole } from "@/lib/db/schema";
 import type { ReactElement } from "react";
 
-import { useEffect, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
 import { UserCreateModal } from "@/components/admin/user-create-modal";
 import { UserEditModal } from "@/components/admin/user-edit-modal";
+import { FilterBar } from "@/components/filters/filter-bar";
+import { useUrlFilters } from "@/components/filters/use-url-filters";
 import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
@@ -58,6 +60,9 @@ export interface AdminUsersTableProps {
   users: AdminUserRow[];
 }
 
+const FILTER_DEFAULTS = { projectId: "all", q: "", role: "all", status: "all" };
+const PRESERVE_FILTER_PARAMS = ["perPage"] as const;
+
 function formatDate(iso: string | null, fallback: string): string {
   if (!iso) return fallback;
 
@@ -86,54 +91,24 @@ export function AdminUsersTable({
   const t = useTranslations("adminUsers");
   const router = useRouter();
   const pathname = usePathname();
-  const [pending, startTransition] = useTransition();
-
-  // URL is the source of truth; these mirror it for snappy controls and are
-  // reconciled from props whenever the URL changes (filter apply, back/forward).
-  const [q, setQ] = useState(filters.q);
-  const [role, setRole] = useState(filters.role);
-  const [status, setStatus] = useState(filters.status);
-  const [projectId, setProjectId] = useState(filters.projectId);
+  const [isRefreshing, startTransition] = useTransition();
+  const {
+    clearFilters,
+    hasActiveFilters,
+    isPending,
+    setFilter,
+    setTextFilter,
+    values,
+  } = useUrlFilters({
+    appliedValues: { ...filters },
+    defaults: FILTER_DEFAULTS,
+    preserveParams: PRESERVE_FILTER_PARAMS,
+  });
   const [editing, setEditing] = useState<AdminUserRow | null>(null);
   const [creating, setCreating] = useState(false);
 
   const totalPages = Math.max(1, Math.ceil(total / perPage));
-
-  // Back/forward re-derives the URL filters; re-seed the inputs from them.
-  const [seeded, setSeeded] = useState(filters);
-
-  if (
-    seeded.q !== filters.q ||
-    seeded.role !== filters.role ||
-    seeded.status !== filters.status ||
-    seeded.projectId !== filters.projectId
-  ) {
-    setSeeded(filters);
-    setQ(filters.q);
-    setRole(filters.role);
-    setStatus(filters.status);
-    setProjectId(filters.projectId);
-  }
-
-  // Write the COMPLETE filter set (these 4 are the only params) so a rapid
-  // dropdown-then-type can never drop a just-changed filter via a stale URL.
-  // Filter changes reset to page 1.
-  function syncUrl(next: AdminUsersFilters): void {
-    const params = new URLSearchParams();
-
-    if (next.q.trim()) params.set("q", next.q.trim());
-    if (next.role !== "all") params.set("role", next.role);
-    if (next.status !== "all") params.set("status", next.status);
-    if (next.projectId !== "all") params.set("projectId", next.projectId);
-
-    const query = params.toString();
-
-    startTransition(() => {
-      router.replace(query ? `${pathname}?${query}` : pathname, {
-        scroll: false,
-      });
-    });
-  }
+  const pending = isPending || isRefreshing;
 
   function pageHref(p: number): string {
     const params = new URLSearchParams();
@@ -149,20 +124,6 @@ export function AdminUsersTable({
 
     return query ? `${pathname}?${query}` : pathname;
   }
-
-  // Debounce typing → URL. Deps include every filter so the pending timer
-  // always captures the latest dropdown values; skip when q already matches
-  // the applied filter so reconciliation and our own writes don't ping-pong.
-  useEffect(() => {
-    if (q.trim() === filters.q) return;
-
-    const handle = setTimeout(
-      () => syncUrl({ projectId, q, role, status }),
-      300,
-    );
-
-    return () => clearTimeout(handle);
-  }, [q, role, status, projectId, filters.q]);
 
   return (
     <section className="rounded-[14px] border border-line bg-paper shadow-[var(--shadow-sm)]">
@@ -186,7 +147,12 @@ export function AdminUsersTable({
           </Button>
         </div>
 
-        <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
+        <FilterBar
+          ariaLabel={t("tableTitle")}
+          hasActiveFilters={hasActiveFilters}
+          isPending={isPending}
+          onClear={clearFilters}
+        >
           <SearchField
             aria-label={t("searchPlaceholder")}
             autoComplete="off"
@@ -196,8 +162,9 @@ export function AdminUsersTable({
             placeholder={t("searchPlaceholder")}
             size="sm"
             spellCheck={false}
-            value={q}
-            onChange={setQ}
+            value={values.q}
+            onChange={(value) => setTextFilter("q", value)}
+            onClear={() => setFilter("q", "")}
           />
           <SelectField
             aria-label={t("filterRoleAll")}
@@ -208,13 +175,8 @@ export function AdminUsersTable({
               { label: t("role.admin"), value: "admin" },
             ]}
             size="sm"
-            value={role}
-            onChange={(nextValue) => {
-              const next = nextValue as GlobalRole | "all";
-
-              setRole(next);
-              syncUrl({ projectId, q, role: next, status });
-            }}
+            value={values.role}
+            onChange={(value) => setFilter("role", value)}
           />
           <SelectField
             aria-label={t("filterAll")}
@@ -225,28 +187,24 @@ export function AdminUsersTable({
               { label: t("status.disabled"), value: "disabled" },
             ]}
             size="sm"
-            value={status}
-            onChange={(nextValue) => {
-              const next = nextValue as AccountStatus | "all";
-
-              setStatus(next);
-              syncUrl({ projectId, q, role, status: next });
-            }}
+            value={values.status}
+            onChange={(value) => setFilter("status", value)}
           />
           <SelectField
             aria-label={t("filterProjectAll")}
             options={[
               { label: t("filterProjectAll"), value: "all" },
+              ...(values.projectId !== "all" &&
+              !projectOptions.some(({ id }) => id === values.projectId)
+                ? [{ label: t("noResults"), value: values.projectId }]
+                : []),
               ...projectOptions.map((p) => ({ label: p.name, value: p.id })),
             ]}
             size="sm"
-            value={projectId}
-            onChange={(nextValue) => {
-              setProjectId(nextValue);
-              syncUrl({ projectId: nextValue, q, role, status });
-            }}
+            value={values.projectId}
+            onChange={(value) => setFilter("projectId", value)}
           />
-        </div>
+        </FilterBar>
       </div>
 
       <div className="overflow-x-auto">

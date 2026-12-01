@@ -6419,6 +6419,7 @@ const M23_MANIFEST = {
     {
       id: "implement",
       type: "ai_coding",
+      settings: { skills: ["m23-fixture-guide"] },
       action: { prompt: "implement {{ task.prompt }}" },
       transitions: { success: M23_NODE_ID },
     },

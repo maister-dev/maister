@@ -5,14 +5,16 @@ import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
-import { SelectField } from "@/components/ui/select-field";
-import { Button } from "@/components/ui/button";
+import { ListFilterControls } from "@/components/filters/list-filter-controls";
+import { CursorPager } from "@/components/navigation/cursor-pager";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import {
   KnowledgeHeader,
   KnowledgeOwner,
   knowledgePanelClass,
 } from "@/components/brain/knowledge-view";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
 import { listKnowledgeProposals } from "@/lib/brain/knowledge-proposal-read";
 import {
@@ -37,14 +39,22 @@ export default async function KnowledgeProposalsPage({
   searchParams: Promise<KnowledgePageQuery>;
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
-  const t = await getTranslations("knowledge");
+  const [t, tCommon] = await Promise.all([
+    getTranslations("knowledge"),
+    getTranslations("common"),
+  ]);
   const tReviews = await getTranslations("inbox.reviews");
-  const query = await searchParams;
+  const query = knowledgePageParams(await searchParams, ["cursor"]);
+  const cursor = parseBrowserPageCursor(query.getAll("cursor"));
+
+  query.delete("cursor");
   const input = knowledgeReviewPageQuery(query);
   const principal = { kind: "user" as const, userId: user.id };
   const db = getDb();
   const [page, owners, proposalOwners] = await Promise.all([
-    listKnowledgeProposals(db, principal, input),
+    readBrowserCursorPage(cursor, () =>
+      listKnowledgeProposals(db, principal, { ...input, cursor: cursor.value }),
+    ),
     knowledgeOwnerChoices(db, principal, "knowledge:review"),
     knowledgeOwnerChoices(db, principal, "knowledge:propose"),
   ]);
@@ -59,42 +69,39 @@ export default async function KnowledgeProposalsPage({
           <Link href="/knowledge/proposals/new">{t("propose")}</Link>
         ) : null}
       </KnowledgeHeader>
-      <form
-        action="/knowledge/proposals"
-        className={`${knowledgePanelClass} mb-5 flex flex-wrap items-end gap-3`}
-        method="get"
-      >
-        <SelectField
-          aria-label={t("owner")}
-          defaultValue={input.owner ? knowledgeOwnerValue(input.owner) : ""}
-          name="owner"
-          options={[
-            { value: "", label: t("allAccessible") },
-            ...owners.map((owner) => ({
-              value: String(owner.value),
-              label: owner.projectName ?? t("company"),
-            })),
-          ]}
-          size="sm"
-        />
-        <SelectField
-          aria-label={t("publication")}
-          defaultValue={input.status ?? ""}
-          name="status"
-          options={[
-            { value: "", label: t("allStates") },
-            ...["pending", "accepted", "rejected"].map((state) => ({
-              value: String(state),
-              label: t(`state.${state}`),
-            })),
-          ]}
-          size="sm"
-        />
-        <Button type="submit" variant="secondary">
-          {t("filter")}
-        </Button>
-      </form>
-      {page.items.length === 0 ? (
+      <ListFilterControls
+        applied={{
+          owner: input.owner ? knowledgeOwnerValue(input.owner) : "",
+          status: input.status ?? "",
+        }}
+        label={t("proposals")}
+        preserveParams={["limit"]}
+        selects={[
+          {
+            key: "owner",
+            label: t("owner"),
+            options: [
+              { value: "", label: t("allAccessible") },
+              ...owners.map((owner) => ({
+                value: String(owner.value),
+                label: owner.projectName ?? t("company"),
+              })),
+            ],
+          },
+          {
+            key: "status",
+            label: t("publication"),
+            options: [
+              { value: "", label: t("allStates") },
+              ...["pending", "accepted", "rejected"].map((state) => ({
+                value: String(state),
+                label: t(`state.${state}`),
+              })),
+            ],
+          },
+        ]}
+      />
+      {page === null ? null : page.items.length === 0 ? (
         <p className={`${knowledgePanelClass} text-sm text-mute`} role="status">
           {t("emptyProposals")}
         </p>
@@ -122,18 +129,29 @@ export default async function KnowledgeProposalsPage({
           ))}
         </ul>
       )}
-      {page.nextCursor ? (
-        <Link
-          className="mt-5 inline-block text-sm underline"
-          href={knowledgeContinuationHref(
-            "/knowledge/proposals",
-            knowledgePageParams(query),
-            page.nextCursor,
-          )}
-        >
-          {t("next")}
-        </Link>
-      ) : null}
+      <CursorPager
+        firstHref={
+          cursor.present
+            ? knowledgeContinuationHref("/knowledge/proposals", query)
+            : undefined
+        }
+        labels={{
+          ariaLabel: t("proposals"),
+          first: tCommon("firstPage"),
+          next: tCommon("nextPage"),
+          pageExpired: tCommon("pageExpired"),
+        }}
+        nextHref={
+          page?.nextCursor
+            ? knowledgeContinuationHref(
+                "/knowledge/proposals",
+                query,
+                page.nextCursor,
+              )
+            : undefined
+        }
+        pageExpired={page === null}
+      />
     </>
   );
 }

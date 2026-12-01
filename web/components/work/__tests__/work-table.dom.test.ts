@@ -4,10 +4,18 @@ import type { WorkTableLabels } from "@/components/work/work-table";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
+import { NextIntlClientProvider } from "next-intl";
+import { expect, it, vi } from "vitest";
 
 import { WorkTable } from "@/components/work/work-table";
 import { buildWorkRowsLabels } from "@/lib/work/work-row-labels";
+import messages from "@/messages/en.json";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/work",
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams("project=sample"),
+}));
 
 const labels: WorkTableLabels = {
   ...buildWorkRowsLabels(
@@ -21,7 +29,6 @@ const labels: WorkTableLabels = {
     stage: "Stage",
     allStages: "All stages",
     group: "Group",
-    apply: "Apply",
   },
   empty: { noProjects: "No projects", noRows: "No rows" },
   savedViews: {
@@ -46,19 +53,34 @@ it("UT-UIB-11 saves the current filters and removes the saved link through the a
   const root = createRoot(host);
 
   try {
+    const providerProps = {
+      children: createElement(WorkTable, {
+        groups: [],
+        totalRows: 0,
+        filters: { projectSlug: "sample", stage: null, groupBy: "none" },
+        projectOptions: [{ slug: "sample", name: "Sample" }],
+        hasProjects: true,
+        labels,
+        locale: "en",
+        now: new Date(0),
+        pagination: {
+          currentPage: 1,
+          pageCount: 1,
+          labels: {
+            ariaLabel: "Work",
+            next: "Next",
+            previous: "Previous",
+            page: "Page {page}",
+          },
+        },
+      }),
+      locale: "en",
+      messages,
+      timeZone: "UTC",
+    };
+
     await act(async () =>
-      root.render(
-        createElement(WorkTable, {
-          groups: [],
-          totalRows: 0,
-          filters: { projectSlug: "sample", stage: null, groupBy: "none" },
-          projectOptions: [{ slug: "sample", name: "Sample" }],
-          hasProjects: true,
-          labels,
-          locale: "en",
-          now: new Date(0),
-        }),
-      ),
+      root.render(createElement(NextIntlClientProvider, providerProps)),
     );
     const name = host.querySelector<HTMLInputElement>(
       'input[placeholder="View name"]',

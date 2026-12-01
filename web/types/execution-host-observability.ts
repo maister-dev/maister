@@ -157,6 +157,7 @@ export type ExecutionEventLagReadModel = Readonly<{
     total: number;
     displayed: number;
     nextAfter: { runId: string; consumerName: string } | null;
+    previousAfter: { runId: string; consumerName: string } | null;
     rows: readonly PoisonedExecutionConsumer[];
   }>;
   commands: OpenExecutionCommands;

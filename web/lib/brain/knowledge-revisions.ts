@@ -20,6 +20,7 @@ import { requireKnowledgeQueryKeys } from "./knowledge-url";
 
 import { redactQueryError } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
+import { InvalidKeysetCursorError } from "@/lib/keyset-cursor";
 
 const log = pino({
   name: "knowledge-revisions",
@@ -80,8 +81,7 @@ export async function listKnowledgeRevisions(
         continuation &&
         (!continuation.success || continuation.data.scope !== scope)
       )
-        throw new MaisterError(
-          "CONFIG",
+        throw new InvalidKeysetCursorError(
           "Record revision cursor does not match the selection",
         );
       const after = continuation?.success ? continuation.data : null;

@@ -275,6 +275,52 @@ test("B3 keeps history and attention scrollable without displacing the composer"
       Math.min(height * 0.55, 440),
     );
     expect((await composer.boundingBox())?.y).toBe(before?.y);
+
+    if (width === 1440 && locale === "en") {
+      const receipts = history.getByTestId("librarian-operation-receipt");
+      const more = history.getByRole("button", { name: "Load more" });
+      const requested = Promise.withResolvers<void>();
+      const unblock = Promise.withResolvers<void>();
+      let requests = 0;
+
+      await page.route(
+        "**/api/librarian/history/actions?collection=actions&cursor=*",
+        async (route) => {
+          requests++;
+          const response = await route.fetch();
+
+          requested.resolve();
+          await unblock.promise;
+          await route.fulfill({ response });
+        },
+      );
+
+      try {
+        await expect(receipts).toHaveCount(20);
+        const firstReceiptTime = receipts.first().locator("time");
+        const firstTimestamp = await firstReceiptTime.getAttribute("datetime");
+
+        expect(firstTimestamp).toBeTruthy();
+        await more.click();
+        await requested.promise;
+        await expect(more).toHaveAttribute("data-pending", "true");
+        await expect(more).toBeDisabled();
+        await more.evaluate((button) => (button as HTMLButtonElement).click());
+        unblock.resolve();
+        await expect(receipts).toHaveCount(30);
+        await expect(firstReceiptTime).toHaveAttribute(
+          "datetime",
+          firstTimestamp!,
+        );
+        await expect(more).toHaveCount(0);
+        await expect(composer).toBeVisible();
+        expect(requests).toBe(1);
+        await history.focus();
+      } finally {
+        unblock.resolve();
+      }
+    }
+
     await page.keyboard.press("Escape");
     await expect(history).toHaveCount(0);
     await expect(opener).toBeFocused();

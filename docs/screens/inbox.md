@@ -16,6 +16,12 @@ ungranted administrators receive no actionable company card. Form data excludes
 server prompt, checkpoint and supervisor metadata. The badge and cards derive
 from the same canonical queue; project-scoped queues exclude company work.
 
+The review preview has independent pages for evidence and applied vault
+revisions. First, Previous, and Next affect only their own section. Activating
+one of these controls moves focus to the labelled preview region, where it
+stays while the page loads. The [preview interaction test](../../web/components/inbox/__tests__/proposal-reviews.dom.test.ts)
+exercises focus and both cursor stacks.
+
 ## JTBD
 
 When several things across my projects are waiting on me, I want one full-width,
@@ -413,6 +419,10 @@ Agent problems have one stable project/agent card with distinct cause episodes, 
 ## Knowledge and memory review
 
 Eligible reviewers see a neutral Knowledge & memory group. URL filters retain the proposal source and target (rendered through shared `Tabs mode="nav"` with visible active highlight, conditional Clear including `kind`, and no stray `?` on empty query). Large vault and Brain previews show a next-page action until the last page. A batch returns a result per selected row. If delivery is uncertain, the same batch can be retried after the list refreshes. Review actions revalidate authority and show stale proposals without applying them. EN and RU labels distinguish this group from amber blocked work.
+
+**C5 (Implemented):** Pending and History share the selected kind. First and
+Next retain the current queue scope, and a preview link names its proposal
+kind independently from the list's filter.
 
 The [Knowledge workspace](company-brain.md#knowledge-workspace) opens an exact
 proposal by kind and ID. The pending queue contains work requiring this

@@ -1,5 +1,6 @@
 "use client";
 
+import type { SelectOption } from "@/components/ui/select-field";
 import type {
   decideProposalReview,
   getProposalReviewDetail,
@@ -19,6 +20,9 @@ import {
   useAttentionReviewWatch,
   useWatchedReview,
 } from "@/components/attention/attention-review-watch";
+import { FilterBar } from "@/components/filters/filter-bar";
+import { CursorPager } from "@/components/navigation/cursor-pager";
+import { SelectField } from "@/components/ui/select-field";
 import { ClearFiltersButton } from "@/components/filters/clear-filters-button";
 import { ProposalReviewDetails } from "@/components/inbox/proposal-review-details";
 import { Tabs } from "@/components/navigation/tabs";
@@ -145,6 +149,7 @@ function ReviewPreview({
   >(null);
   const [receiptId, setReceiptId] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const pageContent = useRef<HTMLDivElement>(null);
   const firstPage = useMemo<ReviewPageRequest>(
     () => ({
       invalidation,
@@ -215,6 +220,12 @@ function ReviewPreview({
     setRequest({ ...firstPage });
   }
 
+  function navigatePage(nextPage: ReviewPageRequest): void {
+    // A boundary can remove the activated button on either pager.
+    pageContent.current?.focus({ preventScroll: true });
+    setRequest(nextPage);
+  }
+
   async function send(body: string) {
     if (submitting) return;
     setSubmitting(true);
@@ -273,11 +284,21 @@ function ReviewPreview({
 
   const title = detail?.title ?? t("preview");
   const outcome = refreshingQueue ? null : detail?.outcome;
+  const nextOutcomeCursor =
+    outcome?.type === "applied_vault_operation"
+      ? outcome.revisionsNextCursor
+      : null;
   const nextReview = detail && outcome ? next(detail) : null;
   const pending = detail?.domainState === "pending" && receiptId === null;
   const actionsDisabled = submitting || command !== null || failure !== null;
   const body = (
-    <div className="space-y-3">
+    <div
+      ref={pageContent}
+      aria-label={t("preview")}
+      className="space-y-3"
+      role="group"
+      tabIndex={-1}
+    >
       {preview === null ? (
         <p role="status">{t("loading")}</p>
       ) : preview === "unavailable" ? (
@@ -293,44 +314,45 @@ function ReviewPreview({
         <ProposalReviewDetails key={cursor} proposal={detail} />
       ) : null}
       {nextCursor || cursor ? (
-        <nav
-          aria-label={t("previewPages")}
-          className="flex flex-wrap items-center gap-2"
-        >
+        <div className="flex flex-wrap items-center gap-2">
           <span aria-live="polite" className="text-sm text-mute">
             {t(detail && !nextCursor ? "previewLastPage" : "previewPage", {
               page: request.cursors.length + 1,
             })}
           </span>
-          {cursor ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() =>
-                setRequest({
-                  ...request,
-                  cursors: request.cursors.slice(0, -1),
-                })
-              }
-            >
-              {t("previewPrevious")}
-            </Button>
-          ) : null}
-          {nextCursor ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() =>
-                setRequest({
-                  ...request,
-                  cursors: [...request.cursors, nextCursor],
-                })
-              }
-            >
-              {t("previewNext")}
-            </Button>
-          ) : null}
-        </nav>
+          <CursorPager
+            disabled={preview === null}
+            labels={{
+              ariaLabel: t("previewPages"),
+              first: common("firstPage"),
+              previous: t("previewPrevious"),
+              next: t("previewNext"),
+            }}
+            onFirst={
+              cursor
+                ? () => navigatePage({ ...request, cursors: [] })
+                : undefined
+            }
+            onNext={
+              nextCursor
+                ? () =>
+                    navigatePage({
+                      ...request,
+                      cursors: [...request.cursors, nextCursor],
+                    })
+                : undefined
+            }
+            onPrev={
+              cursor
+                ? () =>
+                    navigatePage({
+                      ...request,
+                      cursors: request.cursors.slice(0, -1),
+                    })
+                : undefined
+            }
+          />
+        </div>
       ) : null}
       {pending && detail && detail.allowed.length ? (
         <div className="space-y-2">
@@ -404,7 +426,9 @@ function ReviewPreview({
             )}
           </p>
           {outcome.type === "applied_vault_operation" &&
-          outcome.revisions?.length ? (
+          (outcome.revisions?.length ||
+            outcomeCursor ||
+            outcome.revisionsNextCursor) ? (
             <details
               open={showRevisions}
               onToggle={(event) => setShowRevisions(event.currentTarget.open)}
@@ -413,7 +437,7 @@ function ReviewPreview({
                 {t("appliedRevisions", { count: outcome.revisionCount })}
               </summary>
               <ul className="list-inside list-disc break-all text-sm">
-                {outcome.revisions.map((revision) => (
+                {(outcome.revisions ?? []).map((revision) => (
                   <li key={revision.revisionId}>
                     {revision.href ? (
                       <Link className="underline" href={revision.href}>
@@ -425,47 +449,41 @@ function ReviewPreview({
                   </li>
                 ))}
               </ul>
-              {outcomeCursor || outcome.revisionsNextCursor ? (
-                <nav
-                  aria-label={t("resultPages")}
-                  className="mt-2 flex flex-wrap items-center gap-2"
-                >
-                  {outcomeCursor ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onPress={() =>
-                        setRequest({
+              <CursorPager
+                className="mt-2"
+                labels={{
+                  ariaLabel: t("resultPages"),
+                  first: common("firstPage"),
+                  previous: t("resultPrevious"),
+                  next: t("resultNext"),
+                }}
+                onFirst={
+                  outcomeCursor
+                    ? () => navigatePage({ ...request, outcomeCursors: [] })
+                    : undefined
+                }
+                onNext={
+                  nextOutcomeCursor
+                    ? () =>
+                        navigatePage({
+                          ...request,
+                          outcomeCursors: [
+                            ...request.outcomeCursors,
+                            nextOutcomeCursor,
+                          ],
+                        })
+                    : undefined
+                }
+                onPrev={
+                  outcomeCursor
+                    ? () =>
+                        navigatePage({
                           ...request,
                           outcomeCursors: request.outcomeCursors.slice(0, -1),
                         })
-                      }
-                    >
-                      {t("resultPrevious")}
-                    </Button>
-                  ) : null}
-                  {outcome.revisionsNextCursor ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onPress={() => {
-                        const nextCursor = outcome.revisionsNextCursor;
-
-                        if (nextCursor)
-                          setRequest({
-                            ...request,
-                            outcomeCursors: [
-                              ...request.outcomeCursors,
-                              nextCursor,
-                            ],
-                          });
-                      }}
-                    >
-                      {t("resultNext")}
-                    </Button>
-                  ) : null}
-                </nav>
-              ) : null}
+                    : undefined
+                }
+              />
             </details>
           ) : null}
           {receiptId ? (
@@ -526,22 +544,31 @@ export function ProposalReviews({
   page: renderedPage,
   filters,
   initial,
+  ownerFilter,
+  pageExpired = false,
   workspace = false,
 }: {
   page: Page;
   filters: VisibleFilters;
   initial?: ReviewSelector;
+  ownerFilter?: {
+    label: string;
+    options: readonly SelectOption[];
+    value: string;
+  };
+  pageExpired?: boolean;
   workspace?: boolean;
 }) {
   const t = useTranslations("inbox.reviews");
   const common = useTranslations("common");
   const router = useRouter();
+  const [ownerPending, startOwnerChange] = useTransition();
   const knowledge = useTranslations("knowledge");
   const {
     page,
     problem: historyProblem,
     retry: retryHistory,
-  } = useRefreshedHistory(renderedPage, filters);
+  } = useRefreshedHistory(renderedPage, pageExpired ? {} : filters);
   const [selected, setSelected] = useState<string[]>([]);
   const [modalSelection, setModalSelection] = useState<ReviewSelector | null>(
     initial ?? null,
@@ -574,8 +601,12 @@ export function ProposalReviews({
   );
   const scoped = {
     ...(filters.agentId && { agentId: filters.agentId }),
-    ...(filters.projectId && { projectId: filters.projectId }),
-    ...(filters.companyId && { companyId: filters.companyId }),
+    ...(ownerFilter?.value
+      ? { owner: ownerFilter.value }
+      : {
+          ...(filters.projectId && { projectId: filters.projectId }),
+          ...(filters.companyId && { companyId: filters.companyId }),
+        }),
     ...(filters.view === "history" && { view: "history" }),
   };
   const href = (params: Record<string, string>) => {
@@ -586,9 +617,12 @@ export function ProposalReviews({
   };
   const hasActiveFilters =
     Object.keys(scoped).length > 0 || Boolean(filters.kind);
-  const selection = {
+  const listFilters = {
     ...scoped,
     ...(filters.kind && { kind: filters.kind }),
+  };
+  const selection = {
+    ...listFilters,
     ...(filters.cursor && { cursor: filters.cursor }),
   };
   const itemLink = (row: ReviewSelector) =>
@@ -698,18 +732,48 @@ export function ProposalReviews({
       >
         {t("title")}
       </h2>
+      {ownerFilter ? (
+        <FilterBar
+          ariaLabel={t("filter")}
+          clearHref={href({})}
+          clearLabel={t("clear")}
+          hasActiveFilters={hasActiveFilters}
+          isPending={ownerPending}
+        >
+          <SelectField
+            label={ownerFilter.label}
+            name="owner"
+            options={ownerFilter.options}
+            size="sm"
+            value={ownerFilter.value}
+            onChange={(owner) => {
+              if (owner === ownerFilter.value) return;
+              startOwnerChange(() =>
+                router.replace(
+                  href({
+                    ...(owner && { owner }),
+                    ...(filters.kind && { kind: filters.kind }),
+                    ...(filters.view && { view: filters.view }),
+                  }),
+                  { scroll: false },
+                ),
+              );
+            }}
+          />
+        </FilterBar>
+      ) : null}
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <Tabs
           activeKey={filters.view === "history" ? "history" : "pending"}
           ariaLabel={t("reviewState")}
           items={[
             {
-              href: href({ ...scoped, view: "pending" }),
+              href: href({ ...listFilters, view: "pending" }),
               key: "pending",
               label: t("pending"),
             },
             {
-              href: href({ ...scoped, view: "history" }),
+              href: href({ ...listFilters, view: "history" }),
               key: "history",
               label: t("history"),
             },
@@ -717,7 +781,7 @@ export function ProposalReviews({
           mode="nav"
           size="sm"
         />
-        {historyProblem ? null : (
+        {historyProblem || pageExpired ? null : (
           <span aria-live="polite" className="text-mute">
             {t("reviewCount", { count: page.total })}
           </span>
@@ -742,12 +806,14 @@ export function ProposalReviews({
           mode="nav"
           size="sm"
         />
-        <ClearFiltersButton
-          active={hasActiveFilters}
-          href={href({})}
-          label={t("clear")}
-          size="sm"
-        />
+        {!ownerFilter ? (
+          <ClearFiltersButton
+            active={hasActiveFilters}
+            href={href({})}
+            label={t("clear")}
+            size="sm"
+          />
+        ) : null}
       </div>
       {historyProblem ? (
         <div className="flex flex-wrap items-center gap-2" role="alert">
@@ -872,24 +938,29 @@ export function ProposalReviews({
                   );
                 })}
               </ul>
-              {page.nextCursor ? (
-                <Link
-                  className={buttonRecipe({ variant: "secondary", size: "sm" })}
-                  href={href({
-                    ...scoped,
-                    ...(filters.kind && { kind: filters.kind }),
-                    cursor: page.nextCursor,
-                  })}
-                >
-                  {t("next")}
-                </Link>
-              ) : null}
             </>
-          ) : !historyProblem ? (
+          ) : !historyProblem && !pageExpired ? (
             <p className="text-sm text-mute" role="status">
               {t(filters.view === "history" ? "emptyHistory" : "empty")}
             </p>
           ) : null}
+          <CursorPager
+            firstHref={
+              filters.cursor || pageExpired ? href(listFilters) : undefined
+            }
+            labels={{
+              ariaLabel: t("title"),
+              first: common("firstPage"),
+              next: t("next"),
+              pageExpired: common("pageExpired"),
+            }}
+            nextHref={
+              page.nextCursor
+                ? href({ ...listFilters, cursor: page.nextCursor })
+                : undefined
+            }
+            pageExpired={pageExpired}
+          />
           {failure ? (
             <div className="flex flex-wrap items-center gap-2">
               <p role="alert">{t("refused")}</p>

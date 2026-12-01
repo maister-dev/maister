@@ -77,11 +77,19 @@ Canonical URL: `/runs/<main>?<existing-parent-params>&peek=<selected>&peekView=c
 - Escape dismisses the innermost open chooser/popover first; a handled Escape cannot also close peek. A second Escape closes peek. Switching responsive mode keeps the current child and focused control where possible; it is not a Close transition and must not restore focus to the opener.
 - Final close first restores the inspector DOM visibility, then focuses the original main-page child trigger. If it disappeared after a live refresh, focus the retained child-list heading or Run heading. A direct link with no trigger uses the Run heading. Restoring focus never triggers navigation or mutates a Run.
 
+## Child-list continuation
+
+The child list uses the compact CursorPager with localized icon controls and
+bounded Previous history. List First resets the child list without changing the
+selected child. New children have a separate reset action. The
+[child peek browser test](../../web/e2e/child-run-peek.spec.ts) exercises list
+continuation independently of child selection and the Previous-selection stack.
+
 ## Expectations
 
 - **PKN-01:** Exactly one peek uses the route Run as an immutable anchor, including for nested main Runs. Enforced by T6 and E2E-PKN-01, browser navigation (Implemented).
 - **PKN-02:** Every child entry identifies the Run, kind and execution status separately from public-result status. Enforced by T8 and E2E-PKN-02, entry-point labels (Implemented).
-- **PKN-03:** Descendant, sibling, previous-selection and ancestor actions update the same panel and correct breadcrumb. Enforced by T6 and E2E-PKN-03, nested journey (Implemented).
+- **PKN-03:** Descendant, sibling, previous-selection and ancestor actions update the same panel and correct breadcrumb, while child-list paging preserves selection and the parent anchor (C20). Enforced by T6 and E2E-PKN-03, nested journey (Implemented).
 - **PKN-04:** Peek changes preserve mounted parent view, latest intentional scroll, draft and inspector state. Enforced by T6 and E2E-PKN-04, context preservation (Implemented).
 - **PKN-05:** All peek operations produce zero lifecycle/HITL/activity/result-collection/workspace mutations. Enforced by T2,T7 and IT-PKN-05, real read-side state comparison (Implemented).
 - **PKN-06:** The selected Run has an explicit correct full-Run link; interactive actions exist only there. Enforced by T7,T8 and E2E-PKN-06, action boundary/link (Implemented).

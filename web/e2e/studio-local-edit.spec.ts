@@ -10,6 +10,7 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption } from "./_seed/select-field";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
@@ -319,6 +320,183 @@ async function saveViaTopBar(page: Page, packageId: string): Promise<void> {
     page.off("response", count);
   }
 }
+
+test("C19 combines Studio package filters and restores them without losing recovery context", async ({
+  page,
+}) => {
+  const query = `c19-${RUN_TAG}`;
+  const recoveryUrl = "/studio/packages?create=flow&recovery=rolled-back";
+  const installs = [
+    {
+      name: `${query}-trusted`,
+      source: "trusted-source",
+      trust: "trusted",
+      status: "Installed",
+    },
+    {
+      name: `${RUN_TAG}-needs-trust`,
+      source: `${query}-source`,
+      trust: "untrusted",
+      status: "Installed",
+    },
+    {
+      name: `${RUN_TAG}-other`,
+      source: "other-source",
+      trust: "trusted",
+      status: "Installed",
+    },
+    {
+      name: `${query}-removed`,
+      source: "removed-source",
+      trust: "trusted",
+      status: "Removed",
+    },
+  ].map((install) => ({ ...install, id: `${install.name}-install` }));
+  const [trustedMatch, needsTrustMatch, other, removed] = installs;
+  const group = (name: string): Locator =>
+    page.getByText(name, { exact: true });
+  const dialog = page.getByTestId("create-flow-dialog");
+  const search = page.getByRole("searchbox", {
+    name: "Filter by name or source",
+  });
+  const trust = page.getByRole("button", { name: /\bTrust$/u });
+  const notice = page
+    .locator('[role="status"]')
+    .filter({ hasText: "Creation stopped before its Flow data was saved" });
+  const trustedHref = `/studio/packages/${trustedMatch.name}?install=${trustedMatch.id}`;
+  const trustedLink = page.locator(`a[href="${trustedHref}"]`);
+
+  async function expectCombinedSelection(): Promise<void> {
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === "/studio/packages" &&
+        url.searchParams.get("create") === "flow" &&
+        url.searchParams.get("recovery") === "rolled-back" &&
+        url.searchParams.get("q") === query &&
+        url.searchParams.get("trust") === "trusted",
+    );
+    await expect(trustedLink).toBeVisible();
+    await expect(group(needsTrustMatch.name)).toHaveCount(0);
+    await expect(group(other.name)).toHaveCount(0);
+    await expect(notice).toBeVisible();
+  }
+
+  try {
+    await withE2EDb(async (pool) => {
+      for (const { id, name, source, status, trust } of installs) {
+        await pool.query(
+          `INSERT INTO package_installs
+             (id, source_url, name, version_label, resolved_revision, manifest,
+              manifest_digest, installed_path, package_status, trust_status)
+           VALUES ($1, $2, $3, 'v1.0.0', $1, '{"spec":{"flows":[]}}'::jsonb,
+                   'fixture', $4, $5, $6)`,
+          [id, `https://example.test/${source}`, name, tmpdir(), status, trust],
+        );
+      }
+    });
+
+    await page.goto("/studio");
+    await page.goto(recoveryUrl);
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(group(other.name)).toBeVisible();
+    await expect(group(removed.name)).toHaveCount(0);
+
+    await search.fill(query);
+    await expect(group(other.name)).toHaveCount(0);
+    await expect(trustedLink).toBeVisible();
+    await expect(group(needsTrustMatch.name)).toBeVisible();
+    await chooseSelectOption(page, trust, "Trusted");
+    await expectCombinedSelection();
+
+    await page.goBack();
+    await expect(page).toHaveURL("/studio");
+    await page.goForward();
+    await expectCombinedSelection();
+    await page.reload();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expectCombinedSelection();
+    await expect(search).toHaveValue(query);
+    await expect(trust).toHaveText("Trusted");
+
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await expect(page).toHaveURL(`${recoveryUrl}&trust=trusted`);
+    await expect(group(other.name)).toBeVisible();
+    await expect(group(needsTrustMatch.name)).toHaveCount(0);
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(page).toHaveURL(recoveryUrl);
+    await expect(group(needsTrustMatch.name)).toBeVisible();
+    await expect(group(removed.name)).toHaveCount(0);
+    await expect(notice).toBeVisible();
+    await expect(dialog).toBeHidden();
+  } finally {
+    await withE2EDb((pool) =>
+      pool.query("DELETE FROM package_installs WHERE id = ANY($1)", [
+        installs.map(({ id }) => id),
+      ]),
+    );
+  }
+});
+
+test("C19 restores Show archived in Local Packages from its URL", async ({
+  page,
+}) => {
+  const name = `archive-${RUN_TAG}`;
+  const created = await page.request.post("/api/studio/local-packages", {
+    data: {
+      name,
+      flow: {
+        id: name,
+        metadata: {
+          title: "Archive filter",
+          summary: "Archive fixture",
+          route_when: "Archive test",
+        },
+      },
+    },
+  });
+
+  expect(created.status(), await created.text()).toBe(201);
+  const {
+    localPackage: { id },
+  } = (await created.json()) as { localPackage: { id: string } };
+  const endpoint = `/api/studio/local-packages/${id}`;
+
+  try {
+    await page.goto("/studio/local");
+    const row = page
+      .getByTestId("local-list")
+      .getByRole("listitem")
+      .filter({ hasText: name });
+
+    await expect(row).toBeVisible();
+    await row.getByTestId("local-archive").click();
+    await expect(row).toHaveCount(0);
+    const archived = page
+      .getByTestId("local-show-archived")
+      .getByRole("checkbox");
+
+    await archived.press("Space");
+    await expect(page).toHaveURL("/studio/local?archived=1");
+    await page.reload();
+    await expect(row).toHaveAttribute("data-archived", "true");
+    await expect(row.getByRole("link")).toHaveAttribute(
+      "href",
+      `/studio/edit/${id}`,
+    );
+    await expect(row.getByTestId("local-unarchive")).toBeEnabled();
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(page).toHaveURL("/studio/local");
+    await expect(row).toHaveCount(0);
+  } finally {
+    const removed = await page.request.delete(endpoint);
+
+    expect(removed.ok(), await removed.text()).toBe(true);
+  }
+});
 
 test("canonical Studio wizard creates a package Flow and adds another Flow in the same editor", async ({
   page,
@@ -941,6 +1119,9 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
   const oldSearchFinished = Promise.withResolvers<void>();
   const releaseRepositories = Promise.withResolvers<void>();
   const repositoryPage = Promise.withResolvers<SearchResponse>();
+  const requestedContinuation = Promise.withResolvers<void>();
+  const releaseContinuation = Promise.withResolvers<void>();
+  let continuationRequests = 0;
   const oldPreview = Promise.withResolvers<void>();
   const oldPreviewFinished = Promise.withResolvers<void>();
 
@@ -955,6 +1136,11 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
     if (params.get("q") === "design" && scope === "repositories") {
       repositoryPage.resolve(await response.json());
       await releaseRepositories.promise;
+    }
+    if (params.get("q") === "fixture-paging" && params.has("cursor")) {
+      continuationRequests++;
+      requestedContinuation.resolve();
+      await releaseContinuation.promise;
     }
     await route.fulfill({ response });
     if (old) oldSearchFinished.resolve();
@@ -1042,6 +1228,31 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
       await expect(panel.getByRole("alert")).toHaveText(
         "Choose a public Streamable HTTP server that works without headers or URL variables. Declared header names: Authorization. URL variables: tenant.",
       );
+    }
+    if (kind === "mcps") {
+      const more = panel.getByRole("button", { name: "More results" });
+
+      try {
+        await search.fill("fixture-paging");
+        await expect(
+          results.getByRole("option", { name: /paging-first/ }),
+        ).toBeVisible();
+        await more.click();
+        await requestedContinuation.promise;
+        await expect(more).toBeDisabled();
+        await more.evaluate((button) => (button as HTMLButtonElement).click());
+        releaseContinuation.resolve();
+        await expect(
+          results.getByRole("option", { name: /paging-second/ }),
+        ).toBeVisible();
+        await expect(
+          results.getByRole("option", { name: /paging-first/ }),
+        ).toBeVisible();
+        await expect(more).toHaveCount(0);
+        expect(continuationRequests).toBe(1);
+      } finally {
+        releaseContinuation.resolve();
+      }
     }
     await search.fill("design");
     const preview = page.getByTestId("catalog-preview");

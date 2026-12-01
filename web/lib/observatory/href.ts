@@ -34,6 +34,16 @@ export type ObservatoryHrefPatch = Partial<{
   artifactDefId: string | null;
 }>;
 
+export const observatoryResetPatch = {
+  windowDays: DEFAULT_OBSERVATORY_WINDOW_DAYS,
+  runKind: "all",
+  project: null,
+  flowId: null,
+  nodeId: null,
+  artifactKind: null,
+  artifactDefId: null,
+} satisfies ObservatoryHrefPatch;
+
 type DrilldownKey = (typeof OBSERVATORY_DRILLDOWN_KEYS)[number];
 
 interface HrefState {

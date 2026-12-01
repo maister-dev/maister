@@ -62,8 +62,11 @@ function render(
   });
 }
 
-async function click(label: string): Promise<void> {
-  const button = [...container.querySelectorAll("button")].find(
+async function click(
+  label: string,
+  scope: ParentNode = container,
+): Promise<void> {
+  const button = [...scope.querySelectorAll("button")].find(
     (element) => element.textContent === label,
   );
 
@@ -225,7 +228,7 @@ it("K03 preserves the selected review boundary and shows the retained decision a
   expect(container.querySelector("time")?.dateTime).toBe(reviewTime);
 });
 
-it("K10 keeps the current proposal preview page when paging applied revisions", async () => {
+it("K10 keeps sibling pages and keyboard focus when paging applied revisions", async () => {
   const settled = {
     ...first,
     allowed: [],
@@ -239,11 +242,14 @@ it("K10 keeps the current proposal preview page when paging applied revisions", 
     },
     decision: { by: null, at: null, reason: null, reviewedVersion: "1" },
   };
+  const continued = Promise.withResolvers<void>();
   const fetcher = vi.fn<
     (url: string, options: RequestInit) => Promise<Response>
   >(async (url) => {
     const params = new URL(url, "http://localhost").searchParams;
     const outcomeContinued = params.has("outcomeCursor");
+
+    if (outcomeContinued) await continued.promise;
 
     return Response.json({
       ...settled,
@@ -268,13 +274,43 @@ it("K10 keeps the current proposal preview page when paging applied revisions", 
   vi.stubGlobal("fetch", fetcher);
   await act(async () => render([], { kind: first.kind, id: first.id }, true));
   await click("previewNext");
+  const nextOutcome = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "resultNext",
+  );
+
+  expect(nextOutcome).toBeDefined();
+  act(() => nextOutcome?.focus());
+  expect(document.activeElement).toBe(nextOutcome);
   await click("resultNext");
+  const focusedPreview = document.activeElement;
+
+  expect(container.contains(focusedPreview)).toBe(true);
+  expect(focusedPreview?.getAttribute("aria-label")).toBe("preview");
+  expect(container.textContent).toContain("loading");
+  await act(async () => continued.resolve());
+  expect(document.activeElement).toBe(focusedPreview);
 
   expect(fetcher).toHaveBeenLastCalledWith(
     "/api/inbox/reviews/vault/proposal-1?cursor=preview-next&outcomeCursor=outcome-next",
     expect.objectContaining({ cache: "no-store" }),
   );
   expect(container.textContent).toContain("/memories/last.md");
+  const previewPager = container.querySelector('[aria-label="previewPages"]')!;
+
+  await click("firstPage", previewPager);
+  expect(fetcher).toHaveBeenLastCalledWith(
+    "/api/inbox/reviews/vault/proposal-1?outcomeCursor=outcome-next",
+    expect.objectContaining({ cache: "no-store" }),
+  );
+  expect(container.textContent).toContain("/memories/last.md");
+  const outcomePager = container.querySelector('[aria-label="resultPages"]')!;
+
+  await click("firstPage", outcomePager);
+  expect(fetcher).toHaveBeenLastCalledWith(
+    "/api/inbox/reviews/vault/proposal-1",
+    expect.objectContaining({ cache: "no-store" }),
+  );
+  expect(container.textContent).toContain("/memories/first.md");
 });
 
 function InvalidateReview() {
@@ -581,7 +617,7 @@ it("UIA-11 highlights active view/kind segments, shows Clear for kind-only filte
   // Kind-only filter (C5) is still a filter.
   renderWith({ kind: "knowledge" }, false);
   expect(active()).toEqual([
-    ["pending", "/inbox?view=pending#knowledge-memory"],
+    ["pending", "/inbox?kind=knowledge&view=pending#knowledge-memory"],
     ["kind.knowledge", "/inbox?kind=knowledge#knowledge-memory"],
   ]);
   expect(clearLink()?.getAttribute("href")).toBe("/inbox#knowledge-memory");
@@ -589,6 +625,29 @@ it("UIA-11 highlights active view/kind segments, shows Clear for kind-only filte
   renderWith({ kind: "knowledge" }, true);
   expect(clearLink()?.getAttribute("href")).toBe(
     "/knowledge/reviews#knowledge-memory",
+  );
+});
+
+it("C5 keeps First and Next on an empty continuable queue", () => {
+  act(() => {
+    root.render(
+      createElement(ProposalReviews, {
+        page: { items: [], nextCursor: "following", total: 21 },
+        filters: { kind: "vault", companyId: "company", cursor: "current" },
+      }),
+    );
+  });
+  const links = [...container.querySelectorAll("a")];
+
+  expect(
+    links
+      .find((link) => link.textContent === "firstPage")
+      ?.getAttribute("href"),
+  ).toBe("/inbox?companyId=company&kind=vault#knowledge-memory");
+  expect(
+    links.find((link) => link.textContent === "next")?.getAttribute("href"),
+  ).toBe(
+    "/inbox?companyId=company&kind=vault&cursor=following#knowledge-memory",
   );
 });
 

@@ -148,6 +148,35 @@ export function groupWorkTableRows(
   return [...buckets.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
 
+export function paginateWorkGroups(
+  groups: readonly WorkTableGroup[],
+  requestedPage: number,
+): { groups: WorkTableGroup[]; page: number; pageCount: number } {
+  const pageSize = 50;
+  const total = groups.reduce((count, group) => count + group.rows.length, 0);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, pageCount);
+  const first = (page - 1) * pageSize;
+  const end = first + pageSize;
+  const pageGroups: WorkTableGroup[] = [];
+  let offset = 0;
+
+  for (const group of groups) {
+    const groupEnd = offset + group.rows.length;
+
+    if (offset >= end) break;
+    if (groupEnd > first) {
+      pageGroups.push({
+        ...group,
+        rows: group.rows.slice(Math.max(0, first - offset), end - offset),
+      });
+    }
+    offset = groupEnd;
+  }
+
+  return { groups: pageGroups, page, pageCount };
+}
+
 export type WorkNextAction =
   | "triage"
   | "release"

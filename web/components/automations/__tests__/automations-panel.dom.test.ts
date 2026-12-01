@@ -4,14 +4,22 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AutomationsPanel } from "@/components/automations/automations-panel";
+import {
+  AutomationsPanel,
+  type AutomationPanelRow,
+} from "@/components/automations/automations-panel";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const roots: Root[] = [];
-const fetchMock = vi.fn();
+const fetchMock = vi.fn<typeof fetch>();
+const refreshMock = vi.fn();
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: refreshMock }),
+}));
 
 const labels = {
   all: "All",
@@ -63,28 +71,39 @@ const firstRow = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-function render(
-  input: { initialNextCursor?: string | null; rows?: (typeof firstRow)[] } = {},
-): HTMLElement {
+type PanelInput = {
+  initialNextCursor?: string | null;
+  rows?: AutomationPanelRow[];
+};
+
+function mount(input: PanelInput = {}): {
+  host: HTMLElement;
+  rerender: (next: PanelInput) => void;
+} {
   const host = document.createElement("div");
 
   document.body.appendChild(host);
   const root = createRoot(host);
 
   roots.push(root);
-  act(() => {
-    root.render(
-      createElement(AutomationsPanel, {
-        canManage: true,
-        initialNextCursor: input.initialNextCursor ?? null,
-        initialRows: input.rows ?? [firstRow],
-        labels,
-        slug: "demo",
-      }),
-    );
-  });
+  function rerender(next: PanelInput): void {
+    act(() => {
+      root.render(
+        createElement(AutomationsPanel, {
+          canManage: true,
+          initialPage: {
+            nextCursor: next.initialNextCursor ?? null,
+            rows: next.rows ?? [firstRow],
+          },
+          labels,
+          slug: "demo",
+        }),
+      );
+    });
+  }
+  rerender(input);
 
-  return host;
+  return { host, rerender };
 }
 
 async function click(element: Element): Promise<void> {
@@ -114,7 +133,7 @@ afterEach(() => {
 describe("AutomationsPanel interactions", () => {
   it("sends no cancellation request until the portaled confirmation is accepted", async () => {
     vi.stubGlobal("fetch", fetchMock);
-    const host = render();
+    const { host } = mount();
 
     await click(buttonByText(host, "Cancel"));
 
@@ -141,13 +160,8 @@ describe("AutomationsPanel interactions", () => {
       .mockResolvedValueOnce(
         new Response(null, { headers: { ETag: '"3"' }, status: 200 }),
       )
-      .mockResolvedValueOnce(new Response(null, { status: 200 }))
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ nextCursor: null, rows: [] }), {
-          status: 200,
-        }),
-      );
-    const host = render();
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    const { host } = mount();
 
     await click(buttonByText(host, "Cancel"));
     await click(
@@ -159,8 +173,8 @@ describe("AutomationsPanel interactions", () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "/api/projects/demo/scheduled-launches/intent-1",
       "/api/projects/demo/scheduled-launches/intent-1/cancel",
-      "/api/projects/demo/automations?limit=50",
     ]);
+    expect(refreshMock).toHaveBeenCalledTimes(1);
     expect(
       document.body.querySelector('[data-testid="automation-cancel-confirm"]'),
     ).toBeNull();
@@ -177,15 +191,42 @@ describe("AutomationsPanel interactions", () => {
         { status: 200 },
       ),
     );
-    const host = render({ initialNextCursor: "next-a" });
+    const { host } = mount({ initialNextCursor: "next-a" });
 
     await click(buttonByText(host, "Load more"));
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/projects/demo/automations?limit=50&cursor=next-a",
+      { signal: expect.any(AbortSignal) },
     );
     expect(host.textContent).toContain("Schedule APP-1");
     expect(host.textContent).toContain("Schedule APP-2");
+    expect(host.textContent).not.toContain("Load more");
+  });
+
+  it("C12 replaces the current kind snapshot and discards its pending continuation", async () => {
+    const continuation = Promise.withResolvers<Response>();
+
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockReturnValueOnce(continuation.promise);
+    const { host, rerender } = mount({ initialNextCursor: "previous-cursor" });
+
+    await click(buttonByText(host, "Load more"));
+    const [, request] = fetchMock.mock.calls[0]!;
+
+    rerender({ rows: [{ ...firstRow, state: "Launched" }] });
+    await act(async () => {
+      continuation.resolve(
+        Response.json({
+          rows: [{ ...firstRow, id: "intent-2", name: "Stale continuation" }],
+          nextCursor: "obsolete-cursor",
+        }),
+      );
+    });
+
+    expect(request?.signal?.aborted).toBe(true);
+    expect(host.textContent).toContain("Launched");
+    expect(host.textContent).not.toContain("Stale continuation");
     expect(host.textContent).not.toContain("Load more");
   });
 });

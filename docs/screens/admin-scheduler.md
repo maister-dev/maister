@@ -10,6 +10,13 @@
   `web/components/admin/scheduler-job-edit-modal.tsx`,
   `web/components/admin/scheduler-run-schedules-overview.tsx`.
 
+## Engine jobs paging
+
+The Engine Jobs table applies kind and disabled-state filters before
+counting and reading. It displays 50 jobs per page. A stale page after a
+mutation loads the last valid page of the current selection. Clear restores
+all job kinds and states and returns to page one.
+
 ## JTBD
 
 When I administer the MAIster host, I want to understand which background clock

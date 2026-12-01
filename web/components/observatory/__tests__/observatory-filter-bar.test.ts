@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-// ADR-178 D7 — the auto-apply filter bar. Every assertion pins an EXACT URL:
-// a lenient `toContain` would pass while the bar silently dropped the period
-// or the view, which is precisely the defect this pattern can introduce.
-//
-// jsdom rather than Playwright because this is the lane CI runs.
-
 import type { ComponentProps } from "react";
 import type { Root } from "react-dom/client";
 
@@ -19,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
 
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace }),
   usePathname: () => "/observatory",
@@ -29,6 +25,7 @@ import { ObservatoryFilterBar } from "@/components/observatory/observatory-filte
 import { ObservatoryFilterState } from "@/components/observatory/observatory-filter-state";
 import { ObservatoryViews } from "@/components/observatory/observatory-views";
 import { labelsForTest } from "@/components/observatory/__tests__/labels.fixture";
+import { selectOptionKey } from "@/components/ui/select-field-key";
 import { parseObservatorySearchParams } from "@/lib/observatory/filters";
 
 const NOW = new Date("2026-06-05T12:00:00.000Z");
@@ -57,23 +54,6 @@ function render(params: Record<string, string> = {}, projects = true): void {
     };
 
     root.render(createElement(ObservatoryFilterState, props));
-  });
-}
-
-/**
- * A genuinely fresh page, not just a re-render.
- *
- * Re-rendering the SAME bar with the same URL means "the round-trip has not
- * landed yet", which is a different state: the bar deliberately keeps an
- * uncommitted edit alive across it.
- */
-function remount(): void {
-  act(() => root.unmount());
-  container.remove();
-  container = document.createElement("div");
-  document.body.appendChild(container);
-  act(() => {
-    root = createRoot(container);
   });
 }
 
@@ -108,6 +88,32 @@ function change(element: HTMLInputElement | HTMLSelectElement, value: string) {
   });
 }
 
+async function select(
+  name: "runKind" | "project",
+  value: string,
+): Promise<void> {
+  const label = name === "runKind" ? labels.runKind : labels.overview.project;
+  const trigger = [
+    ...container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    ),
+  ].find((button) =>
+    button
+      .getAttribute("aria-labelledby")
+      ?.split(" ")
+      .some((id) => document.getElementById(id)?.textContent === label),
+  );
+
+  expect(trigger).toBeDefined();
+  await act(async () => trigger?.click());
+  const option = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ].find((element) => element.dataset.key === selectOptionKey(value));
+
+  expect(option).toBeDefined();
+  await act(async () => option?.click());
+}
+
 beforeEach(() => {
   replace.mockClear();
   container = document.createElement("div");
@@ -118,6 +124,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root.unmount());
   container.remove();
 });
@@ -166,10 +173,7 @@ describe("ObservatoryFilterBar", () => {
     // D1 drops a half range, so the first pick cannot change the window yet —
     // but the typed value must survive for the second pick to complete it.
     change(byName<HTMLInputElement>("from"), "2026-05-01");
-    expect(replace).toHaveBeenLastCalledWith(
-      "/observatory?view=overview&windowDays=30",
-      { scroll: false },
-    );
+    expect(replace).not.toHaveBeenCalled();
 
     change(byName<HTMLInputElement>("to"), "2026-05-31");
     expect(replace).toHaveBeenLastCalledWith(
@@ -189,9 +193,9 @@ describe("ObservatoryFilterBar", () => {
     );
   });
 
-  it("commits a run-kind change and clears back to all", () => {
+  it("commits a run-kind change and clears back to all", async () => {
     render();
-    change(byName<HTMLSelectElement>("runKind"), "scratch");
+    await select("runKind", "scratch");
 
     expect(replace).toHaveBeenCalledWith(
       "/observatory?view=overview&windowDays=30&runKind=scratch",
@@ -199,7 +203,7 @@ describe("ObservatoryFilterBar", () => {
     );
 
     render({ runKind: "scratch" });
-    change(byName<HTMLSelectElement>("runKind"), "all");
+    await select("runKind", "all");
 
     expect(replace).toHaveBeenLastCalledWith(
       "/observatory?view=overview&windowDays=30",
@@ -207,9 +211,9 @@ describe("ObservatoryFilterBar", () => {
     );
   });
 
-  it("commits a project change on the portfolio and omits the select elsewhere", () => {
+  it("commits a project change on the portfolio and omits the select elsewhere", async () => {
     render();
-    change(byName<HTMLSelectElement>("project"), "maister");
+    await select("project", "maister");
 
     expect(replace).toHaveBeenCalledWith(
       "/observatory?view=overview&windowDays=30&project=maister",
@@ -220,161 +224,64 @@ describe("ObservatoryFilterBar", () => {
     expect(container.querySelector('[name="project"]')).toBeNull();
   });
 
-  it("commits free text on blur and on Enter, never on a keystroke", () => {
+  it("debounces text and announces the draft until its navigation lands", async () => {
+    vi.useFakeTimers();
     render({ view: "quality" });
-
-    const node = byName<HTMLInputElement>("nodeId");
-
-    act(() => {
-      setValue(node, "che");
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(replace).not.toHaveBeenCalled();
-
-    act(() => {
-      setValue(node, "checks");
-      node.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    });
-    expect(replace).toHaveBeenCalledWith(
-      "/observatory?view=quality&windowDays=30&nodeId=checks",
-      { scroll: false },
-    );
-
-    replace.mockClear();
-    remount();
-    render({ view: "quality" });
-
-    const flow = byName<HTMLInputElement>("flowId");
-
-    act(() => {
-      setValue(flow, "aif");
-      flow.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
-    });
-    expect(replace).toHaveBeenCalledWith(
-      "/observatory?view=quality&windowDays=30&flowId=aif",
-      { scroll: false },
-    );
-  });
-
-  // A tab click no longer strands a committed value — it carries it (see the
-  // shared-pending-patch suite below). This pins the case that REMAINS: a
-  // navigation the bar did not build, such as Back or a drill-down link, which
-  // lands a URL without the value. The text stays on screen, because the bar is
-  // mounted once, and says it is not applied.
-  it("keeps the text when a navigation the bar did not build drops it", () => {
-    render({ view: "quality" });
-
-    const node = byName<HTMLInputElement>("nodeId");
-
-    act(() => {
-      setValue(node, "draft-node");
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(replace).not.toHaveBeenCalled();
-
-    // Clicking a view tab BLURS the field first, which commits...
-    act(() =>
-      node.dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
-    );
-    expect(replace).toHaveBeenCalledWith(
-      "/observatory?view=quality&windowDays=30&nodeId=draft-node",
-      { scroll: false },
-    );
-    render({ view: "quality", nodeId: "draft-node" });
-
-    // ...and THEN a navigation the bar did not build lands without the nodeId.
-    // Holding the draft only in the DOM loses the text here: the value change
-    // remounts the field empty.
-    render({ view: "harness" });
-
-    expect(byName<HTMLInputElement>("nodeId").value).toBe("draft-node");
-  });
-
-  it("announces a draft the URL does not carry, and stops once it does", () => {
-    render({ view: "quality" });
-
     const node = byName<HTMLInputElement>("nodeId");
     const hint = () =>
       container.querySelector(
         '[data-testid="observatory-filter-nodeId-uncommitted"]',
       );
 
-    expect(hint()).toBeNull();
+    change(node, "first");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    change(node, "checks");
+    await act(() => vi.advanceTimersByTimeAsync(299));
 
-    act(() => {
-      setValue(node, "draft-node");
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    // Typed, not committed: the field shows text the page is NOT filtered by.
+    expect(replace).not.toHaveBeenCalled();
     expect(hint()?.textContent).toBe(labels.uncommitted);
-    expect(
-      byName<HTMLInputElement>("nodeId").getAttribute("aria-describedby"),
-    ).toBe("observatory-filter-nodeId-uncommitted");
-
-    // Once the URL carries it, the value IS the filter and the hint goes.
-    render({ view: "quality", nodeId: "draft-node" });
-
-    expect(hint()).toBeNull();
-    expect(
-      byName<HTMLInputElement>("nodeId").getAttribute("aria-describedby"),
-    ).toBeNull();
-  });
-
-  it("keeps announcing a draft a foreign navigation stranded", () => {
-    render({ view: "quality" });
-
-    const node = byName<HTMLInputElement>("nodeId");
-
-    act(() => {
-      setValue(node, "draft-node");
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    act(() =>
-      node.dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(replace).toHaveBeenCalledExactlyOnceWith(
+      "/observatory?view=quality&windowDays=30&nodeId=checks",
+      { scroll: false },
     );
-    render({ view: "quality", nodeId: "draft-node" });
-    // A navigation the bar did not build lands without the param — the text
-    // survives (by design) and must say it is not applied.
-    render({ view: "harness" });
-
-    expect(byName<HTMLInputElement>("nodeId").value).toBe("draft-node");
-    expect(
-      container.querySelector(
-        '[data-testid="observatory-filter-nodeId-uncommitted"]',
-      )?.textContent,
-    ).toBe(labels.uncommitted);
-  });
-
-  it("yields to a value that arrived from somewhere else", () => {
-    render({ view: "quality" });
-
-    const node = byName<HTMLInputElement>("nodeId");
-
-    act(() => {
-      setValue(node, "mine");
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(byName<HTMLInputElement>("nodeId").value).toBe("mine");
-
-    // A heatmap drill-down sets the node this bar never committed — the URL
-    // is the state, so it wins and the stale draft goes.
-    render({ view: "quality", nodeId: "from-a-drilldown" });
-
-    expect(byName<HTMLInputElement>("nodeId").value).toBe("from-a-drilldown");
-  });
-
-  it("does not re-commit a blur that changed nothing", () => {
     render({ view: "quality", nodeId: "checks" });
+    expect(hint()).toBeNull();
+  });
 
-    const node = byName<HTMLInputElement>("nodeId");
-
-    act(() =>
-      node.dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
+  it("clears pending text and every effective filter in one navigation", async () => {
+    vi.useFakeTimers();
+    render({
+      view: "quality",
+      from: "2026-05-01",
+      to: "2026-05-31",
+      runKind: "agent",
+      project: "maister",
+      flowId: "flow",
+    });
+    change(byName<HTMLInputElement>("nodeId"), "discarded");
+    const clear = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "clearFilters",
     );
 
+    expect(clear).toBeDefined();
+    act(() => clear?.click());
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(replace).toHaveBeenCalledExactlyOnceWith(
+      "/observatory?view=quality&windowDays=30",
+      { scroll: false },
+    );
+  });
+
+  it("drops a draft and its timer on Back or Forward", async () => {
+    vi.useFakeTimers();
+    render({ view: "quality" });
+    change(byName<HTMLInputElement>("nodeId"), "abandoned");
+    act(() => window.dispatchEvent(new PopStateEvent("popstate")));
+    render({ view: "quality", nodeId: "from-history" });
+    await act(() => vi.advanceTimersByTimeAsync(500));
+
+    expect(byName<HTMLInputElement>("nodeId").value).toBe("from-history");
     expect(replace).not.toHaveBeenCalled();
   });
 
@@ -396,11 +303,11 @@ describe("ObservatoryFilterBar", () => {
   // to be built from the SERVER `current`, so the second one overwrote the
   // first — and the first control, uncontrolled and re-keyed on a value that
   // never changed, went on displaying the choice the page had just discarded.
-  it("composes a second change onto one still in flight", () => {
+  it("composes a second change onto one still in flight", async () => {
     render();
 
     // No re-render between these two: the server has not answered yet.
-    change(byName<HTMLSelectElement>("runKind"), "scratch");
+    await select("runKind", "scratch");
     expect(replace).toHaveBeenLastCalledWith(
       "/observatory?view=overview&windowDays=30&runKind=scratch",
       { scroll: false },
@@ -420,11 +327,11 @@ describe("ObservatoryFilterBar", () => {
     expect(byName<HTMLSelectElement>("runKind").value).toBe("scratch");
   });
 
-  it("composes a third change onto two still in flight", () => {
+  it("composes a third change onto two still in flight", async () => {
     render();
 
-    change(byName<HTMLSelectElement>("runKind"), "agent");
-    change(byName<HTMLSelectElement>("project"), "maister");
+    await select("runKind", "agent");
+    await select("project", "maister");
     change(byName<HTMLInputElement>("from"), "2026-05-01");
     change(byName<HTMLInputElement>("to"), "2026-05-31");
 
@@ -435,14 +342,14 @@ describe("ObservatoryFilterBar", () => {
   });
 
   // Once the page the patch asked for has arrived, the patch is spent.
-  it("stops replaying a patch the URL already carries", () => {
+  it("stops replaying a patch the URL already carries", async () => {
     render();
-    change(byName<HTMLSelectElement>("runKind"), "scratch");
+    await select("runKind", "scratch");
 
     // The round-trip lands...
     render({ runKind: "scratch" });
     // ...and the reader clears the kind again.
-    change(byName<HTMLSelectElement>("runKind"), "all");
+    await select("runKind", "all");
 
     expect(replace).toHaveBeenLastCalledWith(
       "/observatory?view=overview&windowDays=30",
@@ -452,23 +359,24 @@ describe("ObservatoryFilterBar", () => {
 
   // A drill-down link or Back replaces the state wholesale. Re-imposing the
   // filter the reader set a moment earlier would undo the link they clicked.
-  it("drops the accumulated patch when the reader navigates elsewhere", () => {
+  it("drops the accumulated patch when the reader navigates elsewhere", async () => {
     render();
-    change(byName<HTMLSelectElement>("runKind"), "scratch");
+    await select("runKind", "scratch");
 
     // A heatmap drill-down lands: a different view, no runKind.
     render({ view: "quality", nodeId: "checks" });
     change(byName<HTMLInputElement>("from"), "2026-05-01");
+    change(byName<HTMLInputElement>("to"), "2026-05-31");
 
     expect(replace).toHaveBeenLastCalledWith(
-      "/observatory?view=quality&windowDays=30&nodeId=checks",
+      "/observatory?view=quality&from=2026-05-01&to=2026-05-31&nodeId=checks",
       { scroll: false },
     );
   });
 
-  it("preserves the current view in every commit", () => {
+  it("preserves the current view in every commit", async () => {
     render({ view: "cost" });
-    change(byName<HTMLSelectElement>("runKind"), "agent");
+    await select("runKind", "agent");
 
     expect(replace).toHaveBeenCalledWith(
       "/observatory?view=cost&windowDays=30&runKind=agent",
@@ -486,7 +394,7 @@ describe("ObservatoryFilterBar", () => {
     expect(bar?.getAttribute("aria-busy")).toBe("false");
     expect(
       container
-        .querySelector('[data-testid="observatory-filter-pending"]')
+        .querySelector('[role="status"][aria-live="polite"]')
         ?.getAttribute("aria-live"),
     ).toBe("polite");
   });
@@ -502,11 +410,20 @@ describe("ObservatoryFilterBar", () => {
   it("gives every control a label", () => {
     render({ view: "quality" });
 
-    for (const control of container.querySelectorAll("input, select")) {
+    for (const name of [
+      "from",
+      "to",
+      "flowId",
+      "nodeId",
+      "artifactKind",
+      "artifactDefId",
+    ]) {
+      const control = byName<HTMLInputElement>(name);
+
       expect(
-        control.closest("label"),
-        control.getAttribute("name") ?? "",
-      ).not.toBeNull();
+        control.labels?.length || control.getAttribute("aria-labelledby"),
+        name,
+      ).toBeTruthy();
     }
     // The preset group is a fieldset with its own legend.
     expect(container.querySelector("fieldset > legend")?.textContent).toBe(
@@ -578,27 +495,24 @@ describe("view tabs and the bar share the pending patch", () => {
     expect(tabHref("cost")).toBe("/observatory?view=cost&windowDays=7");
   });
 
-  it("carries a run kind and a project committed before the click", () => {
+  it("carries a run kind and a project committed before the click", async () => {
     renderNav();
 
-    change(byName<HTMLSelectElement>("runKind"), "scratch");
-    change(byName<HTMLSelectElement>("project"), "maister");
+    await select("runKind", "scratch");
+    await select("project", "maister");
 
     expect(tabHref("cost")).toBe(
       "/observatory?view=cost&windowDays=30&runKind=scratch&project=maister",
     );
   });
 
-  // The blur-then-tab sequence: clicking a tab blurs the field, which COMMITS.
-  it("carries a text filter the tab click itself committed", () => {
+  it("carries the current text draft in the tab href", () => {
     renderNav({ view: "quality" });
 
     const node = byName<HTMLInputElement>("nodeId");
 
-    act(() => {
-      setValue(node, "checks");
-      node.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    });
+    change(node, "checks");
+    expect(replace).not.toHaveBeenCalled();
 
     expect(tabHref("harness")).toBe(
       "/observatory?view=harness&windowDays=30&nodeId=checks",
@@ -612,10 +526,7 @@ describe("view tabs and the bar share the pending patch", () => {
 
     const artifact = byName<HTMLInputElement>("artifactKind");
 
-    act(() => {
-      setValue(artifact, "log");
-      artifact.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    });
+    change(artifact, "log");
 
     expect(tabHref("quality")).toContain("artifactKind=log");
     expect(tabHref("harness")).toBe("/observatory?view=harness&windowDays=30");

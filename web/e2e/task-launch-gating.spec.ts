@@ -74,6 +74,80 @@ test.describe("Manual task admission through the real browser and controlled pro
     }
   });
 
+  test("C21 replaces qualification evidence in place and guards a pending Older request", async ({
+    page,
+  }) => {
+    const path = `/api/projects/${fixture.slug}/tasks`;
+    const created = await page.request.post(path, {
+      data: {
+        title: "Paged qualification evidence",
+        prompt: "Review retained evidence",
+      },
+    });
+
+    expect(created.status(), await created.text()).toBe(201);
+    const task = (await created.json()) as Task;
+    const value = qualificationFixture();
+
+    for (let revision = 1; revision <= 26; revision++) {
+      const assessed = await page.request.post(
+        `${path}/${task.taskId}/qualification`,
+        {
+          data: {
+            requestKey: randomUUID(),
+            expectedInputRevision: 1,
+            expectedQualificationRevision: revision === 1 ? null : revision - 1,
+            enqueue: false,
+            qualification: value,
+          },
+        },
+      );
+
+      expect(assessed.status(), await assessed.text()).toBe(200);
+    }
+    const requested = Promise.withResolvers<void>();
+    const unblock = Promise.withResolvers<void>();
+    let continued = 0;
+
+    await page.route("**/qualifications?cursor=*", async (route) => {
+      continued++;
+      const response = await route.fetch();
+
+      requested.resolve();
+      await unblock.promise;
+      await route.fulfill({ response });
+    });
+
+    try {
+      const detail = `/projects/${fixture.slug}/tasks/${task.number}`;
+
+      await page.goto(detail);
+      await page
+        .getByTestId("task-qualification-section")
+        .locator("summary")
+        .click();
+      const panel = page.getByTestId("task-qualification");
+      const older = panel.getByRole("button", { name: "Older assessments" });
+      const rows = panel.locator(":scope > ul.space-y-3 > li");
+
+      await panel
+        .getByRole("button", { name: "View assessment evidence" })
+        .click();
+      await expect(rows).toHaveCount(25);
+      await older.click();
+      await requested.promise;
+      await expect(older).toBeDisabled();
+      await older.evaluate((button) => (button as HTMLButtonElement).click());
+      unblock.resolve();
+      await expect(rows).toHaveCount(1);
+      await expect(older).toHaveCount(0);
+      await expect(page).toHaveURL(detail);
+      expect(continued).toBe(1);
+    } finally {
+      unblock.resolve();
+    }
+  });
+
   for (const [decision, label] of [
     ["needs_review", "Evidence review needed"],
     ["needs_information", "Requester information needed"],

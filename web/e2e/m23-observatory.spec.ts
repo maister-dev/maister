@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures, type E2EM23Fixture } from "./_seed/fixtures";
 
 function loadM23(): E2EM23Fixture {
@@ -115,10 +116,10 @@ test.describe("M23 Observatory", () => {
     await expect(
       page.getByRole("heading", { name: /Observatory/ }),
     ).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Flow" })).toHaveValue(
+    await expect(page.getByRole("searchbox", { name: "Flow" })).toHaveValue(
       fx.flowId,
     );
-    await expect(page.getByRole("textbox", { name: "Node" })).toHaveValue(
+    await expect(page.getByRole("searchbox", { name: "Node" })).toHaveValue(
       fx.nodeId,
     );
     await expect(
@@ -182,10 +183,12 @@ test.describe("M23 Observatory", () => {
 
     await expect(page.getByRole("button", { name: "Apply" })).toHaveCount(0);
 
-    await page.getByLabel("Run kind").selectOption("scratch");
+    await chooseSelectOption(page, /Run kind$/u, { value: "scratch" });
 
     await expect(page).toHaveURL(/runKind=scratch/);
-    await expect(page.getByLabel("Run kind")).toHaveValue("scratch");
+    await expect(
+      page.getByRole("button", { name: /Scratch.*Run kind/u }),
+    ).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Agentization" }),
     ).toBeVisible();
@@ -208,6 +211,13 @@ test.describe("M23 Observatory", () => {
         .getByText("Not applicable — flow ledger only.")
         .first(),
     ).toBeVisible();
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(page).toHaveURL(
+      `/projects/${fx.projectSlug}/observatory?view=quality&windowDays=30`,
+    );
+    await expect(
+      page.getByRole("button", { name: "Clear filters" }),
+    ).toHaveCount(0);
   });
 
   // ADR-178: the overview table is wider than a laptop viewport by design. The
@@ -288,7 +298,7 @@ test.describe("M23 Observatory", () => {
   }) => {
     await page.goto("/observatory?view=quality");
 
-    const node = page.getByRole("textbox", { name: "Node" });
+    const node = page.getByRole("searchbox", { name: "Node" });
 
     // Typed, never committed: no blur, no Enter.
     //
@@ -313,7 +323,7 @@ test.describe("M23 Observatory", () => {
     // bar is mounted once) — the page is actually filtered by it, and the
     // not-applied hint is gone.
     await expect(page).toHaveURL(/nodeId=draft-node/);
-    await expect(page.getByRole("textbox", { name: "Node" })).toHaveValue(
+    await expect(page.getByRole("searchbox", { name: "Node" })).toHaveValue(
       "draft-node",
     );
     await expect(

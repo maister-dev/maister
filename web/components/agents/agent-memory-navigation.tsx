@@ -7,7 +7,7 @@ import type {
 import type { searchMemory } from "@/lib/agent-memory-vault/search";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
@@ -17,19 +17,79 @@ import {
   type Issue,
 } from "./agent-memory-requests";
 
-import { Button } from "@/components/ui/button";
-import { TextField } from "@/components/ui/text-field";
+import { useUrlFilters } from "@/components/filters/use-url-filters";
+import { CursorPager } from "@/components/navigation/cursor-pager";
+import { SearchField } from "@/components/ui/text-field";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 
 type Tags = Awaited<ReturnType<typeof listMemoryTags>>;
 type Results = Awaited<ReturnType<typeof searchMemory>>;
 type Backlinks = Awaited<ReturnType<typeof listMemoryBacklinks>>;
-type IndexResult = Readonly<{
-  tags?: Tags;
-  results?: Results;
-  backlinks?: Backlinks;
-  issue?: Issue;
-}>;
-type MemoryHref = (target: string, extra?: Record<string, string>) => string;
+export type MemoryQuery = Record<string, string | readonly string[]>;
+type MemoryHref = (target: string, extra?: MemoryQuery) => string;
+type Read<T> = { data: T; issue?: never } | { data?: never; issue: Issue };
+
+const defaults = { memorySearch: "" };
+const noteParams = [
+  "memoryNoteId",
+  "memoryRevision",
+  "memoryView",
+  "memoryCursor",
+  "memoryHistoryCursor",
+] as const;
+const catalogParams = [
+  "owner",
+  "projectId",
+  "companyId",
+  "agentId",
+  "cursor",
+] as const;
+const preserveSearchParams = [
+  "locationId",
+  "binding",
+  "tab",
+  "memoryPath",
+  "memoryTag",
+  "memoryTagCursor",
+  "memoryBacklinkCursor",
+  ...noteParams,
+  ...catalogParams,
+] as const;
+
+function useIndexRead<T>(
+  url: string | null,
+  version: number,
+): Read<T> | undefined {
+  const [loaded, setLoaded] = useState<{
+    url: string;
+    version: number;
+    result: Read<T>;
+  }>();
+
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    const store = (result: Read<T>) => {
+      if (!controller.signal.aborted) setLoaded({ url, version, result });
+    };
+
+    void vaultRequest<T>(url, { signal: controller.signal })
+      .then((data) => store({ data }))
+      .catch((error: unknown) => store({ issue: displayIssue(error) }));
+
+    return () => controller.abort();
+  }, [url, version]);
+
+  return loaded?.url === url && loaded.version === version
+    ? loaded.result
+    : undefined;
+}
+
+function cursorExpired(cursor: string | undefined, issue?: Issue): boolean {
+  return Boolean(
+    cursor && (issue?.code === "CONFIG" || issue?.code === "CONFLICT"),
+  );
+}
 
 export function AgentMemoryNavigation({
   api,
@@ -46,141 +106,165 @@ export function AgentMemoryNavigation({
 }) {
   const t = useTranslations("agentVault");
   const search = useSearchParams();
-  const router = useRouter();
+  const common = useTranslations("common");
   const q = search.get("memorySearch") ?? "";
   const tag = search.get("memoryTag") ?? "";
-  const cursor = search.get("memorySearchCursor") ?? "";
-  const tagCursor = search.get("memoryTagCursor") ?? "";
-  const backlinkCursor = search.get("memoryBacklinkCursor") ?? "";
-  const key = JSON.stringify([
-    api,
-    path,
-    note,
-    version,
-    q,
-    tag,
-    cursor,
-    tagCursor,
-    backlinkCursor,
-  ]);
-  const [loaded, setLoaded] = useState<{ key: string; data: IndexResult }>();
+  const searchCursors = search.getAll("memorySearchCursor");
+  const tagCursors = search.getAll("memoryTagCursor");
+  const backlinkCursors = search.getAll("memoryBacklinkCursor");
+  const searchCursor = parseBrowserPageCursor(searchCursors);
+  const tagCursor = parseBrowserPageCursor(tagCursors);
+  const backlinkCursor = parseBrowserPageCursor(backlinkCursors);
+  const { values, setFilter, setTextFilter } = useUrlFilters({
+    defaults,
+    preserveParams: preserveSearchParams,
+    resetParams: ["memorySearchCursor"],
+  });
   const filter = {
     ...(q && { memorySearch: q }),
     ...(tag && { memoryTag: tag }),
+    memorySearchCursor: searchCursors,
+    memoryTagCursor: tagCursors,
+    memoryBacklinkCursor: backlinkCursors,
   };
+  const retained = (keys: readonly string[]): Record<string, string> =>
+    Object.fromEntries(
+      keys.flatMap((key) => {
+        const value = search.get(key);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const options = { signal: controller.signal };
-    const tagQuery = tagCursor
-      ? `?${new URLSearchParams({ cursor: tagCursor })}`
-      : "";
-    const searchQuery = new URLSearchParams({
-      ...(q && { q }),
-      ...(tag && { tag }),
-      ...(cursor && { cursor }),
-    });
-    const backlinkQuery = new URLSearchParams({
-      path,
-      ...(backlinkCursor && { cursor: backlinkCursor }),
-    });
+        return value ? [[key, value]] : [];
+      }),
+    );
+  const catalog = search.has("locationId") ? retained(catalogParams) : {};
+  const noteSelection = retained(noteParams);
+  const currentHref = (extra: MemoryQuery) =>
+    href(path, { ...catalog, ...noteSelection, ...extra });
+  const tags = useIndexRead<Tags>(
+    tagCursor.malformed
+      ? null
+      : tagCursor.value
+        ? `${api}/tags?${new URLSearchParams({ cursor: tagCursor.value })}`
+        : `${api}/tags`,
+    version,
+  );
+  const results = useIndexRead<Results>(
+    (q || tag) && !searchCursor.malformed
+      ? `${api}/search?${new URLSearchParams({
+          ...(q && { q }),
+          ...(tag && { tag }),
+          ...(searchCursor.value && { cursor: searchCursor.value }),
+        })}`
+      : null,
+    version,
+  );
+  const backlinks = useIndexRead<Backlinks>(
+    note && !backlinkCursor.malformed
+      ? `${api}/backlinks?${new URLSearchParams({
+          path,
+          ...(backlinkCursor.value && { cursor: backlinkCursor.value }),
+        })}`
+      : null,
+    version,
+  );
+  const withCursor = (key: string, value?: string) => {
+    const selection: MemoryQuery = { ...filter };
 
-    void Promise.all([
-      vaultRequest<Tags>(`${api}/tags${tagQuery}`, options),
-      q || tag
-        ? vaultRequest<Results>(`${api}/search?${searchQuery}`, options)
-        : undefined,
-      note
-        ? vaultRequest<Backlinks>(`${api}/backlinks?${backlinkQuery}`, options)
-        : undefined,
-    ])
-      .then(([tags, results, backlinks]) => {
-        if (!controller.signal.aborted)
-          setLoaded({ key, data: { tags, results, backlinks } });
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted)
-          setLoaded({ key, data: { issue: displayIssue(error) } });
-      });
+    if (value) selection[key] = value;
+    else delete selection[key];
 
-    return () => controller.abort();
-  }, [api, backlinkCursor, cursor, key, note, path, q, tag, tagCursor]);
-
-  const data = loaded?.key === key ? loaded.data : undefined;
+    return selection;
+  };
+  const tagExpired =
+    tagCursor.malformed || cursorExpired(tagCursor.value, tags?.issue);
+  const searchExpired =
+    searchCursor.malformed || cursorExpired(searchCursor.value, results?.issue);
+  const backlinkExpired =
+    backlinkCursor.malformed ||
+    cursorExpired(backlinkCursor.value, backlinks?.issue);
+  const issue =
+    (tagExpired ? undefined : tags?.issue) ??
+    (searchExpired ? undefined : results?.issue) ??
+    (backlinkExpired ? undefined : backlinks?.issue);
+  const pagerLabels = {
+    first: common("firstPage"),
+    pageExpired: common("pageExpired"),
+  };
 
   return (
     <section aria-label={t("browse")} className="space-y-3">
-      <form
-        className="flex flex-wrap items-end gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const value = String(
-            new FormData(event.currentTarget).get("q") ?? "",
-          ).trim();
-
-          router.push(
-            href(path, {
-              ...(value && { memorySearch: value }),
-              ...(tag && { memoryTag: tag }),
-            }),
-          );
-        }}
-      >
-        <TextField
-          key={q}
-          aria-label={t("searchNotes")}
-          defaultValue={q}
+      <div className="flex flex-wrap items-end gap-2">
+        <SearchField
+          clearLabel={common("clearSearch")}
+          label={t("searchNotes")}
           maxLength={2000}
-          name="q"
-          placeholder={t("searchNotes")}
+          name="memorySearch"
+          value={values.memorySearch}
+          onChange={(value) => setTextFilter("memorySearch", value)}
+          onClear={() => setFilter("memorySearch", "")}
         />
-        <Button size="sm" type="submit" variant="secondary">
-          {t("search")}
-        </Button>
-        {q || tag ? <Link href={href(path)}>{t("resetFilters")}</Link> : null}
-      </form>
-      {data?.issue ? (
+        {q || tag ? (
+          <Link
+            href={currentHref({
+              memoryTagCursor: tagCursors,
+              memoryBacklinkCursor: backlinkCursors,
+            })}
+          >
+            {t("resetFilters")}
+          </Link>
+        ) : null}
+      </div>
+      {issue ? (
         <p role="alert">
-          {t(data.issue.code === "CONFIG" ? "invalid" : "loadError")}
+          {t(issue.code === "CONFIG" ? "invalid" : "loadError")}
         </p>
       ) : null}
-      {data?.tags?.items.length ? (
+      {tags?.data?.items.length ? (
         <nav aria-label={t("tags")} className="flex flex-wrap gap-3 text-sm">
-          {data.tags.items.map((item) => (
+          {tags.data.items.map((item) => (
             <Link
               key={item.tag}
               aria-current={tag === item.tag ? "true" : undefined}
-              href={href(path, {
-                ...(q && { memorySearch: q }),
+              href={currentHref({
+                ...withCursor("memorySearchCursor"),
                 memoryTag: item.tag,
               })}
             >
               {item.tag} ({item.count})
             </Link>
           ))}
-          {data.tags.nextCursor ? (
-            <Link
-              href={href(path, {
-                ...filter,
-                memoryTagCursor: data.tags.nextCursor,
-              })}
-            >
-              {t("nextTags")}
-            </Link>
-          ) : null}
         </nav>
       ) : null}
-      {data?.results ? (
+      <CursorPager
+        firstHref={
+          tagCursor.present
+            ? currentHref(withCursor("memoryTagCursor"))
+            : undefined
+        }
+        labels={{ ...pagerLabels, ariaLabel: t("tags"), next: t("nextTags") }}
+        nextHref={
+          tags?.data?.nextCursor
+            ? currentHref(withCursor("memoryTagCursor", tags.data.nextCursor))
+            : undefined
+        }
+        pageExpired={tagExpired}
+      />
+      {results?.data ? (
         <section
           aria-label={t("searchResults")}
           className="space-y-2 rounded-xl border border-line p-3"
         >
           <h2 className="m-0 text-sm font-semibold">{t("searchResults")}</h2>
-          {data.results.hits.length ? (
+          {results.data.hits.length ? (
             <ul className="m-0 list-none space-y-2 p-0">
-              {data.results.hits.map((hit) => (
+              {results.data.hits.map((hit) => (
                 <li key={hit.noteId}>
-                  <Link className="break-all" href={href(hit.path, filter)}>
+                  <Link
+                    className="break-all"
+                    href={href(hit.path, {
+                      ...catalog,
+                      ...withCursor("memoryBacklinkCursor"),
+                    })}
+                  >
                     {hit.path}
                   </Link>
                   <p className="m-0 break-words text-sm text-mute">
@@ -192,27 +276,37 @@ export function AgentMemoryNavigation({
           ) : (
             <p className="m-0 text-sm text-mute">{t("noMatches")}</p>
           )}
-          {data.results.nextCursor ? (
-            <Link
-              href={href(path, {
-                ...filter,
-                memorySearchCursor: data.results.nextCursor,
-              })}
-            >
-              {t("nextResults")}
-            </Link>
-          ) : null}
         </section>
       ) : null}
-      {note && data?.backlinks ? (
+      <CursorPager
+        firstHref={
+          searchCursor.present
+            ? currentHref(withCursor("memorySearchCursor"))
+            : undefined
+        }
+        labels={{
+          ...pagerLabels,
+          ariaLabel: t("searchResults"),
+          next: t("nextResults"),
+        }}
+        nextHref={
+          results?.data?.nextCursor
+            ? currentHref(
+                withCursor("memorySearchCursor", results.data.nextCursor),
+              )
+            : undefined
+        }
+        pageExpired={searchExpired}
+      />
+      {note && backlinks?.data ? (
         <section
           aria-label={t("backlinks")}
           className="space-y-2 rounded-xl border border-line p-3"
         >
           <h2 className="m-0 text-sm font-semibold">{t("backlinks")}</h2>
-          {data.backlinks.items.length ? (
+          {backlinks.data.items.length ? (
             <ul className="m-0 list-none space-y-1 p-0">
-              {data.backlinks.items.map((link) => (
+              {backlinks.data.items.map((link) => (
                 <li key={link.noteId}>
                   <Link className="break-all" href={href(link.path)}>
                     {link.path}
@@ -223,36 +317,48 @@ export function AgentMemoryNavigation({
           ) : (
             <p className="m-0 text-sm text-mute">{t("noBacklinks")}</p>
           )}
-          {data.backlinks.nextCursor ? (
-            <Link
-              href={href(path, {
-                ...filter,
-                memoryBacklinkCursor: data.backlinks.nextCursor,
-              })}
-            >
-              {t("nextBacklinks")}
-            </Link>
-          ) : null}
         </section>
       ) : null}
-      {data?.backlinks?.structure ? (
+      {note ? (
+        <CursorPager
+          firstHref={
+            backlinkCursor.present
+              ? currentHref(withCursor("memoryBacklinkCursor"))
+              : undefined
+          }
+          labels={{
+            ...pagerLabels,
+            ariaLabel: t("backlinks"),
+            next: t("nextBacklinks"),
+          }}
+          nextHref={
+            backlinks?.data?.nextCursor
+              ? currentHref(
+                  withCursor("memoryBacklinkCursor", backlinks.data.nextCursor),
+                )
+              : undefined
+          }
+          pageExpired={backlinkExpired}
+        />
+      ) : null}
+      {backlinks?.data?.structure ? (
         <section
           aria-label={t("noteStructure")}
           className="space-y-2 rounded-xl border border-line p-3 text-sm"
         >
-          {data.backlinks.structure.state === "repair" ? (
+          {backlinks.data.structure.state === "repair" ? (
             <p role="status">{t("needsRepair")}</p>
           ) : null}
-          {data.backlinks.structure.aliases.length ? (
+          {backlinks.data.structure.aliases.length ? (
             <p>
               {t("aliases", {
-                aliases: data.backlinks.structure.aliases.join(", "),
+                aliases: backlinks.data.structure.aliases.join(", "),
               })}
             </p>
           ) : null}
-          {data.backlinks.structure.links.length ? (
+          {backlinks.data.structure.links.length ? (
             <ul className="m-0 list-none space-y-1 p-0">
-              {data.backlinks.structure.links.map((link) => (
+              {backlinks.data.structure.links.map((link) => (
                 <li key={link.raw} className="break-all">
                   {link.notePath ? (
                     <Link href={href(link.notePath)}>{link.raw}</Link>

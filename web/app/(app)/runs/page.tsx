@@ -3,7 +3,6 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { RunTiming } from "@/lib/runs/run-timing";
 
-import { FunnelIcon } from "@heroicons/react/24/outline";
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 import clsx from "clsx";
@@ -11,8 +10,7 @@ import clsx from "clsx";
 import { NumberedPagination } from "@/components/navigation/numbered-pagination";
 import { LocalTime } from "@/components/ui/local-time";
 import { PageHeader } from "@/components/ui/page-header";
-import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
-import { SelectField } from "@/components/ui/select-field";
+import { RunsFilterBar } from "@/components/runs/runs-filter-bar";
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { requireActiveSession } from "@/lib/authz";
 import {
@@ -109,116 +107,94 @@ export default async function RunsPage({
         title={t("title")}
       />
 
-      <form
-        action="/runs"
-        className="grid gap-3 rounded-[14px] border border-line bg-paper px-4 py-4 shadow-[var(--shadow-sm)] sm:grid-cols-2 lg:grid-cols-4"
-      >
-        <SelectField
-          defaultValue={filters.projectSlug ?? ""}
-          label={t("filters.project")}
-          name="project"
-          options={[
-            { label: t("filters.allProjects"), value: "" },
-            ...page.projectOptions.map((project) => ({
-              label: project.name,
-              value: project.slug,
-            })),
-          ]}
-          surface="ivory"
-        />
-        <SelectField
-          defaultValue={filters.status ?? ""}
-          label={t("filters.state")}
-          name="status"
-          options={[
-            { label: t("filters.allStates"), value: "" },
-            ...RUNS_LIST_STATUSES.map((status) => ({
-              label: t(`status.${status}`),
-              value: status,
-            })),
-          ]}
-          surface="ivory"
-        />
-        <SelectField
-          defaultValue={filters.source ?? ""}
-          label={t("filters.source")}
-          name="source"
-          options={[
-            { label: t("filters.allSources"), value: "" },
-            ...RUNS_LIST_SOURCES.map((source) => ({
-              label: t(`source.${source}`),
-              value: source,
-            })),
-          ]}
-          surface="ivory"
-        />
-        <SelectField
-          defaultValue={filters.agent ?? ""}
-          label={t("filters.runner")}
-          name="agent"
-          options={[
-            { label: t("filters.allRunners"), value: "" },
-            ...ADAPTER_IDS.map((adapter) => ({
-              label: adapter,
-              value: adapter,
-            })),
-          ]}
-          surface="ivory"
-        />
-        <SelectField
-          defaultValue={filters.kind ?? ""}
-          label={t("filters.kind")}
-          name="kind"
-          options={[
-            { label: t("filters.allKinds"), value: "" },
-            ...RUNS_LIST_KINDS.map((kind) => ({
-              label: tKind(kind),
-              value: kind,
-            })),
-          ]}
-          surface="ivory"
-        />
-        <SelectField
-          defaultValue={filters.bucket ?? ""}
-          label={t("filters.bucket")}
-          name="bucket"
-          options={[
-            { label: t("filters.allBuckets"), value: "" },
-            ...RUN_OUTCOME_BUCKETS.map((bucket) => ({
-              label: tBucket(bucket),
-              value: bucket,
-            })),
-          ]}
-          surface="ivory"
-        />
-        <FilterInput
-          label={t("filters.from")}
-          name="from"
-          type="date"
-          value={filters.dateFrom ?? ""}
-        />
-        <FilterInput
-          label={t("filters.to")}
-          name="to"
-          type="date"
-          value={filters.dateTo ?? ""}
-        />
-        <div className="flex flex-wrap items-end gap-2 sm:col-span-2 lg:col-span-4">
-          <button
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-line bg-amber-soft px-3 font-mono text-[11px] font-semibold text-amber transition-colors hover:border-amber hover:bg-paper"
-            type="submit"
-          >
-            <FunnelIcon aria-hidden="true" className="h-3.5 w-3.5" />
-            {t("filters.apply")}
-          </button>
-          <Link
-            className="inline-flex h-9 items-center rounded-lg border border-line bg-paper px-3 font-mono text-[11px] font-semibold text-mute transition-colors hover:border-mute hover:text-ink"
-            href="/runs"
-          >
-            {t("filters.reset")}
-          </Link>
-        </div>
-      </form>
+      <RunsFilterBar
+        applied={{
+          project: filters.projectSlug ?? "",
+          status: filters.status ?? "",
+          source: filters.source ?? "",
+          agent: filters.agent ?? "",
+          kind: filters.kind ?? "",
+          bucket: filters.bucket ?? "",
+          from: filters.dateFrom ?? "",
+          to: filters.dateTo ?? "",
+        }}
+        dates={{ from: t("filters.from"), to: t("filters.to") }}
+        selects={[
+          {
+            key: "project",
+            label: t("filters.project"),
+            options: [
+              { label: t("filters.allProjects"), value: "" },
+              ...(filters.projectSlug &&
+              !page.projectOptions.some(
+                ({ slug }) => slug === filters.projectSlug,
+              )
+                ? [{ label: t("table.empty"), value: filters.projectSlug }]
+                : []),
+              ...page.projectOptions.map((project) => ({
+                label: project.name,
+                value: project.slug,
+              })),
+            ],
+          },
+          {
+            key: "status",
+            label: t("filters.state"),
+            options: [
+              { label: t("filters.allStates"), value: "" },
+              ...RUNS_LIST_STATUSES.map((status) => ({
+                label: t(`status.${status}`),
+                value: status,
+              })),
+            ],
+          },
+          {
+            key: "source",
+            label: t("filters.source"),
+            options: [
+              { label: t("filters.allSources"), value: "" },
+              ...RUNS_LIST_SOURCES.map((source) => ({
+                label: t(`source.${source}`),
+                value: source,
+              })),
+            ],
+          },
+          {
+            key: "agent",
+            label: t("filters.runner"),
+            options: [
+              { label: t("filters.allRunners"), value: "" },
+              ...ADAPTER_IDS.map((adapter) => ({
+                label: adapter,
+                value: adapter,
+              })),
+            ],
+          },
+          {
+            key: "kind",
+            label: t("filters.kind"),
+            options: [
+              { label: t("filters.allKinds"), value: "" },
+              ...RUNS_LIST_KINDS.map((kind) => ({
+                label: tKind(kind),
+                value: kind,
+              })),
+            ],
+          },
+          {
+            key: "bucket",
+            label: t("filters.bucket"),
+            options: [
+              { label: t("filters.allBuckets"), value: "" },
+              ...RUN_OUTCOME_BUCKETS.map((bucket) => ({
+                label: tBucket(bucket),
+                value: bucket,
+              })),
+            ],
+          },
+        ]}
+        title={t("title")}
+      />
 
       <section className="rounded-[14px] border border-line bg-paper shadow-[var(--shadow-sm)]">
         <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
@@ -290,35 +266,6 @@ export default async function RunsPage({
         />
       </section>
     </div>
-  );
-}
-
-function FilterInput({
-  label,
-  name,
-  type,
-  value,
-}: {
-  label: string;
-  name: string;
-  type: "date";
-  value: string;
-}): ReactElement {
-  return (
-    <label className="flex min-w-0 flex-col gap-1">
-      <span className={FIELD_LABEL_CLASS}>{label}</span>
-      <input
-        key={value}
-        className={fieldRecipe({
-          className: "min-w-0",
-          size: "md",
-          surface: "ivory",
-        })}
-        defaultValue={value}
-        name={name}
-        type={type}
-      />
-    </label>
   );
 }
 

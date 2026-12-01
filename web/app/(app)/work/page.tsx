@@ -11,10 +11,12 @@ import { WorkTable } from "@/components/work/work-table";
 import { buildWorkRowsLabels } from "@/lib/work/work-row-labels";
 import { requireActiveSession } from "@/lib/authz";
 import { getWorkTable } from "@/lib/queries/work-table";
+import { parsePageParam } from "@/lib/numbered-page";
 import {
   filterWorkTableRows,
   groupWorkTableRows,
   normalizeWorkTableFilters,
+  paginateWorkGroups,
 } from "@/lib/work/work-table-view";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -31,17 +33,21 @@ export default async function WorkPage({
   searchParams: SearchParams;
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
-  const [params, t, tStage, locale, tAssignments] = await Promise.all([
+  const [params, t, tStage, locale, tAssignments, tCommon] = await Promise.all([
     searchParams,
     getTranslations("work"),
     getTranslations("workStage"),
     getLocale(),
     getTranslations("specialistAssignments"),
+    getTranslations("common"),
   ]);
   const filters = normalizeWorkTableFilters(params);
   const table = await getWorkTable({ id: user.id, role: user.role });
   const visible = filterWorkTableRows(table.rows, filters);
-  const groups = groupWorkTableRows(visible, filters.groupBy);
+  const { groups, page, pageCount } = paginateWorkGroups(
+    groupWorkTableRows(visible, filters.groupBy),
+    parsePageParam(params.page),
+  );
 
   // Options come from the rows the reader can already see, so the dropdown can
   // never name a project they cannot reach (`STG-09`).
@@ -65,7 +71,6 @@ export default async function WorkPage({
       stage: t("filters.stage"),
       allStages: t("filters.allStages"),
       group: t("filters.group"),
-      apply: t("filters.apply"),
     },
     empty: {
       noProjects: t("empty.noProjects"),
@@ -103,6 +108,16 @@ export default async function WorkPage({
         labels={labels}
         locale={locale}
         now={new Date()}
+        pagination={{
+          currentPage: page,
+          pageCount,
+          labels: {
+            ariaLabel: t("title"),
+            next: tCommon("nextPage"),
+            previous: tCommon("previousPage"),
+            page: tCommon.raw("pageNumber"),
+          },
+        }}
         projectOptions={projectOptions}
         totalRows={visible.length}
       />

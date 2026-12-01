@@ -15,7 +15,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useFormatter, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
-import { AgentMemoryNavigation } from "./agent-memory-navigation";
+import {
+  AgentMemoryNavigation,
+  type MemoryQuery,
+} from "./agent-memory-navigation";
 import { AgentMemoryPromotion } from "./agent-memory-promotion";
 import { AgentMemoryRedact } from "./agent-memory-redact";
 import {
@@ -238,10 +241,24 @@ export function AgentMemoryControl({
           hash: null,
         }
       : undefined;
-  const href = (target: string, extra: Record<string, string> = {}) =>
-    navigation
-      ? `/knowledge/memory?${new URLSearchParams({ locationId: navigation.locationId, memoryPath: target, ...extra })}`
-      : `${base}?${new URLSearchParams({ ...route, tab: "memory", memoryPath: target, ...extra })}`;
+  const href = (target: string, extra: MemoryQuery = {}): string => {
+    const selection = new URLSearchParams();
+    const values = {
+      ...(navigation
+        ? { locationId: navigation.locationId }
+        : { ...route, tab: "memory" }),
+      memoryPath: target,
+      ...extra,
+    };
+
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) continue;
+      for (const occurrence of typeof value === "string" ? [value] : value)
+        selection.append(key, occurrence);
+    }
+
+    return `${navigation ? "/knowledge/memory" : base}?${selection}`;
+  };
   const textFor = (issue: Issue) =>
     t(
       issue.reason === "agent_memory_attachment_disabled"

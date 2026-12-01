@@ -1474,10 +1474,20 @@ pnpm --filter maister-web exec vitest run --project qualification lib/execution-
   `mcpServerCount`, `contextMountCount`, `has*` flags; nothing else is
   stored); sentinel tests C1, H7.
 
+## Poison paging
+
+The admin poison continuation reads at most 21 tuples in reverse order at or
+before its boundary to locate the previous page. It uses the existing partial
+poison index and snapshot. The scheduler head read omits the reverse seek.
+[The lag read model](../../web/lib/execution-host/events/lag-read-model.ts) owns
+the boundary and snapshot. [C18 PostgreSQL coverage](../../web/lib/execution-host/events/__tests__/lag-read-model.integration.test.ts)
+exercises reverse navigation from a third page and an empty continuation.
+
 ## Expectations
 
 - **HST-01:** A session requiring evidence may dispatch only when its exact assigned host passes the applicable checks in `assertEnforcementEvidence` or `assertReadOnlySessionCreateEvidence`.
 - **HST-02:** `prepareMcpDistribution` must prepare an npm stdio distribution only when the assigned supervisor verifies the approved descriptor, artifact and host runtime.
+- **C18:** With an unchanged poison population, Previous from a continuation must restore the prior slice in `(run_id, consumer_name)` order, and an exhausted continuation must still give an authorized administrator a First link.
 
 ## Edge cases
 
