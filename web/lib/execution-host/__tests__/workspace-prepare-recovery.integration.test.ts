@@ -1558,10 +1558,14 @@ async function assertAddressedRequirement({
     });
     expect((await inspectProcessGroup(stopGroup.pgid)).state).toBe("retired");
     expect((await inspectProcessGroup(childGroup)).state).toBe("retired");
-    expect(await getCommand(db, childCheck.id)).toMatchObject({
-      state: "succeeded",
-      result: { processOutcome: "cancelled", quiescence: "proved" },
-    });
+    // The stop receipt proves cancellation. The target's command result has
+    // its own event and the canonical worker may project it just afterward.
+    await vi.waitFor(async () => {
+      expect(await getCommand(db, childCheck.id)).toMatchObject({
+        state: "succeeded",
+        result: { processOutcome: "cancelled", quiescence: "proved" },
+      });
+    }, { timeout: 10_000 });
     expect(await db.select({ status: runs.status }).from(runs).where(eq(runs.id, childId)))
       .toEqual([{ status: "Abandoned" }]);
     expect(await db.select({ status: runs.status }).from(runs).where(eq(runs.id, pendingChildId)))
