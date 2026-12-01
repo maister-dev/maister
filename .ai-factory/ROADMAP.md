@@ -11,8 +11,37 @@
 
 ## Milestones
 
+### Active / In Progress
+
 - [ ] **Run board tasks on a selected supervisor (Stage C)** — Web records the selected host. Its supervisor fetches the pinned revision, owns the worktree, executes the agent and checks, and returns the diff and evidence to the board. Local G1 and G2 passed in Chrome with one and two isolated supervisors on the development machine. Run the same workflow on two trusted physical machines to qualify that topology. [Implementation plan](plans/feature-stage-c-selected-supervisor.md) · [Planning request](reviews/stage-c-workspace-multihost-aif-plan-prompt.md).
 - [ ] **Connect developer execution hosts to an existing Web instance (Stage D)** — A developer pairs a laptop or server over an outbound authenticated connection. Authorized board users can assign it work and see its availability and results across disconnects. Design the host connection independently of the workload backend so a supervisor can later manage containerized agents in Kubernetes. [Target architecture and acceptance](reviews/stage-c-workspace-multihost-aif-plan-prompt.md).
+- [ ] **OIDC / OAuth identity providers** *(In progress)* — External OIDC / OAuth authentication providers alongside existing credentials auth.
+
+### Planned Roadmap (`R1`–`R8`)
+
+> Real remaining gaps from the unified AI-native IDP model in
+> [`docs/PRODUCT_VIEW.md`](../docs/PRODUCT_VIEW.md) and
+> [`docs/pv/unified-workspace-gap-analysis.md`](../docs/pv/unified-workspace-gap-analysis.md).
+> Already-working defaults (e.g. `docker-compose` app launch for agents,
+> personal-agent REST/MCP access, basic quotas, existing starter packages) are
+> excluded here; pull a track into an explicit plan before coding.
+
+- [ ] **R1. Human-Task Completion via API & Personal External Agents** — Extend existing personal-token REST/MCP APIs so authorized external personal agents can handle Human tasks (`human`-only HITL/review decisions) safely under explicit owner authority, audit, and policy guards.
+- [ ] **R2. Zero-Secret Credential Broker/Vault & Strong Workload Isolation** — Container/VM sandboxing and network egress policies; a **zero-secret credential vault/broker** issuing short-lived scoped proxy sessions for SSH, Git, and external APIs *without passing secrets to agents even via `env`*; close `workspaceAccess` enforcement on the Flow path; resolve the `risk_tier=destructive` launch gate; tool-count budgets.
+- [ ] **R3. Managed Preview Environments & Multimodal Visual Evidence ("Eyes")** — Building on existing `docker-compose` agent runtime access: managed ephemeral preview URLs and port mapping for QA environments; first-class browser-backed Flow gates capturing screenshots (states, breakpoints, themes), **video screencasts** of user flows, and DOM/console/network traces into the Evidence Graph for designers and reviewers; Workbench viewers for images, video, PlantUML, and BPMN; rework commenting on arbitrary AI-stage deliverables.
+- [ ] **R4. Cross-Runner Run Handoff & Pluggable External Memory** — Transfer/continue an active or paused Run across different runners and models without losing workspace, artifacts, or task context; add a pluggable external memory store backend (alongside platform Brain) reusable across runners and contexts; finish ACP qualification (permissions, MCP, model switching, live `checkpoint → session/resume` CI lane) for `gemini`, `opencode`, and `mimo`, plus provider failover.
+- [ ] **R5. Multi-Provider Git, Bidirectional CI Signals & Closed Ops Loop** — Native support for **Bitbucket, Gitea**, and diverse Git workflows beyond current GitHub/GitLab CLI flows; turnkey bidirectional CI/CD signal adapters (including auto-fix loops on failing CI); provider-neutral delivery observation (`merged → staging → prod`) and multi-repo Coordinated Release beyond two repositories; **closed operations feedback loop** (prod alerts/logs/error trackers → specialist diagnosis against releases/runbooks/code → qualified Incoming tasks with dedup/cooldown noise controls); unified human-readable **External Effects Ledger**.
+- [ ] **R6. Granular Host/Runner/Subscription Quotas, Audit & Learning From Rejections** — Split access and quotas across **execution hosts, runners, and subscriptions** (extending existing project/token/time quotas); unified platform-wide audit UI; **closed learning loop from rejected requests and reworks** turning Observatory patterns and declined HITL/review actions into Flow/rule/guardrail proposals; host RAM/CPU telemetry, noisy-command compaction, `/runs` Platform/per-flow drill-down, and end-to-end Preflight / Run Doctor.
+- [ ] **R7. Lightweight Agent Bundles, Eval Calibration & Continuous Agents** — Simple reusable **Agent Bundles** (skills + MCPs + target runner) launchable and comparable in the Evaluation Lab; Judge Calibration Lab and package-upgrade regression suites; complete `(Designed)` transitions in Specialist Assignments (`waiting_children`, `waiting_resource`, `reconciling`, `failed`, rework from `awaiting_acceptance`); ship `Mγ` continuous daemon agents (heartbeat reconcile, crash-loop backoff, output noise controls).
+- [ ] **R8. Decision Ergonomics, External Channels & Enterprise Admin** — Mobile/PWA pass for `/inbox`, snooze/delegate/SLA escalation, Structured Ask across HITL nodes; consolidate `webhook_events` onto `domain_events`; external notifier consumers (Telegram/Slack/Email) and MCP/sync-agent bridges to external PM/tracker tools (GitHub Issues, Linear, Jira, YouGile); MFA, session revocation, org/team hierarchy, signed packages, project archive UI, and backup/restore drills.
+
+> **Explicitly parked / not prioritized right now:** expanding or qualifying the
+> core Flow/bootstrap package library (starter packages exist; not a current
+> focus), USD cost conversion / `maxCostUsd` enforcement (deferred behind the
+> operational foundations above), and heavy PM / Gantt / KPI features (owned by
+> external tools).
+
+### Completed Milestones
 
 - [x] **CB0. Structured Company Brain** — Native company/project records, evidence and proposal review, with locally qualified GLM-5.3 retrieval and depth-two reduction on pinned `rah/v1.0.9`. [Contract and qualification evidence](../docs/system-analytics/company-brain.md).
 - [x] **CB1. Specialist assignments and governed stand maintenance** — Locally qualified on current master and with the pinned GLM-5.3 stand package. The pilot passed clarification, coordinator and specialist interruption, lost restart replies, authorized recovery, independent verification and governed write-back. [Implementation and qualification plan](plans/codex-company-brain-specialist-assignments.md).

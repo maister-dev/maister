@@ -1,21 +1,93 @@
 # Product View
 
-MAIster gives teams one place to coordinate project work with AI agents on
-their own infrastructure. See the [product vision](VISION.md).
+MAIster is a self-hosted AI-native Internal Developer & Delivery Platform
+(IDP): one shared execution, evidence, and coordination workspace for the
+entire delivery team and AI agents on the team's own infrastructure. See the
+[product vision](VISION.md).
 
-## Target User
+## Target User & Role Scope
 
-Teams share a control plane while each project retains its own access rules
-and choice of configured execution hosts. One person can launch a Flow,
-another can answer an assigned question, and a reviewer can inspect the
-result. Company specialists can also take assignments independently of a
-project repository.
+Every role in the delivery loop works over the same native domain graph
+(Spaces, initiatives, projects, tasks, Runs, artifacts, releases) through
+surfaces and multimodal evidence shaped for their job, while **access
+control** (RBAC, hosts, runners, budgets) stays orthogonal to **workflow
+routing roles** (who owns a gate or answers a question):
 
-The current target includes credentials auth, admin-approved account
-activation, global roles, project membership, action-level authorization,
-assignments, comments, subscriptions, and a shared inbox. Enterprise identity
-(OIDC/SSO/MFA), organization administration, strong workload isolation, and
-large-organization rollout stay outside the current target.
+- **Product Owner / PM** — initiatives, acceptance criteria, outcome review,
+  and commenting on AI-stage deliverables with rework return.
+- **System / Business Analyst** — specs, incoming qualification, repository-
+  grounded requirement checks, and answering mid-pipeline clarifications.
+- **Architect** — multi-repository system landscape, ADRs, architectural
+  gates/judges, company/project conventions, and release compatibility.
+- **Designer (Product / UI-UX)** — design rules and visual acceptance over
+  screenshots (states, breakpoints, themes), video screencasts, and live
+  previews with element-level rework comments.
+- **Software Engineer / Tech Lead** — Flow/Scratch execution, diffs, manual
+  takeover, cross-runner handoff, custom Flow authoring, and benchmarking.
+- **QA / SDET** — deployed branch/preview environments, E2E reports, failure
+  traces/recordings, QA gates, and rework feedback.
+- **DevOps / SRE / Platform Engineer** — IaC/GitOps, multi-provider Git & CI
+  signals, execution-host fleets, workload isolation, zero-secret credential
+  brokering, and governed stand operations.
+- **Platform Admin / Engineering Manager / Security** — enterprise identity
+  (OIDC/OAuth/SSO/MFA), project/host/runner/subscription/budget quotas, trust
+  policies, platform audit, and delivery economics.
+
+Three AI actor classes operate in the same space: (1) each user's **personal
+AI assistant** (built-in Librarian plus API-first access for external personal
+agents), (2) **project/pipeline agents** executing Flow nodes and Scratch
+sessions, and (3) **platform/company specialists** working across projects or
+without a repository.
+
+**Explicit IDP boundary:** Gantt charts, heavy portfolio project management,
+and KPI/OKR tracking belong in dedicated external tools; MAIster connects to
+them via API, MCP, or sync agents rather than duplicating them.
+
+The current shipped target includes credentials auth (with OIDC/OAuth
+providers in progress), admin-approved account activation, global roles,
+project and Space memberships, action-level authorization, basic quotas,
+assignments, comments, subscriptions, and a shared decision inbox. Strong
+workload isolation with zero-secret credential brokering, organization
+administration, and large-organization rollout stay in the planned roadmap.
+
+## Autonomy Spectrum & Platform-as-Enabler
+
+MAIster is an **enabler, not a hard-coded workflow**. Capabilities such as
+plan-before-code review, design sign-off, or QA staging checks are declared by
+each custom Flow package; the platform supplies the typed artifacts, gates,
+runtime environments, and rework mechanics. Processes authored on the platform
+remain **portable** across installations and developer machines as versioned
+packages.
+
+Teams choose where each project or task sits on a four-stage autonomy
+spectrum:
+
+1. **Cowork** — interactive assistant and vibe-coding inside auditable Scratch
+   workspaces.
+2. **HITL (Human-in-the-Loop)** — humans steer plans, permissions, questions,
+   and stage reviews at explicit Flow gates.
+3. **HOTL / Adversarial (Human-on-the-Loop)** — agents execute end-to-end
+   behind automated gates, AI judges, consensus, and verification; humans step
+   in on anomalies or acceptance.
+4. **Autonomous dev** — full policy-bounded autonomy up to lane-bounded
+   auto-promotion when every required gate and evidence check is green.
+
+## Workspace Architecture (Nine Pillars)
+
+Detailed 30-area capability breakdown:
+[`pv/unified-workspace-gap-analysis.md`](pv/unified-workspace-gap-analysis.md).
+
+| Pillar | Status | What it covers |
+| --- | --- | --- |
+| 1. Role-shaped surfaces, personal assistant & API-first | `(Implemented)` · Human tasks via API `(Phase 2)` | [Product Workspace](system-analytics/product-workspace.md), [Multi-project Spaces](system-analytics/multi-project-spaces.md), Desk, `/work`, `/activity`, `/inbox`, Engineering Boards, Workbench, [Personal librarian](pv/personal-librarian.md) for **all roles**, and REST/MCP APIs usable by external personal agents (remaining gap: Human-task completion over API, `R1`). |
+| 2. Structured intake & qualification | `(Implemented)` · external intake sync `(Phase 2)` | [Space discussions](system-analytics/space-discussions.md) and [Incoming request qualification](system-analytics/task-qualification.md); starter packages exist (expanding the package library is currently parked). |
+| 3. Portable custom Flows & agent bundles | `(Implemented)` · Agent Bundles UX `(Phase 2)` | Graph-only Flow engine, versioned portable Flow packages, Flow Studio, [Scratch runs](system-analytics/scratch-runs.md), and planned lightweight skill+MCP+runner Agent Bundles comparable in the Evaluation Lab (`R7`). |
+| 4. Multimodal evidence & visual validation ("Eyes") | `(Partially implemented)` | Typed artifacts, Evidence Graph, typed plan/artifact review, sealed HTML previews, and default `docker-compose` app execution for agents are `(Implemented)`. Managed preview URLs/QA stands, browser-backed Flow gates, automated screenshots/video screencasts, and media viewers remain `(Phase 2)` (`R3`). |
+| 5. Attention focus & mid-pipeline collaboration | `(Implemented)` · mobile/escalation `(Phase 2)` | Canonical `decisions`/`updates` counters, unified Inbox, mid-pipeline questions from any node, artifact commenting with rework, checkpoint/resume, manual takeover, operator node interrupt, and Web Push (`R8`). |
+| 6. Vendor-neutral runners, handoff & zero-secret "Hands" | `(Partially implemented)` | ACP multi-runner (`claude`, `codex`, gated `gemini`/`opencode`/`mimo`), platform agents, [specialist assignments](system-analytics/specialist-assignments.md), and [stand operations](system-analytics/stand-maintenance.md) are `(Implemented)`. Strong container/VM sandboxing, egress control, a **zero-secret credential vault/broker** (SSH/API sessions without secrets even via `env`, `R2`), cross-runner/model Run handoff (`R4`), and continuous daemons (`R7`) remain `(Phase 2)`. |
+| 7. Portable, runner-agnostic knowledge & memory | `(Implemented)` · external memory store `(Phase 2)` | [Project Brain](system-analytics/project-brain.md), [Company Brain](system-analytics/company-brain.md), and personal/backlog/procedure memory with evidence and separate confirmation; pluggable external memory backend reusable across runners and contexts stays `(Phase 2)` (`R4`). |
+| 8. Multi-provider Git, CI/prod signals, delivery & closed learning loop | `(Partially implemented)` | [Observatory](system-analytics/observatory.md), [Evaluation Lab](system-analytics/evaluations.md), token/time quotas, and 2-repo [Coordinated release](system-analytics/coordinated-release.md) are `(Implemented)`. Multi-provider Git (Bitbucket/Gitea), bidirectional CI signals, generic delivery observation, **closed operations feedback loop** (prod signals → diagnosis → Incoming tasks), External Effects Ledger (`R5`), and **learning/evolving Flows from rejected requests** (`R6`) remain `(Phase 2)`. |
+| 9. Multi-host, granular quotas, audit & identity | `(Partially implemented)` | Execution-host contract, path-free event/object plane, and base quotas are `(Implemented)`; **Stage C/D** multi-host and **OIDC/OAuth** are in progress. Per-host/runner/subscription quotas, platform audit UI, Preflight/Run Doctor (`R6`), and org administration (`R8`) remain in [`.ai-factory/ROADMAP.md`](../.ai-factory/ROADMAP.md) (USD limits are parked). |
 
 ## Product Model
 
@@ -23,9 +95,16 @@ This expands the canonical [product spine](VISION.md#core-product-spine) with
 the runtime objects a single delivery passes through.
 
 ```text
-Project -> Flow package -> Task / Evaluation Study / Scratch run -> External operation -> Run -> Branch target -> Workspace -> Flow node / Dialog turn -> Capability profile -> Artifact graph -> Gate readiness -> Assignment -> HITL / Manual takeover -> Review -> Compare -> Promote
+Space -> Discussion / Initiative -> Project -> Flow package -> Incoming / Task / Evaluation Study / Scratch run -> External operation -> Run -> Branch target -> Workspace -> Flow node / Dialog turn -> Capability profile -> Artifact graph -> Gate readiness -> Assignment -> HITL / Manual takeover -> Review -> Compare -> Promote / Coordinated release
 ```
 
+- **Space** — a multi-project product context grouping zero or more
+  one-repository projects, shared and unbound Product discussions, guarded
+  references, and cross-project initiatives (`Implemented`, see
+  [Multi-project Spaces](system-analytics/multi-project-spaces.md)).
+- **Initiative** — a confirmed cross-project agreement with immutable scope
+  revisions (`deliverable_only` or `release_coupled`), mapped native project
+  tasks, cross-project gating edges, and evidence-backed outcome review.
 - **Project** — a registered repo with `maister.yaml` v2.
 - **Flow package** — a managed plugin bundle with source, version label,
   resolved immutable revision, manifest digest, compatibility, trust, setup,
@@ -210,27 +289,56 @@ Project -> Flow package -> Task / Evaluation Study / Scratch run -> External ope
   assignments to company specialists and coordinator Flows; and the
   stand-maintenance pilot with an approved restart and independent health
   verification. Company work needs no repository.
-- Task source identity and delivery completion (ADR-206..209 — Implemented): a
-  provider-neutral external source binding deduplicates imported tasks; a task
-  completes after its Run's pull request is confirmed merged; Runs report
-  duration and execution time separately; and the active rail lists only Runs
-  that need attention.
+- Task source identity, incoming qualification, and delivery completion
+  (ADR-196..198, ADR-200, ADR-206..209 — Implemented): incoming requests stay
+  partitioned from accepted backlog until verified by seven-check
+  qualification or explicitly admitted by an editor; a provider-neutral
+  external source binding deduplicates imported tasks; a task completes after
+  its Run's pull request is confirmed merged; Runs report duration and
+  execution time separately; and the active rail lists only Runs that need
+  attention.
+- Team visibility and attention routing (ADR-169..174 — Implemented): Desk
+  home, cross-project `/work` table with derived work stages, `/activity` feed
+  with per-user read cursors, canonical `decisions` and `updates` counters,
+  and per-user Web Push / webhook notification subscriptions.
+- Product Workspace, Multi-project Spaces, and Coordinated Release
+  (ADR-226..230 — Implemented): role-shaped Product and Engineering views over
+  the same native projects and Runs; sealed HTML artifact previews with
+  element-targeted feedback and authenticated sharing; Multi-project Spaces
+  grouping projects, shared/unbound discussions with a scoped Space Librarian,
+  atomic cross-project initiative confirmation, deliverable review, and
+  two-repository coordinated release with 2×2 compatibility qualification and
+  exclusive installation claims.
 
 ## Phase 2
 
 > **Sequencing:** [`.ai-factory/ROADMAP.md`](../.ai-factory/ROADMAP.md) owns the
-> current milestone order. [`pv/improvement-roadmap.md`](pv/improvement-roadmap.md)
-> is retained as the historical backlog/wave rationale from before dogfood.
+> current milestone order and tracks the planned roadmap slices (`Stage C/D`,
+> `R1`–`R8`) that close the gaps below.
+> [`pv/improvement-roadmap.md`](pv/improvement-roadmap.md) is retained as the
+> historical backlog/wave rationale from before dogfood.
 
 Phase 2 matures the operating harness after the current package/graph/gate
-foundation. It lets one owner or a small team run more parallel agent work
-without babysitting terminals, leaking secrets, drowning in logs, or paying for
-tool noise.
+foundation. It lets Product Owners, engineering teams, and AI agents run
+concurrent work without babysitting terminals, leaking secrets, drowning in
+logs, or paying for tool noise.
 
-The knowledge, automation, observability, economics, experiments, consensus,
-and guardrail foundations below now exist. The open productization gaps are
-core-process qualification, end-to-end preflight/Run Doctor, visual evidence,
-strong workload isolation, attention routing, and enterprise identity.
+The knowledge, automation, observability, quotas, experiments, consensus,
+guardrail, Product Workspace, Spaces, Librarian, and default `docker-compose`
+agent runtime foundations now exist, while multi-host (`Stage C/D`) and
+OIDC/OAuth are in progress. The open productization gaps tracked in
+[`.ai-factory/ROADMAP.md`](../.ai-factory/ROADMAP.md) are: Human-task
+completion via API/personal agents (`R1`), strong container/VM isolation and a
+zero-secret credential vault/broker (`R2`), managed preview environments and
+multimodal visual evidence/screencasts (`R3`), cross-runner/model Run handoff
+and pluggable external memory (`R4`), multi-provider Git, bidirectional CI
+signals, delivery observation, closed operations feedback loop, and External
+Effects Ledger (`R5`), granular host/runner/subscription quotas, audit UI,
+learning Flows from rejections, and Preflight/Run Doctor (`R6`), lightweight
+Agent Bundles, judge calibration, and continuous agents (`R7`), and decision
+ergonomics, external channels/PM bridges, and org administration (`R8`).
+Expanding the starter Flow package library and USD cost limits are explicitly
+parked for now.
 
 1. **Visual validation layer**
    - Workspace preview URLs and port mapping.
