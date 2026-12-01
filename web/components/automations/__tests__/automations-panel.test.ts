@@ -1,8 +1,12 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { AutomationsPanel } from "@/components/automations/automations-panel";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 
 const labels = {
   all: "All",
@@ -43,45 +47,47 @@ describe("AutomationsPanel", () => {
         AutomationsPanel,
         {
           canManage: true,
-          initialNextCursor: null,
-          initialRows: [
-            {
-              id: "intent-1",
-              type: "one_time_task_launch",
-              name: "Schedule APP-1",
-              target: "Patch dependency",
-              trigger: "2026-12-01T10:00",
-              timezone: "UTC",
-              nextActionAt: "2026-12-01T10:00:00.000Z",
-              state: "Scheduled",
-              latestOutcome: "created",
-              errorCode: null,
-              errorMessage: null,
-              lateByMs: 61_000,
-              resultingRun: null,
-              detailHref:
-                "/api/projects/demo/automations/one_time_task_launch/intent-1",
-              updatedAt: "2026-01-01T00:00:00.000Z",
-            },
-            {
-              id: "binding-1",
-              type: "agent_event",
-              name: "Reviewer",
-              target: "Reviewer",
-              trigger: "task.created",
-              timezone: null,
-              nextActionAt: null,
-              state: "Enabled",
-              latestOutcome: null,
-              errorCode: "PRECONDITION",
-              errorMessage: "unsafe path /private/worktree",
-              lateByMs: null,
-              resultingRun: null,
-              detailHref:
-                "/api/projects/demo/automations/agent_event/binding-1",
-              updatedAt: "2026-01-01T00:00:00.000Z",
-            },
-          ],
+          initialPage: {
+            nextCursor: null,
+            rows: [
+              {
+                id: "intent-1",
+                type: "one_time_task_launch",
+                name: "Schedule APP-1",
+                target: "Patch dependency",
+                trigger: "2026-12-01T10:00",
+                timezone: "UTC",
+                nextActionAt: "2026-12-01T10:00:00.000Z",
+                state: "Scheduled",
+                latestOutcome: "created",
+                errorCode: null,
+                errorMessage: null,
+                lateByMs: 61_000,
+                resultingRun: null,
+                detailHref:
+                  "/api/projects/demo/automations/one_time_task_launch/intent-1",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+              },
+              {
+                id: "binding-1",
+                type: "agent_event",
+                name: "Reviewer",
+                target: "Reviewer",
+                trigger: "task.created",
+                timezone: null,
+                nextActionAt: null,
+                state: "Enabled",
+                latestOutcome: null,
+                errorCode: "PRECONDITION",
+                errorMessage: "unsafe path /private/worktree",
+                lateByMs: null,
+                resultingRun: null,
+                detailHref:
+                  "/api/projects/demo/automations/agent_event/binding-1",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+              },
+            ],
+          },
           labels,
           slug: "demo",
         },

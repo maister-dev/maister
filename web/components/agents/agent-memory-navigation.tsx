@@ -20,11 +20,13 @@ import {
 import { useUrlFilters } from "@/components/filters/use-url-filters";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SearchField } from "@/components/ui/text-field";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 
 type Tags = Awaited<ReturnType<typeof listMemoryTags>>;
 type Results = Awaited<ReturnType<typeof searchMemory>>;
 type Backlinks = Awaited<ReturnType<typeof listMemoryBacklinks>>;
-type MemoryHref = (target: string, extra?: Record<string, string>) => string;
+export type MemoryQuery = Record<string, string | readonly string[]>;
+type MemoryHref = (target: string, extra?: MemoryQuery) => string;
 type Read<T> = { data: T; issue?: never } | { data?: never; issue: Issue };
 
 const defaults = { memorySearch: "" };
@@ -83,7 +85,7 @@ function useIndexRead<T>(
     : undefined;
 }
 
-function cursorExpired(cursor: string, issue?: Issue): boolean {
+function cursorExpired(cursor: string | undefined, issue?: Issue): boolean {
   return Boolean(
     cursor && (issue?.code === "CONFIG" || issue?.code === "CONFLICT"),
   );
@@ -107,9 +109,12 @@ export function AgentMemoryNavigation({
   const common = useTranslations("common");
   const q = search.get("memorySearch") ?? "";
   const tag = search.get("memoryTag") ?? "";
-  const cursor = search.get("memorySearchCursor") ?? "";
-  const tagCursor = search.get("memoryTagCursor") ?? "";
-  const backlinkCursor = search.get("memoryBacklinkCursor") ?? "";
+  const searchCursors = search.getAll("memorySearchCursor");
+  const tagCursors = search.getAll("memoryTagCursor");
+  const backlinkCursors = search.getAll("memoryBacklinkCursor");
+  const searchCursor = parseBrowserPageCursor(searchCursors);
+  const tagCursor = parseBrowserPageCursor(tagCursors);
+  const backlinkCursor = parseBrowserPageCursor(backlinkCursors);
   const { values, setFilter, setTextFilter } = useUrlFilters({
     defaults,
     preserveParams: preserveSearchParams,
@@ -118,9 +123,9 @@ export function AgentMemoryNavigation({
   const filter = {
     ...(q && { memorySearch: q }),
     ...(tag && { memoryTag: tag }),
-    ...(cursor && { memorySearchCursor: cursor }),
-    ...(tagCursor && { memoryTagCursor: tagCursor }),
-    ...(backlinkCursor && { memoryBacklinkCursor: backlinkCursor }),
+    memorySearchCursor: searchCursors,
+    memoryTagCursor: tagCursors,
+    memoryBacklinkCursor: backlinkCursors,
   };
   const retained = (keys: readonly string[]): Record<string, string> =>
     Object.fromEntries(
@@ -132,44 +137,50 @@ export function AgentMemoryNavigation({
     );
   const catalog = search.has("locationId") ? retained(catalogParams) : {};
   const noteSelection = retained(noteParams);
-  const currentHref = (extra: Record<string, string>) =>
+  const currentHref = (extra: MemoryQuery) =>
     href(path, { ...catalog, ...noteSelection, ...extra });
   const tags = useIndexRead<Tags>(
-    tagCursor
-      ? `${api}/tags?${new URLSearchParams({ cursor: tagCursor })}`
-      : `${api}/tags`,
+    tagCursor.malformed
+      ? null
+      : tagCursor.value
+        ? `${api}/tags?${new URLSearchParams({ cursor: tagCursor.value })}`
+        : `${api}/tags`,
     version,
   );
   const results = useIndexRead<Results>(
-    q || tag
+    (q || tag) && !searchCursor.malformed
       ? `${api}/search?${new URLSearchParams({
           ...(q && { q }),
           ...(tag && { tag }),
-          ...(cursor && { cursor }),
+          ...(searchCursor.value && { cursor: searchCursor.value }),
         })}`
       : null,
     version,
   );
   const backlinks = useIndexRead<Backlinks>(
-    note
+    note && !backlinkCursor.malformed
       ? `${api}/backlinks?${new URLSearchParams({
           path,
-          ...(backlinkCursor && { cursor: backlinkCursor }),
+          ...(backlinkCursor.value && { cursor: backlinkCursor.value }),
         })}`
       : null,
     version,
   );
   const withCursor = (key: string, value?: string) => {
-    const selection: Record<string, string> = { ...filter };
+    const selection: MemoryQuery = { ...filter };
 
     if (value) selection[key] = value;
     else delete selection[key];
 
     return selection;
   };
-  const tagExpired = cursorExpired(tagCursor, tags?.issue);
-  const searchExpired = cursorExpired(cursor, results?.issue);
-  const backlinkExpired = cursorExpired(backlinkCursor, backlinks?.issue);
+  const tagExpired =
+    tagCursor.malformed || cursorExpired(tagCursor.value, tags?.issue);
+  const searchExpired =
+    searchCursor.malformed || cursorExpired(searchCursor.value, results?.issue);
+  const backlinkExpired =
+    backlinkCursor.malformed ||
+    cursorExpired(backlinkCursor.value, backlinks?.issue);
   const issue =
     (tagExpired ? undefined : tags?.issue) ??
     (searchExpired ? undefined : results?.issue) ??
@@ -194,8 +205,8 @@ export function AgentMemoryNavigation({
         {q || tag ? (
           <Link
             href={currentHref({
-              ...(tagCursor && { memoryTagCursor: tagCursor }),
-              ...(backlinkCursor && { memoryBacklinkCursor: backlinkCursor }),
+              memoryTagCursor: tagCursors,
+              memoryBacklinkCursor: backlinkCursors,
             })}
           >
             {t("resetFilters")}
@@ -225,7 +236,9 @@ export function AgentMemoryNavigation({
       ) : null}
       <CursorPager
         firstHref={
-          tagCursor ? currentHref(withCursor("memoryTagCursor")) : undefined
+          tagCursor.present
+            ? currentHref(withCursor("memoryTagCursor"))
+            : undefined
         }
         labels={{ ...pagerLabels, ariaLabel: t("tags"), next: t("nextTags") }}
         nextHref={
@@ -267,7 +280,9 @@ export function AgentMemoryNavigation({
       ) : null}
       <CursorPager
         firstHref={
-          cursor ? currentHref(withCursor("memorySearchCursor")) : undefined
+          searchCursor.present
+            ? currentHref(withCursor("memorySearchCursor"))
+            : undefined
         }
         labels={{
           ...pagerLabels,
@@ -307,7 +322,7 @@ export function AgentMemoryNavigation({
       {note ? (
         <CursorPager
           firstHref={
-            backlinkCursor
+            backlinkCursor.present
               ? currentHref(withCursor("memoryBacklinkCursor"))
               : undefined
           }

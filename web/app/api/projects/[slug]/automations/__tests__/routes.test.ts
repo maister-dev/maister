@@ -140,6 +140,24 @@ describe("GET /api/projects/[slug]/automations", () => {
     expect(response.status).toBe(401);
     expect(mocks.resolveProject).not.toHaveBeenCalled();
   });
+
+  it("refuses a caller without read authority before validating the selection", async () => {
+    mocks.requireProjectAction.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "no project access"),
+    );
+
+    const response = await collection.GET(
+      request("http://x/api/projects/demo/automations?kind=invalid"),
+      params(),
+    );
+
+    expect(response.status).toBe(403);
+    expect(mocks.requireProjectAction).toHaveBeenCalledWith(
+      "project-1",
+      "readBoard",
+    );
+    expect(mocks.listProjectAutomations).not.toHaveBeenCalled();
+  });
 });
 
 describe("GET /api/projects/[slug]/automations/[kind]/[automationId]", () => {

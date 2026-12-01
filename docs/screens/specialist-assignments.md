@@ -127,5 +127,8 @@ controls call `POST /api/specialist-assignments/{id}/cancel|continue`,
 [stand maintenance](../system-analytics/stand-maintenance.md).
 
 Assignment intake and filters use shared fields and action controls. Filters
-keep the existing status, owner, and mine query names. Assignment status uses
-the shared status colors.
+keep the existing status, owner, and mine query names. A fixed project defines
+the owner scope, so only the portfolio list applies the optional Owner filter.
+Status, Requested by me, Clear, and First preserve the fixed project. Assignment
+status uses the shared status colors. [Assignment browser coverage](../../web/e2e/specialist-assignments.spec.ts)
+exercises project scope and nested work history.

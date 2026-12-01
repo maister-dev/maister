@@ -253,7 +253,7 @@ describe("UIA-09 web/components/filters/use-url-filters.ts", () => {
     });
   });
 
-  it("external Back/Forward while a debounce is armed drops the draft and never navigates", () => {
+  it("an external link landing while a debounce is armed drops the draft", () => {
     const { rerender } = mount();
 
     act(() => {
@@ -299,6 +299,55 @@ describe("UIA-09 web/components/filters/use-url-filters.ts", () => {
       "/admin/users?q=bo&role=admin",
       { scroll: false },
     );
+  });
+
+  it.each(["role=viewer", "status=active"])(
+    "history to %s supersedes an outstanding replacement and a newer draft",
+    (query) => {
+      const { rerender } = mount();
+
+      act(() => captured.current!.setFilter("status", "active"));
+      act(() => captured.current!.setTextFilter("q", "late draft"));
+      currentQuery = query;
+      act(() => window.dispatchEvent(new PopStateEvent("popstate")));
+      rerender();
+      act(() => vi.advanceTimersByTime(300));
+
+      expect(replaceMock.mock.calls).toEqual([
+        ["/admin/users?status=active", { scroll: false }],
+      ]);
+      expect(captured.current!.values).toEqual(
+        query === "role=viewer"
+          ? { q: "", role: "viewer", status: "all" }
+          : { q: "", role: "all", status: "active" },
+      );
+    },
+  );
+
+  it("keeps the newer edit across a known intermediate replacement only", () => {
+    const { rerender } = mount();
+
+    act(() => captured.current!.setFilter("role", "admin"));
+    act(() => captured.current!.setFilter("status", "active"));
+    act(() => captured.current!.setTextFilter("q", "draft"));
+
+    currentQuery = "role=admin";
+    rerender();
+    expect(captured.current!.values).toEqual({
+      q: "draft",
+      role: "admin",
+      status: "active",
+    });
+
+    currentQuery = "role=viewer";
+    rerender();
+    act(() => vi.advanceTimersByTime(300));
+    expect(replaceMock).toHaveBeenCalledTimes(2);
+    expect(captured.current!.values).toEqual({
+      q: "",
+      role: "viewer",
+      status: "all",
+    });
   });
 
   it("a commit that resolves to the current URL clears the draft without navigating", () => {

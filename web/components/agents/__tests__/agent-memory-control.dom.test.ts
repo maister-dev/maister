@@ -180,6 +180,52 @@ it("uses a new command and key when the rename draft changes after uncertain del
   expect(changed.requestKey).not.toBe(initial.requestKey);
 });
 
+it("offers a scoped restart for a repeated search cursor alongside a valid tag page", async () => {
+  search.set("memorySearch", "plan");
+  search.append("memorySearchCursor", "first-token");
+  search.append("memorySearchCursor", "second-token");
+  search.set("memoryTagCursor", "tag-page");
+  const fetcher = vi.fn(async (input: string) => {
+    const url = new URL(input, "http://localhost");
+
+    if (url.pathname.endsWith("/notes")) return Response.json(folderView);
+    if (url.pathname.endsWith("/tags")) {
+      expect(url.searchParams.get("cursor")).toBe("tag-page");
+
+      return Response.json({
+        items: [{ tag: "retained", count: 1 }],
+        nextCursor: null,
+      });
+    }
+
+    return Response.json({ hits: [], nextCursor: null });
+  });
+
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    await render();
+    const expired = [...container.querySelectorAll('[role="status"]')].find(
+      (status) => status.textContent === "pageExpired",
+    );
+    const restart =
+      expired?.parentElement?.querySelector<HTMLAnchorElement>("a");
+
+    expect(expired).toBeDefined();
+    expect(restart?.textContent).toBe("firstPage");
+    expect(restart?.getAttribute("href")).toBe(
+      `/settings/specialists?binding=binding-1&tab=memory&memoryPath=${encodeURIComponent(folder)}&memorySearch=plan&memoryTagCursor=tag-page`,
+    );
+    expect(container.textContent).toContain("retained (1)");
+    expect(fetcher.mock.calls.some(([url]) => url.includes("/search?"))).toBe(
+      false,
+    );
+  } finally {
+    search.delete("memorySearch");
+    search.delete("memorySearchCursor");
+    search.delete("memoryTagCursor");
+  }
+});
+
 it.each([
   ["same content", "old", "old", "", "comparisonIdentical"],
   ["changed on page two", "old", "new", "", "comparisonDifferent"],

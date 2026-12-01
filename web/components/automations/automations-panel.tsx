@@ -4,7 +4,8 @@ import type { ReactElement, ReactNode } from "react";
 import type { AutomationListKind } from "@/lib/scheduled-launches/automation-list-selection";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
@@ -42,6 +43,11 @@ export type AutomationPanelRow = {
   resultingRun: { id: string; status: string } | null;
   detailHref: string;
   updatedAt: string;
+};
+
+type AutomationPage = {
+  nextCursor: string | null;
+  rows: AutomationPanelRow[];
 };
 
 type Labels = {
@@ -124,48 +130,106 @@ function formatLateBy(input: {
 export function AutomationsPanel(props: {
   canManage: boolean;
   children?: ReactNode;
-  initialNextCursor: string | null;
-  initialRows: AutomationPanelRow[];
+  initialPage: AutomationPage | null;
+  kind?: AutomationListKind;
+  labels: Labels;
+  slug: string;
+  unavailable?: ReactNode;
+}): ReactElement {
+  return (
+    <section aria-label={props.labels.title} className="flex flex-col gap-6">
+      <div className="rounded-[12px] border border-line bg-paper p-5">
+        <div className="mb-4 flex items-baseline justify-between gap-3">
+          <h2 className="text-[18px] font-semibold text-ink">
+            {props.labels.title}
+          </h2>
+        </div>
+        <div className="mb-4">
+          <Tabs
+            activeKey={props.kind ?? "all"}
+            ariaLabel={props.labels.title}
+            items={[
+              {
+                key: "all",
+                label: props.labels.all,
+                href: automationListHref(props.slug),
+              },
+              {
+                key: "one_time_task_launch",
+                label: props.labels.oneTime,
+                href: automationListHref(props.slug, "one_time_task_launch"),
+              },
+              {
+                key: "recurring_task_schedule",
+                label: props.labels.recurring,
+                href: automationListHref(props.slug, "recurring_task_schedule"),
+              },
+              {
+                key: "agent",
+                label: props.labels.agent,
+                href: automationListHref(props.slug, "agent"),
+              },
+            ]}
+            mode="nav"
+            size="sm"
+          />
+        </div>
+        {props.initialPage ? (
+          <AutomationList
+            key={props.kind ?? "all"}
+            canManage={props.canManage}
+            initialPage={props.initialPage}
+            kind={props.kind}
+            labels={props.labels}
+            slug={props.slug}
+          />
+        ) : (
+          props.unavailable
+        )}
+      </div>
+      {props.children}
+    </section>
+  );
+}
+
+function AutomationList(props: {
+  canManage: boolean;
+  initialPage: AutomationPage;
   kind?: AutomationListKind;
   labels: Labels;
   slug: string;
 }): ReactElement {
-  const [rows, setRows] = useState(props.initialRows);
+  const router = useRouter();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState<AutomationPanelRow | null>(null);
   const [editing, setEditing] = useState<ScheduledLaunchEdit | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [nextCursor, setNextCursor] = useState(props.initialNextCursor);
-  const active = useRef(true);
+  const [isRefreshing, startRefresh] = useTransition();
+  const [continuation, setContinuation] = useState<{
+    source: AutomationPage;
+    page: AutomationPage;
+    loading: boolean;
+  } | null>(null);
   const listRequest = useRef<AbortController | null>(null);
+  const current =
+    continuation?.source === props.initialPage ? continuation : null;
+  const { rows, nextCursor } = current?.page ?? props.initialPage;
+  const isLoadingMore = current?.loading ?? false;
 
-  useEffect(() => {
-    active.current = true;
-
-    return () => {
-      active.current = false;
+  useEffect(
+    () => () => {
       listRequest.current?.abort();
-    };
-  }, []);
-
-  function beginListRequest(): AbortSignal {
-    listRequest.current?.abort();
-    listRequest.current = new AbortController();
-
-    return listRequest.current.signal;
-  }
+      listRequest.current = null;
+    },
+    [props.initialPage],
+  );
 
   async function fetchPage(
+    cursor: string,
     signal: AbortSignal,
-    cursor?: string,
-  ): Promise<{
-    nextCursor: string | null;
-    rows: AutomationPanelRow[];
-  }> {
-    const query = new URLSearchParams({ limit: "50" });
+  ): Promise<AutomationPage> {
+    const query = new URLSearchParams({ limit: "50", cursor });
 
-    if (cursor) query.set("cursor", cursor);
     if (props.kind) query.set("kind", props.kind);
 
     const response = await fetch(
@@ -186,39 +250,42 @@ export function AutomationsPanel(props: {
     };
   }
 
-  async function refresh(): Promise<void> {
-    if (!active.current) return;
-    const signal = beginListRequest();
-
-    setIsLoadingMore(false);
-    try {
-      const page = await fetchPage(signal);
-
-      if (signal.aborted) return;
-      setRows(page.rows);
-      setNextCursor(page.nextCursor);
-    } catch (error) {
-      if (!signal.aborted) throw error;
-    }
+  function refreshSelection(): void {
+    listRequest.current?.abort();
+    listRequest.current = null;
+    setContinuation(null);
+    startRefresh(() => router.refresh());
   }
 
   async function loadMore(): Promise<void> {
-    if (!nextCursor || isLoadingMore || busyId !== null) return;
-    const signal = beginListRequest();
+    if (!nextCursor || listRequest.current || busyId !== null || isRefreshing)
+      return;
 
+    const controller = new AbortController();
+    const { signal } = controller;
+    const source = props.initialPage;
+    const previousPage = { rows, nextCursor };
+
+    listRequest.current = controller;
     setError(null);
-    setIsLoadingMore(true);
+    setContinuation({ source, page: previousPage, loading: true });
 
     try {
-      const page = await fetchPage(signal, nextCursor);
+      const page = await fetchPage(nextCursor, signal);
 
       if (signal.aborted) return;
-      setRows((current) => [...current, ...page.rows]);
-      setNextCursor(page.nextCursor);
+      setContinuation({
+        source,
+        page: { rows: [...rows, ...page.rows], nextCursor: page.nextCursor },
+        loading: false,
+      });
     } catch {
-      if (!signal.aborted) setError(props.labels.error);
+      if (!signal.aborted) {
+        setError(props.labels.error);
+        setContinuation({ source, page: previousPage, loading: false });
+      }
     } finally {
-      if (!signal.aborted) setIsLoadingMore(false);
+      if (listRequest.current === controller) listRequest.current = null;
     }
   }
 
@@ -246,7 +313,7 @@ export function AutomationsPanel(props: {
 
       if (!response.ok) throw new Error("automation mutation failed");
 
-      await refresh();
+      refreshSelection();
 
       return true;
     } catch {
@@ -328,7 +395,7 @@ export function AutomationsPanel(props: {
       }
 
       setEditing(null);
-      await refresh();
+      refreshSelection();
     } catch {
       setError(props.labels.error);
     } finally {
@@ -337,228 +404,187 @@ export function AutomationsPanel(props: {
   }
 
   return (
-    <section aria-label={props.labels.title} className="flex flex-col gap-6">
-      <div className="rounded-[12px] border border-line bg-paper p-5">
-        <div className="mb-4 flex items-baseline justify-between gap-3">
-          <h2 className="text-[18px] font-semibold text-ink">
-            {props.labels.title}
-          </h2>
-        </div>
-        <div className="mb-4">
-          <Tabs
-            activeKey={props.kind ?? "all"}
-            ariaLabel={props.labels.title}
-            items={[
-              {
-                key: "all",
-                label: props.labels.all,
-                href: automationListHref(props.slug),
-              },
-              {
-                key: "one_time_task_launch",
-                label: props.labels.oneTime,
-                href: automationListHref(props.slug, "one_time_task_launch"),
-              },
-              {
-                key: "recurring_task_schedule",
-                label: props.labels.recurring,
-                href: automationListHref(props.slug, "recurring_task_schedule"),
-              },
-              {
-                key: "agent",
-                label: props.labels.agent,
-                href: automationListHref(props.slug, "agent"),
-              },
-            ]}
-            mode="nav"
+    <>
+      {error && !cancelling ? (
+        <p
+          aria-live="polite"
+          className="mb-3 rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
+          role="alert"
+        >
+          {error}
+        </p>
+      ) : null}
+      {editing ? (
+        <form
+          className="mb-4 grid gap-3 rounded-[8px] border border-amber-line bg-amber-soft p-3 md:grid-cols-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveEdit();
+          }}
+        >
+          <TextField
+            label={props.labels.scheduledLocalTime}
             size="sm"
+            type="datetime-local"
+            value={editing.scheduledLocalTime}
+            onChange={(nextValue) =>
+              setEditing({
+                ...editing,
+                scheduledLocalTime: nextValue,
+              })
+            }
           />
-        </div>
-        {error && !cancelling ? (
-          <p
-            aria-live="polite"
-            className="mb-3 rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
-            role="alert"
-          >
-            {error}
-          </p>
-        ) : null}
-        {editing ? (
-          <form
-            className="mb-4 grid gap-3 rounded-[8px] border border-amber-line bg-amber-soft p-3 md:grid-cols-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void saveEdit();
-            }}
-          >
-            <TextField
-              label={props.labels.scheduledLocalTime}
-              size="sm"
-              type="datetime-local"
-              value={editing.scheduledLocalTime}
-              onChange={(nextValue) =>
-                setEditing({
-                  ...editing,
-                  scheduledLocalTime: nextValue,
-                })
-              }
-            />
-            <TextField
-              label={props.labels.timezone}
-              size="sm"
-              value={editing.timezone}
-              onChange={(nextValue) =>
-                setEditing({ ...editing, timezone: nextValue })
-              }
-            />
-            <SelectField
-              label={props.labels.disambiguation}
-              options={[
-                { value: "earlier", label: props.labels.earlier },
-                { value: "later", label: props.labels.later },
-              ]}
-              size="sm"
-              value={editing.disambiguation ?? "later"}
-              onChange={(nextValue) =>
-                setEditing({
-                  ...editing,
-                  disambiguation: nextValue as "earlier" | "later",
-                })
-              }
-            />
-            <div className="flex items-end justify-end gap-2">
-              <Button
-                disabled={busyId === editing.id}
-                size="sm"
-                type="button"
-                variant="secondary"
-                onClick={() => setEditing(null)}
-              >
-                {props.labels.cancelEdit}
-              </Button>
-              <Button
-                disabled={busyId === editing.id}
-                size="sm"
-                type="submit"
-                variant="primary"
-              >
-                {busyId === editing.id
-                  ? props.labels.saving
-                  : props.labels.save}
-              </Button>
-            </div>
-          </form>
-        ) : null}
-        {rows.length === 0 ? (
-          <p className="font-mono text-[12px] text-mute">
-            {props.labels.empty}
-          </p>
-        ) : (
-          <ul className="divide-y divide-line-soft">
-            {rows.map((row) => (
-              <li
-                key={`${row.type}:${row.id}`}
-                className="flex flex-wrap items-center justify-between gap-3 py-3"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-ink">
-                    {row.name}
-                  </p>
-                  <p className="font-mono text-[11px] text-mute">
-                    {row.target} · {row.trigger}
-                    {row.timezone ? ` · ${row.timezone}` : ""}
-                  </p>
-                  <p className="font-mono text-[10px] text-mute">
-                    {localizedValue(props.labels.stateLabels, row.state)}
-                    {row.latestOutcome
-                      ? ` · ${localizedValue(props.labels.outcomeLabels, row.latestOutcome)}`
-                      : ""}
-                    {row.errorCode
-                      ? ` · ${localizedValue(props.labels.errorLabels, row.errorCode)}`
-                      : row.errorMessage
-                        ? ` · ${props.labels.attention}`
-                        : ""}
-                  </p>
-                  {row.lateByMs !== null && row.lateByMs > 0 ? (
-                    <p className="font-mono text-[10px] text-amber">
-                      {formatLateBy({
-                        one: props.labels.lateByOne,
-                        other: props.labels.lateByOther,
-                        minutes: lateMinutes(row.lateByMs),
-                      })}
-                    </p>
-                  ) : null}
-                </div>
-                <div className="flex items-center gap-2">
-                  {isMutableOneTimeLaunch(row) && props.canManage ? (
-                    <>
-                      <Button
-                        disabled={busyId === row.id}
-                        size="sm"
-                        type="button"
-                        variant="secondary"
-                        onClick={() => void mutate(row, "run-now")}
-                      >
-                        {props.labels.runNow}
-                      </Button>
-                      <Button
-                        disabled={busyId === row.id}
-                        size="sm"
-                        type="button"
-                        variant="secondary"
-                        onClick={() => void beginEdit(row)}
-                      >
-                        {props.labels.edit}
-                      </Button>
-                      <Button
-                        disabled={busyId === row.id}
-                        size="sm"
-                        type="button"
-                        variant="danger-soft"
-                        onClick={() => {
-                          setError(null);
-                          setCancelling(row);
-                        }}
-                      >
-                        {props.labels.cancel}
-                      </Button>
-                    </>
-                  ) : null}
-                  {row.type === "agent_cron" || row.type === "agent_event" ? (
-                    <Link
-                      className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
-                      href={`/projects/${props.slug}?tab=agents`}
-                    >
-                      {props.labels.manageAgent}
-                    </Link>
-                  ) : null}
-                  {row.resultingRun ? (
-                    <Link
-                      className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
-                      href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
-                    >
-                      {props.labels.viewRun}
-                    </Link>
-                  ) : null}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        {nextCursor ? (
-          <div className="mt-4 flex justify-end">
+          <TextField
+            label={props.labels.timezone}
+            size="sm"
+            value={editing.timezone}
+            onChange={(nextValue) =>
+              setEditing({ ...editing, timezone: nextValue })
+            }
+          />
+          <SelectField
+            label={props.labels.disambiguation}
+            options={[
+              { value: "earlier", label: props.labels.earlier },
+              { value: "later", label: props.labels.later },
+            ]}
+            size="sm"
+            value={editing.disambiguation ?? "later"}
+            onChange={(nextValue) =>
+              setEditing({
+                ...editing,
+                disambiguation: nextValue as "earlier" | "later",
+              })
+            }
+          />
+          <div className="flex items-end justify-end gap-2">
             <Button
-              disabled={isLoadingMore || busyId !== null}
+              disabled={busyId === editing.id}
               size="sm"
               type="button"
               variant="secondary"
-              onClick={() => void loadMore()}
+              onClick={() => setEditing(null)}
             >
-              {isLoadingMore ? props.labels.loadingMore : props.labels.loadMore}
+              {props.labels.cancelEdit}
+            </Button>
+            <Button
+              disabled={busyId === editing.id}
+              size="sm"
+              type="submit"
+              variant="primary"
+            >
+              {busyId === editing.id ? props.labels.saving : props.labels.save}
             </Button>
           </div>
-        ) : null}
-      </div>
+        </form>
+      ) : null}
+      {rows.length === 0 ? (
+        <p className="font-mono text-[12px] text-mute">{props.labels.empty}</p>
+      ) : (
+        <ul className="divide-y divide-line-soft">
+          {rows.map((row) => (
+            <li
+              key={`${row.type}:${row.id}`}
+              className="flex flex-wrap items-center justify-between gap-3 py-3"
+            >
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-ink">
+                  {row.name}
+                </p>
+                <p className="font-mono text-[11px] text-mute">
+                  {row.target} · {row.trigger}
+                  {row.timezone ? ` · ${row.timezone}` : ""}
+                </p>
+                <p className="font-mono text-[10px] text-mute">
+                  {localizedValue(props.labels.stateLabels, row.state)}
+                  {row.latestOutcome
+                    ? ` · ${localizedValue(props.labels.outcomeLabels, row.latestOutcome)}`
+                    : ""}
+                  {row.errorCode
+                    ? ` · ${localizedValue(props.labels.errorLabels, row.errorCode)}`
+                    : row.errorMessage
+                      ? ` · ${props.labels.attention}`
+                      : ""}
+                </p>
+                {row.lateByMs !== null && row.lateByMs > 0 ? (
+                  <p className="font-mono text-[10px] text-amber">
+                    {formatLateBy({
+                      one: props.labels.lateByOne,
+                      other: props.labels.lateByOther,
+                      minutes: lateMinutes(row.lateByMs),
+                    })}
+                  </p>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                {isMutableOneTimeLaunch(row) && props.canManage ? (
+                  <>
+                    <Button
+                      disabled={busyId === row.id || isRefreshing}
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void mutate(row, "run-now")}
+                    >
+                      {props.labels.runNow}
+                    </Button>
+                    <Button
+                      disabled={busyId === row.id || isRefreshing}
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void beginEdit(row)}
+                    >
+                      {props.labels.edit}
+                    </Button>
+                    <Button
+                      disabled={busyId === row.id || isRefreshing}
+                      size="sm"
+                      type="button"
+                      variant="danger-soft"
+                      onClick={() => {
+                        setError(null);
+                        setCancelling(row);
+                      }}
+                    >
+                      {props.labels.cancel}
+                    </Button>
+                  </>
+                ) : null}
+                {row.type === "agent_cron" || row.type === "agent_event" ? (
+                  <Link
+                    className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
+                    href={`/projects/${props.slug}?tab=agents`}
+                  >
+                    {props.labels.manageAgent}
+                  </Link>
+                ) : null}
+                {row.resultingRun ? (
+                  <Link
+                    className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
+                    href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
+                  >
+                    {props.labels.viewRun}
+                  </Link>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {nextCursor ? (
+        <div className="mt-4 flex justify-end">
+          <Button
+            disabled={isLoadingMore || busyId !== null || isRefreshing}
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() => void loadMore()}
+          >
+            {isLoadingMore ? props.labels.loadingMore : props.labels.loadMore}
+          </Button>
+        </div>
+      ) : null}
       {cancelling ? (
         <ConfirmDialog
           body={props.labels.cancelConfirm}
@@ -601,7 +627,6 @@ export function AutomationsPanel(props: {
           </div>
         </ConfirmDialog>
       ) : null}
-      {props.children}
-    </section>
+    </>
   );
 }

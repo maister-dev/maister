@@ -1,9 +1,12 @@
 import "server-only";
 
+import type { BrowserPageCursor } from "@/lib/browser-page-cursor";
+
 import { timingSafeEqual } from "node:crypto";
 
 import { z } from "zod";
 
+import { MAX_PAGE_CURSOR_LENGTH } from "@/lib/browser-page-cursor";
 import { cursorSignature } from "@/lib/cursor-signature";
 import { MaisterError } from "@/lib/errors";
 
@@ -26,6 +29,20 @@ export class InvalidKeysetCursorError extends MaisterError {
   }
 }
 
+export async function readBrowserCursorPage<T>(
+  cursor: BrowserPageCursor,
+  read: () => Promise<T>,
+): Promise<T | null> {
+  if (cursor.malformed) return null;
+  try {
+    return await read();
+  } catch (error) {
+    if (cursor.present && error instanceof InvalidKeysetCursorError)
+      return null;
+    throw error;
+  }
+}
+
 export function signCursorPayload(
   namespace: string,
   value: Readonly<Record<string, unknown>>,
@@ -39,7 +56,7 @@ export function parseCursorPayload(namespace: string, raw: string): unknown {
   const parts = raw.split(".");
 
   if (
-    raw.length > 2048 ||
+    raw.length > MAX_PAGE_CURSOR_LENGTH ||
     parts.length !== 2 ||
     !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))
   )

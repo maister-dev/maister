@@ -16,6 +16,7 @@ vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 const labels = {
   title: "Task log",
   empty: "No task activity yet.",
+  invalidTask: "Enter a task number or task key for this project.",
   colWhen: "When",
   colTask: "Task",
   colEvent: "Event",
@@ -31,7 +32,12 @@ const labels = {
   paginationLabel: "Task log pages",
   formerUser: "former user",
   system: "system",
-  eventKind: { relation_added: "relation added", run_launched: "run launched" },
+  actorType: { user: "User", agent: "Agent", system: "System" },
+  eventKind: {
+    relation_added: "relation added",
+    run_launched: "run launched",
+    statement_accepted: "statement accepted",
+  },
 };
 
 function row(over: Partial<TaskActivityLogRow> = {}): TaskActivityLogRow {
@@ -95,14 +101,17 @@ describe("TaskActivityLog (read-only view-table)", () => {
         total: 120,
         page: 2,
         pageSize: 50,
-        filters: { eventKind: "relation_added" },
+        filters: { eventKind: "statement_accepted" },
         labels,
       }),
     );
 
     expect(html).toContain('aria-current="page"');
     expect(html).toContain('data-testid="pagination-page-2"');
-    expect(html).toContain("event_kind=relation_added");
+    expect(html.match(/<input[^>]*name="event_kind"[^>]*>/u)?.[0]).toContain(
+      'value="statement_accepted"',
+    );
+    expect(html).toContain("event_kind=statement_accepted");
     expect(html).toContain("page=3");
   });
 

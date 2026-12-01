@@ -95,14 +95,18 @@ function PagerAction({
       );
     }
 
+    // Next can append the fragment twice when returning to an anchored route
+    // stored in its hydrated navigation cache.
+    const LinkComponent = href.includes("#") ? "a" : Link;
+
     return (
-      <Link
+      <LinkComponent
         aria-label={compact ? label : undefined}
         className={CONTROL_CLASS}
         href={href}
       >
         {content}
-      </Link>
+      </LinkComponent>
     );
   }
 

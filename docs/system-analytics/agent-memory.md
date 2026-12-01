@@ -320,7 +320,11 @@ alias resolution and backlinks.
 The browser keeps a separate cursor for results, tags and backlinks. Search
 text and tag changes reset the results cursor. Cursors bind the reader, vault,
 stream inputs and index generation. A refused cursor affects only that stream
-and leaves the remaining authorized reads available.
+and leaves the remaining authorized reads available. **C13** requires First
+on a malformed or stale stream to preserve the selected note and the other
+streams' continuations in both Memory entry routes. The
+[Memory browser test](../../web/e2e/platform-agents-memory.spec.ts) exercises
+that URL and result behavior using real index continuations.
 
 ### Project review and redaction
 

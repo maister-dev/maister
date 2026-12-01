@@ -22,6 +22,7 @@ import {
   parseHumanVaultSelection,
 } from "@/lib/agent-memory-vault/human-catalog";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import {
   knowledgeContinuationHref,
   knowledgePageParams,
@@ -29,7 +30,7 @@ import {
 import { knowledgeOwnerChoices } from "@/lib/brain/knowledge-ui";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
-import { InvalidKeysetCursorError } from "@/lib/keyset-cursor";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge");
@@ -45,14 +46,21 @@ export default async function AgentMemoryPage({
   const user = await requireActiveSession();
   const t = await getTranslations("knowledge");
   const common = await getTranslations("common");
-  const params = knowledgePageParams(await searchParams);
+  const params = knowledgePageParams(await searchParams, [
+    "cursor",
+    "memorySearchCursor",
+    "memoryTagCursor",
+    "memoryBacklinkCursor",
+  ]);
+  const cursor = parseBrowserPageCursor(params.getAll("cursor"));
   const selection = new URLSearchParams();
 
-  for (const key of ["projectId", "companyId", "agentId", "cursor"]) {
+  for (const key of ["projectId", "companyId", "agentId"]) {
     const value = params.get(key);
 
     if (value !== null) selection.set(key, value);
   }
+  if (cursor.value) selection.set("cursor", cursor.value);
   const owner = params.get("owner");
 
   if (owner) {
@@ -68,22 +76,14 @@ export default async function AgentMemoryPage({
   const listParams = new URLSearchParams();
 
   for (const key of ["owner", "projectId", "companyId", "agentId", "cursor"]) {
-    const value = params.get(key);
-
-    if (value !== null) listParams.set(key, value);
+    for (const value of params.getAll(key)) listParams.append(key, value);
   }
-  const catalogHref = knowledgeContinuationHref(
-    path,
-    listParams,
-    selection.get("cursor") ?? undefined,
-  );
+  const catalogHref = listParams.size ? `${path}?${listParams}` : path;
   const catalog = parseHumanVaultSelection(selection);
   const [page, catalogOwners] = await Promise.all([
-    listHumanVaultLocations(db, user.id, catalog).catch((error: unknown) => {
-      if (catalog.cursor && error instanceof InvalidKeysetCursorError)
-        return null;
-      throw error;
-    }),
+    readBrowserCursorPage(cursor, () =>
+      listHumanVaultLocations(db, user.id, catalog),
+    ),
     listHumanVaultOwners(db, user.id, catalog.agentId),
   ]);
   const location = locationId
@@ -262,7 +262,7 @@ export default async function AgentMemoryPage({
         <CursorPager
           className="mt-4"
           firstHref={
-            catalog.cursor
+            cursor.present
               ? knowledgeContinuationHref(path, listParams)
               : undefined
           }

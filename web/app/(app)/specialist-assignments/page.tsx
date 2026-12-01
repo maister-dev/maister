@@ -12,8 +12,10 @@ import { SpecialistAssignmentForm } from "@/components/specialist-assignments/as
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
 import { PageHeader } from "@/components/ui/page-header";
 import { getProjectRole, requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getProjectBySlug } from "@/lib/queries/project";
 import { listAccessibleSpecialistAssignments } from "@/lib/specialist-assignments/pages";
 import { SPECIALIST_ASSIGNMENT_STATUSES } from "@/lib/specialist-assignments/types";
@@ -25,7 +27,7 @@ type SearchParams = {
   status?: string;
   owner?: string;
   mine?: string;
-  cursor?: string;
+  cursor?: string | string[];
 };
 
 const pageSize = 25;
@@ -88,45 +90,43 @@ export default async function SpecialistAssignmentsPage({
     notFound();
   const status = isStatus(query.status) ? query.status : undefined;
   const owner =
-    query.owner === "company" || query.owner === "project"
+    !project && (query.owner === "company" || query.owner === "project")
       ? query.owner
       : undefined;
   const mine = query.mine === "1";
+  const cursor = parseBrowserPageCursor(query.cursor);
   const db = getDb();
   const [choices, page, targets] = await Promise.all([
     listManualSpecialistChoices(db, user.id, project?.id),
-    listAccessibleSpecialistAssignments(
-      db,
-      user.id,
-      {
-        limit: pageSize,
-        ...(query.cursor ? { cursor: query.cursor } : {}),
-      },
-      {
-        ...(project ? { projectId: project.id } : {}),
-        ...(status ? { status } : {}),
-        ...(owner ? { owner } : {}),
-        ...(mine ? { requestedBy: user.id } : {}),
-      },
-    ).catch((error: unknown) => {
-      // A cursor minted for other filters or an older authority starts over.
-      if (isMaisterError(error) && error.code === "CONFIG" && query.cursor)
-        return null;
-      throw error;
-    }),
+    readBrowserCursorPage(cursor, () =>
+      listAccessibleSpecialistAssignments(
+        db,
+        user.id,
+        {
+          limit: pageSize,
+          ...(cursor.value ? { cursor: cursor.value } : {}),
+        },
+        {
+          ...(project ? { projectId: project.id } : {}),
+          ...(status ? { status } : {}),
+          ...(owner ? { owner } : {}),
+          ...(mine ? { requestedBy: user.id } : {}),
+        },
+      ),
+    ),
     listEnabledStandTargets(db, user.id).catch((error: unknown) => {
       if (isMaisterError(error) && error.code === "UNAUTHORIZED") return [];
       throw error;
     }),
   ]);
-  const filterHref = (cursor?: string) => {
+  const filterHref = (nextCursor?: string) => {
     const params = new URLSearchParams();
 
     if (slug) params.set("project", slug);
     if (status) params.set("status", status);
     if (owner) params.set("owner", owner);
     if (mine) params.set("mine", "1");
-    if (cursor) params.set("cursor", cursor);
+    if (nextCursor) params.set("cursor", nextCursor);
     const value = params.toString();
 
     return value
@@ -159,7 +159,7 @@ export default async function SpecialistAssignmentsPage({
       <ListFilterControls
         applied={{
           status: status ?? "",
-          owner: owner ?? "",
+          ...(!project ? { owner: owner ?? "" } : {}),
           mine: mine ? "1" : "",
         }}
         checkbox={{ key: "mine", label: t("filterMine") }}
@@ -177,7 +177,7 @@ export default async function SpecialistAssignmentsPage({
               })),
             ],
           },
-          ...(!slug
+          ...(!project
             ? [
                 {
                   key: "owner",
@@ -258,7 +258,7 @@ export default async function SpecialistAssignmentsPage({
       )}
       {page ? (
         <CursorPager
-          firstHref={query.cursor ? filterHref() : undefined}
+          firstHref={cursor.present ? filterHref() : undefined}
           labels={{
             ariaLabel: t("pagination"),
             first: t("firstPage"),

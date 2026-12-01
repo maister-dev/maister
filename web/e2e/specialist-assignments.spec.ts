@@ -12,6 +12,7 @@ test.use({ actionTimeout: 15000 });
 test.describe.configure({ mode: "serial" });
 
 let assignmentId: string;
+let projectAssignmentId: string;
 let otherAssignmentId: string;
 let outsiderSecret: string;
 let installationBindingId: string;
@@ -19,12 +20,14 @@ let emptyWorkCursor: string;
 const marker = randomUUID().slice(0, 8);
 const objective = `Inspect the staging runbook ${marker}`;
 const otherObjective = `Inspect the production runbook ${marker}`;
+const projectObjective = `Review project work ${marker}`;
 
 test.beforeAll(() => {
   const { adminEmail } = JSON.parse(
     readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
   ) as { adminEmail: string };
   const home = path.resolve(`e2e/.runtime/specialist-home-${marker}`);
+  const fixtures = loadFixtures();
 
   mkdirSync(home, { recursive: true });
   // Domain code is server-only; seed it in a shimmed child process with a
@@ -39,7 +42,8 @@ test.beforeAll(() => {
       marker,
       objective,
       otherObjective,
-      loadFixtures().users.member.id,
+      fixtures.users.member.id,
+      fixtures.byKey.board.projectId,
     ],
     { encoding: "utf8", env: { ...process.env, HOME: home } },
   );
@@ -51,6 +55,7 @@ test.beforeAll(() => {
     throw new Error(`Specialist assignment seed printed no ids:\n${output}`);
   const seeded = JSON.parse(line) as {
     assignmentId: string;
+    projectAssignmentId: string;
     otherAssignmentId: string;
     outsiderSecret: string;
     installationBindingId: string;
@@ -58,6 +63,7 @@ test.beforeAll(() => {
   };
 
   assignmentId = seeded.assignmentId;
+  projectAssignmentId = seeded.projectAssignmentId;
   otherAssignmentId = seeded.otherAssignmentId;
   outsiderSecret = seeded.outsiderSecret;
   installationBindingId = seeded.installationBindingId;
@@ -173,7 +179,9 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
   await expect(
     page.getByRole("heading", { name: "Specialist assignments", exact: true }),
   ).toBeVisible();
-  const table = page.getByTestId("specialist-assignments-table");
+  const table = page
+    .getByRole("main")
+    .getByTestId("specialist-assignments-table");
 
   await expect(table.getByRole("link", { name: objective })).toBeVisible();
   await chooseSelectOption(page, /Status$/u, { value: "cancelled" });
@@ -198,12 +206,27 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
   const project = loadFixtures().byKey.board.projectSlug;
 
   await page.goto(
-    `/specialist-assignments?project=${project}&status=cancelled&cursor=invalid`,
+    `/specialist-assignments?project=${project}&status=cancelled&cursor=one&cursor=two`,
   );
   await expect(filters.getByRole("button", { name: "Owner" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "First page" })).toBeVisible();
   await filters.getByRole("button", { name: "Clear filters" }).click();
   await expect(page).toHaveURL(`/specialist-assignments?project=${project}`);
+  await page.goto(`/specialist-assignments?project=${project}&owner=company`);
+  await expect(
+    table.getByRole("link", { name: projectObjective }),
+  ).toBeVisible();
+  await expect(table.getByRole("link", { name: objective })).toHaveCount(0);
+  await mine.press("Space");
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("project") === project &&
+      url.searchParams.get("mine") === "1" &&
+      !url.searchParams.has("owner"),
+  );
+  await expect(
+    table.getByRole("link", { name: projectObjective }),
+  ).toBeVisible();
   await page.goto("/specialist-assignments");
   await page.getByRole("link", { name: objective }).click();
   await expect(page).toHaveURL(
@@ -228,6 +251,44 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
   await work.getByRole("link", { name: "First page" }).click();
   await expect(page).toHaveURL(`${assignmentPath}#assignment-work`);
   await expect(work.getByRole("link", { name: "First page" })).toHaveCount(0);
+  await page.goto(
+    `${assignmentPath}?workCursor=one&workCursor=two#assignment-work`,
+  );
+  await expect(
+    work.getByText("This page link is no longer valid."),
+  ).toBeVisible();
+  await work.getByRole("link", { name: "First page" }).click();
+  await expect(page).toHaveURL(`${assignmentPath}#assignment-work`);
+});
+
+test("C20 traverses assigned work and returns to its first page and anchor", async ({
+  page,
+}) => {
+  const path = `/specialist-assignments/${projectAssignmentId}`;
+
+  await page.goto(`${path}#assignment-work`);
+  const work = page.locator("#assignment-work");
+  const rows = work.locator("tbody tr");
+  const next = work.getByRole("link", { name: "Next page" });
+  const first = work.getByRole("link", { name: "First page" });
+
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toContainText("paged-work-01");
+  await expect(rows.last()).toContainText("paged-work-50");
+  await next.click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === path &&
+      url.searchParams.has("workCursor") &&
+      url.hash === "#assignment-work",
+  );
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("paged-work-51");
+  await expect(next).toHaveCount(0);
+  await first.click();
+  await expect(page).toHaveURL(`${path}#assignment-work`);
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toContainText("paged-work-01");
 });
 
 test("E2E-CBU-02 cancels through confirmed controls and directs follow-up to the retained work", async ({

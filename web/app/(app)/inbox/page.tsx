@@ -12,6 +12,7 @@ import { InboxPanel } from "@/components/portfolio/inbox-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import {
   decisionQueueReadsRepoFiles,
   getDecisionsQueue,
@@ -48,15 +49,16 @@ export default async function InboxPage({
     projectId,
     companyId,
     agentId,
-    cursor,
+    cursor: rawCursor,
     view,
   } = await searchParams;
+  const cursor = parseBrowserPageCursor(rawCursor);
   const { limit, ...reviewFilters } = parseReviewFilters({
     kind,
     projectId,
     companyId,
     agentId,
-    cursor,
+    cursor: cursor.value,
     view,
   });
   const initialReview =
@@ -79,7 +81,12 @@ export default async function InboxPage({
     // which are `updates`, not `decisions`. Keeping them separate is the point.
     getUnreadInboxCount(user.id, user.role),
     getDecisionsQueue(user.id, user.role),
-    readProposalReviewPage(getDb(), user.id, { ...reviewFilters, limit }),
+    readProposalReviewPage(
+      getDb(),
+      user.id,
+      { ...reviewFilters, limit },
+      cursor,
+    ),
     listSpacePendingDecisions(getDb(), user),
   ]);
   const decisions = queue.count;

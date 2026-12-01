@@ -62,7 +62,11 @@ export function FilterBar({
           {trailing}
         </div>
       ) : null}
-      <p aria-live="polite" className="sr-only" role="status">
+      <p
+        aria-live="polite"
+        className={isPending ? "m-0 self-center text-xs text-amber" : "sr-only"}
+        role="status"
+      >
         {isPending ? (pendingLabel ?? t("filtering")) : ""}
       </p>
     </section>

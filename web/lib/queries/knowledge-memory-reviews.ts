@@ -3,6 +3,7 @@ import "server-only";
 import type { SQL } from "drizzle-orm";
 import type { ProjectAction } from "@/lib/authz";
 import type { KnowledgePrincipalIdentity } from "@/lib/brain/knowledge-access";
+import type { BrowserPageCursor } from "@/lib/browser-page-cursor";
 import type { Db } from "@/lib/execution-host/db";
 import type { PersonalKnowledgeCredential } from "@/lib/tokens/personal-knowledge";
 
@@ -32,6 +33,7 @@ import { MaisterError } from "@/lib/errors";
 import {
   InvalidKeysetCursorError,
   parseCursorPayload,
+  readBrowserCursorPage,
   signCursorPayload,
 } from "@/lib/keyset-cursor";
 import {
@@ -432,20 +434,15 @@ export async function readProposalReviewPage(
   db: Db,
   userId: string,
   selection: ReviewFilter,
+  cursor: BrowserPageCursor,
 ) {
-  try {
-    return {
-      page: await listProposalReviews(db, userId, selection),
-      pageExpired: false,
-    };
-  } catch (error) {
-    if (selection.cursor && error instanceof InvalidKeysetCursorError)
-      return {
-        page: { items: [], nextCursor: null, total: 0 },
-        pageExpired: true,
-      };
-    throw error;
-  }
+  const page = await readBrowserCursorPage(cursor, () =>
+    listProposalReviews(db, userId, selection),
+  );
+
+  return page
+    ? { page, pageExpired: false }
+    : { page: { items: [], nextCursor: null, total: 0 }, pageExpired: true };
 }
 
 export async function readProposalReviewMetadata(

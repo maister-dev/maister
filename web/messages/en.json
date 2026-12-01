@@ -6259,6 +6259,7 @@
   "projectLog": {
     "title": "Task log",
     "empty": "No task activity yet.",
+    "invalidTask": "Enter a task number or task key for this project.",
     "colWhen": "When",
     "colTask": "Task",
     "colEvent": "Event",
@@ -6276,16 +6277,33 @@
     "pageInfo": "page {page} / {pages}",
     "formerUser": "former user",
     "system": "system",
+    "actor": {
+      "user": "User",
+      "agent": "Agent",
+      "system": "System"
+    },
     "kind": {
-      "taskCreated": "task created",
-      "commentAdded": "comment",
-      "taskMentioned": "mentioned",
-      "relationAdded": "relation added",
-      "relationRemoved": "relation removed",
-      "runLaunched": "run launched",
-      "experimentConcluded": "experiment concluded",
-      "agentSummonSuppressed": "summon suppressed",
-      "taskCompleted": "task completed"
+      "task_created": "task created",
+      "comment_added": "comment",
+      "task_mentioned": "mentioned",
+      "relation_added": "relation added",
+      "relation_removed": "relation removed",
+      "run_launched": "run launched",
+      "triage_set": "triage set",
+      "triage_requeued": "triage requeued",
+      "agent_quarantined": "agent quarantined",
+      "experiment_concluded": "experiment concluded",
+      "run_pr_merged": "pull request merged",
+      "evaluation_decided": "evaluation decided",
+      "agent_summon_suppressed": "summon suppressed",
+      "statement_accepted": "statement accepted",
+      "clarification_requested": "clarification requested",
+      "clarification_answered": "clarification answered",
+      "clarification_cancelled": "clarification cancelled",
+      "task_completed": "task completed",
+      "delivery_completion_not_applied": "delivery completion refused",
+      "source_detached": "source detached",
+      "backlog_admitted": "admitted to backlog"
     }
   },
   "agents": {

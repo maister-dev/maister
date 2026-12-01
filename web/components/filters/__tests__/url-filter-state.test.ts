@@ -107,6 +107,26 @@ describe("UIA-09 web/components/filters/url-filter-state.ts", () => {
     ).toBe("/runs?q=x");
   });
 
+  it("keeps a repeated sibling continuation when changing another stream", () => {
+    const current = new URLSearchParams(
+      "tagCursor=one&tagCursor=two&searchCursor=old&locationId=vault",
+    );
+    const url = buildFilterUrl(
+      "/knowledge/memory",
+      { q: "new" },
+      {
+        currentSearchParams: current,
+        defaults: { q: "" },
+        preserveParams: ["tagCursor", "locationId"],
+        resetParams: ["searchCursor"],
+      },
+    );
+
+    expect(
+      new URL(url, "http://localhost").searchParams.getAll("tagCursor"),
+    ).toEqual(["one", "two"]);
+  });
+
   it("ignores preserveParams that collide with filter keys or reset params", () => {
     const current = new URLSearchParams("role=stale&offset=40&tab=users");
 

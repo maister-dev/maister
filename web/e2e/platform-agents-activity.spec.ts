@@ -303,7 +303,7 @@ test.describe("Agent execution visibility and retained history", () => {
       await expect(
         page.getByTestId("agent-history-row").filter({ visible: true }),
       ).toHaveCount(25);
-      await page.goto(`${path}?tab=history&status=Done&cursor=stale`);
+      await page.goto(`${path}?tab=history&status=Done&cursor=one&cursor=two`);
       const first = page.getByRole("link", {
         name: locale === "en" ? "First page" : "Первая страница",
         exact: true,
@@ -322,7 +322,7 @@ test.describe("Agent execution visibility and retained history", () => {
         })
         .click();
       await expect(page).toHaveURL((url) => url.search === "?tab=history");
-      await page.goto(`${path}?tab=attempts&cursor=stale`);
+      await page.goto(`${path}?tab=attempts&cursor=${"a".repeat(2049)}`);
       await first.click();
       await expect(page).toHaveURL((url) => url.search === "?tab=attempts");
       await page.goto(`${path}?tab=definition`);

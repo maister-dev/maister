@@ -7,13 +7,14 @@ import { getTranslations } from "next-intl/server";
 
 import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { CursorPager } from "@/components/navigation/cursor-pager";
-import { InvalidKeysetCursorError } from "@/lib/keyset-cursor";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import {
   KnowledgeHeader,
   KnowledgeOwner,
   knowledgePanelClass,
 } from "@/components/brain/knowledge-view";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
 import { searchKnowledge } from "@/lib/brain/knowledge-search";
 import {
@@ -43,16 +44,17 @@ export default async function KnowledgePage({
     getTranslations("knowledge"),
     getTranslations("common"),
   ]);
-  const query = await searchParams;
+  const query = knowledgePageParams(await searchParams, ["cursor"]);
+  const cursor = parseBrowserPageCursor(query.getAll("cursor"));
+
+  query.delete("cursor");
   const input = knowledgeSearchPageQuery(query);
   const principal = { kind: "user" as const, userId: user.id };
   const db = getDb();
   const [page, owners, proposalOwners] = await Promise.all([
-    searchKnowledge(db, principal, input).catch((error: unknown) => {
-      if (error instanceof InvalidKeysetCursorError && input.cursor)
-        return null;
-      throw error;
-    }),
+    readBrowserCursorPage(cursor, () =>
+      searchKnowledge(db, principal, { ...input, cursor: cursor.value }),
+    ),
     knowledgeOwnerChoices(db, principal, "knowledge:read"),
     knowledgeOwnerChoices(db, principal, "knowledge:propose"),
   ]);
@@ -215,11 +217,8 @@ export default async function KnowledgePage({
       )}
       <CursorPager
         firstHref={
-          input.cursor
-            ? knowledgeContinuationHref(
-                "/knowledge",
-                knowledgePageParams(query),
-              )
+          cursor.present
+            ? knowledgeContinuationHref("/knowledge", query)
             : undefined
         }
         labels={{
@@ -230,11 +229,7 @@ export default async function KnowledgePage({
         }}
         nextHref={
           page?.nextCursor
-            ? knowledgeContinuationHref(
-                "/knowledge",
-                knowledgePageParams(query),
-                page.nextCursor,
-              )
+            ? knowledgeContinuationHref("/knowledge", query, page.nextCursor)
             : undefined
         }
         pageExpired={page === null}

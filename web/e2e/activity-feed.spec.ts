@@ -16,20 +16,21 @@ import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
-import { chooseSelectOption } from "./_seed/select-field";
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
 
-test("C2 can continue past the latest hundred matching rows", async ({
+test("C2 can continue past the latest hundred rows and C11 applies visible log filters", async ({
   page,
 }) => {
   const projectId = randomUUID();
   const taskId = randomUUID();
   const projectSlug = `e2e-activity-paging-${projectId.slice(0, 8)}`;
+  const projectKey = `ACT${projectId.slice(0, 8).toUpperCase()}`;
 
   await withE2EDb(async (db) => {
     await db.query(
       "INSERT INTO projects(id, slug, name, task_key, repo_path) VALUES ($1,$2,'Activity paging',$3,$2)",
-      [projectId, projectSlug, `ACT${projectId.slice(0, 8).toUpperCase()}`],
+      [projectId, projectSlug, projectKey],
     );
     await db.query(
       "INSERT INTO tasks(id, project_id, number, title, prompt) VALUES ($1,$2,1,'Activity fixture','Activity fixture')",
@@ -73,6 +74,42 @@ test("C2 can continue past the latest hundred matching rows", async ({
     );
     await activity.getByRole("button", { name: "Clear filters" }).click();
     await expect(page).toHaveURL(`/projects/${projectSlug}?tab=activity`);
+
+    await withE2EDb(async (db) => {
+      await db.query(
+        `INSERT INTO task_activity (id, project_id, task_id, actor_type, event_kind)
+         VALUES ($1, $2, $3, 'system', 'statement_accepted')`,
+        [randomUUID(), projectId, taskId],
+      );
+    });
+    await page.goto(
+      `/projects/${projectSlug}?tab=activity&actor_type=unknown&event_kind=statement_accepted&task=${projectKey}-1`,
+    );
+    await expectSelectedOption(activity, /Event$/u, "statement_accepted");
+    await expectSelectedOption(activity, /Actor$/u, "");
+    const log = page.getByRole("table").filter({
+      has: page.getByRole("columnheader", { name: "Event", exact: true }),
+    });
+
+    await expect(log.getByRole("row")).toHaveCount(2);
+    await expect(
+      log.getByText("statement accepted", { exact: true }),
+    ).toBeVisible();
+    await expect(log.getByText("task created", { exact: true })).toHaveCount(0);
+
+    const task = activity.getByRole("searchbox", { name: "Task" });
+
+    await task.fill("2147483648");
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get("task") === "2147483648" &&
+        url.searchParams.get("event_kind") === "statement_accepted" &&
+        !url.searchParams.has("actor_type"),
+    );
+    await expect(
+      feed(page).getByText("Enter a task number or task key for this project."),
+    ).toBeVisible();
+    await expect(task).toHaveValue("2147483648");
   } finally {
     await withE2EDb(async (db) => {
       await db.query("DELETE FROM projects WHERE id = $1", [projectId]);

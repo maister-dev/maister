@@ -1,13 +1,17 @@
 import "server-only";
 
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
+import type { SQL } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
+import type { ActorDTO } from "@/lib/social/actors";
 
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
 
 import { getDb } from "@/lib/db/client";
-import { resolveOffsetPage } from "@/lib/numbered-page";
+import { parsePageParam, resolveOffsetPage } from "@/lib/numbered-page";
 import * as schema from "@/lib/db/schema";
 import { visibleFlowNodeQuestion } from "@/lib/queries/hitl";
 import {
@@ -19,6 +23,7 @@ import {
   readableKnowledgeRunIds,
   assertRunsKnowledgeDisclosure,
 } from "@/lib/brain/knowledge-run-disclosure";
+import { actorDTO, resolveActorLabels } from "@/lib/social/actors";
 
 const { hitlRequests, nodeAttempts, runs, workspaces } = schema;
 
@@ -232,19 +237,53 @@ export type TaskActivityLogRow = {
   keyRef: string;
   taskNumber: number;
   taskTitle: string;
-  eventKind: string;
-  actor: import("@/lib/social/actors").ActorDTO;
+  eventKind: schema.TaskActivityEventKind;
+  actor: ActorDTO;
   payload: Record<string, unknown>;
   createdAt: Date;
 };
 
-export type ActivityLogFilters = {
-  actorType?: "user" | "agent" | "system";
-  eventKind?: string;
-  // Accepts "KEY-N" or a bare task number; matched within the project.
-  task?: string;
+export const ACTIVITY_LOG_ACTOR_TYPES =
+  schema.taskActivity.actorType.enumValues;
+export const ACTIVITY_LOG_EVENT_KINDS = schema.TASK_ACTIVITY_EVENT_KINDS;
+
+const actorTypeSchema = z.enum(ACTIVITY_LOG_ACTOR_TYPES);
+const eventKindSchema = z.enum(ACTIVITY_LOG_EVENT_KINDS);
+const log = pino({
+  name: "project-activity-log",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+export type ActivityLogFilters = Readonly<{
+  actorType?: z.infer<typeof actorTypeSchema>;
+  eventKind?: z.infer<typeof eventKindSchema>;
+  task?: Readonly<{ input: string; number: number | null }>;
   page?: number;
-};
+}>;
+
+export function parseActivityLogFilters(
+  search: Readonly<Record<string, string | string[] | undefined>>,
+  projectKey: string,
+): ActivityLogFilters {
+  const actorType = actorTypeSchema.safeParse(search.actor_type).data;
+  const eventKind = eventKindSchema.safeParse(search.event_kind).data;
+  const input = typeof search.task === "string" ? search.task.trim() : "";
+  const match = /^(?:(.+)-)?(\d+)$/u.exec(input);
+  const number = match ? Number(match[2]) : NaN;
+  const key = match?.[1];
+  const validTask =
+    (!key || key.toUpperCase() === projectKey.toUpperCase()) &&
+    Number.isInteger(number) &&
+    number >= 1 &&
+    number <= 2_147_483_647;
+
+  return {
+    actorType,
+    eventKind,
+    task: input ? { input, number: validTask ? number : null } : undefined,
+    page: parsePageParam(search.page),
+  };
+}
 
 export const ACTIVITY_LOG_PAGE_SIZE = 50;
 
@@ -252,17 +291,19 @@ export async function getProjectActivityLog(
   projectId: string,
   filters: ActivityLogFilters = {},
 ): Promise<{ rows: TaskActivityLogRow[]; total: number; page: number }> {
-  const { and, sql: dsql } = await import("drizzle-orm");
-  const { actorDTO, resolveActorLabels } = await import("@/lib/social/actors");
-  // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-  const {
-    taskActivity,
-    tasks: tasksTable,
-    projects: projectsTable,
-  } = schema as unknown as Record<string, any>;
-  const client = db() as unknown as { select: any };
+  if (filters.task?.number === null) {
+    log.debug(
+      { projectId },
+      "[FIX:activity-task-filter] refused invalid task reference",
+    );
 
-  const conditions: unknown[] = [eq(taskActivity.projectId, projectId)];
+    return { rows: [], total: 0, page: 1 };
+  }
+
+  const { taskActivity, tasks: tasksTable, projects: projectsTable } = schema;
+  const client = db();
+
+  const conditions: SQL[] = [eq(taskActivity.projectId, projectId)];
 
   if (filters.actorType) {
     conditions.push(eq(taskActivity.actorType, filters.actorType));
@@ -271,32 +312,25 @@ export async function getProjectActivityLog(
     conditions.push(eq(taskActivity.eventKind, filters.eventKind));
   }
   if (filters.task) {
-    const numberPart = filters.task.includes("-")
-      ? filters.task.split("-").pop()
-      : filters.task;
-    const parsed = Number.parseInt(numberPart ?? "", 10);
-
-    if (Number.isInteger(parsed) && parsed >= 1) {
-      conditions.push(eq(tasksTable.number, parsed));
-    }
+    conditions.push(eq(tasksTable.number, filters.task.number));
   }
 
-  const where = and(...(conditions as never[]));
+  const where = and(...conditions);
 
-  const totalRows = (await client
-    .select({ count: dsql`count(*)::int` })
+  const totalRows = await client
+    .select({ count: sql<number>`count(*)::int` })
     .from(taskActivity)
     .innerJoin(tasksTable, eq(taskActivity.taskId, tasksTable.id))
-    .where(where)) as Array<{ count: number }>;
+    .where(where);
 
-  const total = Number(totalRows[0]?.count ?? 0);
+  const total = totalRows[0]?.count ?? 0;
   const { page } = resolveOffsetPage(
     filters.page ?? 1,
     total,
     ACTIVITY_LOG_PAGE_SIZE,
   );
 
-  const rows = (await client
+  const rows = await client
     .select({
       id: taskActivity.id,
       eventKind: taskActivity.eventKind,
@@ -314,17 +348,7 @@ export async function getProjectActivityLog(
     .where(where)
     .orderBy(desc(taskActivity.createdAt), desc(taskActivity.id))
     .limit(ACTIVITY_LOG_PAGE_SIZE)
-    .offset((page - 1) * ACTIVITY_LOG_PAGE_SIZE)) as Array<{
-    id: string;
-    eventKind: string;
-    payload: Record<string, unknown>;
-    actorType: string;
-    actorId: string | null;
-    createdAt: Date;
-    taskNumber: number;
-    taskTitle: string;
-    taskKey: string;
-  }>;
+    .offset((page - 1) * ACTIVITY_LOG_PAGE_SIZE);
 
   const labels = await resolveActorLabels(rows);
 

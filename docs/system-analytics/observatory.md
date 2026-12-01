@@ -10,10 +10,6 @@
 > per-flow coverage map. Locked decision:
 > [ADR-073](../decisions.md#adr-073-harness-adequacy--coherence-metrics-read-only-observatory-extension).
 
-## Filter navigation
-
-Both Observatory routes use the same canonical URL serializer. Shared filter state carries the applied patch and typed draft. A custom range applies as a UTC date pair. A view transition retains only keys supported by the destination. Clear restores the 30-day window and removes the optional project, Run kind and drill-down selections.
-
 ## Purpose
 
 Observatory turns the existing run, node, gate, HITL, and artifact ledgers into
@@ -705,6 +701,18 @@ many rows, and no fetch/reconcile/seed side effect. EN and RU render the same
 labels and states. The complete calculation and test contract are in
 [`../../.ai-factory/specs/feature-observatory-agentization-provenance.md`](../../.ai-factory/specs/feature-observatory-agentization-provenance.md).
 
+## Filter navigation
+
+Both Observatory routes use the same canonical URL serializer and
+[filter state provider](../../web/components/observatory/observatory-filter-state.tsx).
+The provider composes in-flight filter changes, keeps only the destination
+view's drill-down keys, and discards pending edits when history changes.
+Clear restores the 30-day window and removes optional project, Run kind, and
+drill-down selections. Project Observatory stays scoped to its route project.
+[Filter interaction tests](../../web/components/observatory/__tests__/observatory-filter-bar.test.ts)
+cover filter composition, Clear, and view transitions. The
+[Observatory browser test](../../web/e2e/m23-observatory.spec.ts) covers both routes.
+
 ## Expectations
 
 - The Observatory MUST be read-only: no page/API in this domain writes a row,
@@ -735,8 +743,9 @@ Record<RunStatus, RunOutcomeBucket>`, so a new `runs.status` value is a compile
   read only when the caller's `globalRole === "admin"`.
 - **(Implemented, ADR-178)** The overview MUST issue a fixed number of queries
   independent of the project count.
-- **(Implemented, ADR-178)** Period helpers MUST take an explicit `now` and produce
-  whole UTC days (`[startOfUtcDay(...), startOfUtcDay(...) + 1 day)`).
+- **C15 (ADR-178):** Period helpers MUST take an explicit `now` and produce whole
+  UTC days (`[startOfUtcDay(...), startOfUtcDay(...) + 1 day)`), with complete
+  custom date pairs preserved across eligible view and filter transitions.
 
 ## Edge cases
 

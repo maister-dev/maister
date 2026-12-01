@@ -1,5 +1,8 @@
 import type { ReactElement } from "react";
-import type { TaskActivityLogRow } from "@/lib/queries/activity";
+import type {
+  ActivityLogFilters,
+  TaskActivityLogRow,
+} from "@/lib/queries/activity";
 
 import Link from "next/link";
 
@@ -10,6 +13,7 @@ import { NumberedPagination } from "@/components/navigation/numbered-pagination"
 export interface TaskActivityLogLabels {
   title: string;
   empty: string;
+  invalidTask: string;
   colWhen: string;
   colTask: string;
   colEvent: string;
@@ -25,19 +29,9 @@ export interface TaskActivityLogLabels {
   paginationLabel: string;
   formerUser: string;
   system: string;
+  actorType: Record<string, string>;
   eventKind: Record<string, string>;
 }
-
-const ACTOR_TYPES = ["user", "agent", "system"] as const;
-const EVENT_KINDS = [
-  "task_created",
-  "comment_added",
-  "task_mentioned",
-  "relation_added",
-  "relation_removed",
-  "run_launched",
-  "task_completed",
-] as const;
 
 function detailsOf(row: TaskActivityLogRow): string {
   const payload = row.payload;
@@ -67,7 +61,7 @@ export function TaskActivityLog({
   total: number;
   page: number;
   pageSize: number;
-  filters: { actorType?: string; eventKind?: string; task?: string };
+  filters: ActivityLogFilters;
   labels: TaskActivityLogLabels;
 }): ReactElement {
   const pages = Math.max(Math.ceil(total / pageSize), 1);
@@ -77,7 +71,7 @@ export function TaskActivityLog({
 
     if (filters.actorType) params.set("actor_type", filters.actorType);
     if (filters.eventKind) params.set("event_kind", filters.eventKind);
-    if (filters.task) params.set("task", filters.task);
+    if (filters.task) params.set("task", filters.task.input);
     if (target > 1) params.set("page", String(target));
 
     return `/projects/${slug}?${params.toString()}`;
@@ -93,7 +87,7 @@ export function TaskActivityLog({
         applied={{
           actor_type: filters.actorType ?? "",
           event_kind: filters.eventKind ?? "",
-          task: filters.task ?? "",
+          task: filters.task?.input ?? "",
         }}
         label={labels.title}
         preserveParams={["tab", "audit_token", "audit_result", "audit_page"]}
@@ -105,7 +99,10 @@ export function TaskActivityLog({
             label: labels.filterActor,
             options: [
               { value: "", label: labels.filterAny },
-              ...ACTOR_TYPES.map((value) => ({ value, label: value })),
+              ...Object.entries(labels.actorType).map(([value, label]) => ({
+                value,
+                label,
+              })),
             ],
           },
           {
@@ -113,9 +110,9 @@ export function TaskActivityLog({
             label: labels.filterEvent,
             options: [
               { value: "", label: labels.filterAny },
-              ...EVENT_KINDS.map((value) => ({
+              ...Object.entries(labels.eventKind).map(([value, label]) => ({
                 value,
-                label: labels.eventKind[value] ?? value,
+                label,
               })),
             ],
           },
@@ -123,7 +120,9 @@ export function TaskActivityLog({
       />
 
       {rows.length === 0 ? (
-        <p className="text-[12px] text-mute">{labels.empty}</p>
+        <p className="text-[12px] text-mute">
+          {filters.task?.number === null ? labels.invalidTask : labels.empty}
+        </p>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-line">
           <table className="w-full min-w-[640px] text-left font-mono text-[11.5px]">

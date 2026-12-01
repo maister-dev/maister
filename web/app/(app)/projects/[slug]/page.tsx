@@ -58,8 +58,11 @@ import { getDecisionsCount } from "@/lib/queries/decisions";
 import { getHitlInbox } from "@/lib/queries/hitl";
 import { listProposalReviews } from "@/lib/queries/knowledge-memory-reviews";
 import {
+  ACTIVITY_LOG_ACTOR_TYPES,
+  ACTIVITY_LOG_EVENT_KINDS,
   ACTIVITY_LOG_PAGE_SIZE,
   getProjectActivityLog,
+  parseActivityLogFilters,
 } from "@/lib/queries/activity";
 import { TaskActivityLog } from "@/components/board/panels/task-activity-log";
 import { reposRoot } from "@/lib/instance-config";
@@ -186,9 +189,6 @@ export default async function ProjectBoardPage({
     tab: rawTab,
     file: rawFile,
     ref: rawRef,
-    actor_type: rawActorType,
-    event_kind: rawEventKind,
-    task: rawTaskFilter,
     page: rawPage,
     incoming_state: rawIncomingState,
     audit_token: rawAuditToken,
@@ -199,12 +199,6 @@ export default async function ProjectBoardPage({
   const requestedTab = parseTab(rawTab);
   const one = (v: string | string[] | undefined): string | undefined =>
     typeof v === "string" && v.length > 0 ? v : undefined;
-  const logFilters = {
-    actorType: one(rawActorType) as "user" | "agent" | "system" | undefined,
-    eventKind: one(rawEventKind),
-    task: one(rawTaskFilter),
-    page: parsePageParam(rawPage),
-  };
   const auditResult = one(rawAuditResult);
   const auditFilters = {
     tokenId: one(rawAuditToken),
@@ -304,6 +298,7 @@ export default async function ProjectBoardPage({
       getDecisionsCount(user.id, user.role, { projectId: project.id }),
       getProjectSpaceOriginContext(getDb(), user, project.id, undefined),
     ]);
+  const logFilters = parseActivityLogFilters(search, project.taskKey);
   const activityLog =
     tab === "activity"
       ? await getProjectActivityLog(project.id, logFilters)
@@ -412,26 +407,19 @@ export default async function ProjectBoardPage({
           selectedMemory: null,
         };
   const automationKind = automationListKindSchema.safeParse(search.kind).data;
-  const automations = await (async () => {
-    if (tab !== "automations") return { page: null, unavailable: false };
-    try {
-      return {
-        page: await listProjectAutomations({
+  const automationsPage =
+    tab === "automations"
+      ? await listProjectAutomations({
           recipient: { kind: "user", userId: user.id },
           projectId: project.id,
           projectSlug: slug,
           kind: automationKind,
           limit: 50,
-        }),
-        unavailable: false,
-      };
-    } catch (error) {
-      if (!isRunKnowledgeUnavailable(error)) throw error;
-
-      return { page: null, unavailable: true };
-    }
-  })();
-  const automationsPage = automations.page;
+        }).catch((error: unknown) => {
+          if (isRunKnowledgeUnavailable(error)) return null;
+          throw error;
+        })
+      : null;
 
   return (
     <>
@@ -634,6 +622,7 @@ export default async function ProjectBoardPage({
               labels={{
                 title: tLog("title"),
                 empty: tLog("empty"),
+                invalidTask: tLog("invalidTask"),
                 colWhen: tLog("colWhen"),
                 colTask: tLog("colTask"),
                 colEvent: tLog("colEvent"),
@@ -650,17 +639,18 @@ export default async function ProjectBoardPage({
                 paginationLabel: tLog("paginationLabel"),
                 formerUser: tLog("formerUser"),
                 system: tLog("system"),
-                eventKind: {
-                  task_created: tLog("kind.taskCreated"),
-                  comment_added: tLog("kind.commentAdded"),
-                  task_mentioned: tLog("kind.taskMentioned"),
-                  relation_added: tLog("kind.relationAdded"),
-                  relation_removed: tLog("kind.relationRemoved"),
-                  run_launched: tLog("kind.runLaunched"),
-                  experiment_concluded: tLog("kind.experimentConcluded"),
-                  agent_summon_suppressed: tLog("kind.agentSummonSuppressed"),
-                  task_completed: tLog("kind.taskCompleted"),
-                },
+                actorType: Object.fromEntries(
+                  ACTIVITY_LOG_ACTOR_TYPES.map((actor) => [
+                    actor,
+                    tLog(`actor.${actor}`),
+                  ]),
+                ),
+                eventKind: Object.fromEntries(
+                  ACTIVITY_LOG_EVENT_KINDS.map((kind) => [
+                    kind,
+                    tLog(`kind.${kind}`),
+                  ]),
+                ),
               }}
               page={activityLog.page}
               pageSize={ACTIVITY_LOG_PAGE_SIZE}
@@ -842,15 +832,10 @@ export default async function ProjectBoardPage({
           tokens={integrationsTokens}
         />
       ) : null}
-      {tab === "automations" && automations.unavailable ? (
-        <RunSourceUnavailable />
-      ) : null}
-      {tab === "automations" && !automations.unavailable ? (
+      {tab === "automations" ? (
         <AutomationsPanel
-          key={automationKind ?? "all"}
           canManage={canAct}
-          initialNextCursor={automationsPage?.nextCursor ?? null}
-          initialRows={automationsPage?.rows ?? []}
+          initialPage={automationsPage}
           kind={automationKind}
           labels={{
             all: tAutomations("all"),
@@ -930,17 +915,22 @@ export default async function ProjectBoardPage({
             viewRun: tAutomations("viewRun"),
           }}
           slug={slug}
+          unavailable={
+            automationsPage === null ? <RunSourceUnavailable /> : null
+          }
         >
-          <SchedulesPanel
-            canManage={canAct}
-            schedules={await listProjectSchedules(project.id)}
-            slug={slug}
-            tasks={(await listTaskDTOs(project.id)).map((task) => ({
-              id: task.id,
-              title: task.title,
-              status: task.status,
-            }))}
-          />
+          {automationsPage ? (
+            <SchedulesPanel
+              canManage={canAct}
+              schedules={await listProjectSchedules(project.id)}
+              slug={slug}
+              tasks={(await listTaskDTOs(project.id)).map((task) => ({
+                id: task.id,
+                title: task.title,
+                status: task.status,
+              }))}
+            />
+          ) : null}
         </AutomationsPanel>
       ) : null}
       {tab === "agents" ? (

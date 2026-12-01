@@ -286,19 +286,19 @@ Each row below is a minimum evidence set. The task's file list identifies the ru
 | C5 | A direct kind-only URL shows the active tab and Clear; reset produces the bare anchored route. Owner change on a continuation retains kind and review state, drops previous proposal/cursor and aliases, and loads the authorized new queue. First keeps filters. `proposalKind` opens a preview when the list has no kind filter. | Inbox and Company Brain browser tests own their distinct route wiring. Review queue integration tests own signed scope, source access and versioned action compatibility. |
 | C6 | One query edit plus a discrete selection yields the combined filter after navigation. Clearing only the query leaves other filters. Clear resets all six filters, retains valid `limit` and returns to the first page. First from a continuation keeps filters. A mismatched token for an authorized reader and an inaccessible source follow distinct paths. | Knowledge browser test owns interaction and recovery. Existing Knowledge query tests own source closure and scoped continuations. |
 | C7 | A legacy vault owner URL preselects that owner. Selecting another owner or clearing it cannot leave a legacy alias in force. Preserve a fixed `agentId` and the Vault detail/back path. Proposal status and owner filter the actual proposal list and preserve page size on First. | Company Brain browser cases own the two routes. Vault and proposal integration suites own their distinct authority scopes. |
-| C8 | Toggle Requested by me with the keyboard on a project-scoped page, see matching assignment rows and a reset cursor, then Clear while retaining `project`. A stale continuation recovers to that project; a valid empty-but-continuable result still offers Next. | Specialist Assignments browser test owns scope and controls. Existing assignment store tests own the cursor and result boundary. |
+| C8 | A fixed `project` defines owner scope even if a bookmarked URL includes a conflicting `owner`. Toggle Requested by me with the keyboard, see matching assignment rows and a reset cursor, then Clear while retaining `project`. A malformed or stale continuation recovers to that project, and a valid empty-but-continuable result still offers Next. | Specialist Assignments browser test owns scope and controls. Existing assignment store tests own the cursor and result boundary. |
 | C9 | For the approved removal choice the false controls disappear. From a keyboard-focused control, each of the three layout tabs renders the same seeded card identities and preserves live card links at narrow width. | Portfolio Board browser test covers the interaction and board invariants in one scenario. |
 | C10 | Seed one project with more than 25 incoming rows, including a stale and a current accepted qualification, and another project with a similar task. The count and page-two membership agree with the filtered current selection. Changing state from page two starts at one. Verify boundary normalization, the 1,000-page limit, and no empty pager. | Incoming real PostgreSQL test owns the count/predicate. Platform Agents browser test owns the state URL and numbered navigation. |
-| C11 | Activity preserves tab and project, applies actor/kind/task and resets `page`. Qualified and numeric task references keep their current resolution. Integrations uses its own filters and `audit_page`, including a retained token URL for an option no longer selectable. Each pager's current page agrees with the returned slice, including a stale out-of-range link. An unauthorized user sees no audit data. | Activity and Integrations browser tests own distinct tabs and role witnesses. Use existing activity and audit readers' tests for query semantics. |
-| C12 | With a matching kind beyond the original first page, a filtered first page can reach it. Across filtered pages, both eligible agent types survive, mention-only rows stay excluded, and exact timestamp ties do not lose a row. An excluded source with inaccessible evidence cannot refuse the requested group; an included one still can. Exercise 200 shape, v1/v2 continuations and the 400/401/403/409 cases. Switch tabs during a delayed Load More and after a mutation. Only the current group renders. | Automation integration test owns source, order and evidence selection. Route test owns wire contract and guard ordering. Browser test owns in-flight update and SSR/refresh parity. |
+| C11 | Activity preserves tab and project, applies actor/kind/task and resets `page`. The displayed actor and kind choices share the persisted taxonomy. A task reference can be a positive PostgreSQL integer or that number prefixed by the current project key. Invalid non-empty task text stays visible with guidance and does not reach SQL. Integrations uses its own filters and `audit_page`, including a retained token URL for an option no longer selectable. Each pager's current page agrees with the returned slice, including a stale out-of-range link. An unauthorized user sees no audit data. | Activity and Integrations browser tests own distinct tabs and role witnesses. Use existing activity and audit readers' tests for query semantics. |
+| C12 | With a matching kind beyond the original first page, a filtered first page can reach it. Across filtered pages, both eligible agent types survive, mention-only rows stay excluded, and exact timestamp ties do not lose a row. An excluded source with inaccessible evidence cannot refuse the requested group; an included one still can. Keep kind navigation visible while withholding refused rows. Exercise 200 shape, v1/v2 continuations and the 400/401/403/409 cases. A delayed Load More cannot append across a tab switch. A delayed mutation completing after a tab switch refreshes the selected group. | Automation integration test owns source and order. The PostgreSQL-backed findings-history route test owns disclosure and the malformed legacy cursor case. Route tests own wire shape and guard ordering. The Automation browser test owns the tab transitions and refresh. |
 | C13 | Debounced Brain query clears obsolete selection and preserves independent source search. In Memory, Search Clear preserves tag, note and route identity. Paging or restarting one of search, tag or backlink leaves the other streams intact. A revoked or rebuilt index never reuses its stale page. | Brain and Memory DOM tests own timers and sibling URL construction. Browser witness covers normal and alternate entry wiring. Existing vault integration test owns cursor generation. |
 | C14 | Clear on History discards Run filters and cursor. First retains filters. History and Attempts keep separate cursor state; an unlinked attempt remains visible. A stale token offers First without losing tab scope or bypassing detached-history authorization. | Bilingual agent history browser cases own filters and navigation. Agent activity integration owns retained/authorized result sets. |
 | C15 | A drill-down edit applies after one debounce without blur/Enter. A tab switch carries only valid drafts for its destination and no obsolete navigation can win after Clear. Custom date boundaries and the view survive the appropriate transitions, and project routes retain fixed authority. | Observatory state/href test owns merge and timer races. Browser covers one concrete portfolio and project flow using the existing fixtures. |
-| C16 | Viewer-role deep link changes the server-rendered Users list and can be cleared. From page two, a pending search plus select yields one coherent URL and page-one result. A subsequent Clear preserves valid `perPage`. An out-of-range URL displays rows for the effective last page. Existing admin and mutation behavior remains usable. | Admin Users browser test owns the shared reference flow. Shared hook tests own any actual race mechanism, using controlled navigation and timers. |
+| C16 | Viewer-role deep link changes the server-rendered Users list and can be cleared. From page two, a pending search plus select yields one coherent URL and page-one result. A subsequent Clear preserves valid `perPage`. Browser Back or Forward cancels the draft even when its destination matches an outstanding filter replacement. An out-of-range URL displays rows for the effective last page. Existing admin and mutation behavior remains usable. | Admin Users browser test owns the shared reference flow. Shared hook tests own the history, link, and debounce races using controlled navigation and timers. |
 | C17 | Seed a matching job past the first 200 and verify it appears when filtered. Combined predicates, equal due timestamps, latest-attempt projection, an empty count, and a stale page after mutation give the correct rows and current page. The legacy API still gives its capped `{ jobs }` response. | Scheduler job-admin PostgreSQL test owns count, order and projection. Scheduler browser test owns the new controls. Existing route test owns the capped HTTP response. |
 | C18 | At least 41 poison rows give three pages. Next then Previous restores the preceding slice under a stable snapshot population. A rearmed or deleted boundary still leaves First reachable, exact total and terminal-run visibility are retained, and a demoted admin sees no diagnostics. | Lag read-model integration test owns forward/reverse boundary. Execution Host browser test owns accessibility and the current admin refusal. |
 | C19 | Search and trust state survive reload and history and combine against the authorized package groups. Clear retains the recovery notice and does not reopen a manually dismissed create dialog. Local archive toggle survives reload and can be reset without changing the package identity or actions. | Package Management and Studio Local browser tests own their own URLs, visible groups and creation/recovery navigation. |
-| C20 | Each of the seven nested lists can reach First from a continuation or terminal page and offers Next only when continuable. Record revision/conflict pagers preserve respective sibling cursor and revision; Grants preserves limit; assignment work preserves its anchor. Run Peek preserves parent selection and Previous. Review evidence/outcome history retain their sibling cursor stack and focus. | Existing record, grants, assignment and Peek browser scenarios own route/anchor/keyboard state. Preview DOM test owns the two internal stacks and request lifecycle. |
+| C20 | Each of the seven nested lists can reach First from a continuation or terminal page and offers Next only when continuable. Record revision/conflict pagers preserve respective sibling cursor and revision. Grants preserves limit. Assignment work reaches retained rows beyond the first page and keeps its anchor through Next and First. Run Peek preserves parent selection and Previous. Review evidence/outcome history retain their sibling cursor stack and move focus to the stable preview region during loading. | Record, grants, assignment and Peek browser scenarios own route/anchor/keyboard state. Preview DOM test owns the two internal stacks and focus during a delayed request. |
 | C21 | When the next page is pending a second activation cannot issue another request. Qualification replaces the visible history page; Librarian and Catalog append within their current collection or search. Terminal results suppress the control, and a cancelled or superseded response cannot overwrite newer content. | Existing panel-owner browser scenarios exercise actual continuation. Use current request lifecycle or route tests for stronger timing, generation or cancellation assertions where already covered. |
 
 ## TDD and verification gates
@@ -334,11 +334,56 @@ The additional RED comparison used the baseline list controls in the owning
 files. C5 lacked the shared review pager, C20 lacked the revision-section
 anchor, and C21 lacked the shared pending state. The restored implementations
 passed the authenticated browser cases, including the signed empty assignment
-continuation. The assignment browser fixture uses a signed empty boundary.
-The PostgreSQL assignment suite exercises actual retained Work reads and
-current authority.
+continuation. That initial browser run used a signed empty boundary. The
+PostgreSQL assignment suite also exercised retained Work reads and current
+authority.
 
 Local implementation follows the five phase commits listed above. Follow-up
 commits `ad7cbde10`, `abd0bf523` and `d985e3d4d` retain the fixture,
 vault-selection and browser qualification corrections. The per-feature PRs and
 their hosted checks are pending publication.
+
+## Review follow-up acceptance
+
+The full-branch review used `60e6be4ef` over `754dfd154`. The follow-up
+uses the owning browser, DOM, and PostgreSQL tests at each boundary.
+
+| Scope | Regression and owning evidence |
+| --- | --- |
+| Shared filter state, C15 and C16 | A real history event targeting either the pending URL or another URL used to issue a second replace after the debounce. The shared hook suite verifies cancellation and keeps the newer draft across a known intermediate replacement. The filter bar suite verifies the visible localized pending status. |
+| C5–C8 and C14 | The authenticated route cases drive repeated and overlength cursors through Knowledge, Vaults, Reviews, Inbox, grants, and Agent History or Attempts. First retains valid filters and tab or record context. The Assignments case verifies that a conflicting bookmarked Owner value does not hide the real project row. |
+| C11 | The project activity read showed Any for a stored event kind and could bind an integer outside PostgreSQL's range. The Activity browser test uses a persisted `statement_accepted` event, a conflicting actor selection, and an out-of-range task reference. The parser and picker share the task activity taxonomy. |
+| C12 | A held successful mutation used to leave the selected tab stale. The Automation browser case now exercises the tab switch, an excluded authorized group during a real All refusal, and the delayed Load More. `findings-history.integration.test.ts` verifies disclosure with real grants and `CONFIG/400` for PostgreSQL-invalid legacy IDs and timestamps. `automations-list.integration.test.ts` owns exact ordering and combined agent sources. |
+| C13 | The Memory DOM regression covers repeated cursor shape and the shared serializer preserves sibling values. A browser case writes real vault notes, pages search, tags, and backlinks on one route, continues on the alternate route, and rechecks old continuations after changing their underlying index populations. |
+| C19 | The Studio browser cases use matching, excluded, and removed package fixtures and assert real row identity through search and trust, Back and Forward, reload, Clear, wizard dismissal, recovery, and archive. |
+| C20 | The preview DOM test delays the applied revision response and verifies focus and both cursor stacks. The Work browser test seeds 51 actual logical Work rows. It reproduced a duplicated fragment on First after visiting the second page. Its coverage checks both slices and the exact anchor. The Knowledge revision case checks its anchor and independent conflict continuation. |
+
+The browser malformed-cursor cases preserve existing API refusals and current
+disclosure checks. The existing paired input contract for Poison Previous and
+Next remains covered by the C18 PostgreSQL and admin browser witnesses.
+
+The Node 24 full unit suite passed 9,878 tests across 980 files with
+`pnpm --dir web test:unit --maxWorkers=4 --testTimeout=30000`. Web,
+Supervisor and MCP typechecks, the MCP build, scoped ESLint,
+`CI=true pnpm validate:docs:all`, `CI=true pnpm validate:contracts`, and
+`git diff --check` passed.
+
+The final authenticated Chromium batch passed 22 checks, including auth
+setup, C5–C7 recovery, the real scoped Automation refusal and both delayed
+Automation transitions, the Memory index generations, both Studio cases,
+and the populated Work continuation. The batch used `pnpm --dir web test:e2e
+--project=authed --workers=2` with the affected screen specs and their
+acceptance case titles.
+
+The full PostgreSQL integration run with `pnpm --dir web test:integration
+--maxWorkers=4 --retry=1` passed 6,921 tests, skipped 11 configured cases,
+and failed three cases in `execution-ab-partitions.integration.test.ts`
+before their assertions. An overlapping Chromium invocation replaced the
+shared `.next/.maister-lane-build` stamp. The affected file and harness have
+no changes from `master`. With exclusive use of `.next`, the final Chromium
+batch passed and then `pnpm --dir web test:integration --maxWorkers=1
+--retry=0 test-support/__tests__/execution-ab-partitions.integration.test.ts`
+passed all six tests in the file, including the three previously affected.
+Together the two integration invocations verified 6,924 passing cases.
+
+- [x] Review findings verified locally against their owning contracts and tests.

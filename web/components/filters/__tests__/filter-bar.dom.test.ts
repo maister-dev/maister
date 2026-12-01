@@ -85,6 +85,7 @@ describe("UIA-09 web/components/filters/filter-bar.tsx", () => {
     rerender(bar({ hasActiveFilters: false, isPending: true }));
     expect(region(host).getAttribute("aria-busy")).toBe("true");
     expect(status(host).textContent).toBe("common.filtering");
+    expect(status(host).classList.contains("sr-only")).toBe(false);
     expect(host.querySelector("button")).toBeNull();
   });
 

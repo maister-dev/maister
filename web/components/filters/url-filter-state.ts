@@ -65,14 +65,17 @@ export function buildFilterUrl<T extends FilterValues>(
     resetParams = DEFAULT_RESET_PARAMS,
   } = options;
   const resetSet = new Set(resetParams);
-  const entries = new Map<string, string>();
+  const entries = new Map<string, readonly string[]>();
 
   if (currentSearchParams) {
     for (const key of preserveParams) {
       if (resetSet.has(key) || key in defaults) continue;
-      const preserved = currentSearchParams.get(key);
+      const preserved = currentSearchParams.getAll(key);
 
-      if (preserved !== null && preserved !== "") {
+      if (
+        preserved.length > 1 ||
+        (preserved.length === 1 && preserved[0] !== "")
+      ) {
         entries.set(key, preserved);
       }
     }
@@ -84,7 +87,7 @@ export function buildFilterUrl<T extends FilterValues>(
     const normalized = normalizeFilterValue(values[key] ?? "", defaultValue);
 
     if (normalized !== defaultValue) {
-      entries.set(key, normalized);
+      entries.set(key, [normalized]);
     }
   }
 
@@ -94,7 +97,7 @@ export function buildFilterUrl<T extends FilterValues>(
   const params = new URLSearchParams();
 
   for (const key of sortedKeys) {
-    params.set(key, entries.get(key)!);
+    for (const value of entries.get(key)!) params.append(key, value);
   }
 
   return `${pathname}?${params.toString()}`;

@@ -229,4 +229,63 @@ describe("listProjectAutomations — the statement actually runs", () => {
       listProjectAutomations({ ...selection, cursor: v1 }),
     ).rejects.toMatchObject({ code: "CONFIG" });
   });
+
+  it("C12 continues from a tied cron binding to the event binding and excludes mentions", async () => {
+    const { projectId } = await seed();
+    const agentId = `automations:${projectId}`;
+    const tie = new Date("2026-03-01T00:00:00.000Z");
+    const [cronId, eventId, mentionId] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+
+    await db.insert(schema.agents).values({
+      id: agentId,
+      packageName: "automations",
+      versionLabel: "v1.0.0",
+      origin: "git",
+      name: "Maintenance",
+      description: "Keeps the project healthy",
+      workspace: "none",
+      mode: "session",
+      triggers: ["cron", "domain_event"],
+      riskTier: "read_only",
+      sourcePath: "/tmp/automations/maintenance.md",
+    });
+    await db.insert(schema.agentProjectLinks).values({ projectId, agentId });
+
+    const binding = { agentId, projectId, enabled: false, updatedAt: tie };
+
+    await db.insert(schema.agentSchedules).values([
+      {
+        ...binding,
+        id: cronId,
+        triggerType: "cron",
+        cronExpr: "0 * * * *",
+        timezone: "UTC",
+        nextFireAt: tie,
+      },
+      {
+        ...binding,
+        id: eventId,
+        triggerType: "event",
+        eventMatch: { kinds: ["task.created"] },
+      },
+      { ...binding, id: mentionId, triggerType: "mention" },
+    ]);
+
+    const selection = { projectId, limit: 1, kind: "agent" } as const;
+    const first = await listProjectAutomations(selection);
+
+    expect(first.rows).toMatchObject([{ id: cronId, type: "agent_cron" }]);
+    expect(first.nextCursor).not.toBeNull();
+    const second = await listProjectAutomations({
+      ...selection,
+      cursor: first.nextCursor!,
+    });
+
+    expect(second.rows).toMatchObject([{ id: eventId, type: "agent_event" }]);
+    expect(second.nextCursor).toBeNull();
+  });
 });

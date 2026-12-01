@@ -26,6 +26,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
+import { postgresTextSchema } from "@/lib/text-schema";
 
 type DateValue = Date | string | null;
 
@@ -244,23 +245,29 @@ export type AutomationRow = {
 
 type AutomationPageRow = AutomationRow & { boundaryAt: string };
 
+// ISO 8601 admits a year zero, but PostgreSQL has no year zero.
+function hasPostgresCalendarYear(value: string): boolean {
+  return !value.startsWith("0000-");
+}
+
 const cursorFields = {
   active: z.boolean(),
   kindRank: z.number().int().min(0).max(3),
-  id: z.string().min(1),
+  id: postgresTextSchema.min(1),
 };
+const legacyCursorTimestamp = z.iso.datetime().refine(hasPostgresCalendarYear);
 const legacyCursorSchema = z
   .object({
     ...cursorFields,
     version: z.literal(1),
-    nextActionAt: z.string().datetime().nullable(),
-    updatedAt: z.string().datetime(),
+    nextActionAt: legacyCursorTimestamp.nullable(),
+    updatedAt: legacyCursorTimestamp,
   })
   .refine((cursor) => cursor.active === (cursor.nextActionAt !== null));
 const currentCursorSchema = z.strictObject({
   ...cursorFields,
   version: z.literal(2),
-  at: z.iso.datetime({ precision: 6 }),
+  at: z.iso.datetime({ precision: 6 }).refine(hasPostgresCalendarYear),
   scope: z.string().length(43),
 });
 const cursorNamespace = "maister.project-automations.v2";

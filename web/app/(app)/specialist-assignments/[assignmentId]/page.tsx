@@ -18,6 +18,11 @@ import { AssignmentLiveRefresh } from "@/components/specialist-assignments/assig
 import { StandOperationControls } from "@/components/specialist-assignments/operation-controls";
 import { PageHeader } from "@/components/ui/page-header";
 import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
+import {
+  parseBrowserPageCursor,
+  type BrowserPageCursor,
+} from "@/lib/browser-page-cursor";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { getSpecialistAssignmentContext } from "@/lib/specialist-assignments/context";
@@ -59,14 +64,7 @@ export default async function SpecialistAssignmentPage({
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
   const { assignmentId } = await params;
-  const { workCursor } = await searchParams;
-
-  if (
-    Array.isArray(workCursor) ||
-    (workCursor !== undefined &&
-      (workCursor.length === 0 || workCursor.length > 2048))
-  )
-    notFound();
+  const workCursor = parseBrowserPageCursor((await searchParams).workCursor);
   const t = await getTranslations("specialistAssignments");
   const format = await getFormatter();
 
@@ -377,9 +375,9 @@ export default async function SpecialistAssignmentPage({
       <AssignmentWork
         assignmentId={assignment.id}
         canDecide={canDecide}
-        items={work.items}
-        nextCursor={work.nextCursor}
-        paged={workCursor !== undefined}
+        items={work?.items ?? null}
+        nextCursor={work?.nextCursor ?? null}
+        paged={workCursor.present}
       />
       {delivery ? (
         <AssignmentDelivery
@@ -463,7 +461,7 @@ export default async function SpecialistAssignmentPage({
 async function readAssignmentPage(
   userId: string,
   assignmentId: string,
-  workCursor?: string,
+  workCursor: BrowserPageCursor,
 ) {
   const db = getDb();
 
@@ -520,10 +518,12 @@ async function readAssignmentPage(
       : [];
     const [work, canDecide, canReplay, actorNames, successorChoices] =
       await Promise.all([
-        listSpecialistAssignmentWork(db, userId, assignmentId, {
-          limit: 50,
-          cursor: workCursor,
-        }),
+        readBrowserCursorPage(workCursor, () =>
+          listSpecialistAssignmentWork(db, userId, assignmentId, {
+            limit: 50,
+            cursor: workCursor.value,
+          }),
+        ),
         canChangeAssignment(db, userId, assignment, "assignments:accept"),
         canChangeAssignment(db, userId, assignment, "assignments:recover"),
         resolveAssignmentActorNames(db, [

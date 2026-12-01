@@ -10,6 +10,7 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption } from "./_seed/select-field";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
@@ -320,36 +321,127 @@ async function saveViaTopBar(page: Page, packageId: string): Promise<void> {
   }
 }
 
-test("C19 keeps Studio search across reload and leaves a dismissed wizard closed", async ({
+test("C19 combines Studio package filters and restores them without losing recovery context", async ({
   page,
 }) => {
-  await page.goto("/studio/packages?create=flow");
+  const query = `c19-${RUN_TAG}`;
+  const recoveryUrl = "/studio/packages?create=flow&recovery=rolled-back";
+  const installs = [
+    {
+      name: `${query}-trusted`,
+      source: "trusted-source",
+      trust: "trusted",
+      status: "Installed",
+    },
+    {
+      name: `${RUN_TAG}-needs-trust`,
+      source: `${query}-source`,
+      trust: "untrusted",
+      status: "Installed",
+    },
+    {
+      name: `${RUN_TAG}-other`,
+      source: "other-source",
+      trust: "trusted",
+      status: "Installed",
+    },
+    {
+      name: `${query}-removed`,
+      source: "removed-source",
+      trust: "trusted",
+      status: "Removed",
+    },
+  ].map((install) => ({ ...install, id: `${install.name}-install` }));
+  const [trustedMatch, needsTrustMatch, other, removed] = installs;
+  const group = (name: string): Locator =>
+    page.getByText(name, { exact: true });
   const dialog = page.getByTestId("create-flow-dialog");
-
-  await expect(dialog).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
   const search = page.getByRole("searchbox", {
     name: "Filter by name or source",
   });
+  const trust = page.getByRole("button", { name: /\bTrust$/u });
+  const notice = page
+    .locator('[role="status"]')
+    .filter({ hasText: "Creation stopped before its Flow data was saved" });
+  const trustedHref = `/studio/packages/${trustedMatch.name}?install=${trustedMatch.id}`;
+  const trustedLink = page.locator(`a[href="${trustedHref}"]`);
 
-  await search.fill("c19-no-matching-package");
-  await expect(page).toHaveURL(
-    (url) =>
-      url.searchParams.get("q") === "c19-no-matching-package" &&
-      url.searchParams.get("create") === "flow",
-  );
-  await expect(dialog).toBeHidden();
-  await page.goto("/studio/packages?trust=trusted&q=c19-no-matching-package");
-  await page.reload();
-  await expect(search).toHaveValue("c19-no-matching-package");
-  await page.getByRole("button", { name: "Clear search" }).click();
-  await expect(page).toHaveURL("/studio/packages?trust=trusted");
-  await page.getByRole("button", { name: "Clear filters" }).click();
-  await expect(page).toHaveURL("/studio/packages");
+  async function expectCombinedSelection(): Promise<void> {
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === "/studio/packages" &&
+        url.searchParams.get("create") === "flow" &&
+        url.searchParams.get("recovery") === "rolled-back" &&
+        url.searchParams.get("q") === query &&
+        url.searchParams.get("trust") === "trusted",
+    );
+    await expect(trustedLink).toBeVisible();
+    await expect(group(needsTrustMatch.name)).toHaveCount(0);
+    await expect(group(other.name)).toHaveCount(0);
+    await expect(notice).toBeVisible();
+  }
+
+  try {
+    await withE2EDb(async (pool) => {
+      for (const { id, name, source, status, trust } of installs) {
+        await pool.query(
+          `INSERT INTO package_installs
+             (id, source_url, name, version_label, resolved_revision, manifest,
+              manifest_digest, installed_path, package_status, trust_status)
+           VALUES ($1, $2, $3, 'v1.0.0', $1, '{"spec":{"flows":[]}}'::jsonb,
+                   'fixture', $4, $5, $6)`,
+          [id, `https://example.test/${source}`, name, tmpdir(), status, trust],
+        );
+      }
+    });
+
+    await page.goto("/studio");
+    await page.goto(recoveryUrl);
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(group(other.name)).toBeVisible();
+    await expect(group(removed.name)).toHaveCount(0);
+
+    await search.fill(query);
+    await expect(group(other.name)).toHaveCount(0);
+    await expect(trustedLink).toBeVisible();
+    await expect(group(needsTrustMatch.name)).toBeVisible();
+    await chooseSelectOption(page, trust, "Trusted");
+    await expectCombinedSelection();
+
+    await page.goBack();
+    await expect(page).toHaveURL("/studio");
+    await page.goForward();
+    await expectCombinedSelection();
+    await page.reload();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expectCombinedSelection();
+    await expect(search).toHaveValue(query);
+    await expect(trust).toHaveText("Trusted");
+
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await expect(page).toHaveURL(`${recoveryUrl}&trust=trusted`);
+    await expect(group(other.name)).toBeVisible();
+    await expect(group(needsTrustMatch.name)).toHaveCount(0);
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(page).toHaveURL(recoveryUrl);
+    await expect(group(needsTrustMatch.name)).toBeVisible();
+    await expect(group(removed.name)).toHaveCount(0);
+    await expect(notice).toBeVisible();
+    await expect(dialog).toBeHidden();
+  } finally {
+    await withE2EDb((pool) =>
+      pool.query("DELETE FROM package_installs WHERE id = ANY($1)", [
+        installs.map(({ id }) => id),
+      ]),
+    );
+  }
 });
 
-test("C19 restores an archived-only Local Packages view from its URL", async ({
+test("C19 restores Show archived in Local Packages from its URL", async ({
   page,
 }) => {
   const name = `archive-${RUN_TAG}`;
@@ -391,6 +483,11 @@ test("C19 restores an archived-only Local Packages view from its URL", async ({
     await expect(page).toHaveURL("/studio/local?archived=1");
     await page.reload();
     await expect(row).toHaveAttribute("data-archived", "true");
+    await expect(row.getByRole("link")).toHaveAttribute(
+      "href",
+      `/studio/edit/${id}`,
+    );
+    await expect(row.getByTestId("local-unarchive")).toBeEnabled();
     await page.getByRole("button", { name: "Clear filters" }).click();
     await expect(page).toHaveURL("/studio/local");
     await expect(row).toHaveCount(0);

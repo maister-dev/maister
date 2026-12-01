@@ -8,6 +8,7 @@ import { getTranslations } from "next-intl/server";
 import { KnowledgeHeader } from "@/components/brain/knowledge-view";
 import { ProposalReviews } from "@/components/inbox/proposal-reviews";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
 import {
   knowledgeOwnerChoices,
@@ -33,22 +34,17 @@ export default async function KnowledgeReviewPage({
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
   const t = await getTranslations("knowledge");
-  const params = knowledgePageParams(await searchParams);
+  const params = knowledgePageParams(await searchParams, ["cursor"]);
+  const cursor = parseBrowserPageCursor(params.getAll("cursor"));
   const owner = knowledgeOwnerSelection(params.get("owner") ?? undefined);
   const candidate: Record<string, string> = {};
 
-  for (const key of [
-    "kind",
-    "projectId",
-    "companyId",
-    "agentId",
-    "cursor",
-    "view",
-  ]) {
+  for (const key of ["kind", "projectId", "companyId", "agentId", "view"]) {
     const value = params.get(key);
 
     if (value !== null) candidate[key] = value;
   }
+  if (cursor.value) candidate.cursor = cursor.value;
 
   if (owner) {
     delete candidate.projectId;
@@ -66,7 +62,7 @@ export default async function KnowledgeReviewPage({
     : undefined;
   const db = getDb();
   const [{ page, pageExpired }, owners] = await Promise.all([
-    readProposalReviewPage(db, user.id, { ...filters, limit }),
+    readProposalReviewPage(db, user.id, { ...filters, limit }, cursor),
     knowledgeOwnerChoices(
       db,
       { kind: "user", userId: user.id },

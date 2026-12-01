@@ -43,13 +43,14 @@ export function AssignmentWork({
   paged,
 }: {
   assignmentId: string;
-  items: readonly SpecialistWorkItem[];
+  items: readonly SpecialistWorkItem[] | null;
   canDecide: boolean;
   nextCursor: string | null;
   paged: boolean;
 }): ReactElement {
   const t = useTranslations("specialistAssignments");
   const knowledge = useTranslations("knowledge");
+  const common = useTranslations("common");
   const router = useRouter();
   const feedback = useFeedback();
   const delivery = useRef<KnowledgeDelivery | null>(null);
@@ -121,7 +122,7 @@ export function AssignmentWork({
       id="assignment-work"
     >
       <h2 className="font-semibold">{t("work")}</h2>
-      {items.length === 0 ? (
+      {items === null ? null : items.length === 0 ? (
         <p className="mt-2 text-sm text-mute">{t("noWork")}</p>
       ) : (
         <div className="mt-3 overflow-x-auto">
@@ -221,12 +222,14 @@ export function AssignmentWork({
           ariaLabel: t("workPages"),
           first: t("firstWorkPage"),
           next: t("nextWorkPage"),
+          pageExpired: common("pageExpired"),
         }}
         nextHref={
           nextCursor
             ? `?workCursor=${encodeURIComponent(nextCursor)}#assignment-work`
             : undefined
         }
+        pageExpired={items === null}
       />
       {deciding ? (
         <ConfirmDialog

@@ -63,7 +63,7 @@ test("C20 pages conflicts and revisions independently on an exact Knowledge revi
       [recordId, projectId, users.admin.id],
     );
 
-    await page.goto(`${path}?revision=1`);
+    await page.goto(`${path}?revision=1#conflicts`);
     const main = page.getByRole("main");
     const history = main.locator("#revisions");
     const conflicts = main.locator("#conflicts");
@@ -76,6 +76,11 @@ test("C20 pages conflicts and revisions independently on an exact Knowledge revi
       exact: true,
     });
 
+    await nextConflict.click();
+    await expect(conflicts.locator(":scope > ul > li")).toHaveCount(1);
+    await firstConflict.click();
+    await expect(page).toHaveURL(`${path}?revision=1#conflicts`);
+    await expect(conflicts.locator(":scope > ul > li")).toHaveCount(20);
     await history.locator("summary").click();
     await expect(history.locator(":scope > ul > li")).toHaveCount(20);
     await expect(conflicts.locator(":scope > ul > li")).toHaveCount(20);
@@ -132,6 +137,24 @@ test("C20 pages conflicts and revisions independently on an exact Knowledge revi
         url.hash === "#conflicts",
     );
     await expect(currentRevision).toBeVisible();
+    await expect(nextConflict).toBeVisible();
+    const malformed = new URL(page.url());
+
+    malformed.searchParams.append("conflictCursor", "one");
+    malformed.searchParams.append("conflictCursor", "two");
+    await page.goto(malformed.href);
+    await expect(
+      conflicts.getByText("This page link is no longer valid."),
+    ).toBeVisible();
+    await expect(history.locator(":scope > ul > li")).toHaveCount(1);
+    await firstConflict.click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get("revision") === "1" &&
+        url.searchParams.get("revisionCursor") === revisionCursor &&
+        !url.searchParams.has("conflictCursor") &&
+        url.hash === "#conflicts",
+    );
     await expect(nextConflict).toBeVisible();
   } finally {
     await pool.end();
@@ -1111,6 +1134,58 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     }),
   ).toBeVisible();
   await revokedPage.close();
+});
+
+test("C5-C7 browser cursor recovery preserves Knowledge and Inbox selection", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await context.addCookies([
+    { name: "NEXT_LOCALE", value: "en", url: baseURL! },
+  ]);
+
+  const cases = [
+    ["/knowledge?q=retained&limit=1", "cursor=one&cursor=two"],
+    [
+      "/knowledge/proposals?status=pending&limit=1",
+      `cursor=${"a".repeat(2049)}`,
+    ],
+    ["/knowledge/reviews?view=history&kind=knowledge", "cursor=one&cursor=two"],
+    ["/inbox?view=history&kind=brain", `cursor=${"a".repeat(2049)}`],
+    ["/knowledge/memory", "cursor=one&cursor=two"],
+    ["/settings/company-grants?limit=1", "cursor=one&cursor=two"],
+  ] as const;
+
+  for (const [selection, malformed] of cases) {
+    await test.step(selection, async () => {
+      await page.goto(
+        `${selection}${selection.includes("?") ? "&" : "?"}${malformed}`,
+      );
+      const main = page.getByRole("main");
+
+      await expect(
+        main
+          .getByText("This page link is no longer valid.", { exact: true })
+          .filter({ visible: true }),
+      ).toBeVisible();
+      await main
+        .getByRole("link", { name: "First page", exact: true })
+        .filter({ visible: true })
+        .click();
+      await expect(page).toHaveURL((url) => {
+        const expected = new URL(selection, baseURL);
+
+        return (
+          url.pathname === expected.pathname &&
+          !url.searchParams.has("cursor") &&
+          [...expected.searchParams].every(
+            ([key, value]) => url.searchParams.get(key) === value,
+          )
+        );
+      });
+    });
+  }
 });
 
 test("K11 issues an account token with independently selected review and vault scopes", async ({

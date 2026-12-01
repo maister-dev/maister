@@ -6259,6 +6259,7 @@
   "projectLog": {
     "title": "Журнал задач",
     "empty": "Событий по задачам пока нет.",
+    "invalidTask": "Введите номер задачи или её ключ в этом проекте.",
     "colWhen": "Когда",
     "colTask": "Задача",
     "colEvent": "Событие",
@@ -6276,16 +6277,33 @@
     "pageInfo": "стр. {page} / {pages}",
     "formerUser": "бывший пользователь",
     "system": "система",
+    "actor": {
+      "user": "Пользователь",
+      "agent": "Агент",
+      "system": "Система"
+    },
     "kind": {
-      "taskCreated": "задача создана",
-      "commentAdded": "комментарий",
-      "taskMentioned": "упоминание",
-      "relationAdded": "связь добавлена",
-      "relationRemoved": "связь удалена",
-      "runLaunched": "запуск",
-      "experimentConcluded": "эксперимент завершён",
-      "agentSummonSuppressed": "вызов пропущен",
-      "taskCompleted": "задача завершена"
+      "task_created": "задача создана",
+      "comment_added": "комментарий",
+      "task_mentioned": "упоминание",
+      "relation_added": "связь добавлена",
+      "relation_removed": "связь удалена",
+      "run_launched": "запуск",
+      "triage_set": "приоритет назначен",
+      "triage_requeued": "задача возвращена на разбор",
+      "agent_quarantined": "агент помещён в карантин",
+      "experiment_concluded": "эксперимент завершён",
+      "run_pr_merged": "запрос на слияние принят",
+      "evaluation_decided": "решение по оценке принято",
+      "agent_summon_suppressed": "вызов пропущен",
+      "statement_accepted": "постановка принята",
+      "clarification_requested": "запрошено уточнение",
+      "clarification_answered": "на уточнение ответили",
+      "clarification_cancelled": "уточнение отменено",
+      "task_completed": "задача завершена",
+      "delivery_completion_not_applied": "автозавершение отклонено",
+      "source_detached": "источник отвязан",
+      "backlog_admitted": "задача принята в бэклог"
     }
   },
   "agents": {

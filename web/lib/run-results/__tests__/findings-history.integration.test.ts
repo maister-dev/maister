@@ -85,6 +85,74 @@ it.each(["agent history", "automation list", "automation detail"] as const)(
       "INSERT INTO agent_schedules(id,agent_id,project_id,trigger_type,cron_expr,timezone,next_fire_at,enabled,last_outcome,last_run_id) VALUES($1,$2,$3,'cron','0 * * * *','UTC',now()+interval '1 hour',true,'failed',$4)",
       [automationId, source.agentId, source.projectId, source.runId],
     );
+    async function readAutomationList(
+      query: URLSearchParams = new URLSearchParams(),
+    ): Promise<Response> {
+      const { GET } =
+        await import("@/app/api/projects/[slug]/automations/route");
+
+      return GET(
+        new NextRequest(
+          `http://localhost/api/projects/${project.slug}/automations?${query}`,
+        ),
+        { params: Promise.resolve({ slug: project.slug }) },
+      );
+    }
+    if (kind === "automation list") {
+      const recurringId = randomUUID();
+      const taskId = randomUUID();
+
+      await database.pool.query(
+        "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES($1,$2,1,'Readable maintenance','Maintain the project')",
+        [taskId, source.projectId],
+      );
+      await database.pool.query(
+        "INSERT INTO run_schedules(id,project_id,task_id,name,cron_expr,timezone,next_fire_at) VALUES($1,$2,$3,'Readable schedule','0 * * * *','UTC',now()+interval '2 hour')",
+        [recurringId, source.projectId, taskId],
+      );
+
+      const allowed = await readAutomationList(
+        new URLSearchParams({ kind: "recurring_task_schedule" }),
+      );
+
+      expect(allowed.status).toBe(200);
+      expect(await allowed.json()).toMatchObject({
+        rows: [{ id: recurringId, type: "recurring_task_schedule" }],
+        nextCursor: null,
+      });
+
+      const refused = await readAutomationList(
+        new URLSearchParams({ kind: "agent" }),
+      );
+
+      expect(refused.status).toBe(409);
+      expect(await refused.text()).not.toContain(record.assertion);
+
+      for (const invalidBoundary of [
+        { id: "bad\u0000id" },
+        { id: "bad\uD800id" },
+        { updatedAt: "0000-01-01T00:00:00.000Z" },
+        { active: true, nextActionAt: "0000-01-01T00:00:00.000Z" },
+      ]) {
+        const cursor = Buffer.from(
+          JSON.stringify({
+            version: 1,
+            active: false,
+            nextActionAt: null,
+            kindRank: 0,
+            id: "valid-id",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            ...invalidBoundary,
+          }),
+        ).toString("base64url");
+        const invalid = await readAutomationList(
+          new URLSearchParams({ cursor }),
+        );
+
+        expect(invalid.status).toBe(400);
+        expect(await invalid.json()).toMatchObject({ code: "CONFIG" });
+      }
+    }
     const read = async (): Promise<Response> => {
       if (kind === "agent history") {
         const { GET } =
@@ -102,17 +170,7 @@ it.each(["agent history", "automation list", "automation detail"] as const)(
           },
         );
       }
-      if (kind === "automation list") {
-        const { GET } =
-          await import("@/app/api/projects/[slug]/automations/route");
-
-        return GET(
-          new NextRequest(
-            `http://localhost/api/projects/${project.slug}/automations`,
-          ),
-          { params: Promise.resolve({ slug: project.slug }) },
-        );
-      }
+      if (kind === "automation list") return readAutomationList();
       const { GET } =
         await import("@/app/api/projects/[slug]/automations/[kind]/[automationId]/route");
 

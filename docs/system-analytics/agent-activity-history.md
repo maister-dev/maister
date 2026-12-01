@@ -2,10 +2,6 @@
 
 **Implemented — ADR-196–198.**
 
-## History navigation
-
-History uses the existing signed cursor scoped to project, agent and selected filters. Attempts uses its own cursor. The browser offers the first page when a cursor no longer matches its scope. A new page read applies current authorization.
-
 ## Purpose
 
 Present all active agent executions and retained run/trigger-attempt history without treating rowless sessions as physical workspaces.
@@ -264,8 +260,17 @@ tab for the recorded source agent. Use the Run's stored display name when
 available. Task attempts have their own destination. Browser Back restores
 the originating list URL including filter and signed cursor (UX-09C).
 
+## History navigation
+
+History uses the existing signed cursor scoped to project, agent, and selected
+filters. Attempts uses its own cursor. Both readers apply current authorization
+on every page request. [Agent activity queries](../../web/lib/agents/activity-queries.ts)
+own the sort, scope, and continuation checks. [Agent history browser coverage](../../web/e2e/platform-agents-activity.spec.ts)
+exercises the independent tabs and the First recovery link.
+
 ## Expectations
 
+- **C14:** History and Attempts each keep their own latest-first ordering and continuation, and an invalid continuation must offer First with the same authorized scope, tab, and filters.
 - **UX-01:** a package update, schedule deletion, detach/reattach or catalog deletion does not reclassify or lose provably associated retained runs. An unresolved legacy identity is explicit and never merged into another agent's history. Enforced by the owning services/constraints below and primary acceptance in [traceability](agent-activity-traceability.md).
 - **UX-02:** all listed active states are individually accessible for none, repo_read and worktree modes; no duplicate rail row. 1,000 completed operational successes or failures leave zero terminal rail rows. Code-delivery Review still opens normal review and promotion. Visibility count is not scheduler occupancy. Enforced by the owning services/constraints below and primary acceptance in [traceability](agent-activity-traceability.md).
 - **UX-03:** summary → page → next history page → run works for EN/RU, keyboard and mobile; counts/latest are deterministic, safe and scoped. Memory conflicts are visible; unauthorized users cannot retrieve protected data by calling the API. Enforced by the owning services/constraints below and primary acceptance in [traceability](agent-activity-traceability.md).

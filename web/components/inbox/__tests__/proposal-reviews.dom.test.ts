@@ -228,7 +228,7 @@ it("K03 preserves the selected review boundary and shows the retained decision a
   expect(container.querySelector("time")?.dateTime).toBe(reviewTime);
 });
 
-it("K10 keeps the current proposal preview page when paging applied revisions", async () => {
+it("K10 keeps sibling pages and keyboard focus when paging applied revisions", async () => {
   const settled = {
     ...first,
     allowed: [],
@@ -242,11 +242,14 @@ it("K10 keeps the current proposal preview page when paging applied revisions", 
     },
     decision: { by: null, at: null, reason: null, reviewedVersion: "1" },
   };
+  const continued = Promise.withResolvers<void>();
   const fetcher = vi.fn<
     (url: string, options: RequestInit) => Promise<Response>
   >(async (url) => {
     const params = new URL(url, "http://localhost").searchParams;
     const outcomeContinued = params.has("outcomeCursor");
+
+    if (outcomeContinued) await continued.promise;
 
     return Response.json({
       ...settled,
@@ -271,7 +274,21 @@ it("K10 keeps the current proposal preview page when paging applied revisions", 
   vi.stubGlobal("fetch", fetcher);
   await act(async () => render([], { kind: first.kind, id: first.id }, true));
   await click("previewNext");
+  const nextOutcome = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "resultNext",
+  );
+
+  expect(nextOutcome).toBeDefined();
+  act(() => nextOutcome?.focus());
+  expect(document.activeElement).toBe(nextOutcome);
   await click("resultNext");
+  const focusedPreview = document.activeElement;
+
+  expect(container.contains(focusedPreview)).toBe(true);
+  expect(focusedPreview?.getAttribute("aria-label")).toBe("preview");
+  expect(container.textContent).toContain("loading");
+  await act(async () => continued.resolve());
+  expect(document.activeElement).toBe(focusedPreview);
 
   expect(fetcher).toHaveBeenLastCalledWith(
     "/api/inbox/reviews/vault/proposal-1?cursor=preview-next&outcomeCursor=outcome-next",

@@ -306,12 +306,16 @@ clients that support this projection.
 
 The browser Activity reader authorizes each request before taking up to 101
 candidates from each source. Its signed cursor binds the reader, current scope
-and filters. Exact timestamps, source rank and native IDs define the same order
-at the SQL boundary and in the merge.
+and filters. SQL and merge use descending exact timestamps, task/event/webhook
+source rank, and descending native IDs within a source. Every page reads its
+authorized sources in one read-only snapshot.
 
 Following a browser continuation leaves `user_activity_cursors.seen_through`
-intact. Cross-filter or stale scope tokens offer a First link back to the
-authorized filter selection.
+intact. Malformed, cross-filter, or stale-scope tokens must offer First with
+the same filters and current authorization. [Activity feed queries](../../web/lib/queries/activity-feed.ts)
+own the boundary. [PostgreSQL coverage](../../web/lib/queries/__tests__/activity-feed.integration.test.ts)
+checks timestamp ties and native IDs. [The browser test](../../web/e2e/activity-feed.spec.ts)
+checks navigation and scope retention.
 
 ## Expectations
 

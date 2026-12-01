@@ -149,6 +149,7 @@ function ReviewPreview({
   >(null);
   const [receiptId, setReceiptId] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const pageContent = useRef<HTMLDivElement>(null);
   const firstPage = useMemo<ReviewPageRequest>(
     () => ({
       invalidation,
@@ -219,6 +220,12 @@ function ReviewPreview({
     setRequest({ ...firstPage });
   }
 
+  function navigatePage(nextPage: ReviewPageRequest): void {
+    // A boundary can remove the activated button on either pager.
+    pageContent.current?.focus({ preventScroll: true });
+    setRequest(nextPage);
+  }
+
   async function send(body: string) {
     if (submitting) return;
     setSubmitting(true);
@@ -277,11 +284,21 @@ function ReviewPreview({
 
   const title = detail?.title ?? t("preview");
   const outcome = refreshingQueue ? null : detail?.outcome;
+  const nextOutcomeCursor =
+    outcome?.type === "applied_vault_operation"
+      ? outcome.revisionsNextCursor
+      : null;
   const nextReview = detail && outcome ? next(detail) : null;
   const pending = detail?.domainState === "pending" && receiptId === null;
   const actionsDisabled = submitting || command !== null || failure !== null;
   const body = (
-    <div className="space-y-3">
+    <div
+      ref={pageContent}
+      aria-label={t("preview")}
+      className="space-y-3"
+      role="group"
+      tabIndex={-1}
+    >
       {preview === null ? (
         <p role="status">{t("loading")}</p>
       ) : preview === "unavailable" ? (
@@ -312,12 +329,14 @@ function ReviewPreview({
               next: t("previewNext"),
             }}
             onFirst={
-              cursor ? () => setRequest({ ...request, cursors: [] }) : undefined
+              cursor
+                ? () => navigatePage({ ...request, cursors: [] })
+                : undefined
             }
             onNext={
               nextCursor
                 ? () =>
-                    setRequest({
+                    navigatePage({
                       ...request,
                       cursors: [...request.cursors, nextCursor],
                     })
@@ -326,7 +345,7 @@ function ReviewPreview({
             onPrev={
               cursor
                 ? () =>
-                    setRequest({
+                    navigatePage({
                       ...request,
                       cursors: request.cursors.slice(0, -1),
                     })
@@ -440,17 +459,17 @@ function ReviewPreview({
                 }}
                 onFirst={
                   outcomeCursor
-                    ? () => setRequest({ ...request, outcomeCursors: [] })
+                    ? () => navigatePage({ ...request, outcomeCursors: [] })
                     : undefined
                 }
                 onNext={
-                  outcome.revisionsNextCursor
+                  nextOutcomeCursor
                     ? () =>
-                        setRequest({
+                        navigatePage({
                           ...request,
                           outcomeCursors: [
                             ...request.outcomeCursors,
-                            outcome.revisionsNextCursor!,
+                            nextOutcomeCursor,
                           ],
                         })
                     : undefined
@@ -458,7 +477,7 @@ function ReviewPreview({
                 onPrev={
                   outcomeCursor
                     ? () =>
-                        setRequest({
+                        navigatePage({
                           ...request,
                           outcomeCursors: request.outcomeCursors.slice(0, -1),
                         })
@@ -926,7 +945,9 @@ export function ProposalReviews({
             </p>
           ) : null}
           <CursorPager
-            firstHref={filters.cursor ? href(listFilters) : undefined}
+            firstHref={
+              filters.cursor || pageExpired ? href(listFilters) : undefined
+            }
             labels={{
               ariaLabel: t("title"),
               first: common("firstPage"),

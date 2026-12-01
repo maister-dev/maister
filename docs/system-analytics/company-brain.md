@@ -145,10 +145,11 @@ sequenceDiagram
 
 The Records, Proposals, and Vaults lists use their own signed continuations.
 Browser filters keep the list’s supported limits and omit the previous
-continuation when the selection changes. The review queue can retain a total
-with a cursor because its history read carries an upper boundary. Malformed
-or mismatched list continuations give the reader a link to the first page.
-Every renewed read applies current owner and source authorization.
+continuation when the selection changes. The review history upper boundary
+constrains the keyset slice. Its total counts the full selection the reader can
+currently access, including new matching reviews above that boundary. Malformed
+or mismatched list continuations give the reader a link to the first page with
+the same filters. Every renewed read applies current owner and source authorization.
 
 The native proposal read owner is [knowledge-proposal-read.ts](../../web/lib/brain/knowledge-proposal-read.ts). The shared write boundary is [inbox-review-actions.ts](../../web/lib/queries/inbox-review-actions.ts). See the [session API](../api/web.openapi.yaml) and [attention contract](../api/async/attention-stream.asyncapi.yaml).
 
@@ -162,6 +163,7 @@ The native proposal read owner is [knowledge-proposal-read.ts](../../web/lib/bra
 - **CBK-06:** Search/list/get/evidence/propose/review enforce current grants and bounded authorization-scoped pagination, enforced by the shared service and HTTP contract (`IT-CBK-06`).
 - **CBU-01:** Knowledge UI provides EN/RU owner/search/evidence/conflict/confirmation/review interactions with accessible URL-synchronized state, enforced by existing Brain UI extensions (`E2E-CBU-01`).
 - **CBU-03:** Work completion creates at most one attributable proposal without implicit factual confirmation, enforced by assignment/result-bound write-back receipts (`IT-CBU-03`).
+- **C5–C7:** A rejected browser continuation must offer First in the same list and preserve its supported filter values, as exercised by [Knowledge browser coverage](../../web/e2e/company-brain.spec.ts).
 
 ## Edge cases
 
