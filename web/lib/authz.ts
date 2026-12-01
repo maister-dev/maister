@@ -8,6 +8,7 @@ import { cache } from "react";
 import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
+import { isOidcSessionRevokedCached } from "@/lib/auth/revocation";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -179,6 +180,26 @@ export const getSessionUser = cache(
       log.warn({ userId: id }, "session references a missing user — denying");
 
       return null;
+    }
+
+    const authProvider = session?.user?.authProvider;
+
+    if (authProvider && authProvider !== "credentials") {
+      const revoked = await isOidcSessionRevokedCached(
+        authProvider,
+        session.user.oidcSub,
+        session.user.oidcSid,
+        session.user.sessionIssuedAtMs,
+      );
+
+      if (revoked) {
+        log.warn(
+          { userId: id, authProvider },
+          "session revoked via OIDC back-channel logout — denying",
+        );
+
+        return null;
+      }
     }
 
     return {

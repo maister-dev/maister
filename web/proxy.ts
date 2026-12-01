@@ -14,7 +14,7 @@ export default auth(async (req) => {
   const isLoginPage = nextUrl.pathname === "/login";
 
   if (isLoginPage) {
-    if (isLoggedIn) {
+    if (isLoggedIn && !nextUrl.searchParams.has("error")) {
       return NextResponse.redirect(new URL("/", nextUrl));
     }
 

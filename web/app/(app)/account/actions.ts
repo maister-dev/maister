@@ -3,11 +3,14 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { eq } from "drizzle-orm";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import pino from "pino";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { signOut } from "@/auth";
+import { auth, signOut } from "@/auth";
+import { resolveFederatedLogoutUrl } from "@/lib/auth/federated-logout";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
@@ -98,6 +101,51 @@ export async function updateAccountPassword(
   return { status: "saved" };
 }
 
+async function resolveRequestOrigin(): Promise<string | null> {
+  if (process.env.AUTH_URL?.trim()) {
+    return process.env.AUTH_URL.trim();
+  }
+
+  try {
+    const hdrs = await headers();
+    const host = hdrs.get("x-forwarded-host") ?? hdrs.get("host");
+    const proto = hdrs.get("x-forwarded-proto") ?? "http";
+
+    if (host) {
+      return `${proto}://${host}`;
+    }
+  } catch {
+    // Non-request context fallback
+  }
+
+  return null;
+}
+
 export async function signOutUser(): Promise<void> {
-  await signOut({ redirectTo: "/login" });
+  const session = await auth();
+  const userId = session?.user?.id;
+  const authProvider = session?.user?.authProvider;
+  const oidcSub = session?.user?.oidcSub;
+
+  // Fail-closed: always terminate the local Auth.js session BEFORE redirecting
+  // to an external IdP end_session_endpoint (ADR-231 / OIDC-T06).
+  await signOut({ redirect: false });
+
+  let destination = "/login";
+
+  if (userId && authProvider && authProvider !== "credentials") {
+    const origin = await resolveRequestOrigin();
+    const federatedUrl = await resolveFederatedLogoutUrl({
+      userId,
+      authProvider,
+      oidcSub,
+      origin,
+    });
+
+    if (federatedUrl) {
+      destination = federatedUrl;
+    }
+  }
+
+  redirect(destination);
 }

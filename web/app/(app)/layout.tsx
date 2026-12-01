@@ -62,8 +62,15 @@ export default async function AppLayout({
   const renderedAt = readServerClockMs();
   const sessionUser = await getSessionUser();
 
-  if (sessionUser && sessionUser.accountStatus !== "active") {
-    redirect("/login");
+  if (!sessionUser) {
+    redirect("/api/auth/session-invalidated?reason=session_revoked");
+  }
+
+  if (sessionUser.accountStatus !== "active") {
+    const reason =
+      sessionUser.accountStatus === "disabled" ? "disabled" : "pending";
+
+    redirect(`/api/auth/session-invalidated?reason=${reason}`);
   }
 
   // Force a password change before any app access (seeded admin / admin-reset).

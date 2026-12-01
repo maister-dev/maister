@@ -291,4 +291,46 @@ describe("register action (integration)", () => {
 
     expect(allUsers.length).toBeGreaterThanOrEqual(3);
   });
+
+  it("refuses registration with 403 UNAUTHORIZED (local_registration_disabled) when local registration is disabled", async () => {
+    const { resetAuthConfigCache } = await import("@/lib/auth/config");
+    const prev = process.env.MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED;
+
+    process.env.MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED = "false";
+    resetAuthConfigCache();
+
+    try {
+      const response = await registerRoutePost(
+        registerRequest({
+          name: "Blocked Signup",
+          email: "blocked-signup@test.com",
+          password: "SecurePassword123",
+        }),
+      );
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        code: "UNAUTHORIZED",
+        details: { reason: "local_registration_disabled" },
+      });
+
+      const actionRes = await register({
+        name: "Blocked Signup Action",
+        email: "blocked-action@test.com",
+        password: "SecurePassword123",
+      });
+
+      expect(actionRes).toEqual({
+        ok: false,
+        error: "registration_disabled",
+      });
+    } finally {
+      if (prev === undefined) {
+        delete process.env.MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED;
+      } else {
+        process.env.MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED = prev;
+      }
+      resetAuthConfigCache();
+    }
+  });
 });

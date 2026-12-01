@@ -7,12 +7,20 @@ declare module "next-auth" {
       id: string;
       role: GlobalRole;
       mustChangePassword: boolean;
+      authProvider?: string;
+      oidcSub?: string;
+      oidcSid?: string;
+      sessionIssuedAtMs?: number;
     } & DefaultSession["user"];
   }
 
   interface User {
     role?: GlobalRole;
     mustChangePassword?: boolean;
+    authProvider?: string;
+    oidcSub?: string;
+    oidcSid?: string;
+    sessionIssuedAtMs?: number;
   }
 }
 
@@ -21,5 +29,9 @@ declare module "next-auth/jwt" {
     id?: string;
     role?: GlobalRole;
     mustChangePassword?: boolean;
+    authProvider?: string;
+    oidcSub?: string;
+    oidcSid?: string;
+    sessionIssuedAtMs?: number;
   }
 }

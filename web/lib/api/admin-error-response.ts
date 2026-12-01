@@ -4,7 +4,7 @@ import type { MaisterError, MaisterErrorCode } from "@/lib/errors";
 
 import { NextResponse } from "next/server";
 
-function statusForCode(code: MaisterErrorCode): number {
+export function statusForErrorCode(code: MaisterErrorCode): number {
   switch (code) {
     case "UNAUTHENTICATED":
       return 401;
@@ -22,9 +22,9 @@ function statusForCode(code: MaisterErrorCode): number {
   }
 }
 
-export function adminErrorResponse(
+export function typedErrorResponse(
   error: MaisterError,
-  allowReason: (code: MaisterErrorCode, reason: unknown) => reason is string,
+  allowReason?: (code: MaisterErrorCode, reason: unknown) => reason is string,
 ): NextResponse {
   const reason = error.details?.reason;
 
@@ -32,8 +32,15 @@ export function adminErrorResponse(
     {
       code: error.code,
       message: error.message,
-      ...(allowReason(error.code, reason) ? { details: { reason } } : {}),
+      ...(allowReason?.(error.code, reason) ? { details: { reason } } : {}),
     },
-    { status: statusForCode(error.code) },
+    { status: statusForErrorCode(error.code) },
   );
+}
+
+export function adminErrorResponse(
+  error: MaisterError,
+  allowReason: (code: MaisterErrorCode, reason: unknown) => reason is string,
+): NextResponse {
+  return typedErrorResponse(error, allowReason);
 }

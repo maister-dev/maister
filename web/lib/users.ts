@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { and, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { isLocalLoginEnabled } from "@/lib/auth/config";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -160,6 +161,12 @@ export async function registerPendingUser(
 export async function verifyCredentialAccount(
   input: VerifyCredentialAccountInput,
 ): Promise<CredentialAccountResult> {
+  if (!isLocalLoginEnabled()) {
+    log.warn("credential verification rejected: local login is disabled");
+
+    return { ok: false, reason: "invalid" };
+  }
+
   const email = input.email.toLowerCase();
   const rows = await db().select().from(users).where(eq(users.email, email));
   const user = rows[0];
@@ -192,7 +199,7 @@ export async function verifyCredentialAccount(
 
   await db()
     .update(users)
-    .set({ lastLoginAt: new Date() })
+    .set({ lastLoginAt: new Date(), lastAuthProvider: "credentials" })
     .where(eq(users.id, user.id));
 
   return {

@@ -218,3 +218,13 @@ export function createOidcDiscoveryCache(
 }
 
 export const oidcDiscoveryCache = createOidcDiscoveryCache();
+
+export function getOidcDiscoveryMetadata(
+  provider: OidcProviderConfig,
+): Promise<OidcDiscoveryMetadata> {
+  return oidcDiscoveryCache.getMetadata(provider);
+}
+
+export function clearDiscoveryCache(): void {
+  oidcDiscoveryCache.clear();
+}

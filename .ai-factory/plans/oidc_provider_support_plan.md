@@ -298,7 +298,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
 
 > **Exit criteria:** All Phase 2 unit and real-Postgres integration suites (`oidc-sync.integration.test.ts`, `post-login-and-invalidation.integration.test.ts`, `oidc-logout.integration.test.ts`, `providers.test.ts`, `federated-logout.test.ts`, `authz-session-memo.test.ts`, `system-sweeps.test.ts`) pass with zero regressions on existing auth suites.
 
-- [ ] **T11. Transactional OIDC provisioning, verified linking & global/project role sync (`OIDC-R06`, `OIDC-R07`, `OIDC-R08`, `OIDC-T01`–`T04`, `OIDC-E05`–`E10`)** (depends on T06, T07, T08, T09)
+- [x] **T11. Transactional OIDC provisioning, verified linking & global/project role sync (`OIDC-R06`, `OIDC-R07`, `OIDC-R08`, `OIDC-T01`–`T04`, `OIDC-E05`–`E10`)** (depends on T06, T07, T08, T09)
   - **RED:** Write `web/lib/auth/__tests__/oidc-sync.integration.test.ts` (Vitest `integration`, `test-support/pg-container.ts`) covering every requirement & edge case with real Postgres:
     - Positive grants: `auto_active` user passes `requireActiveSession`, mapped `admin` passes `requireGlobalRole("admin")`, mapped project `member` passes `requireProjectAction(projectId, "launchRun")`.
     - `pending_approval` creates `pending` user with `lastLoginAt = null` (eligible for `hardDeleteAdminUser` before login); `existing_only` refuses without inserting.
@@ -315,7 +315,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `web/lib/auth/oidc-sync.ts`, `web/lib/auth/__tests__/oidc-sync.integration.test.ts`.
   - **Logging requirements:** `pino({ name: "auth-oidc-sync" })`: `DEBUG` entry & project diff counts `{ added, updated, removed, skippedManual, unknownSlugs }`, `INFO` `{ userId, providerId, action, status, role, roleManagedByProvider }`, `WARN` rejected login `{ providerId, reason }`, `ERROR` last-active-admin demotion blocked `{ userId, providerId, requestedRole }`.
 
-- [ ] **T12. Pure-JWT Auth.js provider factory, `auth.ts` / `authz.ts` revocation check, and local-registration gate (`OIDC-R02`, `OIDC-R09`, `OIDC-X08`, `OIDC-X10`)** (depends on T07, T11)
+- [x] **T12. Pure-JWT Auth.js provider factory, `auth.ts` / `authz.ts` revocation check, and local-registration gate (`OIDC-R02`, `OIDC-R09`, `OIDC-X08`, `OIDC-X10`)** (depends on T07, T11)
   - **RED:**
     - Add `jose` to `web/package.json` + `pnpm-lock.yaml`.
     - Write `web/lib/auth/__tests__/providers.test.ts` (Vitest `unit`: local-only, hybrid, SSO-only, generic OIDC `checks: ["pkce","state","nonce"]`, GitHub verified-primary-email extraction).
@@ -335,7 +335,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `web/package.json`, `pnpm-lock.yaml`, `web/lib/auth/providers.ts`, `web/lib/auth/revocation.ts`, `web/types/next-auth.d.ts`, `web/auth.config.ts`, `web/auth.ts`, `web/lib/authz.ts`, `web/lib/users.ts`, `web/lib/api/admin-error-response.ts`, `web/app/api/auth/register/route.ts`, `web/app/(auth)/actions.ts`, `web/lib/auth/__tests__/providers.test.ts`, `web/lib/__tests__/authz-session-memo.test.ts`, `web/app/(auth)/__tests__/register.integration.test.ts`.
   - **Logging requirements:** `[auth.signIn]` `DEBUG`/`INFO` `{ providerId, ok, errorCode? }`; `[auth.jwt]` `WARN` `{ userId, authProvider, reason }` on invalidation; `[auth-revocation.isOidcSessionRevoked]` `DEBUG` `{ provider, hasSid, hasSub, revoked }`.
 
-- [ ] **T13. Post-login `NAV-02` landing handler & loop-free session-invalidation cookie clearer (`OIDC-R09`, `OIDC-E13`)** (depends on T09, T12)
+- [x] **T13. Post-login `NAV-02` landing handler & loop-free session-invalidation cookie clearer (`OIDC-R09`, `OIDC-E13`)** (depends on T09, T12)
   - **RED:** Write `web/app/api/auth/__tests__/post-login-and-invalidation.integration.test.ts` (Vitest `integration`) asserting:
     - `GET /api/auth/post-login` redirects active `admin` → `/`, active `member`/`viewer` → `/work`, explicit deep link `/projects/demo?tab=board` → `/projects/demo?tab=board`, external/malicious `?next=https://evil.test` → safe role landing route, unauthenticated → `/login`.
     - `GET /api/auth/session-invalidated?reason=session_revoked` expires Auth.js session cookies (`Max-Age=0` / `Expires=Thu, 01 Jan 1970`) and redirects `302` → `/login?error=session_revoked`; unknown `reason` normalizes to `session_revoked`.
@@ -349,7 +349,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `web/app/api/auth/post-login/route.ts`, `web/app/api/auth/session-invalidated/route.ts`, `web/proxy.ts`, `web/app/(app)/layout.tsx`, `web/app/api/auth/__tests__/post-login-and-invalidation.integration.test.ts`.
   - **Logging requirements:** `[api-auth-post-login]` `DEBUG` `{ userId, role, destination }`; `[api-auth-session-invalidated]` `INFO` `{ reason }`.
 
-- [ ] **T14. OIDC Back-Channel Logout 1.0 endpoint & bounded `system_sweep` cleanup (`OIDC-R11`, `OIDC-T05`, `OIDC-T08`, `OIDC-E11`, `OIDC-E12`)** (depends on T06, T10, T12)
+- [x] **T14. OIDC Back-Channel Logout 1.0 endpoint & bounded `system_sweep` cleanup (`OIDC-R11`, `OIDC-T05`, `OIDC-T08`, `OIDC-E11`, `OIDC-E12`)** (depends on T06, T10, T12)
   - **RED:**
     - Write `web/lib/auth/__tests__/oidc-logout.integration.test.ts` (Vitest `integration`, real Postgres + local ephemeral RS256 JWKS server via `jose`) covering:
       - Valid `logout_token` with `sid` → `200`, `Cache-Control: no-store`, revokes matching `sid` only.
@@ -367,7 +367,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `web/lib/auth/oidc-backchannel-logout.ts`, `web/app/api/auth/oidc/backchannel-logout/[providerId]/route.ts`, `web/lib/scheduler/system-sweeps.ts`, `web/lib/auth/__tests__/oidc-logout.integration.test.ts`, `web/lib/scheduler/__tests__/system-sweeps.test.ts`.
   - **Logging requirements:** `[auth-backchannel-logout]` `DEBUG` stage transitions, `INFO` `{ providerId, hasSub, hasSid, jtiPrefix }` on accepted revocation, `WARN` `{ providerId, reason }` on rejection (NEVER log raw `logout_token`); `[system-sweeps.oidcLogoutCleanup]` `DEBUG`/`INFO` `{ revocationsRemoved, jtisRemoved }`.
 
-- [ ] **T15. RP-Initiated Federated Logout (`OIDC-R12`, `OIDC-T06`, `OIDC-E14`)** (depends on T08, T10, T11, T12)
+- [x] **T15. RP-Initiated Federated Logout (`OIDC-R12`, `OIDC-T06`, `OIDC-E14`)** (depends on T08, T10, T11, T12)
   - **RED:** Write `web/lib/auth/__tests__/federated-logout.test.ts` (Vitest `unit`) covering: `"credentials"` → `null` (`/login`); `kind: "github"` → `null`; `federatedLogout: false` → `null`; OIDC with discovered/explicit `end_session_endpoint` + decrypted `id_token_hint` → valid logout URL with `client_id` + `post_logout_redirect_uri=<origin>/login`; discovery error or undecryptable token → graceful fallback (still signs out locally without throwing). Confirm RED.
   - **GREEN:**
     - Implement `web/lib/auth/federated-logout.ts` (`server-only`).

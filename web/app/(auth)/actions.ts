@@ -4,6 +4,7 @@ import pino from "pino";
 import { z } from "zod";
 
 import { signIn } from "@/auth";
+import { isLocalRegistrationEnabled } from "@/lib/auth/config";
 import { isMaisterError } from "@/lib/errors";
 import { resolveLandingRoute } from "@/lib/navigation/landing";
 import { registerPendingUser, verifyCredentialAccount } from "@/lib/users";
@@ -19,7 +20,12 @@ const registerSchema = z.object({
   password: z.string().min(12),
 });
 
-export type RegisterError = "duplicate" | "weak" | "invalid" | "generic";
+export type RegisterError =
+  | "duplicate"
+  | "weak"
+  | "invalid"
+  | "registration_disabled"
+  | "generic";
 export type RegisterResult =
   { ok: true; status: "pending" } | { ok: false; error: RegisterError };
 
@@ -28,6 +34,12 @@ export async function register(input: {
   email: string;
   password: string;
 }): Promise<RegisterResult> {
+  if (!isLocalRegistrationEnabled()) {
+    log.warn("register rejected: local registration disabled");
+
+    return { ok: false, error: "registration_disabled" };
+  }
+
   const parsed = registerSchema.safeParse(input);
 
   if (!parsed.success) {

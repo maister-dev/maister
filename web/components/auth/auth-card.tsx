@@ -87,7 +87,12 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
   const [pwdValue, setPwdValue] = useState("");
   const [forgotOpen, setForgotOpen] = useState(false);
   const [regError, setRegError] = useState<
-    "duplicate" | "weak" | "invalid" | "generic" | undefined
+    | "duplicate"
+    | "weak"
+    | "invalid"
+    | "registration_disabled"
+    | "generic"
+    | undefined
   >(undefined);
   const [registeredPending, setRegisteredPending] = useState(false);
   const [regPending, setRegPending] = useState(false);
@@ -101,12 +106,20 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
   const isLogin = mode === "login";
 
   const errorKey = (
-    code: "invalid" | "weak" | "duplicate" | "generic" | "pending" | "disabled",
+    code:
+      | "invalid"
+      | "weak"
+      | "duplicate"
+      | "registration_disabled"
+      | "generic"
+      | "pending"
+      | "disabled",
   ): string => {
     const map = {
       invalid: "errorInvalid",
       weak: "errorWeak",
       duplicate: "errorDuplicate",
+      registration_disabled: "errorRegistrationDisabled",
       generic: "errorGeneric",
       pending: "errorPending",
       disabled: "errorDisabled",

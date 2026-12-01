@@ -690,11 +690,18 @@ export function isLocalRegistrationEnabled(
   return loadAuthConfig(env).localRegistrationEnabled;
 }
 
+export function findProviderById(
+  cfg: AuthConfig,
+  providerId: string,
+): ExternalProviderConfig | undefined {
+  return cfg.providers.find((p) => p.id === providerId);
+}
+
 export function getConfiguredProvider(
   providerId: string,
   env: Record<string, string | undefined> = process.env,
 ): ExternalProviderConfig | undefined {
-  return loadAuthConfig(env).providers.find((p) => p.id === providerId);
+  return findProviderById(loadAuthConfig(env), providerId);
 }
 
 export function isActiveSyncOnLoginProvider(
