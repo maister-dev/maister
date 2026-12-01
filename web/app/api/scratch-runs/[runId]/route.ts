@@ -8,6 +8,7 @@ import pino from "pino";
 
 import { isAcpContextFailureReason } from "../../../../../runtime/acp-context-failure";
 
+import { readTranscriptStructuredAsks, resolveTranscriptAskReferences } from "@/lib/runs/structured-ask-transcript";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
@@ -218,13 +219,14 @@ function publicMessage(row: {
   supervisorEventId: string | null;
   createdAt: Date;
   delivery: string | null;
+  viaOperationId?: string | null;
 }) {
   return {
     id: row.id,
     runId: row.runId,
     sequence: row.sequence,
     role: row.role,
-    content: row.content,
+    content: row.viaOperationId?.startsWith("scratch-ask:") ? "" : row.content,
     supervisorEventId: row.supervisorEventId,
     createdAt: row.createdAt,
     delivery: row.delivery,
@@ -374,6 +376,7 @@ export async function GET(
           response: hitlRequests.response,
           responseIsNotNull: sql<boolean>`${hitlRequests.response} is not null`,
           humanConfidence: hitlRequests.humanConfidence,
+          scratchQuestionSource: hitlRequests.scratchQuestionSource,
         })
         .from(hitlRequests)
         .where(eq(hitlRequests.runId, runId)),
@@ -389,15 +392,30 @@ export async function GET(
       (projectRows[0] as { slug?: string } | undefined)?.slug ?? null;
     const pendingHitl =
       (pendingHitlRows.find(
-        (row: PendingHitlRow) => row.respondedAt === null,
+        (row: PendingHitlRow & { scratchQuestionSource?: unknown }) =>
+          row.respondedAt === null && !row.scratchQuestionSource,
       ) as PendingHitlRow | undefined) ?? null;
 
+    const asks = await readTranscriptStructuredAsks(
+      getDb(),
+      runId,
+      messageRows
+        .filter((row: { projectionToolKey?: string | null }) =>
+          row.projectionToolKey?.startsWith("structured-ask:"),
+        )
+        .map((row: { id: string }) => row.id),
+    );
     const messages = [...messageRows]
       .sort(
         (a: { sequence: number }, b: { sequence: number }) =>
           a.sequence - b.sequence,
       )
-      .map(publicMessage);
+      .map((row) => {
+        const message = publicMessage(row);
+        const structuredAsk = asks.get(message.id);
+
+        return structuredAsk ? { ...message, structuredAsk } : message;
+      });
     const markers = messages.flatMap((message) => {
       if (message.role !== "system") return [];
       const marker = parseScratchMessageContent("system", message.content);
@@ -440,6 +458,14 @@ export async function GET(
     }
 
     return NextResponse.json({
+      ...(asks.size > 0
+        ? {
+            structuredAskViewer: {
+              userId: sessionUser.id,
+              canAct: sessionUser.id === scratch.createdByUserId,
+            },
+          }
+        : {}),
       context: await readContextSnapshot(getDb(), runId),
       run: {
         id: run.id,
@@ -474,7 +500,7 @@ export async function GET(
         lastAgentMessageAt: scratch.lastAgentMessageAt,
       },
       workspace: publicWorkspace(workspaceRows[0]),
-      messages,
+      messages: await resolveTranscriptAskReferences(getDb(), sessionUser.id, runId, messages),
       attachments: attachmentRows.map(publicAttachment),
       terminalCause: await loadScratchTerminalCause(
         db,

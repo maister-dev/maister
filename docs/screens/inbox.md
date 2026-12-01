@@ -230,6 +230,21 @@ Answer validation follows the [agent-question contract](../system-analytics/hitl
 
 When an agent asks for input, the supervisor checkpoints the requesting attempt before its question becomes actionable. Inbox and Run detail show the same human assignment, with the originating task, Run, agent and node. Another active node can continue independently. The first eligible answer claims the assignment. An identical retry by the same responder returns the recorded state. A competing answer receives a conflict. The Run stream distinguishes the accepted answer from its delivery to the resumed attempt.
 
+### Structured Ask
+
+Expand an open Structured Ask in Inbox or answer it where it appears in the
+conversation or Run. The same signed-in user's draft follows the question
+between these views. Accept recommendations to fill untouched fields, search
+lookup options, or reorder a ranking with the up and down buttons. The optional
+note travels with the answer.
+
+After acceptance, the conversation keeps a compact summary. Expand it to
+inspect the recorded answers and note. The **via API token** badge identifies
+the credential used and names its owner. If an accepted answer is still being
+delivered, the available retry uses that same saved decision.
+
+[Structured Ask lifecycle and authority](../system-analytics/structured-ask.md)
+
 ## Data & APIs
 
 - The shared [status bar](chrome/status-bar.md) subscribes to attention updates,

@@ -285,6 +285,9 @@ vi.mock("@/lib/scratch-runs/prompt-intent", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
+vi.mock("@/lib/scratch-runs/question-facade", () => ({
+  scratchQuestionFacade: async () => null,
+}));
 
 // M42 (ADR-114): the scratch launch writes the resume handle on the run's
 // active run_sessions row; the fake DB models only the legacy tables, so stub

@@ -6,7 +6,7 @@ import type { LibrarianSubject } from "./types";
 
 import { and, asc, desc, eq, gt, inArray, or } from "drizzle-orm";
 
-import { privateQuestionView } from "./questions";
+import { privateQuestionView, resolvedPrivateQuestionView } from "./questions";
 import { librarianTurnRef } from "./admission";
 import {
   readCurrentWork,
@@ -342,7 +342,7 @@ export async function librarianMessageDtos(
     rows.flatMap(({ turnId }) => (turnId ? [turnId] : [])),
   );
 
-  return rows.map((row) => {
+  return Promise.all(rows.map(async (row) => {
     const masked =
       row.authorKind !== "owner" &&
       (row.sourceProjectIds.some((projectId) => !visibleIds.has(projectId)) ||
@@ -382,7 +382,7 @@ export async function librarianMessageDtos(
         card &&
         card.questionTurnId === row.turnId &&
         card.segmentId === row.segmentId
-          ? privateQuestionView(card)
+          ? await resolvedPrivateQuestionView(db, card, ownerId, row.sourceProjectIds)
           : null,
       turnVariant: row.turnId
         ? ownerTurnVariantById.get(row.turnId)
@@ -418,7 +418,7 @@ export async function librarianMessageDtos(
             }
           : null,
     });
-  });
+  }));
 }
 
 export function librarianTurnDto(

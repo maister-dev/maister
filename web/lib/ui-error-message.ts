@@ -35,6 +35,9 @@ const REASON_CODES: Record<HitlRespondReason, string> = {
   edit_lock_not_held: "CONFLICT",
   event_outbox_backpressure: "EXECUTOR_UNAVAILABLE",
   budget_restart_preview_required: "PRECONDITION",
+  structured_ask_option_unavailable: "NEEDS_INPUT",
+  human_hitl_session_only: "UNAUTHORIZED",
+  review_workspace_dirty: "PRECONDITION",
 };
 
 export function resolveHitlErrorMessage(input: {

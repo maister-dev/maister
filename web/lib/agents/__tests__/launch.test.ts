@@ -65,8 +65,10 @@ function promptDb(input: {
       if ("seq" in fields) {
         return {
           from: () => ({
-            where: () => ({
-              orderBy: async () => input.clarificationRows ?? [],
+            leftJoin: () => ({
+              where: () => ({
+                orderBy: async () => input.clarificationRows ?? [],
+              }),
             }),
           }),
         };

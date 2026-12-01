@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { validateHitlResponse } from "@/lib/flows/hitl-validate";
+import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
 const required = { label: "Example", required: true };
 const declaration = {
@@ -100,6 +101,16 @@ describe("R1-01 Structured Ask HITL validation", () => {
     expect(validateHitlResponse({ answers }, declaration)).toEqual({
       ok: true,
     });
+  });
+
+  it("R1-01 compares lookup and select sets and ISO instants without changing the ranking", () => {
+    const first = canonicalStructuredAskResponse(declaration, { answers });
+    const replay = canonicalStructuredAskResponse(declaration, {
+      answers: { ...answers, deadline: "2028-02-29T12:00:00Z", checks: [...answers.checks].reverse() },
+    });
+    expect(first).toEqual(replay);
+    expect(first).toMatchObject({ answers: { deadline: "2028-02-29T12:00:00Z", priority: ["cost", "speed"] } });
+    expect(validateHitlResponse(first, declaration)).toEqual({ ok: true });
   });
 
   it.each([

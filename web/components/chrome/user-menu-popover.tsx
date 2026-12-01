@@ -14,6 +14,7 @@ import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { PopoverSurface } from "@/components/ui/popover-surface";
 import { StatusChip } from "@/components/ui/status-chip";
+import { clearStructuredAskDrafts } from "@/lib/structured-ask-draft";
 
 function SignOutSubmitButton({ label }: { label: string }): ReactElement {
   const { pending } = useFormStatus();
@@ -114,7 +115,11 @@ export function UserMenuPopover({
           </Link>
         ))}
       </nav>
-      <form action={signOutAction} className="border-t border-line p-1.5">
+      <form
+        action={signOutAction}
+        className="border-t border-line p-1.5"
+        onSubmit={clearStructuredAskDrafts}
+      >
         <SignOutSubmitButton label={signOutLabel} />
       </form>
     </PopoverSurface>

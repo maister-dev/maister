@@ -182,15 +182,19 @@ export function HitlPanel({
             !budgetClaimCanBeReplaced) ? (
           <RunHitlResponse
             compact
+            additionalNote={item.additionalNote}
+            answerAttribution={item.answerAttribution}
             answerState={item.answerState}
             availableOptions={item.availableOptions}
             canAct={canAct}
             canReadRepoFiles={canReadRepoFiles}
             claimStage={item.claimStage}
             criticality={item.criticality}
+            currentUserId={currentUserId}
             hitlRequestId={item.hitlRequestId}
             kind={item.kind}
             options={item.options}
+            prompt={item.prompt}
             runId={item.runId}
             schema={item.schema}
             storedResponse={item.storedResponse}
@@ -275,6 +279,8 @@ export function HitlPanel({
             <div className="mt-3.5 border-t border-line pt-3.5">
               <RunHitlResponse
                 compact
+                additionalNote={item.additionalNote}
+                answerAttribution={item.answerAttribution}
                 answerState={item.answerState}
                 availableOptions={
                   item.kind === "budget_breach"
@@ -286,10 +292,12 @@ export function HitlPanel({
                 canReadRepoFiles={canReadRepoFiles}
                 claimStage={context?.claimStage ?? item.claimStage}
                 criticality={item.criticality}
+                currentUserId={currentUserId}
                 hitlRequestId={item.hitlRequestId}
                 kind={item.kind}
                 nodeInterrupt={item.nodeInterrupt}
                 options={item.options}
+                prompt={item.prompt}
                 runId={item.runId}
                 schema={item.schema}
                 storedResponse={item.storedResponse}

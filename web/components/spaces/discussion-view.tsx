@@ -30,6 +30,7 @@ import { DiscussionBindModal } from "./discussion-bind-modal";
 import { useSpaceDiscussion } from "./use-space-discussion";
 
 import { TextareaField } from "@/components/ui/text-field";
+import { SpaceStructuredAsk } from "@/components/spaces/space-structured-ask";
 import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { useLibrarianHostComposer } from "@/components/librarian/librarian-provider";
@@ -366,10 +367,18 @@ export function DiscussionView({
                   </p>
                 ) : (
                   <p className="m-0 whitespace-pre-wrap break-words leading-relaxed text-ink">
-                    {message.body}
+                    {message.askResponseToId
+                      ? t("discussions.structuredAnswerSent")
+                      : message.body}
                   </p>
                 )}
 
+                <SpaceStructuredAsk
+                  canSend={detail.canSend && !thread.accessLost}
+                  message={message}
+                  refresh={thread.refresh}
+                  viewerId={viewerId}
+                />
                 {!message.restricted && message.citations.length > 0 ? (
                   <div
                     aria-label={t("discussions.citationsLabel")}

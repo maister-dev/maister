@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { TaskClarificationContext } from "@/lib/tasks/clarifications";
+import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
 import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
@@ -35,6 +36,7 @@ export type TaskClarificationHistory = ClarificationHistoryRow & {
   blocking: boolean;
   status: "open" | "answered" | "cancelled" | "superseded";
   cancelReason: string | null;
+  answerAttribution?: HumanAnswerAttribution | null;
 };
 
 export type TaskClarificationProjection = {
@@ -60,6 +62,7 @@ export async function getTaskClarificationProjection(
         originKind: taskClarifications.originKind,
         question: taskClarifications.question,
         answer: taskClarifications.answer,
+        answerAttribution: sql<HumanAnswerAttribution | null>`coalesce(${hitlRequests.answerAttribution}, ${taskClarifications.answerAttribution})`,
         additionalNote: sql<string | null>`coalesce(${hitlRequests.additionalNote}, ${taskClarifications.additionalNote})`,
         answeredAt: taskClarifications.answeredAt,
         supersededAt: taskClarifications.supersededAt,

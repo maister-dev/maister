@@ -235,6 +235,7 @@ export function RunTranscriptHistory({
   compactTools = false,
   scope,
   readerId,
+  canAnswerStructuredAsk = false,
   labels: suppliedLabels,
 }: {
   runId: string;
@@ -243,6 +244,7 @@ export function RunTranscriptHistory({
   compactTools?: boolean;
   scope?: "run";
   readerId?: string;
+  canAnswerStructuredAsk?: boolean;
   labels?: TranscriptLabels;
 }): ReactNode {
   const t = useTranslations("runPeek"),
@@ -1460,6 +1462,16 @@ export function RunTranscriptHistory({
             labels={labels}
             messages={messages}
             running={live && stream.liveness === "live"}
+            structuredAskActor={
+              readerId
+                ? {
+                    userId: readerId,
+                    runId,
+                    canAct: canAnswerStructuredAsk,
+                    refresh: () => refreshRef.current(),
+                  }
+                : undefined
+            }
           />
         </div>
         {readingEarlier || updateLabel ? (

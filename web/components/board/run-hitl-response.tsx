@@ -1,6 +1,7 @@
 "use client";
 
 import type { HitlOption } from "@/lib/queries/hitl";
+import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 import type {
   HitlAnswerState,
   HitlStoredResponse,
@@ -22,6 +23,11 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
 
+import { RunStructuredAskCard } from "@/components/hitl/run-structured-ask-card";
+import {
+  structuredAskDeclaration,
+  structuredAskSchema,
+} from "@/lib/structured-ask";
 import { Button } from "@/components/ui/button";
 import { flowQuestionAgent } from "@/lib/hitl-response-contract";
 import {
@@ -133,6 +139,10 @@ export interface RunHitlResponseProps {
   budgetProgress?: BudgetBreachProgressDto | null;
   claimStage?: BudgetBreachClaimStage | null;
   schema: unknown;
+  currentUserId?: string;
+  prompt?: string;
+  additionalNote?: string;
+  answerAttribution?: HumanAnswerAttribution | null;
   canAct: boolean;
   surface?: "flow" | "scratch";
   onRespond?: () => void;
@@ -148,7 +158,39 @@ export interface RunHitlResponseProps {
   canReadRepoFiles?: boolean;
 }
 
-export function RunHitlResponse({
+export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
+  const definition = structuredAskSchema.safeParse(
+    structuredAskDeclaration(props.schema),
+  );
+
+  if (!definition.success) return <LegacyRunHitlResponse {...props} />;
+  const stored = props.storedResponse;
+
+  return (
+    <RunStructuredAskCard
+      key={props.hitlRequestId}
+      answer={
+        stored && "response" in stored
+          ? {
+              response: stored.response,
+              note: props.additionalNote,
+              attribution: props.answerAttribution,
+            }
+          : undefined
+      }
+      canAct={props.canAct && Boolean(props.currentUserId)}
+      pendingDelivery={props.answerState === "answer_stored"}
+      requestId={props.hitlRequestId}
+      runId={props.runId}
+      schema={definition.data}
+      title={props.prompt}
+      userId={props.currentUserId ?? ""}
+      onRespond={props.onRespond}
+    />
+  );
+}
+
+function LegacyRunHitlResponse({
   runId,
   hitlRequestId,
   kind,
@@ -168,8 +210,11 @@ export function RunHitlResponse({
   criticality,
   reviewCounts,
   canReadRepoFiles = false,
+  answerAttribution,
+  additionalNote,
 }: RunHitlResponseProps): ReactElement {
   const t = useTranslations("run");
+  const tAsk = useTranslations("structuredAsk");
   const router = useRouter();
   const feedback = useOptionalFeedback();
   const [pending, startTransition] = useTransition();
@@ -909,6 +954,10 @@ export function RunHitlResponse({
           isStoredAnswerDeliveryReason(refusal.reason) ? null : (
             <p className="text-sm text-ink-2">{t(answerStatus)}</p>
           )}
+          {answerAttribution?.answeredVia === "personal_token" ? (
+            <p className="text-sm text-mute" title={answerAttribution.tokenLabel}>{tAsk("viaToken")}</p>
+          ) : null}
+          {additionalNote ? <p className="whitespace-pre-wrap text-sm text-ink-2">{additionalNote}</p> : null}
           {savedOption ? (
             <p className="font-semibold text-ink">
               {permissionOptionLabel(savedOption, labels)}

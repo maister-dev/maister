@@ -10,9 +10,11 @@ import { admitNextLibrarianTurn } from "@/lib/librarian/admission";
 import { invalidBody, librarianErrorResponse } from "@/lib/librarian/http";
 import { SCOPED_HUMAN_ASK_MAX_BYTES } from "@/lib/services/agent-question-contract";
 import { answerPrivateQuestion } from "@/lib/librarian/questions";
+import { structuredAskNoteSchema } from "@/lib/structured-ask";
 
 const bodySchema = z.strictObject({
   answer: z.record(z.string(), z.unknown()),
+  additionalNote: structuredAskNoteSchema,
 });
 
 const log = pino({
@@ -36,6 +38,8 @@ export async function POST(
       owner.id,
       cardId,
       input.data.answer,
+      undefined,
+      input.data.additionalNote,
     );
 
     if (result.state === "accepted") {

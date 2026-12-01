@@ -3698,7 +3698,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
             {
               ownerUserId: userId,
               name: "native-human-answer",
-              scopes: ["assignments:answer"],
+              scopes: ["assignments:answer", "hitl:respond:human"],
             },
             db,
           );

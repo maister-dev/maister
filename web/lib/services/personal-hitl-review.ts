@@ -2,9 +2,9 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
-import { workspaces } from "@/lib/db/schema";
+import { hitlRequests, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import { statusPorcelain } from "@/lib/worktree";
@@ -13,6 +13,25 @@ export function isSpecialPlanReview(schema: unknown): boolean {
   return (
     schema !== null && typeof schema === "object" && "planReview" in schema
   );
+}
+
+/** Return the most recent personally attributed ordinary review for the Run inspector. */
+export async function readPersonalReviewAnswer(db: Db, runId: string) {
+  const [row] = await db.select({
+    id: hitlRequests.id,
+    decision: hitlRequests.decision,
+    note: hitlRequests.additionalNote,
+    attribution: hitlRequests.answerAttribution,
+    deliveredAt: hitlRequests.respondedAt,
+  }).from(hitlRequests).where(and(
+    eq(hitlRequests.runId, runId),
+    eq(hitlRequests.kind, "human"),
+    sql`${hitlRequests.schema}->'review' = 'true'::jsonb`,
+    sql`${hitlRequests.answerAttribution}->>'answeredVia' = 'personal_token'`,
+  )).orderBy(desc(hitlRequests.createdAt), desc(hitlRequests.id)).limit(1);
+  return row?.attribution?.answeredVia === "personal_token" && row.decision
+    ? { ...row, attribution: row.attribution, decision: row.decision }
+    : null;
 }
 
 /** A personal credential can decide a review but cannot resolve dirty workspace state. */

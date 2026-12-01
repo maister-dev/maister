@@ -421,6 +421,7 @@ export function FlowRunCenter({
   checksLink,
   interruptControl,
   restartTarget,
+  askViewer,
 }: {
   result: FlowRunResultDto;
   labels: FlowRunCenterLabels;
@@ -428,6 +429,7 @@ export function FlowRunCenter({
   graphView?: ReactNode;
   checksLink?: ReactNode;
   interruptControl?: ReactNode;
+  askViewer?: { id: string; canAct: boolean };
   restartTarget?: {
     id: string;
     nodeId: string;
@@ -683,6 +685,7 @@ export function FlowRunCenter({
               </dl>
 
               <NodeTranscriptPanel
+                canAnswerStructuredAsk={askViewer?.canAct}
                 defaultOpen={transcriptPanelDefaultOpen(
                   Boolean(selected.current),
                   isLiveRunStatus(result.run.status),
@@ -690,6 +693,7 @@ export function FlowRunCenter({
                 labels={labels.transcript}
                 live={isLiveRunStatus(result.run.status)}
                 nodeId={selected.id}
+                readerId={askViewer?.id}
                 runId={result.run.runId}
               />
 

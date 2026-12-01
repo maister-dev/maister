@@ -20,6 +20,7 @@ import {
   readCurrentAttemptId,
 } from "@/lib/runs/context-reader";
 import { projectRunTranscript } from "@/lib/runs/run-transcript-projector";
+import { readTranscriptStructuredAsks, resolveTranscriptAskReferences } from "@/lib/runs/structured-ask-transcript";
 
 export type TranscriptPageMessage = TranscriptMessage & {
   preview?: { originalBytes: number; fullContentHref: string };
@@ -78,6 +79,7 @@ type Metadata = Position & {
   nodeAttemptId: string | null;
   bytes: number;
   wireBytes: number;
+  projectionToolKey?: string | null;
 };
 
 export const TRANSCRIPT_PAGE_BYTES = 380 * 1024;
@@ -162,6 +164,7 @@ export async function readTranscriptPage(
     throw invalid("invalid_query");
   const node = query.node ?? null;
   const runScope = query.scope === "run";
+
   if (
     query.scope !== undefined &&
     (!runScope ||
@@ -213,9 +216,15 @@ export async function readTranscriptPage(
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
 
-  await authorizePeekRun(userId, runId);
+  const messages = await resolveTranscriptAskReferences(db, userId, runId, page.messages);
+  if (!(await authorizePeekRun(userId, runId)).canReadTranscript)
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Transcript requires repository read access",
+    );
 
-  return page;
+  const enriched = { ...page, messages };
+  return Buffer.byteLength(JSON.stringify(enriched), "utf8") <= TRANSCRIPT_PAGE_BYTES ? enriched : page;
 }
 
 type ReadDb = Pick<ReturnType<typeof getDb>, "execute">;
@@ -377,7 +386,7 @@ async function readWindow(
   const bounds = sql`${before ? sql`AND ${order}<${tuple(before, node)}` : sql``} ${after ? sql`AND ${order}>${tuple(after, node)}` : sql``} ${lower && upper ? sql`AND ${order}>=LEAST(${tuple(lower, node)},${tuple(upper, node)}) AND ${order}<=GREATEST(${tuple(lower, node)},${tuple(upper, node)})` : sql``} ${anchor ? sql`AND ${order}>=${tuple(anchor, node)}` : sql``}`;
   const ascending = after !== null || lower !== null || anchor !== null;
   const rows = await db.execute<Metadata>(
-    sql`SELECT id,role,node_attempt_id AS "nodeAttemptId",to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')` : sql`'0'`} AS event,(prompt_dispatch_key IS NOT NULL) AS prompt,sequence,octet_length(content)::int AS bytes,CASE WHEN octet_length(content)>${TRANSCRIPT_PAGE_BYTES} THEN octet_length(content)+2 ELSE octet_length(to_json(content)::text) END::int + CASE WHEN projection_tool_key LIKE 'compaction:%' THEN 192 ELSE 0 END AS "wireBytes" FROM run_messages WHERE ${scope} ${bounds} ORDER BY ${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint ${ascending ? sql`ASC` : sql`DESC`},(prompt_dispatch_key IS NOT NULL) ${ascending ? sql`ASC` : sql`DESC`},` : sql`created_at ${ascending ? sql`ASC` : sql`DESC`},`} sequence ${ascending ? sql`ASC` : sql`DESC`},id ${ascending ? sql`ASC` : sql`DESC`} LIMIT ${limit}`,
+    sql`SELECT id,role,node_attempt_id AS "nodeAttemptId",to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')` : sql`'0'`} AS event,(prompt_dispatch_key IS NOT NULL) AS prompt,sequence,projection_tool_key AS "projectionToolKey",octet_length(content)::int AS bytes,CASE WHEN octet_length(content)>${TRANSCRIPT_PAGE_BYTES} THEN octet_length(content)+2 ELSE octet_length(to_json(content)::text) END::int + CASE WHEN projection_tool_key LIKE 'compaction:%' THEN 192 WHEN projection_tool_key LIKE 'structured-ask:%' THEN COALESCE((SELECT octet_length(jsonb_build_object('schema', h.schema, 'prompt', h.prompt, 'response', h.response, 'note', h.additional_note, 'answerAttribution', h.answer_attribution)::text) FROM hitl_requests h WHERE h.run_id=run_messages.run_id AND run_messages.projection_tool_key='structured-ask:' || h.id),0)+512 ELSE 0 END AS "wireBytes" FROM run_messages WHERE ${scope} ${bounds} ORDER BY ${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint ${ascending ? sql`ASC` : sql`DESC`},(prompt_dispatch_key IS NOT NULL) ${ascending ? sql`ASC` : sql`DESC`},` : sql`created_at ${ascending ? sql`ASC` : sql`DESC`},`} sequence ${ascending ? sql`ASC` : sql`DESC`},id ${ascending ? sql`ASC` : sql`DESC`} LIMIT ${limit}`,
   );
   const contextAttemptId = input.contextForCurrentAttempt
     ? await readCurrentAttemptId(db, runId)
@@ -528,6 +537,16 @@ async function readMessageBodies(
     runId,
     records.map(({ row }) => row.id),
   );
+  const asks = await readTranscriptStructuredAsks(
+    db,
+    runId,
+    records
+      .filter(
+        ({ row, preview }) =>
+          !preview && row.projectionToolKey?.startsWith("structured-ask:"),
+      )
+      .map(({ row }) => row.id),
+  );
 
   return records.map(({ row, preview }): TranscriptPageMessage => {
     const body = content.get(row.id);
@@ -545,6 +564,7 @@ async function readMessageBodies(
         },
       );
     const measurement = evidence.get(row.id);
+    const ask = asks.get(row.id);
     const message = messageOf(
       row,
       measurement
@@ -553,6 +573,7 @@ async function readMessageBodies(
     );
 
     const params = new URLSearchParams();
+
     if (scope === "run") params.set("scope", "run");
     if (row.nodeAttemptId) params.set("attempt", row.nodeAttemptId);
 
@@ -564,6 +585,8 @@ async function readMessageBodies(
             fullContentHref: `/api/runs/${runId}/transcript/messages/${encodeURIComponent(row.id)}${params.size ? `?${params}` : ""}`,
           },
         }
-      : message;
+      : ask
+        ? { ...message, structuredAsk: ask }
+        : message;
   });
 }

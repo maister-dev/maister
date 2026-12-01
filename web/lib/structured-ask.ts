@@ -48,10 +48,13 @@ const numericValue = z.number().refine(withinScale, {
 });
 const dateValue = z.iso.date();
 const timeValue = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/);
+function canonicalInstant(value: string): string {
+  return new Date(value).toISOString().replace(/\.000Z$/, "Z");
+}
 const dateTimeValue = z.iso
   .datetime({ offset: true, precision: 0 })
   .refine(
-    (value) => Number.isFinite(Date.parse(value)),
+    (value) => Number.isFinite(Date.parse(value)) && /^\d{4}-/.test(canonicalInstant(value)),
     "Expected an ISO instant with a valid offset",
   );
 
@@ -595,7 +598,7 @@ export function canonicalStructuredAskResponse(
       const value = answers[field.id];
 
       if (field.type === "datetime" && typeof value === "string")
-        return [field.id, new Date(value).toISOString()] as const;
+        return [field.id, canonicalInstant(value)] as const;
       if (
         (field.type === "multi_select" ||
           (field.type === "lookup" && field.mode === "multiple")) &&

@@ -1456,13 +1456,13 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       },
       db,
     );
-    const askRound = (requestKey: string) =>
+    const askRound = (requestKey: string, credential = issuer.secret) =>
       ask(
         new NextRequest("http://localhost/api/v1/ext/scratch/human-asks", {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: "Bearer " + issuer.secret,
+            authorization: "Bearer " + credential,
           },
           body: JSON.stringify({
             requestKey,
@@ -1487,6 +1487,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
           }),
         }),
       );
+    expect((await askRound("first", personal.secret)).status).toBe(403);
     const initial = await askRound("first");
 
     expect(initial.status, await initial.clone().text()).toBe(202);
@@ -1528,7 +1529,18 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       );
 
     expect(answerMessage.content).toContain(answer.additionalNote);
-    service.wakeQueuedScratchDispatch(db, runId);
+    const deliveryFault = proxy.arm({
+      caseId: "r1-scratch-answer-delivery-" + runId,
+      method: "POST", path: /^\/sessions\/[^/]+\/prompts$/,
+    }, "hold-request");
+    try {
+      service.wakeQueuedScratchDispatch(db, runId);
+      await deliveryFault.awaitReached();
+      expect(await answerScratchQuestion(db, answer)).toMatchObject({ state: "accepted", status: 202 });
+      expect(await adapterCalls(runId, "session/prompt")).toHaveLength(1);
+    } finally {
+      deliveryFault.release();
+    }
     await expect
       .poll(async () => (await adapterCalls(runId, "session/prompt")).length, {
         timeout: 30000,

@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { SessionUser } from "@/lib/authz";
 import type { Db } from "@/lib/execution-host/db";
 import type { ScopedHumanAskBody } from "@/lib/services/agent-question-contract";
 import type { LibrarianCardRow } from "@/lib/db/schema";
@@ -28,7 +29,22 @@ import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { validateHitlResponse } from "@/lib/flows/hitl-validate";
-import { scopedHumanAskBodySchema } from "@/lib/services/agent-question-contract";
+import {
+  isStructuredAskForm,
+  scopedHumanAskBodySchema,
+} from "@/lib/services/agent-question-contract";
+import { parseHumanAnswerNote } from "@/lib/services/human-hitl-authority";
+import {
+  authorizeRunStructuredAskSelections,
+  readStructuredAskOptionPage,
+  projectStructuredAskDefaults,
+} from "@/lib/services/structured-ask-options";
+import { projectStructuredAskReferences } from "@/lib/services/structured-ask-references";
+import {
+  canonicalStructuredAskResponse,
+  projectUnresolvedStructuredAsk,
+  publicStructuredAskAnswers,
+} from "@/lib/structured-ask";
 
 const log = pino({
   name: "librarian.questions",
@@ -57,8 +73,36 @@ export function privateQuestionView(card: LibrarianCardRow) {
     id: card.id,
     state,
     question: request.question,
-    schema: request.schema,
-    answer: card.questionAnswer,
+    schema: isStructuredAskForm(request.schema)
+      ? projectUnresolvedStructuredAsk(request.schema)
+      : request.schema,
+    answer: isStructuredAskForm(request.schema)
+      ? (publicStructuredAskAnswers(request.schema, card.questionAnswer)
+          ?.response ?? null)
+      : card.questionAnswer,
+    additionalNote: card.additionalNote,
+  };
+}
+
+export async function resolvedPrivateQuestionView(
+  db: Db, card: LibrarianCardRow, ownerId: string, projectIds: readonly string[],
+): Promise<ReturnType<typeof privateQuestionView>> {
+  const view = privateQuestionView(card);
+  if (!view) return null;
+  const { schema } = scopedHumanAskBodySchema.parse(card.payload);
+  if (!isStructuredAskForm(schema)) return view;
+  const definition = await projectStructuredAskReferences(db, schema, {
+    userId: ownerId, principal: { kind: "user", userId: ownerId }, projectIds,
+    allowTasks: true, allowBrain: true,
+  });
+  return {
+    ...view,
+    schema: await projectStructuredAskDefaults(db, {
+      version: 1, answeredVia: "session", ownerUserId: ownerId,
+    }, {
+      projectId: projectIds.length === 1 ? projectIds[0] ?? null : null,
+      sourceProjectIds: projectIds,
+    }, schema, definition),
   };
 }
 
@@ -141,61 +185,115 @@ export async function openPrivateQuestion(
   });
 }
 
+async function lockPrivateQuestion(tx: Db, ownerId: string, cardId: string) {
+  const { conversation, segment } = await lockOwnerConversation(tx, ownerId);
+  const [card] = await tx
+    .select()
+    .from(librarianCards)
+    .where(
+      and(
+        eq(librarianCards.id, cardId),
+        eq(librarianCards.conversationId, conversation.id),
+        eq(librarianCards.kind, "question"),
+      ),
+    )
+    .for("update");
+
+  if (!card?.questionTurnId)
+    throw new MaisterError("PRECONDITION", "Question unavailable", {
+      details: { reason: "not_found" },
+    });
+  const [turn] = await tx
+    .select()
+    .from(librarianTurns)
+    .where(eq(librarianTurns.id, card.questionTurnId))
+    .for("update");
+
+  if (
+    !turn ||
+    (await visibleLibrarianCapture(tx, ownerId, turn.knowledgeAccess)) === null
+  )
+    throw new MaisterError("PRECONDITION", "Question unavailable", {
+      details: { reason: "not_found" },
+    });
+  const sourceProjectIds = await turnSourceProjectIds(tx, turn.id);
+
+  await recheckLibrarianProjects(
+    tx,
+    ownerId,
+    librarianProjectSources(sourceProjectIds),
+  );
+  if (
+    conversation.resetState !== "none" ||
+    card.segmentId !== segment.id ||
+    questionState(card) === "closed"
+  )
+    throw new MaisterError("CONFLICT", "Question is closed", {
+      details: { reason: "question_closed" },
+    });
+
+  return { card, turn, segment, conversation, sourceProjectIds };
+}
+
+export function readPrivateQuestionOptions(
+  db: Db,
+  actor: SessionUser,
+  cardId: string,
+  questionId: string,
+  query: URLSearchParams,
+) {
+  return db.transaction(async (tx) => {
+    const { card, sourceProjectIds } = await lockPrivateQuestion(
+      tx,
+      actor.id,
+      cardId,
+    );
+
+    if (questionState(card) !== "open")
+      throw new MaisterError("PRECONDITION", "Question unavailable", {
+        details: { reason: "structured_ask_lookup_unavailable" },
+      });
+
+    return readStructuredAskOptionPage(tx, {
+      reader: { kind: "session", id: actor.id },
+      role: actor.role,
+      schema: scopedHumanAskBodySchema.parse(card.payload).schema,
+      projectId:
+        sourceProjectIds.length === 1 ? (sourceProjectIds[0] ?? null) : null,
+      sourceProjectIds,
+      query,
+      key: "librarian:" + cardId,
+      questionId,
+    });
+  });
+}
+
 export async function answerPrivateQuestion(
   ownerId: string,
   cardId: string,
   answer: Record<string, unknown>,
   db: Db = getDb(),
+  additionalNote?: unknown,
 ) {
+  const note = parseHumanAnswerNote(additionalNote);
+
   return db.transaction(async (tx) => {
-    const { conversation, segment } = await lockOwnerConversation(tx, ownerId);
-    const [card] = await tx
-      .select()
-      .from(librarianCards)
-      .where(
-        and(
-          eq(librarianCards.id, cardId),
-          eq(librarianCards.conversationId, conversation.id),
-          eq(librarianCards.kind, "question"),
-        ),
-      )
-      .for("update");
+    const { card, turn, segment, conversation, sourceProjectIds } =
+      await lockPrivateQuestion(tx, ownerId, cardId);
+    const schema = scopedHumanAskBodySchema.parse(card.payload).schema;
+    const validation = validateHitlResponse(answer, schema);
 
-    if (!card?.questionTurnId)
-      throw new MaisterError("PRECONDITION", "Question unavailable", {
-        details: { reason: "not_found" },
-      });
-    const [turn] = await tx
-      .select()
-      .from(librarianTurns)
-      .where(eq(librarianTurns.id, card.questionTurnId))
-      .for("update");
+    if (!validation.ok) throw new MaisterError("CONFIG", validation.message);
+    const canonical = canonicalStructuredAskResponse(schema, answer) as Record<
+      string,
+      unknown
+    >;
 
-    if (
-      !turn ||
-      (await visibleLibrarianCapture(tx, ownerId, turn.knowledgeAccess)) ===
-        null
-    )
-      throw new MaisterError("PRECONDITION", "Question unavailable", {
-        details: { reason: "not_found" },
-      });
-    const sourceProjectIds = await turnSourceProjectIds(tx, turn.id);
-
-    await recheckLibrarianProjects(
-      tx,
-      ownerId,
-      librarianProjectSources(sourceProjectIds),
-    );
-    if (
-      conversation.resetState !== "none" ||
-      card.segmentId !== segment.id ||
-      questionState(card) === "closed"
-    )
-      throw new MaisterError("CONFLICT", "Question is closed", {
-        details: { reason: "question_closed" },
-      });
     if (card.questionAnswer) {
-      if (contentDigest(card.questionAnswer) !== contentDigest(answer))
+      if (
+        contentDigest(card.questionAnswer) !== contentDigest(canonical) ||
+        card.additionalNote !== note
+      )
         throw new MaisterError(
           "CONFLICT",
           "Another answer has already been accepted",
@@ -214,17 +312,27 @@ export async function answerPrivateQuestion(
         "CONFLICT",
         "The question has no recoverable checkpoint",
       );
-    const validation = validateHitlResponse(
-      answer,
-      scopedHumanAskBodySchema.parse(card.payload).schema,
+    await authorizeRunStructuredAskSelections(
+      tx,
+      {
+        version: 1,
+        ownerUserId: ownerId,
+        answeredVia: "session",
+      },
+      {
+        projectId:
+          sourceProjectIds.length === 1 ? (sourceProjectIds[0] ?? null) : null,
+        sourceProjectIds,
+      },
+      schema,
+      canonical,
     );
-
-    if (!validation.ok) throw new MaisterError("CONFIG", validation.message);
     await tx
       .update(librarianCards)
       .set({
         status: "accepted",
-        questionAnswer: answer,
+        questionAnswer: canonical,
+        additionalNote: note,
         decidedAt: new Date(),
       })
       .where(eq(librarianCards.id, card.id));
@@ -285,6 +393,9 @@ export async function privateAnswerContext(tx: Db, turnId: string) {
         JSON.stringify({
           question: scopedHumanAskBodySchema.parse(card.payload).question,
           answer: card.questionAnswer,
+          ...(card.additionalNote === null
+            ? {}
+            : { additionalNote: card.additionalNote }),
         }),
       )
       .join("\n"),

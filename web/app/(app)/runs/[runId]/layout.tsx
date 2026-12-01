@@ -39,6 +39,7 @@ import {
 } from "@/lib/flows/graph/attempt-decisions";
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
+import { readPersonalReviewAnswer } from "@/lib/services/personal-hitl-review";
 import { loadRunTimings } from "@/lib/queries/run-timing";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import {
@@ -584,10 +585,12 @@ export default async function RunDetailLayout({
   const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(
     role,
   );
-  const [t, locale, mode] = await Promise.all([
+  const [t, locale, mode, tAsk, personalReview] = await Promise.all([
     getTranslations("run"),
     getLocale(),
     getWorkspaceMode(user.id),
+    getTranslations("structuredAsk"),
+    canReadRepoFiles && detail.runKind === "flow" ? readPersonalReviewAnswer(getDb(), runId) : null,
   ]);
   const productPresentation = mode === "product" && canReadRepoFiles;
   const productText = productPresentation
@@ -1846,6 +1849,7 @@ export default async function RunDetailLayout({
       <section className="min-w-0 max-w-full" data-testid="run-primary-result">
         {flowGraphData && !isOperational ? (
           <FlowRunCenter
+            askViewer={{ id: user.id, canAct }}
             checksLink={reviewOwnsChecks ? null : attention}
             graphView={
               <FlowGraphViewSection
@@ -1926,8 +1930,10 @@ export default async function RunDetailLayout({
             )}
             <AgentRunTranscript
               defaultOpen
+              canAnswerStructuredAsk={canAct}
               labels={flowRunCenterLabels.transcript}
               live={isLiveRunStatus(detail.status)}
+              readerId={user.id}
               runId={detail.runId}
             />
           </>
@@ -2194,6 +2200,7 @@ export default async function RunDetailLayout({
               >
                 <RunTranscriptHistory
                   compactTools
+                  canAnswerStructuredAsk={canAct}
                   nodeId={null}
                   readerId={user.id}
                   runId={detail.runId}
@@ -2508,6 +2515,10 @@ export default async function RunDetailLayout({
                       decision={
                         <RunHitlResponse
                           restoreFocusAfterResponse
+                          additionalNote={detail.pendingHitl.additionalNote}
+                          answerAttribution={
+                            detail.pendingHitl.answerAttribution
+                          }
                           answerState={detail.pendingHitl.answerState}
                           availableOptions={detail.pendingHitl.availableOptions}
                           budgetProgress={detail.pendingHitl.budgetProgress}
@@ -2515,10 +2526,12 @@ export default async function RunDetailLayout({
                           canReadRepoFiles={canReadRepoFiles}
                           claimStage={detail.pendingHitl.claimStage}
                           criticality={detail.pendingHitl.criticality}
+                          currentUserId={user.id}
                           hitlRequestId={detail.pendingHitl.hitlRequestId}
                           kind={detail.pendingHitl.kind}
                           nodeInterrupt={detail.pendingHitl.nodeInterrupt}
                           options={detail.pendingHitl.options}
+                          prompt={detail.pendingHitl.prompt}
                           reviewCounts={reviewGateCounts}
                           runId={detail.runId}
                           schema={detail.pendingHitl.schema}
@@ -2539,6 +2552,8 @@ export default async function RunDetailLayout({
                   ) : (
                     <RunHitlResponse
                       restoreFocusAfterResponse
+                      additionalNote={detail.pendingHitl.additionalNote}
+                      answerAttribution={detail.pendingHitl.answerAttribution}
                       answerState={detail.pendingHitl.answerState}
                       availableOptions={detail.pendingHitl.availableOptions}
                       budgetProgress={detail.pendingHitl.budgetProgress}
@@ -2546,10 +2561,12 @@ export default async function RunDetailLayout({
                       canReadRepoFiles={canReadRepoFiles}
                       claimStage={detail.pendingHitl.claimStage}
                       criticality={detail.pendingHitl.criticality}
+                      currentUserId={user.id}
                       hitlRequestId={detail.pendingHitl.hitlRequestId}
                       kind={detail.pendingHitl.kind}
                       nodeInterrupt={detail.pendingHitl.nodeInterrupt}
                       options={detail.pendingHitl.options}
+                      prompt={detail.pendingHitl.prompt}
                       reviewCounts={reviewGateCounts}
                       runId={detail.runId}
                       schema={detail.pendingHitl.schema}
@@ -2608,6 +2625,8 @@ export default async function RunDetailLayout({
               </div>
               <RunHitlResponse
                 restoreFocusAfterResponse
+                additionalNote={pendingHitl.additionalNote}
+                answerAttribution={pendingHitl.answerAttribution}
                 answerState={pendingHitl.answerState}
                 availableOptions={pendingHitl.availableOptions}
                 budgetProgress={pendingHitl.budgetProgress}
@@ -2615,10 +2634,12 @@ export default async function RunDetailLayout({
                 canReadRepoFiles={canReadRepoFiles}
                 claimStage={pendingHitl.claimStage}
                 criticality={pendingHitl.criticality}
+                currentUserId={user.id}
                 hitlRequestId={pendingHitl.hitlRequestId}
                 kind={pendingHitl.kind}
                 nodeInterrupt={pendingHitl.nodeInterrupt}
                 options={pendingHitl.options}
+                prompt={pendingHitl.prompt}
                 reviewCounts={
                   pendingHitl.kind === "human" ? reviewGateCounts : null
                 }
@@ -2630,6 +2651,21 @@ export default async function RunDetailLayout({
           ))}
 
           {detail.pendingHitl && !isCutoverHistory ? primaryResult : null}
+
+          {personalReview?.deliveredAt ? (
+            <details className="mt-4 rounded-lg border border-line bg-paper p-3" data-testid="personal-review-answer">
+              <summary className="cursor-pointer text-sm font-semibold text-ink">
+                {tAsk("answered")} · {personalReview.decision}
+                <span className="ml-2 rounded border border-line px-2" title={personalReview.attribution.tokenLabel}>
+                  {tAsk("viaToken")}
+                </span>
+              </summary>
+              <p className="mt-2 text-sm text-mute">
+                {tAsk("responder", { name: personalReview.attribution.ownerUserId })}
+              </p>
+              {personalReview.note ? <p className="mt-2 whitespace-pre-wrap text-sm text-ink-2">{personalReview.note}</p> : null}
+            </details>
+          ) : null}
 
           {!hasReviewGate && !isOperational ? (
             <ReviewWorkspaceUnavailable

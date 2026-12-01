@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { SessionUser } from "@/lib/authz";
+import type { SpaceQuestionAnswerInput } from "./structured-ask-contract";
 import type {
   SpaceDiscussionBindConfirmBody,
   SpaceDiscussionBindPreviewBody,
@@ -67,9 +68,22 @@ import {
 } from "./types";
 import { checkTurnCapsInTx } from "./turn-grants";
 import { evaluateVisibilityRefForViewer } from "./visibility-refs";
+import { spaceQuestionEnvelope } from "./structured-ask-contract";
 
 import { contentDigest, sha256 } from "@/lib/evaluations/digest";
 import { MaisterError } from "@/lib/errors";
+import {
+  authorizeRunStructuredAskSelections,
+  readStructuredAskOptionPage,
+} from "@/lib/services/structured-ask-options";
+import { projectStructuredAskReferences } from "@/lib/services/structured-ask-references";
+import {
+  canonicalStructuredAskResponse,
+  projectUnresolvedStructuredAsk,
+  publicStructuredAskAnswers,
+  structuredAskResponseSchema,
+  validateStructuredAskResponse,
+} from "@/lib/structured-ask";
 import * as schema from "@/lib/db/schema";
 import { isUniqueViolation, redactQueryError } from "@/lib/db/pg-error";
 import { hasActiveGlobalRole } from "@/lib/authz";
@@ -662,7 +676,14 @@ async function validateScopedReferencesInTx(
 async function projectMessageForViewerInTx(
   tx: SpaceDb,
   viewer: Pick<SessionUser, "id" | "role">,
-  discussion: Pick<DiscussionRow, "ownerUserId" | "createdByUserId">,
+  discussion: Pick<
+    DiscussionRow,
+    | "ownerUserId"
+    | "createdByUserId"
+    | "scopeGeneration"
+    | "contextEpoch"
+    | "status"
+  >,
   msg: MessageRow,
 ): Promise<SpaceDiscussionMessageDTO> {
   const base = {
@@ -693,13 +714,52 @@ async function projectMessageForViewerInTx(
   }
 
   const refs = Array.isArray(msg.visibilityRefs) ? msg.visibilityRefs : [];
+  const form = spaceQuestionEnvelope.safeParse(msg.structuredAsk);
+  const sourceProjectIds = form.success && form.data.schema.contextRefs?.length && msg.turnId
+    ? (await tx.select({ ids: spaceDiscussionTurns.selectedProjectIds }).from(spaceDiscussionTurns)
+        .where(eq(spaceDiscussionTurns.id, msg.turnId)))[0]?.ids ?? []
+    : [];
+  const ask = form.success
+    ? {
+        structuredAsk: {
+          question: form.data.question,
+          schema: sourceProjectIds.length
+            ? await projectStructuredAskReferences(tx, form.data.schema, {
+                userId: viewer.id, principal: { kind: "user", userId: viewer.id },
+                projectIds: sourceProjectIds, allowTasks: true, allowBrain: true,
+              })
+            : projectUnresolvedStructuredAsk(form.data.schema),
+          canAnswer:
+            msg.structuredAskRecipientId === viewer.id &&
+            msg.structuredAskAnswer === null &&
+            !msg.restrictedOnBind &&
+            discussion.status === "open" &&
+            discussion.scopeGeneration === msg.scopeGeneration &&
+            discussion.contextEpoch === msg.contextEpoch,
+          answer: msg.structuredAskAnswer
+            ? {
+                ...msg.structuredAskAnswer,
+                response: publicStructuredAskAnswers(
+                  form.data.schema,
+                  msg.structuredAskAnswer.response,
+                )?.response ?? { answers: {} },
+              }
+            : null,
+        },
+      }
+    : {};
+  const answerLink = msg.askResponseToId
+    ? { askResponseToId: msg.askResponseToId }
+    : {};
 
   if (refs.length === 0) {
     return {
       ...base,
-      body: msg.body,
+      body: msg.askResponseToId ? "" : msg.body,
       restricted: false,
       citations: [],
+      ...ask,
+      ...answerLink,
     };
   }
 
@@ -742,9 +802,11 @@ async function projectMessageForViewerInTx(
 
   return {
     ...base,
-    body: msg.body,
+    body: msg.askResponseToId ? "" : msg.body,
     restricted: false,
     citations,
+    ...ask,
+    ...answerLink,
   };
 }
 
@@ -2394,13 +2456,176 @@ export async function confirmSpaceDiscussionBind(
   });
 }
 
+type SpaceAskSubmission = {
+  messageId: string;
+  answer: SpaceQuestionAnswerInput;
+};
+
+async function lockSpaceAsk(
+  tx: SpaceDb,
+  actor: SessionUser,
+  discussion: DiscussionRow,
+  messageId: string,
+) {
+  const [source] = await tx
+    .select()
+    .from(spaceDiscussionMessages)
+    .where(
+      and(
+        eq(spaceDiscussionMessages.id, messageId),
+        eq(spaceDiscussionMessages.discussionId, discussion.id),
+      ),
+    )
+    .for("update");
+
+  if (!source?.turnId || source.structuredAskRecipientId !== actor.id)
+    throw discussionNotFound();
+  const visible = await projectMessageForViewerInTx(
+    tx,
+    actor,
+    discussion,
+    source,
+  );
+
+  if (visible.restricted || !visible.structuredAsk || source.restrictedOnBind)
+    throw discussionNotFound();
+  const [origin] = await tx
+    .select()
+    .from(spaceDiscussionTurns)
+    .where(
+      and(
+        eq(spaceDiscussionTurns.id, source.turnId),
+        eq(spaceDiscussionTurns.discussionId, discussion.id),
+      ),
+    )
+    .for("share");
+
+  if (
+    discussion.status !== "open" ||
+    origin?.status !== "completed" ||
+    origin.responseMessageId !== source.id ||
+    origin.requestedByUserId !== actor.id ||
+    discussion.scopeGeneration !== source.scopeGeneration ||
+    discussion.contextEpoch !== source.contextEpoch
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The Space question no longer matches its discussion context",
+      { details: { reason: "stale_scope" } },
+    );
+  const schema = spaceQuestionEnvelope.parse(source.structuredAsk).schema;
+
+  return { source, schema, selectedProjectIds: origin.selectedProjectIds };
+}
+
+async function authorizeSpaceAskAnswer(
+  tx: SpaceDb,
+  actor: SessionUser,
+  discussion: DiscussionRow,
+  submission: SpaceAskSubmission,
+) {
+  const { messageId, answer } = submission;
+  const question = await lockSpaceAsk(tx, actor, discussion, messageId);
+
+  if (
+    answer.expectedScopeGeneration !== question.source.scopeGeneration ||
+    answer.expectedContextEpoch !== question.source.contextEpoch
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The Space question context has changed",
+      { details: { reason: "stale_scope" } },
+    );
+  const validation = validateStructuredAskResponse(
+    question.schema,
+    answer.response,
+  );
+
+  if (!validation.ok) throw new MaisterError("NEEDS_INPUT", validation.message);
+  const response = structuredAskResponseSchema.parse(
+    canonicalStructuredAskResponse(question.schema, answer.response),
+  );
+
+  return { ...question, response };
+}
+
+export function readSpaceQuestionOptions(
+  db: SpaceDb,
+  actor: SessionUser,
+  discussionId: string,
+  messageId: string,
+  questionId: string,
+  query: URLSearchParams,
+) {
+  return runDiscussionTx(db, async (tx) => {
+    const { discussion, canSend, authorizedProjectIds } =
+      await authorizeDiscussionAccessInTx(tx, actor, discussionId, {
+        forUpdate: true,
+      });
+
+    if (!canSend) throw discussionNotFound();
+    const question = await lockSpaceAsk(tx, actor, discussion, messageId);
+
+    if (
+      question.source.structuredAskAnswer ||
+      question.selectedProjectIds.some(
+        (id) => !authorizedProjectIds.includes(id),
+      )
+    )
+      throw discussionNotFound();
+    const sourceProjectIds = question.selectedProjectIds;
+
+    return readStructuredAskOptionPage(tx, {
+      reader: { kind: "session", id: actor.id },
+      role: actor.role,
+      schema: question.schema,
+      query,
+      key: "space:" + messageId,
+      questionId,
+      sourceProjectIds,
+      projectId:
+        sourceProjectIds.length === 1 ? (sourceProjectIds[0] ?? null) : null,
+    });
+  });
+}
+
+export function answerSpaceDiscussionQuestion(
+  db: SpaceDb,
+  actor: SessionUser,
+  discussionId: string,
+  messageId: string,
+  answer: SpaceQuestionAnswerInput,
+  onTurnQueued?: (turnId: string) => void,
+): Promise<SpaceDiscussionTurnResult> {
+  return appendSpaceDiscussionMessage(
+    db,
+    actor,
+    discussionId,
+    "structured-ask:" + messageId,
+    {
+      expectedScopeGeneration: answer.expectedScopeGeneration,
+      body: JSON.stringify({
+        kind: "structured_ask_answer",
+        messageId,
+        response: answer.response,
+        additionalNote: answer.additionalNote,
+      }),
+      invokeLibrarian: true,
+    },
+    { onTurnQueued, spaceAsk: { messageId, answer } },
+  );
+}
+
 export async function appendSpaceDiscussionMessage(
   db: SpaceDb,
   actor: SessionUser,
   discussionId: string,
   idempotencyKey: string,
   input: SpaceDiscussionMessageCreateBody,
-  opts: { onTurnQueued?: (turnId: string) => void } = {},
+  opts: {
+    onTurnQueued?: (turnId: string) => void;
+    spaceAsk?: SpaceAskSubmission;
+  } = {},
 ): Promise<SpaceDiscussionTurnResult> {
   if (!spaceUuidSchema.safeParse(discussionId).success) {
     throw discussionNotFound();
@@ -2457,11 +2682,17 @@ export async function appendSpaceDiscussionMessage(
           );
         }
 
-        const { discussion } = await authorizeDiscussionAccessInTx(
+        const { discussion, canSend } = await authorizeDiscussionAccessInTx(
           tx,
           actor,
           discussionId,
+          { forUpdate: Boolean(opts.spaceAsk) },
         );
+
+        if (opts.spaceAsk) {
+          if (!canSend) throw discussionNotFound();
+          await authorizeSpaceAskAnswer(tx, actor, discussion, opts.spaceAsk);
+        }
         const previous =
           existingIdem.responseJson as unknown as SpaceDiscussionTurnResult;
         const [message] = await tx
@@ -2604,7 +2835,16 @@ export async function appendSpaceDiscussionMessage(
       );
     }
 
-    const { effectiveSelectedProjectIds, visibilityRefs } =
+    const question = opts.spaceAsk
+      ? await authorizeSpaceAskAnswer(tx, actor, discussion, opts.spaceAsk)
+      : null;
+
+    if (question?.source.structuredAskAnswer)
+      throw new MaisterError(
+        "CONFLICT",
+        "The Space question already has an answer",
+      );
+    const { effectiveSelectedProjectIds, visibilityRefs: selectedRefs } =
       await validateScopedReferencesInTx(
         tx,
         actor,
@@ -2615,11 +2855,41 @@ export async function appendSpaceDiscussionMessage(
         },
         authorizedProjectIds,
         {
-          selectedProjectIds: normalizedSelectedProjects,
+          selectedProjectIds:
+            question?.selectedProjectIds ?? normalizedSelectedProjects,
           refProjectIds: normalizedRefProjects,
           refTaskIds: normalizedRefTasks,
         },
       );
+
+    if (question)
+      await authorizeRunStructuredAskSelections(
+        tx,
+        {
+          version: 1,
+          answeredVia: "session",
+          ownerUserId: actor.id,
+        },
+        {
+          projectId:
+            effectiveSelectedProjectIds.length === 1
+              ? (effectiveSelectedProjectIds[0] ?? null)
+              : null,
+          sourceProjectIds: effectiveSelectedProjectIds,
+        },
+        question.schema,
+        question.response,
+      );
+    const visibilityRefs = question
+      ? [
+          ...new Map(
+            [...question.source.visibilityRefs, ...selectedRefs].map((ref) => [
+              JSON.stringify(ref),
+              ref,
+            ]),
+          ).values(),
+        ]
+      : selectedRefs;
 
     if (invokeLibrarian) {
       const [activeTurn] = await tx
@@ -2662,12 +2932,41 @@ export async function appendSpaceDiscussionMessage(
         authorUserId: actor.id,
         scopeGeneration: discussion.scopeGeneration,
         contextEpoch: discussion.contextEpoch,
-        body: input.body,
+        body:
+          question && opts.spaceAsk
+            ? JSON.stringify({
+                kind: "structured_ask_answer",
+                messageId: question.source.id,
+                response: question.response,
+                additionalNote: opts.spaceAsk.answer.additionalNote,
+              })
+            : input.body,
         visibilityRefs,
         restrictedOnBind: false,
         clientMessageId: input.clientMessageId ?? null,
+        askResponseToId: question?.source.id ?? null,
       })
       .returning();
+
+    if (question && opts.spaceAsk) {
+      const { additionalNote } = opts.spaceAsk.answer;
+
+      await tx
+        .update(spaceDiscussionMessages)
+        .set({
+          structuredAskAnswer: {
+            response: question.response,
+            additionalNote: additionalNote ?? null,
+            userId: actor.id,
+          },
+        })
+        .where(eq(spaceDiscussionMessages.id, question.source.id));
+      await emitSpaceDiscussionEventInTx(tx, discussion, {
+        eventType: "discussion.changed",
+        changeKind: "message_created",
+        entityId: question.source.id,
+      });
+    }
 
     let latestEventSeq = await emitSpaceDiscussionEventInTx(
       tx,
@@ -2754,7 +3053,8 @@ export async function appendSpaceDiscussionMessage(
       turnId: insertedMsg.turnId ?? null,
       scopeGeneration: insertedMsg.scopeGeneration,
       contextEpoch: insertedMsg.contextEpoch,
-      body: insertedMsg.body,
+      body: question ? "" : insertedMsg.body,
+      ...(question ? { askResponseToId: question.source.id } : {}),
       restricted: false,
       citations,
       createdAt: insertedMsg.createdAt.toISOString(),
