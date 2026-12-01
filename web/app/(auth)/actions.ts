@@ -25,11 +25,7 @@ const registerSchema = z.object({
 });
 
 export type RegisterError =
-  | "duplicate"
-  | "weak"
-  | "invalid"
-  | "registration_disabled"
-  | "generic";
+  "duplicate" | "weak" | "invalid" | "registration_disabled" | "generic";
 export type RegisterResult =
   { ok: true; status: "pending" } | { ok: false; error: RegisterError };
 

@@ -1,7 +1,7 @@
 # Login and registration
 
 - **Route:** `/login`.
-- **Status:** Implemented for local credentials and registration; Designed for OIDC/OAuth2 SSO buttons and local-mode toggles ([ADR-231](../decisions/adr-231.md)).
+- **Status:** Implemented (local credentials, registration, OIDC/OAuth2 SSO buttons, and local-mode toggles; [ADR-231](../decisions/adr-231.md)).
 - **Source:** `web/app/(auth)/login/page.tsx`, `web/app/(auth)/actions.ts`, `web/components/auth/auth-card.tsx`, `web/components/auth/side-panel.tsx`.
 
 ## JTBD

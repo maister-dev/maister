@@ -27,7 +27,9 @@ export interface ResolveFederatedLogoutInput {
 
 export interface ResolveFederatedLogoutDeps {
   config?: AuthConfig;
-  getMetadata?: (provider: OidcProviderConfig) => Promise<OidcDiscoveryMetadata>;
+  getMetadata?: (
+    provider: OidcProviderConfig,
+  ) => Promise<OidcDiscoveryMetadata>;
   getIdToken?: (
     userId: string,
     providerId: string,

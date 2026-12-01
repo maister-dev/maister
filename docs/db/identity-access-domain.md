@@ -2,7 +2,7 @@
 
 Entity-relationship view of the identity, external OIDC/OAuth2 accounts, project membership, and Back-Channel Logout revocation tables (`web/lib/db/schema.ts`, migration `0430_oidc_provider_support`, [ADR-231](../decisions/adr-231.md)).
 
-Status: **Designed** for `0430` additive columns and revocation/JTI tables; base `users`, `accounts`, `sessions`, `verification_tokens`, and `project_members` tables are **Implemented**.
+Status: **Implemented** (migration `0430_oidc_provider_support` additive columns and revocation/JTI tables, plus base `users`, `accounts`, `sessions`, `verification_tokens`, and `project_members` tables).
 
 The diagram below shows foreign-key relationships, unique keys, and OIDC federation columns across the identity domain.
 
@@ -98,10 +98,10 @@ erDiagram
 
 - `users_email_unique`: `UNIQUE (email)` (application always normalizes lowercase).
 - `users_account_status_idx`: index on `(account_status)`.
-- `accounts_user_id_idx` *(Designed — `0430`)*: index on `(user_id)` for `/account`, `/admin/users`, and logout lookups.
-- `accounts.{access_token,refresh_token,id_token}` *(Designed — `0430`)*: store AES-256-GCM ciphertext (`enc:v1:...`) with AAD `${provider}:${providerAccountId}:${field}`.
+- `accounts_user_id_idx` *(Implemented — `0430`)*: index on `(user_id)` for `/account`, `/admin/users`, and logout lookups.
+- `accounts.{access_token,refresh_token,id_token}` *(Implemented — `0430`)*: store AES-256-GCM ciphertext (`enc:v1:...`) with AAD `${provider}:${providerAccountId}:${field}`.
 - `project_members_project_user_uq`: `UNIQUE (project_id, user_id)`.
-- `project_members_managed_by_provider_idx` *(Designed — `0430`)*: partial index on `(user_id, managed_by_provider) WHERE managed_by_provider IS NOT NULL`.
-- `oidc_logout_revocations_target_check` *(Designed — `0430`)*: `CHECK (provider_account_id IS NOT NULL OR oidc_sid IS NOT NULL)`.
-- `oidc_logout_revocations_sid_idx`, `oidc_logout_revocations_sub_idx`, `oidc_logout_revocations_expires_idx` *(Designed — `0430`)*: partial/TTL indexes for per-request checks and `system_sweep` cleanup.
-- `oidc_logout_jti_cache_expires_idx` *(Designed — `0430`)*: TTL index on `(expires_at)` for `system_sweep` cleanup.
+- `project_members_managed_by_provider_idx` *(Implemented — `0430`)*: partial index on `(user_id, managed_by_provider) WHERE managed_by_provider IS NOT NULL`.
+- `oidc_logout_revocations_target_check` *(Implemented — `0430`)*: `CHECK (provider_account_id IS NOT NULL OR oidc_sid IS NOT NULL)`.
+- `oidc_logout_revocations_sid_idx`, `oidc_logout_revocations_sub_idx`, `oidc_logout_revocations_expires_idx` *(Implemented — `0430`)*: partial/TTL indexes for per-request checks and `system_sweep` cleanup.
+- `oidc_logout_jti_cache_expires_idx` *(Implemented — `0430`)*: TTL index on `(expires_at)` for `system_sweep` cleanup.

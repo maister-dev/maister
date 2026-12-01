@@ -414,15 +414,24 @@ export async function runSystemSweep(
   }
 
   try {
-    const { recoverExpiredReleaseClaims } = await import("@/lib/spaces/release-recovery");
+    const { recoverExpiredReleaseClaims } =
+      await import("@/lib/spaces/release-recovery");
     const released = await recoverExpiredReleaseClaims(getDb());
-    if (released.scanned) log.info(released, "system_sweep release claim reconciliation");
-    errors.push(...released.errors.map((id) => `release claim recovery failed: ${id}`));
+
+    if (released.scanned)
+      log.info(released, "system_sweep release claim reconciliation");
+    errors.push(
+      ...released.errors.map((id) => `release claim recovery failed: ${id}`),
+    );
   } catch (error) {
     const message = "release claim recovery failed";
+
     errors.push(message);
     bundleErrors.push(message);
-    log.error({ errorType: error instanceof Error ? error.name : typeof error }, message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
   }
 
   if (process.env.MAISTER_STAND_AUTHORITY_PORT) {
@@ -481,6 +490,7 @@ export async function runSystemSweep(
     await reconcileProductArtifactPublications(getDb());
   } catch (error) {
     const message = "product artifact publication reconciliation failed";
+
     errors.push(message);
     bundleErrors.push(message);
     log.error(
@@ -623,6 +633,7 @@ export async function runSystemSweep(
     executionHost = await executionCommandReconcilePass();
     errors.push(...executionHost.commands.errors);
     const { recoverAddressedFlowStop } = await import("@/lib/runs/stop");
+
     await recoverAddressedFlowStop(getDb());
   } catch (err) {
     const message = errorMessage(err);
@@ -638,16 +649,30 @@ export async function runSystemSweep(
 
   for (const endpoint of configuredAdditionalExecutionEndpoints()) {
     const sampledAt = new Date();
+
     try {
-      const health = await pinnedExecutionHostTransport(endpoint).platformStatus();
-      if (health.kind === "ready" && health.health.host?.hostKey === endpoint.hostKey && health.health.stream) {
+      const health =
+        await pinnedExecutionHostTransport(endpoint).platformStatus();
+
+      if (
+        health.kind === "ready" &&
+        health.health.host?.hostKey === endpoint.hostKey &&
+        health.health.stream
+      ) {
         await recordHostPressureSample({
-          db: getDb(), hostKey: endpoint.hostKey, stream: health.health.stream, sampledAt, logger: log,
+          db: getDb(),
+          hostKey: endpoint.hostKey,
+          stream: health.health.stream,
+          sampledAt,
+          logger: log,
         });
       }
     } catch (error) {
       errors.push(`peer host pressure sample failed: ${errorMessage(error)}`);
-      log.warn({ hostKey: endpoint.hostKey, error: errorMessage(error) }, "peer host pressure sample failed");
+      log.warn(
+        { hostKey: endpoint.hostKey, error: errorMessage(error) },
+        "peer host pressure sample failed",
+      );
     }
   }
 

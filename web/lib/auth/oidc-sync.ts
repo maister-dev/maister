@@ -255,7 +255,9 @@ async function reconcileProjectMemberships(
     desiredByProjectId.set(projectId, mapped.role);
   }
 
-  const existingByProjectId = new Map(existingRows.map((r) => [r.projectId, r]));
+  const existingByProjectId = new Map(
+    existingRows.map((r) => [r.projectId, r]),
+  );
   const actorTag = `oidc:${provider.id}`;
 
   let added = 0;
@@ -366,7 +368,8 @@ async function upsertEncryptedAccount(
     now,
   } = params;
 
-  const accountType = tokens.type ?? (provider.kind === "github" ? "oauth" : "oidc");
+  const accountType =
+    tokens.type ?? (provider.kind === "github" ? "oauth" : "oidc");
   const resolvedIssuer =
     issuer ?? (provider.kind === "oidc" ? provider.issuer : null);
 
@@ -462,7 +465,11 @@ export async function reconcileOidcSignIn(
     resolvedProjects,
     filterRes.groups,
   );
-  const encrypted = encryptIncomingTokens(provider.id, providerAccountId, tokens);
+  const encrypted = encryptIncomingTokens(
+    provider.id,
+    providerAccountId,
+    tokens,
+  );
   const now = new Date();
   const actorTag = `oidc:${provider.id}`;
 
@@ -570,7 +577,8 @@ export async function reconcileOidcSignIn(
                   }
                 : {}),
               lastAuthProvider: provider.id,
-              lastLoginAt: finalStatus === "active" ? now : existingUser.lastLoginAt,
+              lastLoginAt:
+                finalStatus === "active" ? now : existingUser.lastLoginAt,
               updatedAt: now,
             })
             .where(eq(users.id, existingUser.id));
@@ -724,7 +732,8 @@ export async function reconcileOidcSignIn(
                 }
               : {}),
             lastAuthProvider: provider.id,
-            lastLoginAt: finalStatus === "active" ? now : existingByEmail.lastLoginAt,
+            lastLoginAt:
+              finalStatus === "active" ? now : existingByEmail.lastLoginAt,
             updatedAt: now,
           })
           .where(eq(users.id, existingByEmail.id));

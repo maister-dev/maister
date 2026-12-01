@@ -29,6 +29,14 @@ change roles, reset passwords, activate accounts, and disable accounts. MAIster
 blocks administrators from disabling or demoting themselves and stops removal
 of the last active global administrator.
 
+When single sign-on (OIDC or GitHub OAuth2) is configured, accounts created via
+a trusted identity provider can activate automatically (`auto_active`) or land
+in `pending` awaiting review (`pending_approval`). **Users** shows each user's
+connected identity provider(s), locks global role changes when the role is
+synced on login by the IdP, and hides local password reset for SSO-only
+accounts without a local password. See [Single sign-on (OIDC & OAuth2)](/administration/oidc-and-sso)
+for details.
+
 ## Global and project roles
 
 Global roles are `viewer`, `member`, and `admin`. Project roles are `viewer`,
@@ -134,6 +142,8 @@ operation set and still enforces the agent-chain depth limit.
 
 ## Related guides
 
+- [Single sign-on (OIDC & OAuth2)](/administration/oidc-and-sso)
+- [Identity provider recipes](/administration/oidc-providers)
 - [Project workspace](/product-tour/project-workspace)
 - [MCP servers and secret references](/administration/mcp-and-secrets)
 - [Human-in-the-loop](/guides/human-in-the-loop)

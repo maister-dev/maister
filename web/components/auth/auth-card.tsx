@@ -235,10 +235,7 @@ export function AuthCard({
       ) : null}
 
       {isLogin && hasProviders ? (
-        <div
-          className="flex flex-col gap-2.5"
-          data-testid="sso-providers"
-        >
+        <div className="flex flex-col gap-2.5" data-testid="sso-providers">
           {providers.map((provider) => (
             <Button
               key={provider.id}

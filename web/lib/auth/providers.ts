@@ -66,7 +66,9 @@ export async function resolveGithubVerifiedPrimaryEmail(
 
     const parsed = entries.filter(
       (e): e is GithubEmailEntry =>
-        typeof e === "object" && e !== null && typeof (e as GithubEmailEntry).email === "string",
+        typeof e === "object" &&
+        e !== null &&
+        typeof (e as GithubEmailEntry).email === "string",
     );
 
     const primary = parsed.find((e) => e.primary === true);

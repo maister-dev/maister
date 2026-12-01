@@ -223,7 +223,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
 
           if (!row) {
             log.warn(
-              { userId: token.id, authProvider: token.authProvider, reason: "user_missing" },
+              {
+                userId: token.id,
+                authProvider: token.authProvider,
+                reason: "user_missing",
+              },
               "[auth.jwt] user gone — invalidating session",
             );
 

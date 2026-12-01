@@ -115,7 +115,9 @@ describe("OIDC claim extraction and role mapping (OIDC-R05)", () => {
       }),
     ).toEqual({ allowed: true, groups: ["engineering"] });
 
-    expect(resolveGlobalRole(provider, { realm_access: { roles: [] } })).toEqual({
+    expect(
+      resolveGlobalRole(provider, { realm_access: { roles: [] } }),
+    ).toEqual({
       ok: false,
       reason: "role_required",
     });

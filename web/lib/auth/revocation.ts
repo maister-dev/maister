@@ -14,7 +14,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-const { oidcLogoutJtiCache, oidcLogoutRevocations } = schema;
+const { oidcLogoutRevocations } = schema;
 
 function db(): NodePgDatabase<typeof schema> {
   return getDb();

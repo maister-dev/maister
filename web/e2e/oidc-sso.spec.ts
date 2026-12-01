@@ -115,9 +115,7 @@ test.describe.serial("OIDC / Keycloak SSO end-to-end (E2E-OIDC-12)", () => {
     await expect(adminRow).toBeVisible();
     await expect(adminRow).toContainText("keycloak");
     await adminRow.getByRole("button", { name: /edit/i }).click();
-    await expect(
-      adminPage.getByTestId("role-idp-managed-hint"),
-    ).toBeVisible();
+    await expect(adminPage.getByTestId("role-idp-managed-hint")).toBeVisible();
     await expect(
       adminPage.getByTestId("password-idp-managed-hint"),
     ).toBeVisible();
@@ -145,9 +143,9 @@ test.describe.serial("OIDC / Keycloak SSO end-to-end (E2E-OIDC-12)", () => {
     await expect(connectedCard).toBeVisible();
     await expect(connectedCard).toContainText("Keycloak");
     await expect(connectedCard).toContainText(MEMBER_PERSONA.email);
-    await expect(
-      memberPage.locator('a[href="/account/password"]'),
-    ).toHaveCount(0);
+    await expect(memberPage.locator('a[href="/account/password"]')).toHaveCount(
+      0,
+    );
 
     // /account/password shows provider-managed notice instead of password form
     await memberPage.goto(`${oidcWeb.url}/account/password`);
@@ -182,9 +180,9 @@ test.describe.serial("OIDC / Keycloak SSO end-to-end (E2E-OIDC-12)", () => {
     await memberPage
       .getByRole("button", { name: new RegExp(MEMBER_PERSONA.name) })
       .click();
-    await expect(
-      memberPage.locator('a[href="/account/password"]'),
-    ).toHaveCount(0);
+    await expect(memberPage.locator('a[href="/account/password"]')).toHaveCount(
+      0,
+    );
     await memberPage.getByRole("button", { name: /sign out/i }).click();
 
     await memberPage.waitForURL(/\/login/, { timeout: 30_000 });

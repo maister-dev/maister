@@ -26,15 +26,17 @@ function makeProvider(
 describe("OIDC discovery cache (OIDC-R10)", () => {
   it("deduplicates concurrent fetches (singleflight), caches within TTL, and respects explicit endpoint overrides", async () => {
     let nowMs = 1_000_000;
-    const fetchMock = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          issuer: "https://idp.example.com/realms/maister",
-          jwks_uri: "https://idp.example.com/realms/maister/certs",
-          end_session_endpoint: "https://idp.example.com/realms/maister/logout",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            issuer: "https://idp.example.com/realms/maister",
+            jwks_uri: "https://idp.example.com/realms/maister/certs",
+            end_session_endpoint:
+              "https://idp.example.com/realms/maister/logout",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
     );
 
     const cache = createOidcDiscoveryCache({

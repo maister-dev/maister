@@ -1,5 +1,6 @@
-import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+
+import { createServer, type Server } from "node:http";
 
 import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -23,8 +24,7 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-const BACKCHANNEL_EVENT =
-  "http://schemas.openid.net/event/backchannel-logout";
+const BACKCHANNEL_EVENT = "http://schemas.openid.net/event/backchannel-logout";
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase<typeof schemaModule>;
@@ -105,11 +105,13 @@ beforeAll(async () => {
           end_session_endpoint: `${issuerUrl}/logout`,
         }),
       );
+
       return;
     }
     if (req.url === "/jwks") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ keys: [publicJwk] }));
+
       return;
     }
     res.writeHead(404);
@@ -169,12 +171,10 @@ beforeEach(async () => {
 
 describe("OIDC Back-Channel Logout 1.0 (integration)", () => {
   it("IT-OIDC-09: accepts valid sid logout_token, revokes only matching sid, and prunes expired rows in bounded batches", async () => {
-    const { POST } = await import(
-      "@/app/api/auth/oidc/backchannel-logout/[providerId]/route"
-    );
-    const { isOidcSessionRevoked, pruneExpiredOidcLogoutRows } = await import(
-      "@/lib/auth/revocation"
-    );
+    const { POST } =
+      await import("@/app/api/auth/oidc/backchannel-logout/[providerId]/route");
+    const { isOidcSessionRevoked, pruneExpiredOidcLogoutRows } =
+      await import("@/lib/auth/revocation");
 
     const token = await signLogoutToken({
       sub: "user-sub-1",
@@ -240,9 +240,8 @@ describe("OIDC Back-Channel Logout 1.0 (integration)", () => {
   });
 
   it("IT-EDGE-OIDC-12: sub-only logout revokes older sessionIssuedAtMs while allowing fresh re-login 50ms later", async () => {
-    const { POST } = await import(
-      "@/app/api/auth/oidc/backchannel-logout/[providerId]/route"
-    );
+    const { POST } =
+      await import("@/app/api/auth/oidc/backchannel-logout/[providerId]/route");
     const { isOidcSessionRevoked } = await import("@/lib/auth/revocation");
 
     const beforeLogoutMs = Date.now() - 10;
@@ -267,9 +266,8 @@ describe("OIDC Back-Channel Logout 1.0 (integration)", () => {
   });
 
   it("IT-EDGE-OIDC-11: rejects unknown/disabled provider (404) and invalid/replayed/oversized/forged logout_tokens (400)", async () => {
-    const { POST } = await import(
-      "@/app/api/auth/oidc/backchannel-logout/[providerId]/route"
-    );
+    const { POST } =
+      await import("@/app/api/auth/oidc/backchannel-logout/[providerId]/route");
 
     // Unknown & disabled providers -> 404
     const unknownRes = await POST(
@@ -289,7 +287,11 @@ describe("OIDC Back-Channel Logout 1.0 (integration)", () => {
 
     // Wrong Content-Type -> 400
     const badCt = await POST(
-      makeFormRequest("keycloak", JSON.stringify({ logout_token: "abc" }), "application/json"),
+      makeFormRequest(
+        "keycloak",
+        JSON.stringify({ logout_token: "abc" }),
+        "application/json",
+      ),
       { params: Promise.resolve({ providerId: "keycloak" }) },
     );
 

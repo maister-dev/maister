@@ -107,7 +107,11 @@ export function createOidcDiscoveryCache(
 
     if (returnedIssuer !== provider.issuer) {
       log.warn(
-        { providerId: provider.id, expected: provider.issuer, actual: returnedIssuer },
+        {
+          providerId: provider.id,
+          expected: provider.issuer,
+          actual: returnedIssuer,
+        },
         "[auth-oidc-discovery.fetchDiscovery] issuer mismatch",
       );
       throw new MaisterError(

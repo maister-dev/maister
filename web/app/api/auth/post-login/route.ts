@@ -27,8 +27,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   }
 
   if (user.accountStatus !== "active") {
-    const reason =
-      user.accountStatus === "disabled" ? "disabled" : "pending";
+    const reason = user.accountStatus === "disabled" ? "disabled" : "pending";
 
     return NextResponse.redirect(
       new URL(`/api/auth/session-invalidated?reason=${reason}`, origin),

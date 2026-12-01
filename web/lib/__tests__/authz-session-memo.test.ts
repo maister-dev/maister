@@ -4,35 +4,40 @@
 // every call outside an RSC render.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { selectSpy, userRow, capturedCallbacks, sessionTokenState, revocationResult } =
-  vi.hoisted(() => ({
-    selectSpy: vi.fn(),
-    userRow: {
-      id: "user-1",
-      role: "member" as const,
-      accountStatus: "active" as const,
-      email: "member@example.test",
-      name: "Member",
-      mustChangePassword: false,
-    },
-    capturedCallbacks: {
-      jwt: null as
-        | ((args: {
-            token: Record<string, unknown>;
-            user?: unknown;
-          }) => Promise<Record<string, unknown> | null>)
-        | null,
-    },
-    sessionTokenState: {
-      authProvider: "credentials" as string | undefined,
-      oidcSub: undefined as string | undefined,
-      oidcSid: undefined as string | undefined,
-      sessionIssuedAtMs: undefined as number | undefined,
-    },
-    revocationResult: {
-      revoked: false,
-    },
-  }));
+const {
+  selectSpy,
+  userRow,
+  capturedCallbacks,
+  sessionTokenState,
+  revocationResult,
+} = vi.hoisted(() => ({
+  selectSpy: vi.fn(),
+  userRow: {
+    id: "user-1",
+    role: "member" as const,
+    accountStatus: "active" as const,
+    email: "member@example.test",
+    name: "Member",
+    mustChangePassword: false,
+  },
+  capturedCallbacks: {
+    jwt: null as
+      | ((args: {
+          token: Record<string, unknown>;
+          user?: unknown;
+        }) => Promise<Record<string, unknown> | null>)
+      | null,
+  },
+  sessionTokenState: {
+    authProvider: "credentials" as string | undefined,
+    oidcSub: undefined as string | undefined,
+    oidcSid: undefined as string | undefined,
+    sessionIssuedAtMs: undefined as number | undefined,
+  },
+  revocationResult: {
+    revoked: false,
+  },
+}));
 
 vi.mock("react", async (importActual) => {
   const { emulatedReactCache } =

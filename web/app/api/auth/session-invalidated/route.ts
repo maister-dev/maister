@@ -25,7 +25,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     ? rawReason
     : "session_revoked";
 
-  log.info({ reason }, "[api-auth-session-invalidated] clearing session cookies");
+  log.info(
+    { reason },
+    "[api-auth-session-invalidated] clearing session cookies",
+  );
 
   const target = new URL("/login", origin);
 

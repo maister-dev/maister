@@ -115,7 +115,10 @@ describe("/api/admin/users/[userId]", () => {
           details: { reason: "admin_user_role_idp_managed" },
         }),
       );
-      const roleRes = await PATCH(patchRequest({ role: "viewer" }), makeParams());
+      const roleRes = await PATCH(
+        patchRequest({ role: "viewer" }),
+        makeParams(),
+      );
 
       expect(roleRes.status).toBe(409);
       await expect(roleRes.json()).resolves.toMatchObject({

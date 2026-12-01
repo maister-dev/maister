@@ -285,8 +285,8 @@ preparation evidence and the supervisor owns the verified cache files.
   accountStatusUpdatedBy?,
   mustChangePassword: boolean,    // DEFAULT false; true forces a password change
   lastLoginAt?,                   // last successful sign-in timestamp
-  roleManagedByProvider?,         // (Designed, 0430, ADR-231) nullable provider id owning global role under sync_on_login
-  lastAuthProvider?,              // (Designed, 0430, ADR-231) "credentials" or external provider id
+  roleManagedByProvider?,         // (Implemented, 0430, ADR-231) nullable provider id owning global role under sync_on_login
+  lastAuthProvider?,              // (Implemented, 0430, ADR-231) "credentials" or external provider id
   createdAt,
   createdBy?,                     // audit (M-admin-surface, ADR-062) web-tier identity that created the row
   updatedAt?,                     // audit (M-admin-surface, ADR-062) last admin edit timestamp
@@ -329,7 +329,7 @@ the user to `/change-password` until they set a new password (cleared by the
 
 ## `accounts`
 
-(Introduced with the auth layer; upgraded in `0430_oidc_provider_support`, **Designed — ADR-231**.)
+(Introduced with the auth layer; upgraded in `0430_oidc_provider_support`, **Implemented — ADR-231**.)
 
 ```ts
 {
@@ -349,7 +349,7 @@ Stores external OIDC/OAuth2 provider account links managed transactionally by `w
 
 ## `oidc_logout_revocations`
 
-**(Designed — migration `0430_oidc_provider_support`, ADR-231.)** Durable OIDC Back-Channel Logout 1.0 revocation ledger checked on live OIDC sessions and pruned past `expires_at` by `system_sweep`.
+**(Implemented — migration `0430_oidc_provider_support`, ADR-231.)** Durable OIDC Back-Channel Logout 1.0 revocation ledger checked on live OIDC sessions and pruned past `expires_at` by `system_sweep`.
 
 ```ts
 {
@@ -367,7 +367,7 @@ CHECK `oidc_logout_revocations_target_check` enforces `(provider_account_id IS N
 
 ## `oidc_logout_jti_cache`
 
-**(Designed — migration `0430_oidc_provider_support`, ADR-231.)** Single-use `(provider, jti)` replay guard for OIDC Back-Channel Logout tokens; pruned past `expires_at` by `system_sweep`.
+**(Implemented — migration `0430_oidc_provider_support`, ADR-231.)** Single-use `(provider, jti)` replay guard for OIDC Back-Channel Logout tokens; pruned past `expires_at` by `system_sweep`.
 
 ```ts
 {
@@ -411,7 +411,7 @@ CHECK `oidc_logout_revocations_target_check` enforces `(provider_account_id IS N
   projectId,                      // FK -> projects.id (cascade)
   userId,                         // FK -> users.id (cascade)
   role: 'owner' | 'admin' | 'member' | 'viewer',
-  managedByProvider?,             // (Designed, 0430, ADR-231) NULL = manual, providerId = OIDC-synced
+  managedByProvider?,             // (Implemented, 0430, ADR-231) NULL = manual, providerId = OIDC-synced
   createdAt,
   addedBy?,                       // audit (M-admin-surface, ADR-062) web-tier identity that added the member
   updatedAt?,                     // audit (M-admin-surface, ADR-062) last role-change timestamp

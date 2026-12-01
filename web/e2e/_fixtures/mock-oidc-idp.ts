@@ -1,6 +1,7 @@
+import type { AddressInfo } from "node:net";
+
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
@@ -81,7 +82,10 @@ export async function startMockOidcIdp(
   const server: Server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", issuer || "http://127.0.0.1");
 
-    if (req.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
+    if (
+      req.method === "GET" &&
+      url.pathname === "/.well-known/openid-configuration"
+    ) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
@@ -97,12 +101,14 @@ export async function startMockOidcIdp(
           code_challenge_methods_supported: ["S256"],
         }),
       );
+
       return;
     }
 
     if (req.method === "GET" && url.pathname === "/jwks") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ keys: [publicJwk] }));
+
       return;
     }
 
@@ -117,6 +123,7 @@ export async function startMockOidcIdp(
       if (!redirectUri) {
         res.writeHead(400);
         res.end("missing redirect_uri");
+
         return;
       }
 
@@ -139,6 +146,7 @@ export async function startMockOidcIdp(
 
       res.writeHead(302, { location: target.toString() });
       res.end();
+
       return;
     }
 
@@ -152,6 +160,7 @@ export async function startMockOidcIdp(
       if (!issued) {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "invalid_grant" }));
+
         return;
       }
 
@@ -163,6 +172,7 @@ export async function startMockOidcIdp(
         if (computed !== issued.codeChallenge) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "invalid_grant" }));
+
           return;
         }
       }
@@ -179,7 +189,8 @@ export async function startMockOidcIdp(
         email_verified: issued.persona.emailVerified ?? true,
         name: issued.persona.name,
         preferred_username:
-          issued.persona.preferredUsername ?? issued.persona.email.split("@")[0],
+          issued.persona.preferredUsername ??
+          issued.persona.email.split("@")[0],
         sid: issued.sid,
         realm_access: { roles: issued.persona.roles },
         groups: issued.persona.groups ?? [],
@@ -201,6 +212,7 @@ export async function startMockOidcIdp(
           expires_in: 3600,
         }),
       );
+
       return;
     }
 
@@ -212,6 +224,7 @@ export async function startMockOidcIdp(
       if (!issued) {
         res.writeHead(401);
         res.end();
+
         return;
       }
 
@@ -229,6 +242,7 @@ export async function startMockOidcIdp(
           groups: issued.persona.groups ?? [],
         }),
       );
+
       return;
     }
 
@@ -246,11 +260,13 @@ export async function startMockOidcIdp(
       if (postLogoutRedirectUri) {
         res.writeHead(302, { location: postLogoutRedirectUri });
         res.end();
+
         return;
       }
 
       res.writeHead(200, { "content-type": "text/plain" });
       res.end("logged out");
+
       return;
     }
 

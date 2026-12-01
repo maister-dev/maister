@@ -457,7 +457,9 @@ export const accounts = pgTable(
       withTimezone: true,
       mode: "date",
     }),
-    syncedClaimsSummary: jsonb("synced_claims_summary").$type<OidcSyncedClaimsSummary>(),
+    syncedClaimsSummary: jsonb(
+      "synced_claims_summary",
+    ).$type<OidcSyncedClaimsSummary>(),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.provider, t.providerAccountId] }),

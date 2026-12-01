@@ -2,6 +2,7 @@ import "server-only";
 
 import type { ProjectRole } from "@/lib/db/schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { ProjectMemberErrorReason } from "@/lib/project-member-error";
 
 import { randomUUID } from "node:crypto";
 
@@ -12,7 +13,6 @@ import { isActiveSyncOnLoginProvider } from "@/lib/auth/config";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import type { ProjectMemberErrorReason } from "@/lib/project-member-error";
 import { cancelClarificationsForRecipientWithoutProjectAccess } from "@/lib/tasks/clarification-requests";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 

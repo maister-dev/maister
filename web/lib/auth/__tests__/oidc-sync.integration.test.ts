@@ -1,3 +1,8 @@
+import type {
+  GithubProviderConfig,
+  OidcProviderConfig,
+} from "@/lib/auth/config";
+
 import { randomUUID } from "node:crypto";
 
 import { and, eq, sql } from "drizzle-orm";
@@ -11,11 +16,6 @@ import {
   it,
   vi,
 } from "vitest";
-
-import type {
-  GithubProviderConfig,
-  OidcProviderConfig,
-} from "@/lib/auth/config";
 
 import * as schemaModule from "@/lib/db/schema";
 import { hashPassword } from "@/lib/password";
@@ -71,7 +71,8 @@ function makeKeycloakProvider(
     defaultRole: "viewer",
     requireMappedRole: false,
     projectRoleClaims: ["groups"],
-    projectRolePattern: "^/projects/(?<slug>[a-z0-9-]+)/(?<role>owner|admin|member|viewer)$",
+    projectRolePattern:
+      "^/projects/(?<slug>[a-z0-9-]+)/(?<role>owner|admin|member|viewer)$",
     projectRoleMap: {},
     syncProfileOnLogin: true,
     federatedLogout: true,
@@ -111,7 +112,11 @@ async function waitForAdvisoryWaiter(
     `);
     const rows = res.rows as Array<{ query?: string }>;
 
-    if (rows.some((r) => (r.query ?? "").includes(queryFragment) || rows.length > 0)) {
+    if (
+      rows.some(
+        (r) => (r.query ?? "").includes(queryFragment) || rows.length > 0,
+      )
+    ) {
       return true;
     }
 
@@ -372,7 +377,10 @@ describe("reconcileOidcSignIn (integration)", () => {
         providerAccountId: "sub-1",
         email: "dave@evil.com",
         emailVerified: true,
-        claims: { groups: ["engineering"], realm_access: { roles: ["maister-member"] } },
+        claims: {
+          groups: ["engineering"],
+          realm_access: { roles: ["maister-member"] },
+        },
         tokens: {},
       }),
     ).resolves.toEqual({ ok: false, error: "domain_not_allowed" });
@@ -383,7 +391,10 @@ describe("reconcileOidcSignIn (integration)", () => {
         providerAccountId: "sub-1",
         email: "dave@acme.com",
         emailVerified: true,
-        claims: { groups: ["sales"], realm_access: { roles: ["maister-member"] } },
+        claims: {
+          groups: ["sales"],
+          realm_access: { roles: ["maister-member"] },
+        },
         tokens: {},
       }),
     ).resolves.toEqual({ ok: false, error: "group_required" });
@@ -575,10 +586,7 @@ describe("reconcileOidcSignIn (integration)", () => {
       email: "proj@acme.com",
       emailVerified: true,
       claims: {
-        groups: [
-          "/projects/alpha/viewer",
-          "/projects/manual-proj/viewer",
-        ],
+        groups: ["/projects/alpha/viewer", "/projects/manual-proj/viewer"],
       },
       tokens: {},
     });
@@ -601,7 +609,10 @@ describe("reconcileOidcSignIn (integration)", () => {
 
     // Clarifications on both downgraded alpha and removed beta were cancelled
     const clars = await db
-      .select({ id: schema.taskClarifications.id, status: schema.taskClarifications.status })
+      .select({
+        id: schema.taskClarifications.id,
+        status: schema.taskClarifications.status,
+      })
       .from(schema.taskClarifications)
       .where(eq(schema.taskClarifications.recipientUserId, userId));
 

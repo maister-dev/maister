@@ -4,7 +4,7 @@
 
 The **OIDC and OAuth2 federation** domain governs external identity-provider configuration, just-in-time user provisioning, verified-email account linking, encrypted IdP token persistence, global and project role synchronization, RP-Initiated Logout, OIDC Back-Channel Logout 1.0 session revocation, and loop-free browser session invalidation. Local credentials lifecycle and personal API tokens remain in [`identity-access.md`](identity-access.md); manual project roster management remains in [`project-membership.md`](project-membership.md); company grants (`company_grants`) remain explicit administrator grants outside OIDC sync.
 
-Status: **Designed** ([ADR-231](../decisions/adr-231.md), migration `0430_oidc_provider_support`).
+Status: **Implemented** ([ADR-231](../decisions/adr-231.md), migration `0430_oidc_provider_support`).
 
 ## Domain entities
 
@@ -36,7 +36,7 @@ stateDiagram-v2
 
 ## Process flows
 
-### OIDC / GitHub sign-in, JIT provisioning, linking and role sync (`OIDC-T01`–`T04`) (Designed)
+### OIDC / GitHub sign-in, JIT provisioning, linking and role sync (`OIDC-T01`–`T04`) (Implemented)
 
 `reconcileOidcSignIn` executes inside one PostgreSQL transaction as the sole writer for external sign-ins (Auth.js operates in pure JWT mode without `DrizzleAdapter` double-writes).
 
@@ -80,7 +80,7 @@ sequenceDiagram
     end
 ```
 
-### OIDC Back-Channel Logout 1.0 and loop-free invalidation (`OIDC-T05`, `OIDC-T08`) (Designed)
+### OIDC Back-Channel Logout 1.0 and loop-free invalidation (`OIDC-T05`, `OIDC-T08`) (Implemented)
 
 The IdP posts a signed `logout_token` directly to MAIster; subsequent browser requests detect the revocation on the live DB lookup and clear stale cookies cleanly before landing on `/login`.
 
@@ -109,7 +109,7 @@ sequenceDiagram
     Inv-->>U: Expire Auth.js cookies + 302 /login?error=session_revoked
 ```
 
-### RP-Initiated Federated Logout (`OIDC-T06`) (Designed)
+### RP-Initiated Federated Logout (`OIDC-T06`) (Implemented)
 
 Local session termination always commits before redirecting to the external IdP, ensuring fail-closed logout even when discovery or token decryption fails.
 
@@ -157,7 +157,7 @@ sequenceDiagram
 | `OIDC-R15` | `/admin/users` and Project Members surface provider badges, enforce IdP-managed locks (`409 PRECONDITION` + allow-listed `details.reason`), and keep EN/RU i18n (`CLIENT_NAMESPACES`) in parity. | `web/lib/users.ts`, `web/lib/project-members.ts`, `web/lib/project-member-error.ts`, UI + messages |
 | `OIDC-R16` | Separate dev-mode Keycloak compose overlay (`compose.keycloak.yml`, `deploy/keycloak/realm-maister.json`, `.env.keycloak.example`), env templates, and EN + RU Mintlify guides. | `compose.keycloak.yml`, `deploy/keycloak/*`, `.env.example`, `site-docs/` |
 
-## Refusal and precondition allow-list (Designed)
+## Refusal and precondition allow-list (Implemented)
 
 | Gate | Allow-list condition | Refusal outcome | Enforcement point |
 | --- | --- | --- | --- |
@@ -173,18 +173,18 @@ sequenceDiagram
 
 ## Expectations
 
-- **OIDC-01:** Unset `MAISTER_AUTH_PROVIDERS` and `MAISTER_OIDC_ISSUER` MUST preserve default local-DB auth (`localLoginEnabled=true`, `localRegistrationEnabled=true`) with zero extra revocation queries on `"credentials"` sessions (enforced by `parseAuthConfig` and `authz-session-memo.test.ts`). `(Designed)`
-- **OIDC-02:** Conflicting shorthand+JSON env, duplicate/reserved provider IDs, `github` federated/backchannel flags, or zero enabled auth methods MUST fail closed with `MaisterError("CONFIG")` (enforced by `parseAuthConfig`). `(Designed)`
-- **OIDC-03:** Persisted `accounts.{access_token,refresh_token,id_token}` MUST be AES-256-GCM encrypted (`enc:v1:...`) with row+field AAD; plaintext IdP tokens MUST NEVER appear in Postgres, JWT cookies, API responses, or logs (enforced by `token-crypto.ts` and `oidc-sync.ts`). `(Designed)`
-- **OIDC-04:** External sign-in MUST resolve immutable `(accounts.provider, accounts.provider_account_id)` before email, and email-based linking MUST obey `linkByEmail` (`verified_only` requiring `email_verified=true` and non-disabled target, or `never` refusing `link_conflict`) (enforced by `reconcileOidcSignIn`). `(Designed)`
-- **OIDC-05:** Access filters (`allowedDomains`, `requiredGroups`, `requireMappedRole`), `provisioningMode`, and the local `account_status='disabled'` block MUST refuse unauthorized sign-ins before mutating active authority (enforced by `reconcileOidcSignIn`). `(Designed)`
-- **OIDC-06:** Global role extraction MUST reject prototype-pollution segments (`__proto__`, `constructor`, `prototype`), apply highest-privilege wins (`admin > member > viewer`), and serialize admin demotions on `pg_advisory_xact_lock('admin-user-active-admin')` so OIDC sync NEVER removes the last active global admin (enforced by `oidc-claims.ts` and `oidc-sync.ts`). `(Designed)`
-- **OIDC-07:** Project membership sync MUST mutate only rows with `project_members.managed_by_provider = providerId`, leave manual (`NULL`) rows untouched, and cancel pending clarifications on removal or downgrade to `viewer` in the same transaction (enforced by `oidc-sync.ts`). `(Designed)`
-- **OIDC-08:** `reconcileOidcSignIn` MUST be the sole transactional writer for external sign-ins (Auth.js omits `DrizzleAdapter`), serializing concurrent first-time sign-ins per normalized email via `pg_advisory_xact_lock` (enforced by `web/auth.ts` and `oidc-sync.ts`). `(Designed)`
-- **OIDC-09:** `POST /api/auth/oidc/backchannel-logout/{providerId}` MUST enforce a 16 KiB form body cap, verify asymmetric JWKS signatures (`RS*/PS*/ES*/EdDSA`) and BCL 1.0 §2.4 claims, reject replayed `(provider, jti)` with `400`, and persist `oidc_logout_revocations` + `oidc_logout_jti_cache` atomically with `Cache-Control: no-store` (enforced by `oidc-backchannel-logout.ts` and route handler). `(Designed)`
-- **OIDC-10:** Live session checks (`auth.ts` `jwt` callback and `getSessionUser()`) MUST enforce `oidc_logout_revocations` using millisecond `sessionIssuedAtMs` (memoized per render via React `cache`) and route revoked/inactive browser sessions through cookie-clearing `GET /api/auth/session-invalidated` with zero redirect loops (enforced by `revocation.ts`, `authz.ts`, `proxy.ts`, and `AppLayout`). `(Designed)`
-- **OIDC-11:** RP-Initiated Logout MUST clear the local Auth.js session cookie before redirecting to a validated `end_session_endpoint`, falling back cleanly to `/login` on discovery or decrypt error (enforced by `signOutUser` and `federated-logout.ts`). `(Designed)`
-- **OIDC-12:** OIDC-only accounts (`password_hash IS NULL`) MUST refuse self-service and admin password writes; active `sync_on_login` global/project roles MUST refuse manual edits (`409 PRECONDITION`) while keeping admin Activate/Disable available and honoring `NAV-02` role landing via `GET /api/auth/post-login` (enforced by `updateAccountPassword`, `updateAdminUser`, `project-members.ts`, and `post-login` route). `(Designed)`
+- **OIDC-01:** Unset `MAISTER_AUTH_PROVIDERS` and `MAISTER_OIDC_ISSUER` MUST preserve default local-DB auth (`localLoginEnabled=true`, `localRegistrationEnabled=true`) with zero extra revocation queries on `"credentials"` sessions (enforced by `parseAuthConfig` and `authz-session-memo.test.ts`). `(Implemented)`
+- **OIDC-02:** Conflicting shorthand+JSON env, duplicate/reserved provider IDs, `github` federated/backchannel flags, or zero enabled auth methods MUST fail closed with `MaisterError("CONFIG")` (enforced by `parseAuthConfig`). `(Implemented)`
+- **OIDC-03:** Persisted `accounts.{access_token,refresh_token,id_token}` MUST be AES-256-GCM encrypted (`enc:v1:...`) with row+field AAD; plaintext IdP tokens MUST NEVER appear in Postgres, JWT cookies, API responses, or logs (enforced by `token-crypto.ts` and `oidc-sync.ts`). `(Implemented)`
+- **OIDC-04:** External sign-in MUST resolve immutable `(accounts.provider, accounts.provider_account_id)` before email, and email-based linking MUST obey `linkByEmail` (`verified_only` requiring `email_verified=true` and non-disabled target, or `never` refusing `link_conflict`) (enforced by `reconcileOidcSignIn`). `(Implemented)`
+- **OIDC-05:** Access filters (`allowedDomains`, `requiredGroups`, `requireMappedRole`), `provisioningMode`, and the local `account_status='disabled'` block MUST refuse unauthorized sign-ins before mutating active authority (enforced by `reconcileOidcSignIn`). `(Implemented)`
+- **OIDC-06:** Global role extraction MUST reject prototype-pollution segments (`__proto__`, `constructor`, `prototype`), apply highest-privilege wins (`admin > member > viewer`), and serialize admin demotions on `pg_advisory_xact_lock('admin-user-active-admin')` so OIDC sync NEVER removes the last active global admin (enforced by `oidc-claims.ts` and `oidc-sync.ts`). `(Implemented)`
+- **OIDC-07:** Project membership sync MUST mutate only rows with `project_members.managed_by_provider = providerId`, leave manual (`NULL`) rows untouched, and cancel pending clarifications on removal or downgrade to `viewer` in the same transaction (enforced by `oidc-sync.ts`). `(Implemented)`
+- **OIDC-08:** `reconcileOidcSignIn` MUST be the sole transactional writer for external sign-ins (Auth.js omits `DrizzleAdapter`), serializing concurrent first-time sign-ins per normalized email via `pg_advisory_xact_lock` (enforced by `web/auth.ts` and `oidc-sync.ts`). `(Implemented)`
+- **OIDC-09:** `POST /api/auth/oidc/backchannel-logout/{providerId}` MUST enforce a 16 KiB form body cap, verify asymmetric JWKS signatures (`RS*/PS*/ES*/EdDSA`) and BCL 1.0 §2.4 claims, reject replayed `(provider, jti)` with `400`, and persist `oidc_logout_revocations` + `oidc_logout_jti_cache` atomically with `Cache-Control: no-store` (enforced by `oidc-backchannel-logout.ts` and route handler). `(Implemented)`
+- **OIDC-10:** Live session checks (`auth.ts` `jwt` callback and `getSessionUser()`) MUST enforce `oidc_logout_revocations` using millisecond `sessionIssuedAtMs` (memoized per render via React `cache`) and route revoked/inactive browser sessions through cookie-clearing `GET /api/auth/session-invalidated` with zero redirect loops (enforced by `revocation.ts`, `authz.ts`, `proxy.ts`, and `AppLayout`). `(Implemented)`
+- **OIDC-11:** RP-Initiated Logout MUST clear the local Auth.js session cookie before redirecting to a validated `end_session_endpoint`, falling back cleanly to `/login` on discovery or decrypt error (enforced by `signOutUser` and `federated-logout.ts`). `(Implemented)`
+- **OIDC-12:** OIDC-only accounts (`password_hash IS NULL`) MUST refuse self-service and admin password writes; active `sync_on_login` global/project roles MUST refuse manual edits (`409 PRECONDITION`) while keeping admin Activate/Disable available and honoring `NAV-02` role landing via `GET /api/auth/post-login` (enforced by `updateAccountPassword`, `updateAdminUser`, `project-members.ts`, and `post-login` route). `(Implemented)`
 
 ## Edge cases
 

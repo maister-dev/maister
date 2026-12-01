@@ -492,7 +492,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
 
 > **Exit criteria:** EN + RU Mintlify docs pass `pnpm site-docs:validate`; all Phase 0 specs & traceability rows flipped to `Implemented`; `pnpm validate:docs:all`, `pnpm validate:contracts` (including `validate:oidc-coverage`), `typecheck`, `lint`, `test:unit`, `test:integration`, and `test:e2e` are all green.
 
-- [ ] **T23. Author EN + RU public Mintlify OIDC configuration & IdP recipe guides (`OIDC-R16`)** (depends on T20, T21, T22)
+- [x] **T23. Author EN + RU public Mintlify OIDC configuration & IdP recipe guides (`OIDC-R16`)** (depends on T20, T21, T22)
   - **Deliverable:**
     - Create `site-docs/administration/oidc-and-sso.md` + Russian parity `site-docs/ru/administration/oidc-and-sso.md`:
       - Topologies: Local DB only (default), Hybrid (SSO + break-glass local admin, self-signup off), OIDC-only.
@@ -510,7 +510,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `site-docs/administration/oidc-and-sso.md`, `site-docs/ru/administration/oidc-and-sso.md`, `site-docs/administration/oidc-providers.md`, `site-docs/ru/administration/oidc-providers.md`, `site-docs/administration/users-tokens-and-access.md`, `site-docs/ru/administration/users-tokens-and-access.md`, `site-docs/docs.json`.
   - **Logging requirements:** Include a troubleshooting section showing how `LOG_LEVEL=debug` traces `auth-config`, `auth-oidc-claims`, `auth-oidc-sync`, and `auth-backchannel-logout` safely without exposing secrets.
 
-- [ ] **T24. Flip Phase 0 specs & traceability matrix to `Implemented` and run full validation suite (`OIDC-R01`–`R16`)** (depends on T22, T23)
+- [x] **T24. Flip Phase 0 specs & traceability matrix to `Implemented` and run full validation suite (`OIDC-R01`–`R16`)** (depends on T22, T23)
   - **Deliverable:**
     - Flip `Designed` / `Planned` → `Implemented` in `docs/decisions/adr-231.md`, `docs/decisions.md`, `docs/system-analytics/oidc-federation.md`, `docs/system-analytics/oidc-federation-traceability.md` (ensuring every primary test title resolves verbatim!), `docs/database-schema.md`, `docs/db/identity-access-domain.md`, `docs/db/README.md`, `docs/screens/{login,account,admin-users,chrome/top-nav,README}.md`, `AGENTS.md`, and `web/CLAUDE.md`.
     - Run and record green outputs for all gates:
@@ -525,7 +525,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** All Phase 0 spec docs listed above, `AGENTS.md`, `web/CLAUDE.md`.
   - **Logging requirements:** Confirm zero secret/token log leaks across test runs and zero ESLint errors.
 
-- [ ] **T25. Pre-merge rebase & ADR / migration renumber pass (`OIDC-R03`)** (depends on T24)
+- [x] **T25. Pre-merge rebase & ADR / migration renumber pass (`OIDC-R03`)** (depends on T24)
   - **Deliverable:**
     - Rebase onto latest `master` HEAD; inspect `max(### ADR-NNN)` in `master:docs/decisions.md` and `max(idx)` in `master:web/lib/db/migrations/meta/_journal.json`.
     - If `ADR-231` or `0430` collided with concurrent merges on `master`, renumber `docs/decisions/adr-<NNN>.md` + stub/index + all cross-references AND regenerate the migration triple (`SQL` + `_journal.json` + `<NNNN>_snapshot.json`) + `docs/db/erd.dbml`, then re-run `pnpm --filter maister-web db:generate` ("No schema changes"), `pnpm validate:docs:all`, and `pnpm validate:contracts`.

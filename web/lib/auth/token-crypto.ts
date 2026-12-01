@@ -58,7 +58,13 @@ function deriveKey(env: Record<string, string | undefined>): Buffer {
     }
 
     return Buffer.from(
-      hkdfSync("sha256", Buffer.from(dedicated, "utf8"), HKDF_SALT, HKDF_INFO, KEY_BYTES),
+      hkdfSync(
+        "sha256",
+        Buffer.from(dedicated, "utf8"),
+        HKDF_SALT,
+        HKDF_INFO,
+        KEY_BYTES,
+      ),
     );
   }
 
@@ -77,7 +83,13 @@ function deriveKey(env: Record<string, string | undefined>): Buffer {
   );
 
   return Buffer.from(
-    hkdfSync("sha256", Buffer.from(authSecret, "utf8"), HKDF_SALT, HKDF_INFO, KEY_BYTES),
+    hkdfSync(
+      "sha256",
+      Buffer.from(authSecret, "utf8"),
+      HKDF_SALT,
+      HKDF_INFO,
+      KEY_BYTES,
+    ),
   );
 }
 
@@ -88,7 +100,9 @@ function buildAad(ctx: AccountTokenCryptoContext): Buffer {
   );
 }
 
-export function isEncryptedAccountToken(value: string | null | undefined): boolean {
+export function isEncryptedAccountToken(
+  value: string | null | undefined,
+): boolean {
   return typeof value === "string" && value.startsWith(ENVELOPE_PREFIX);
 }
 
@@ -162,7 +176,11 @@ export function decryptAccountToken(
     return decrypted.toString("utf8");
   } catch {
     log.error(
-      { provider: ctx.provider, field: ctx.field, reason: "auth_tag_or_aad_mismatch" },
+      {
+        provider: ctx.provider,
+        field: ctx.field,
+        reason: "auth_tag_or_aad_mismatch",
+      },
       "[auth-token-crypto.decryptAccountToken] decryption failed",
     );
     throw new MaisterError(

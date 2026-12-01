@@ -23,7 +23,8 @@ describe("auth config parser (OIDC-R01)", () => {
       MAISTER_OIDC_CLIENT_SECRET: "super-secret-value",
       MAISTER_OIDC_ID: "keycloak",
       MAISTER_OIDC_NAME: "Corporate Keycloak",
-      MAISTER_OIDC_ROLE_CLAIM: "realm_access.roles,resource_access.maister-web.roles",
+      MAISTER_OIDC_ROLE_CLAIM:
+        "realm_access.roles,resource_access.maister-web.roles",
       MAISTER_OIDC_ROLE_MAP: JSON.stringify({
         admin: ["maister-admin"],
         member: ["maister-member"],

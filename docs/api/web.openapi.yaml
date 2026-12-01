@@ -7617,7 +7617,7 @@ paths:
           description: |
             Project not found or archived (`PRECONDITION`), IdP-managed row
             cannot be edited manually (`PRECONDITION` with `details.reason:
-            project_member_idp_managed`; Designed — ADR-231), or concurrent
+            project_member_idp_managed`; Implemented — ADR-231), or concurrent
             update race (`CONFLICT`).
           content:
             application/json:
@@ -7823,7 +7823,7 @@ paths:
 
         MAIster supports local credentials (default) plus optional env-configured
         OIDC (`kind: "oidc"`) and GitHub OAuth 2.0 (`kind: "github"`) providers
-        in pure JWT mode (Designed — ADR-231; `reconcileOidcSignIn` owns
+        in pure JWT mode (Implemented — ADR-231; `reconcileOidcSignIn` owns
         transactional `users`/`accounts`/`project_members` writes with AES-256-GCM
         encrypted tokens).
 
@@ -7908,7 +7908,7 @@ paths:
         "403":
           description: |
             Local user registration is disabled (`UNAUTHORIZED` with
-            `details.reason: local_registration_disabled`; Designed — ADR-231).
+            `details.reason: local_registration_disabled`; Implemented — ADR-231).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7926,7 +7926,7 @@ paths:
   /api/auth/post-login:
     get:
       tags: [auth]
-      summary: Resolve NAV-02 post-login landing redirect (Designed — ADR-231)
+      summary: Resolve NAV-02 post-login landing redirect (Implemented — ADR-231)
       description: |
         Resolves the signed-in user's role-appropriate landing route (`/` for
         global admins, `/work` for members/viewers, or a validated same-origin
@@ -7945,7 +7945,7 @@ paths:
   /api/auth/session-invalidated:
     get:
       tags: [auth]
-      summary: Clear stale Auth.js session cookies and redirect to login (Designed — ADR-231)
+      summary: Clear stale Auth.js session cookies and redirect to login (Implemented — ADR-231)
       description: |
         Expires Auth.js session cookies on revoked or disabled browser sessions
         and redirects to `/login?error=<reason>` so edge `proxy.ts` does not
@@ -7965,7 +7965,7 @@ paths:
   /api/auth/oidc/backchannel-logout/{providerId}:
     post:
       tags: [auth]
-      summary: OIDC Back-Channel Logout 1.0 receiver (Designed — ADR-231)
+      summary: OIDC Back-Channel Logout 1.0 receiver (Implemented — ADR-231)
       description: |
         Accepts `application/x-www-form-urlencoded` `logout_token` (body capped
         at 16 KiB) from a configured `kind: "oidc"` provider with
@@ -8075,7 +8075,7 @@ paths:
             `admin_user_self_disable`, `admin_user_self_demote`,
             `admin_user_last_active_admin`, `admin_user_missing`,
             `admin_user_role_idp_managed`, and `admin_user_password_idp_managed`
-            (the latter two Designed — ADR-231).
+            (the latter two Implemented — ADR-231).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }

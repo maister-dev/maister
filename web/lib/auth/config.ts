@@ -47,9 +47,7 @@ const SHORTHAND_KEYS = [
 ] as const;
 
 export type ProvisioningMode =
-  | "auto_active"
-  | "pending_approval"
-  | "existing_only";
+  "auto_active" | "pending_approval" | "existing_only";
 export type LinkByEmailMode = "verified_only" | "never";
 export type RoleSyncMode = "sync_on_login" | "initial_only" | "manual";
 
@@ -513,7 +511,9 @@ export function parseAuthConfig(
   env: Record<string, string | undefined> = process.env,
 ): AuthConfig {
   const hasJsonProviders = Boolean(env.MAISTER_AUTH_PROVIDERS?.trim());
-  const setShorthandKeys = SHORTHAND_KEYS.filter((k) => Boolean(env[k]?.trim()));
+  const setShorthandKeys = SHORTHAND_KEYS.filter((k) =>
+    Boolean(env[k]?.trim()),
+  );
   const hasShorthand = setShorthandKeys.length > 0;
 
   if (hasJsonProviders && hasShorthand) {
@@ -530,7 +530,9 @@ export function parseAuthConfig(
   let rawProviders: unknown[] = [];
 
   if (hasJsonProviders) {
-    log.debug("[auth-config.parseAuthConfig] loading MAISTER_AUTH_PROVIDERS JSON");
+    log.debug(
+      "[auth-config.parseAuthConfig] loading MAISTER_AUTH_PROVIDERS JSON",
+    );
     const parsedJson = parseJsonEnv(
       "MAISTER_AUTH_PROVIDERS",
       env.MAISTER_AUTH_PROVIDERS!,

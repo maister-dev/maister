@@ -124,7 +124,8 @@ export default async function AccountPage(): Promise<ReactElement> {
                 {t("connectedProvidersSub")}
               </p>
             </div>
-            {authSummary.isRoleIdpManaged && authSummary.roleManagedByProvider ? (
+            {authSummary.isRoleIdpManaged &&
+            authSummary.roleManagedByProvider ? (
               <span className="rounded-full border border-line bg-ivory px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-2">
                 {t("roleManagedByProvider", {
                   provider: authSummary.roleManagedByProvider,
@@ -143,13 +144,18 @@ export default async function AccountPage(): Promise<ReactElement> {
                     {linked.providerName}
                   </div>
                   <div className="mt-0.5 truncate font-mono text-[11px] text-mute">
-                    {linked.providerEmail ?? linked.providerUsername ?? linked.providerId}
+                    {linked.providerEmail ??
+                      linked.providerUsername ??
+                      linked.providerId}
                   </div>
                 </div>
                 {linked.lastSyncedAt ? (
                   <span className="font-mono text-[10.5px] text-mute">
                     {t("lastSyncedAt", {
-                      date: linked.lastSyncedAt.toISOString().slice(0, 16).replace("T", " "),
+                      date: linked.lastSyncedAt
+                        .toISOString()
+                        .slice(0, 16)
+                        .replace("T", " "),
                     })}
                   </span>
                 ) : null}

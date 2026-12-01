@@ -157,7 +157,9 @@ it("shows synced provider badge and disables role/remove buttons for IdP-managed
     ),
   );
 
-  expect(host.querySelector('[data-testid="idp-managed-badge"]')).not.toBeNull();
+  expect(
+    host.querySelector('[data-testid="idp-managed-badge"]'),
+  ).not.toBeNull();
   const changeBtn = findButton(host, "changeRole · Synced User");
   const removeBtn = findButton(host, "remove · Synced User");
 

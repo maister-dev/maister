@@ -63,10 +63,9 @@ describe("migration 0430_oidc_provider_support (OIDC-R03)", () => {
 
     const memberRow = await database.pool.query<{
       managed_by_provider: string | null;
-    }>(
-      `SELECT managed_by_provider FROM project_members WHERE id = $1`,
-      [existingMemberId],
-    );
+    }>(`SELECT managed_by_provider FROM project_members WHERE id = $1`, [
+      existingMemberId,
+    ]);
 
     expect(memberRow.rows[0]?.managed_by_provider).toBeNull();
 

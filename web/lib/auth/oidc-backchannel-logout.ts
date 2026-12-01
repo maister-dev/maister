@@ -66,8 +66,7 @@ function asNonEmptyString(value: unknown): string | null {
 }
 
 export type BackchannelLogoutResult =
-  | { ok: true; status: 200 }
-  | { ok: false; status: 400 | 404; reason: string };
+  { ok: true; status: 200 } | { ok: false; status: 400 | 404; reason: string };
 
 export function isBackchannelLogoutEnabledForProvider(
   providerId: string,
