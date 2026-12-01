@@ -7,6 +7,7 @@ import {
   CheckIcon,
   NoSymbolIcon,
   PencilSquareIcon,
+  PlusIcon,
 } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -318,6 +319,7 @@ export function PersonalTokensPanel({
           variant="primary"
           onClick={() => setCreateOpen(true)}
         >
+          <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           {t("actions.new")}
         </Button>
       </div>

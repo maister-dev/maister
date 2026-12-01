@@ -3,6 +3,7 @@
 import type { SchedulerJobKind } from "@/lib/db/schema";
 import type { ReactElement } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -102,6 +103,7 @@ export function SchedulerJobsTable({
             variant="primary"
             onClick={() => setCreating(true)}
           >
+            <PlusIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
             {t("newJob")}
           </Button>
         </div>

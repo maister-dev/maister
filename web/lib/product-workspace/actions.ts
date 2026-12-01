@@ -1,6 +1,9 @@
 "use server";
 
-import type { ConversationPage } from "./conversations";
+import type {
+  ArchivedProjectConversationGroup,
+  ConversationPage,
+} from "./conversations";
 import type { ProductWorkspaceMode } from "./preferences";
 
 import { refresh } from "next/cache";
@@ -10,7 +13,10 @@ import {
   readPinnedProductArtifact,
   type ProductArtifactLink,
 } from "./artifact-read";
-import { getProjectConversations } from "./conversations";
+import {
+  getArchivedProjectConversations,
+  getProjectConversations,
+} from "./conversations";
 import { setPersonalRunArchive, setWorkspaceMode } from "./preferences";
 
 import { requireActiveSession } from "@/lib/authz";
@@ -51,6 +57,21 @@ export async function readProjectConversations(
     log.warn(
       { projectId, code: isMaisterError(error) ? error.code : "CRASH" },
       "project conversation read failed",
+    );
+
+    return null;
+  }
+}
+
+export async function readArchivedProjectConversations(): Promise<
+  ArchivedProjectConversationGroup[] | null
+> {
+  try {
+    return await getArchivedProjectConversations();
+  } catch (error) {
+    log.warn(
+      { code: isMaisterError(error) ? error.code : "CRASH" },
+      "archived project conversations read failed",
     );
 
     return null;

@@ -567,7 +567,7 @@ export function CatalogImportPanel({
   return (
     <section
       aria-label={t("open")}
-      className="flex w-full flex-col gap-2 rounded-lg border border-line bg-paper p-3"
+      className="flex w-full flex-col gap-2.5 rounded-lg border border-line bg-paper p-3 font-sans text-[12.5px] text-ink"
       data-testid="catalog-panel"
     >
       <div className="flex gap-2">
@@ -576,6 +576,7 @@ export function CatalogImportPanel({
           className="min-w-0 grow"
           disabled={applying}
           placeholder={t("search")}
+          size="sm"
           value={q}
           onChange={query}
         />
@@ -591,18 +592,32 @@ export function CatalogImportPanel({
           {t("close")}
         </Button>
       </div>
-      {dirty ? <p role="status">{t("dirty")}</p> : null}
-      {searching ? <p role="status">{t("searching")}</p> : null}
+      {dirty ? (
+        <p className="m-0 text-[12px] text-amber" role="status">
+          {t("dirty")}
+        </p>
+      ) : null}
+      {searching ? (
+        <p className="m-0 text-[12px] text-mute" role="status">
+          {t("searching")}
+        </p>
+      ) : null}
       {!searching &&
       !searchFailure &&
       data &&
       !resultItems.length &&
       (!unavailable.length ||
         data.sources.some((source) => source.state === "available")) ? (
-        <p role="status">{t(unavailable.length ? "partialEmpty" : "empty")}</p>
+        <p className="m-0 text-[12px] text-mute" role="status">
+          {t(unavailable.length ? "partialEmpty" : "empty")}
+        </p>
       ) : null}
       {unavailable.map((source) => (
-        <p key={source.sourceId} role="status">
+        <p
+          key={source.sourceId}
+          className="m-0 text-[12px] text-mute"
+          role="status"
+        >
           {source.sourceId}:{" "}
           {t(
             source.state === "rate_limited"
@@ -700,7 +715,9 @@ export function CatalogImportPanel({
           ) : null}
           <TextField
             disabled={applying}
+            font="sans"
             label={t("localName")}
+            size="sm"
             value={name}
             onChange={(value) => {
               setName(value);
@@ -747,58 +764,77 @@ export function CatalogImportPanel({
           {t("update")} · {origin.destination}
         </Button>
       ))}
-      {previewing ? <p role="status">{t("previewing")}</p> : null}
-      {visibleError ? <p role="alert">{visibleError}</p> : null}
+      {previewing ? (
+        <p className="m-0 text-[12px] text-mute" role="status">
+          {t("previewing")}
+        </p>
+      ) : null}
+      {visibleError ? (
+        <p className="m-0 text-[12px] text-danger" role="alert">
+          {visibleError}
+        </p>
+      ) : null}
       {preview ? (
-        <div className="space-y-2" data-testid="catalog-preview">
-          <p>
+        <div className="space-y-2 text-[12.5px]" data-testid="catalog-preview">
+          <p className="m-0">
             {preview.publisher} ·{" "}
             <a
-              className="underline"
+              className="text-amber underline-offset-2 hover:underline"
               href={preview.sourceUrl}
               rel="noreferrer"
               target="_blank"
             >
               {preview.pin}
             </a>{" "}
-            → {preview.destination}
+            →{" "}
+            <span className="font-mono text-[11.5px]">
+              {preview.destination}
+            </span>
           </p>
-          <p className="break-all font-mono text-xs">
+          <p className="m-0 break-all font-mono text-[11px] text-mute">
             SHA-256 {preview.digest}
           </p>
           {preview.artifactDigest ? (
             <div data-testid="catalog-artifact-digest">
-              <p className="font-medium">{t("artifactDigest")}</p>
-              <code className="break-all text-xs">
+              <p className="m-0 font-medium">{t("artifactDigest")}</p>
+              <code className="break-all text-[11px] text-mute">
                 {preview.artifactDigest}
               </code>
-              <p className="text-ink-2">{t("artifactDigestNote")}</p>
+              <p className="m-0 text-[12px] text-ink-2">
+                {t("artifactDigestNote")}
+              </p>
             </div>
           ) : null}
           {preview.notices.length ? (
-            <p>
+            <p className="m-0 text-[12px] text-ink-2">
               {t("notices")}: {preview.notices.join(", ")}
             </p>
           ) : null}
           {preview.configuration.length ? (
-            <p>{preview.configuration.join(" · ")}</p>
+            <p className="m-0 text-[12px] text-ink-2">
+              {preview.configuration.join(" · ")}
+            </p>
           ) : null}
           {preview.migratesLegacyManifest ? (
-            <p>{t("legacyManifestUpdate")}</p>
+            <p className="m-0 text-[12px] text-amber">
+              {t("legacyManifestUpdate")}
+            </p>
           ) : null}
           {preview.runnerCompatibility ? (
             <div>
-              <p className="font-medium">{t("compatibleAdapters")}</p>
-              <p>
+              <p className="m-0 font-medium">{t("compatibleAdapters")}</p>
+              <p className="m-0 text-[12px]">
                 {preview.runnerCompatibility.compatibleAdapters.length
                   ? preview.runnerCompatibility.compatibleAdapters.join(", ")
                   : t("noCompatibleAdapters")}
               </p>
-              <p className="text-ink-2">{t("runnerCompatibilityNote")}</p>
+              <p className="m-0 text-[12px] text-ink-2">
+                {t("runnerCompatibilityNote")}
+              </p>
             </div>
           ) : null}
           {preview.affectedRefs?.length ? (
-            <p>
+            <p className="m-0 text-[12px] text-ink-2">
               {t("affectedRefs")}: {preview.affectedRefs.join(", ")}
             </p>
           ) : null}
@@ -814,7 +850,7 @@ export function CatalogImportPanel({
                   );
               }}
             >
-              <summary>
+              <summary className="cursor-pointer font-mono text-[11.5px] text-ink-2 hover:text-ink">
                 {t(file.change)} · {file.path}
               </summary>
               {openFiles[file.path] ? <CatalogFileDiff file={file} /> : null}
@@ -845,6 +881,7 @@ export function CatalogImportPanel({
             }
             isPending={applying}
             size="sm"
+            variant="primary"
             onPress={() => void apply()}
           >
             {t("apply")}

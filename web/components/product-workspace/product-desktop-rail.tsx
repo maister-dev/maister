@@ -38,14 +38,16 @@ export async function ProductDesktopRail({
   const priority = selectProductRailSections(sections);
 
   return (
-    <aside className="hidden border-r border-line bg-paper pt-3 md:block">
-      <LeftRailNav
-        ariaLabel={t("sectionsLabel")}
-        badges={badges}
-        comingSoon={t("comingSoon")}
-        sections={priority}
-        variant="expanded"
-      />
+    <aside className="sticky top-[64px] z-10 hidden h-[calc(100vh-64px-36px)] flex-col self-start border-r border-line bg-paper pt-3 md:flex">
+      <div className="shrink-0">
+        <LeftRailNav
+          ariaLabel={t("sectionsLabel")}
+          badges={badges}
+          comingSoon={t("comingSoon")}
+          sections={priority}
+          variant="expanded"
+        />
+      </div>
       <ProjectRail
         archivedDiscussions={archivedDiscussions}
         canCreateSpace={canCreateSpace}

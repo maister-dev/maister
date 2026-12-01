@@ -3,6 +3,7 @@
 import type { AccountStatus, GlobalRole, ProjectRole } from "@/lib/db/schema";
 import type { ReactElement } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { useState, useTransition } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -143,6 +144,7 @@ export function AdminUsersTable({
             variant="primary"
             onClick={() => setCreating(true)}
           >
+            <PlusIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
             {t("newUser")}
           </Button>
         </div>

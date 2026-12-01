@@ -2,6 +2,7 @@
 
 import type { ReactElement, ReactNode } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -142,6 +143,7 @@ export function PackageSourcesPanel({
           variant="primary"
           onClick={() => setCreating(true)}
         >
+          <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           {t("pkgSourceAdd")}
         </Button>
       }

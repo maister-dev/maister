@@ -2,11 +2,16 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
+import {
+  ClipboardDocumentListIcon,
+  InboxIcon,
+} from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
 import { KnowledgeHeader } from "@/components/brain/knowledge-view";
 import { ProposalReviews } from "@/components/inbox/proposal-reviews";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { requireActiveSession } from "@/lib/authz";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
@@ -78,9 +83,24 @@ export default async function KnowledgeReviewPage({
 
   return (
     <>
-      <KnowledgeHeader title={t("reviewWorkspace")}>
-        <Link href="/knowledge/proposals">{t("proposals")}</Link>
-        <Link href="/inbox">{t("inboxLink")}</Link>
+      <KnowledgeHeader activeTab="reviews" title={t("reviewWorkspace")}>
+        <Link
+          className={buttonRecipe({ size: "sm", variant: "secondary" })}
+          href="/knowledge/proposals"
+        >
+          <ClipboardDocumentListIcon
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0"
+          />
+          {t("proposals")}
+        </Link>
+        <Link
+          className={buttonRecipe({ size: "sm", variant: "secondary" })}
+          href="/inbox"
+        >
+          <InboxIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          {t("inboxLink")}
+        </Link>
       </KnowledgeHeader>
       <ProposalReviews
         key={JSON.stringify(filters)}

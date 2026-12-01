@@ -2,6 +2,7 @@
 
 import type { ReactElement } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -76,6 +77,7 @@ export function McpServersPanel({ servers }: Props): ReactElement {
           variant="primary"
           onClick={() => setCreating(true)}
         >
+          <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           {t("addMcp")}
         </Button>
       }

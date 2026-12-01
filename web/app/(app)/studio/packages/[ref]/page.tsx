@@ -63,10 +63,7 @@ export default async function StudioPackageDetailPage({
     <PageHeader
       className="mb-7"
       eyebrow={
-        <Link
-          className="mb-4 inline-flex font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
-          href="/studio/packages"
-        >
+        <Link className="hover:text-ink" href="/studio/packages">
           {t("backToPackages")}
         </Link>
       }

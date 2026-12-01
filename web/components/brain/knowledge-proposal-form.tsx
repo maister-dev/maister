@@ -24,6 +24,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { TextField, TextareaField } from "@/components/ui/text-field";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Button } from "@/components/ui/button";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { knowledgeOwnerSelection } from "@/lib/brain/knowledge-owner-selection";
 import { KNOWLEDGE_KINDS } from "@/lib/brain/record-types";
 import {
@@ -259,9 +260,9 @@ export function KnowledgeProposalForm({
     >
       <fieldset className="space-y-4" disabled={!ready || busy}>
         {record ? (
-          <p className="text-sm text-mute">{t("supportRetained")}</p>
+          <p className="text-[12.5px] text-mute">{t("supportRetained")}</p>
         ) : inheritedOwner ? (
-          <p className="text-sm">
+          <p className="text-[12.5px]">
             <span className="text-mute">{t("owner")}</span> ·{" "}
             {inheritedOwner.projectName}
           </p>
@@ -289,6 +290,7 @@ export function KnowledgeProposalForm({
         <TextField
           required
           defaultValue={record?.title ?? ""}
+          font="sans"
           label={t("titleLabel")}
           maxLength={256}
           name="title"
@@ -323,6 +325,7 @@ export function KnowledgeProposalForm({
           required
           aria-label={t("assertion")}
           defaultValue={record?.assertion ?? ""}
+          font="sans"
           maxLength={32000}
           name="assertion"
           rows={7}
@@ -350,17 +353,19 @@ export function KnowledgeProposalForm({
             {t("inspectWitness")}
           </Button>
           {witnessStatus === "unavailable" ? (
-            <p role="alert">{t("unavailable")}</p>
+            <p className="text-[12px] text-danger" role="alert">
+              {t("unavailable")}
+            </p>
           ) : null}
           {needsWitnessInspection ? (
-            <p className="text-sm text-mute" role="status">
+            <p className="text-[12px] text-mute" role="status">
               {t("inspectWitnessBeforeSubmit")}
             </p>
           ) : null}
           {witness ? (
-            <div className="space-y-2 text-sm">
+            <div className="space-y-2 text-[12.5px]">
               <Link
-                className="underline"
+                className="font-medium text-amber underline-offset-2 hover:underline"
                 href={`/knowledge/witnesses/${encodeURIComponent(witness.id)}`}
               >
                 {witness.sourceVersion ?? witness.id}
@@ -378,22 +383,25 @@ export function KnowledgeProposalForm({
             </div>
           ) : null}
         </div>
-        <p className="text-sm text-mute">{t("capturedHint")}</p>
+        <p className="text-[12.5px] text-mute">{t("capturedHint")}</p>
         <TextField
+          font="sans"
           label={t("sourceTitle")}
           maxLength={256}
           name="sourceTitle"
         />
         <TextareaField
           aria-label={t("sourceText")}
+          font="sans"
           maxLength={32000}
           name="sourceText"
           rows={5}
           size="sm"
         />
-        <p className="text-sm text-mute">{t("missingHint")}</p>
+        <p className="text-[12.5px] text-mute">{t("missingHint")}</p>
         <TextareaField
           aria-label={t("missingReason")}
+          font="sans"
           maxLength={1000}
           name="missingReason"
           rows={2}
@@ -417,6 +425,7 @@ export function KnowledgeProposalForm({
         ))}
         <TextareaField
           aria-label={t("limitations")}
+          font="sans"
           maxLength={1000}
           name="limitations"
           rows={3}
@@ -424,21 +433,22 @@ export function KnowledgeProposalForm({
         />
       </fieldset>
       {error ? (
-        <p className="text-sm text-danger" role="alert">
+        <p className="text-[12.5px] text-danger" role="alert">
           {error}
         </p>
       ) : null}
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-3">
         <Button
           isDisabled={
             busy || needsWitnessInspection || (!record && owners.length === 0)
           }
           type="submit"
+          variant="primary"
         >
           {t(busy ? "busy" : "submitProposal")}
         </Button>
         <Link
-          className="text-sm underline"
+          className={buttonRecipe({ size: "md", variant: "secondary" })}
           href={
             record
               ? `/knowledge/${encodeURIComponent(record.id)}`

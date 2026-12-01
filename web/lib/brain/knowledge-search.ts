@@ -53,6 +53,14 @@ export type KnowledgePage = Readonly<{
   nextCursor: string | null;
 }>;
 
+export type KnowledgeNumberedPage = Readonly<{
+  items: readonly KnowledgeSummaryDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
+}>;
+
 function searchSelection(
   input: KnowledgeSearch,
   selected: readonly string[] | null,
@@ -257,6 +265,121 @@ export async function searchKnowledge(
       );
 
       return { items, nextCursor };
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+}
+
+export async function searchKnowledgeNumberedPage(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  input: Omit<KnowledgeSearch, "cursor">,
+  requestedPage: number,
+): Promise<KnowledgeNumberedPage> {
+  const parsed = knowledgeSearchSchema.safeParse({
+    ...input,
+    cursor: undefined,
+  });
+
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", "Invalid structured knowledge search");
+  const { cursor: _cursor, ...filters } = parsed.data;
+  const safeRequestedPage =
+    Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      const consumer = await lockKnowledgeReadConsumer(tx, principal);
+      const identity = await resolveKnowledgePrincipal(
+        tx,
+        principal,
+        "knowledge:read",
+      );
+      const upper = String(
+        (
+          await tx.execute(
+            sql`SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
+          )
+        ).rows[0].at,
+      );
+      const policy = knowledgeReadPolicyCte(
+        identity,
+        searchSelection(parsed.data, null),
+      );
+      const total = Number(
+        (
+          await tx.execute(
+            sql`${policy} SELECT count(*)::int AS total FROM knowledge_readable_records i WHERE i.created_at<=${upper}::timestamptz`,
+          )
+        ).rows[0]?.total ?? 0,
+      );
+      const pageCount = Math.max(1, Math.ceil(total / filters.limit));
+      const page = Math.min(safeRequestedPage, pageCount);
+      const offset = (page - 1) * filters.limit;
+      const rows =
+        total === 0
+          ? []
+          : (
+              await tx.execute(
+                sql`${policy} SELECT i.id FROM knowledge_readable_records i WHERE i.created_at<=${upper}::timestamptz ORDER BY i.created_at DESC,i.id DESC LIMIT ${filters.limit} OFFSET ${offset}`,
+              )
+            ).rows;
+      const items: KnowledgeSummaryDto[] = [];
+      let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
+
+      for (const row of rows) {
+        const result = await readKnowledgeRecord(tx, principal, {
+          recordId: String(row.id),
+        });
+        const { record } = result;
+        const assertionPreview = truncateUtf16(record.assertion, 1000);
+        const summary = knowledgeSummarySchema.parse({
+          id: record.id,
+          owner: record.owner,
+          revision: record.revision,
+          title: record.title,
+          assertionPreview,
+          assertionTruncated:
+            record.assertionTruncated ||
+            assertionPreview.length !== record.assertion.length,
+          kind: record.kind,
+          basis: record.basis,
+          lifecycle: record.lifecycle,
+          visibility: record.visibility,
+          confirmationState: record.confirmation.state,
+          freshnessState: record.freshness.state,
+          conflict: record.conflict,
+          updatedAt: record.updatedAt,
+        });
+        const visited = [
+          ...new Set([...access.visited, ...result.access.visited]),
+        ];
+
+        if (visited.length > 256) break;
+        items.push(summary);
+        access = { visited, remaining: 256 - visited.length };
+      }
+
+      await recordKnowledgeDisclosure(
+        tx,
+        consumer,
+        restrictionsForKnowledgeAccess(access),
+      );
+      log.debug(
+        {
+          queryHash: contentDigest(filters),
+          page,
+          pageCount,
+          total,
+          count: items.length,
+        },
+        "structured knowledge numbered page searched",
+      );
+
+      return { items, total, page, pageSize: filters.limit, pageCount };
     });
   } catch (error) {
     throw redactQueryError(error);

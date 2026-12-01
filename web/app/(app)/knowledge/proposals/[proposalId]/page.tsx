@@ -71,7 +71,7 @@ export default async function KnowledgeProposalPage({
 
   return (
     <>
-      <KnowledgeHeader title={content.title} />
+      <KnowledgeHeader activeTab="reviews" title={content.title} />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-5">
           <section className={knowledgePanelClass}>

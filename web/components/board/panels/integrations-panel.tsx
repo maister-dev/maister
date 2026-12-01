@@ -2,6 +2,7 @@ import type { TokenAuditEntry } from "@/lib/tokens/audit-list";
 import type { TokenListItem } from "@/lib/tokens/list";
 import type { ReactElement, ReactNode } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
 
 import { Button } from "@/components/ui/button";
@@ -299,6 +300,7 @@ export function TokensTable({
     createSlot ??
     (isAdmin ? (
       <Button size="sm" type="button" variant="primary">
+        <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         {labels.create}
       </Button>
     ) : null);

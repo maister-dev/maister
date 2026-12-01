@@ -95,6 +95,13 @@ export interface ConversationPage {
   next: string | null;
 }
 
+export interface ArchivedProjectConversationGroup {
+  projectId: string;
+  projectName: string;
+  projectSlug: string;
+  items: ProjectConversation[];
+}
+
 export async function getProjectConversations(
   projectId: string,
   archived: boolean,
@@ -320,4 +327,113 @@ export async function loadProjectConversationSummaries(
   }
 
   return result;
+}
+
+export async function getArchivedProjectConversations(
+  limit = 100,
+): Promise<ArchivedProjectConversationGroup[]> {
+  const viewer = await requireActiveSession();
+  const db = getDb();
+  const rows = await db
+    .select({
+      id: runs.id,
+      projectId: projects.id,
+      projectName: projects.name,
+      projectSlug: projects.slug,
+      kind: runs.runKind,
+      governed: runDisclosureGovernedSql({
+        id: sql`${runs.id}`,
+        knowledgeAccess: sql`${runs.knowledgeAccess}`,
+        resultContract: sql`${runs.resultContract}`,
+      }),
+      title: sql<string | null>`coalesce(${scratchRuns.name}, ${tasks.title})`,
+      taskNumber: tasks.number,
+      taskKey: projects.taskKey,
+    })
+    .from(productRunArchives)
+    .innerJoin(runs, eq(productRunArchives.runId, runs.id))
+    .innerJoin(
+      projects,
+      and(eq(runs.projectId, projects.id), isNull(projects.archivedAt)),
+    )
+    .leftJoin(scratchRuns, eq(runs.id, scratchRuns.runId))
+    .leftJoin(
+      tasks,
+      and(
+        eq(tasks.projectId, projects.id),
+        sql`${tasks.id} = COALESCE(${scratchRuns.linkedTaskId}, ${runs.taskId})`,
+      ),
+    )
+    .where(
+      and(
+        eq(productRunArchives.userId, viewer.id),
+        isNull(runs.companyId),
+        isNull(runs.localPackageId),
+      ),
+    )
+    .orderBy(desc(productRunArchives.archivedAt), desc(runs.id))
+    .limit(limit);
+
+  if (rows.length === 0) return [];
+
+  const uniqueProjectIds = [...new Set(rows.map((row) => row.projectId))];
+  const accessChecks = await Promise.allSettled(
+    uniqueProjectIds.map((projectId) =>
+      requireProjectAction(projectId, "readRepoFiles").then(() => projectId),
+    ),
+  );
+  const allowedProjects = new Set<string>();
+
+  for (const check of accessChecks) {
+    if (check.status === "fulfilled") allowedProjects.add(check.value);
+  }
+
+  const permittedRows = rows.filter((row) =>
+    allowedProjects.has(row.projectId),
+  );
+  const governedIds = permittedRows
+    .filter((row) => row.governed)
+    .map((row) => row.id);
+  const readable = governedIds.length
+    ? await readableKnowledgeRunIds(
+        db,
+        { kind: "user", userId: viewer.id },
+        governedIds,
+      )
+    : new Set<string>();
+
+  const groups = new Map<string, ArchivedProjectConversationGroup>();
+
+  for (const row of permittedRows) {
+    if (row.governed && !readable.has(row.id)) continue;
+
+    let group = groups.get(row.projectId);
+
+    if (!group) {
+      group = {
+        projectId: row.projectId,
+        projectName: row.projectName,
+        projectSlug: row.projectSlug,
+        items: [],
+      };
+      groups.set(row.projectId, group);
+    }
+
+    group.items.push({
+      id: row.id,
+      title: row.title,
+      href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
+      task:
+        row.taskNumber === null
+          ? null
+          : {
+              key: `${row.taskKey}-${row.taskNumber}`,
+              href: `/projects/${row.projectSlug}/tasks/${row.taskNumber}`,
+            },
+    });
+  }
+
+  return [...groups.values()].sort((a, b) =>
+    a.projectName.localeCompare(b.projectName),
+  );
 }

@@ -147,7 +147,7 @@ describe("UIA-03 web/components/ui/primitives.ts", () => {
 
   it("filled buttons use contrast-safe on-* text, never white", () => {
     expect(classesOf(buttonRecipe({ variant: "primary" }))).toContain(
-      "text-on-amber",
+      "text-on-primary",
     );
     expect(classesOf(buttonRecipe({ variant: "danger" }))).toContain(
       "text-on-danger",

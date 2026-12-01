@@ -50,7 +50,7 @@ export default async function KnowledgeCorrectionPage({
 
   return (
     <>
-      <KnowledgeHeader title={t("correctionTitle")} />
+      <KnowledgeHeader activeTab="records" title={t("correctionTitle")} />
       {record.assertionTruncated ? (
         <p className={`${knowledgePanelClass} text-sm text-mute`}>
           {t("truncatedCorrection")}

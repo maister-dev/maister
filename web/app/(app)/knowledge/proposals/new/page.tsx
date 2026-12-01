@@ -37,7 +37,7 @@ export default async function NewKnowledgeProposalPage({
 
   return (
     <>
-      <KnowledgeHeader title={t("newProposal")} />
+      <KnowledgeHeader activeTab="records" title={t("newProposal")} />
       {owners.length === 0 ? (
         <p className={`${knowledgePanelClass} text-sm text-mute`}>
           {t("noOwners")}

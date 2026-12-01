@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import type { MemoryPromotionTarget } from "@/components/agents/agent-memory-promotion";
 
+import { ArrowLeftIcon, Cog6ToothIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
@@ -15,6 +16,7 @@ import {
   KnowledgeHeader,
   knowledgePanelClass,
 } from "@/components/brain/knowledge-view";
+import { buttonRecipe } from "@/components/ui/primitives";
 import {
   getHumanVaultLocation,
   listHumanVaultLocations,
@@ -156,130 +158,158 @@ export default async function AgentMemoryPage({
 
   return (
     <>
-      <KnowledgeHeader title={t("agentMemory")} />
-      <p className="mb-4 text-sm text-mute">{t("personalMemoryLocation")}</p>
-      {!location ? (
-        <ListFilterControls
-          applied={{
-            owner: catalog.projectId
-              ? `project:${catalog.projectId}`
-              : catalog.companyId
-                ? `installation:${catalog.companyId}`
-                : "",
-          }}
-          label={t("agentMemory")}
-          preserveParams={["agentId"]}
-          selects={[
-            {
-              key: "owner",
-              label: t("owner"),
-              options: [
-                { value: "", label: t("allAccessible") },
-                ...catalogOwners.map(({ kind, owner_id, owner_label }) => ({
-                  value: `${kind}:${owner_id}`,
-                  label: kind === "installation" ? t("company") : owner_label,
-                })),
-              ],
-            },
-          ]}
-        />
-      ) : null}
-      {location && browserLocation ? (
-        <section className="space-y-4">
-          <nav className="flex flex-wrap gap-4 text-sm">
-            <Link className="underline" href={catalogHref}>
-              {t("backToVaults")}
-            </Link>
-            {settingsHref && location.allowedActions.includes("settings") ? (
-              <Link className="underline" href={settingsHref}>
-                {t("vaultSettings")}
-              </Link>
-            ) : null}
-          </nav>
-          <div className={knowledgePanelClass}>
-            <h2 className="font-semibold">{location.agentName}</h2>
-            <p>
-              {location.ownerKind === "installation"
-                ? t("installationVault")
-                : location.owner.label}
-            </p>
-            <p role="status">{t(`vaultState.${location.state}`)}</p>
-            {projectAgentHref &&
-            location.allowedActions.includes("legacy_read") ? (
-              <LegacyMemoryReader endpoint={`/api${projectAgentHref}/memory`} />
-            ) : null}
-          </div>
-          {location.allowedActions.includes("view") ? (
-            <AgentMemoryControl
-              agentId={location.agentId}
-              canEdit={location.allowedActions.includes("edit")}
-              canRedact={user.role === "admin"}
-              location={browserLocation}
-              navigation={{ locationId: location.locationId }}
-              promotionTargets={promotionTargets}
-            />
-          ) : null}
-        </section>
-      ) : page?.items.length ? (
-        <ul className="divide-y divide-line rounded-xl border border-line bg-paper">
-          {page.items.map((item) => {
-            const selected = new URLSearchParams(listParams);
-
-            selected.set("locationId", item.locationId);
-
-            return (
-              <li
-                key={item.locationId}
-                className="flex flex-wrap items-center justify-between gap-2 p-4"
-              >
-                <div>
-                  <Link
-                    className="font-semibold underline"
-                    href={`/knowledge/memory?${selected}`}
-                  >
-                    {item.agentName}
-                  </Link>
-                  <div className="text-xs text-mute">{item.agentId}</div>
-                </div>
-                <p className="text-sm">
-                  {item.ownerKind === "installation"
-                    ? t("installationVault")
-                    : item.owner.label}
-                </p>
-                <p className="text-sm text-mute">
-                  {t(`vaultState.${item.state}`)}
-                </p>
-              </li>
-            );
-          })}
-        </ul>
-      ) : page ? (
-        <p className={knowledgePanelClass} role="status">
-          {t("noVaults")}
+      <KnowledgeHeader activeTab="memory" title={t("agentMemory")} />
+      <div className="space-y-4">
+        <p className="m-0 text-[12.5px] text-mute">
+          {t("personalMemoryLocation")}
         </p>
-      ) : null}
-      {!location ? (
-        <CursorPager
-          className="mt-4"
-          firstHref={
-            cursor.present
-              ? knowledgeContinuationHref(path, listParams)
-              : undefined
-          }
-          labels={{
-            ariaLabel: t("agentMemory"),
-            first: common("firstPage"),
-            next: common("nextPage"),
-            pageExpired: common("pageExpired"),
-          }}
-          nextHref={
-            page?.nextCursor
-              ? knowledgeContinuationHref(path, listParams, page.nextCursor)
-              : undefined
-          }
-          pageExpired={page === null}
-        />
-      ) : null}
+        {!location ? (
+          <ListFilterControls
+            applied={{
+              owner: catalog.projectId
+                ? `project:${catalog.projectId}`
+                : catalog.companyId
+                  ? `installation:${catalog.companyId}`
+                  : "",
+            }}
+            label={t("agentMemory")}
+            preserveParams={["agentId"]}
+            selects={[
+              {
+                key: "owner",
+                label: t("owner"),
+                options: [
+                  { value: "", label: t("allAccessible") },
+                  ...catalogOwners.map(({ kind, owner_id, owner_label }) => ({
+                    value: `${kind}:${owner_id}`,
+                    label: kind === "installation" ? t("company") : owner_label,
+                  })),
+                ],
+              },
+            ]}
+          />
+        ) : null}
+        {location && browserLocation ? (
+          <section className="space-y-4">
+            <nav className="flex flex-wrap gap-2">
+              <Link
+                className={buttonRecipe({ size: "sm", variant: "secondary" })}
+                href={catalogHref}
+              >
+                <ArrowLeftIcon
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+                {t("backToVaults")}
+              </Link>
+              {settingsHref && location.allowedActions.includes("settings") ? (
+                <Link
+                  className={buttonRecipe({ size: "sm", variant: "secondary" })}
+                  href={settingsHref}
+                >
+                  <Cog6ToothIcon
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  {t("vaultSettings")}
+                </Link>
+              ) : null}
+            </nav>
+            <div className={knowledgePanelClass}>
+              <h2 className="text-[14px] font-semibold text-ink">
+                {location.agentName}
+              </h2>
+              <p className="mt-1 text-[12.5px] text-ink-2">
+                {location.ownerKind === "installation"
+                  ? t("installationVault")
+                  : location.owner.label}
+              </p>
+              <p className="mt-1 text-[12px] text-mute" role="status">
+                {t(`vaultState.${location.state}`)}
+              </p>
+              {projectAgentHref &&
+              location.allowedActions.includes("legacy_read") ? (
+                <LegacyMemoryReader
+                  endpoint={`/api${projectAgentHref}/memory`}
+                />
+              ) : null}
+            </div>
+            {location.allowedActions.includes("view") ? (
+              <AgentMemoryControl
+                agentId={location.agentId}
+                canEdit={location.allowedActions.includes("edit")}
+                canRedact={user.role === "admin"}
+                location={browserLocation}
+                navigation={{ locationId: location.locationId }}
+                promotionTargets={promotionTargets}
+              />
+            ) : null}
+          </section>
+        ) : page?.items.length ? (
+          <ul className="divide-y divide-line rounded-xl border border-line bg-paper shadow-[var(--shadow-sm)]">
+            {page.items.map((item) => {
+              const selected = new URLSearchParams(listParams);
+
+              selected.set("locationId", item.locationId);
+
+              return (
+                <li
+                  key={item.locationId}
+                  className="flex flex-wrap items-center justify-between gap-2 p-4"
+                >
+                  <div>
+                    <Link
+                      className="text-[13px] font-semibold text-ink underline-offset-2 hover:text-amber hover:underline"
+                      href={`/knowledge/memory?${selected}`}
+                    >
+                      {item.agentName}
+                    </Link>
+                    <div className="font-mono text-[11px] text-mute">
+                      {item.agentId}
+                    </div>
+                  </div>
+                  <p className="text-[12.5px] text-ink-2">
+                    {item.ownerKind === "installation"
+                      ? t("installationVault")
+                      : item.owner.label}
+                  </p>
+                  <p className="text-[12px] text-mute">
+                    {t(`vaultState.${item.state}`)}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        ) : page ? (
+          <p
+            className={`${knowledgePanelClass} text-[12.5px] text-mute`}
+            role="status"
+          >
+            {t("noVaults")}
+          </p>
+        ) : null}
+        {!location ? (
+          <CursorPager
+            firstHref={
+              cursor.present
+                ? knowledgeContinuationHref(path, listParams)
+                : undefined
+            }
+            labels={{
+              ariaLabel: t("agentMemory"),
+              first: common("firstPage"),
+              next: common("nextPage"),
+              pageExpired: common("pageExpired"),
+            }}
+            nextHref={
+              page?.nextCursor
+                ? knowledgeContinuationHref(path, listParams, page.nextCursor)
+                : undefined
+            }
+            pageExpired={page === null}
+          />
+        ) : null}
+      </div>
     </>
   );
 }

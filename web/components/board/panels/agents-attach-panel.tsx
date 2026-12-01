@@ -7,7 +7,7 @@ import type { ProjectSourceReview } from "@/lib/agents/project-source-review-typ
 
 import { Tooltip } from "@heroui/react";
 import { useState, useTransition } from "react";
-import { DocumentTextIcon } from "@heroicons/react/24/outline";
+import { DocumentTextIcon, PlusIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
@@ -288,6 +288,7 @@ export function AgentsAttachPanel({
                 if (agent) setAttaching(agent);
               }}
             >
+              <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               {t("attach")}
             </Button>
           </div>
