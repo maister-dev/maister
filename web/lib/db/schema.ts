@@ -1,3 +1,4 @@
+import type { OidcSyncedClaimsSummary } from "@/lib/auth/types";
 import type {
   SpaceProposalPayload,
   SpaceProposalDiff,
@@ -292,6 +293,8 @@ export const users = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    roleManagedByProvider: text("role_managed_by_provider"),
+    lastAuthProvider: text("last_auth_provider"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -447,9 +450,72 @@ export const accounts = pgTable(
     scope: text("scope"),
     id_token: text("id_token"),
     session_state: text("session_state"),
+    issuer: text("issuer"),
+    providerEmail: text("provider_email"),
+    providerUsername: text("provider_username"),
+    lastSyncedAt: timestamp("last_synced_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    syncedClaimsSummary: jsonb("synced_claims_summary").$type<OidcSyncedClaimsSummary>(),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.provider, t.providerAccountId] }),
+    idxUser: index("accounts_user_id_idx").on(t.userId),
+  }),
+);
+
+export const oidcLogoutRevocations = pgTable(
+  "oidc_logout_revocations",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    provider: text("provider").notNull(),
+    providerAccountId: text("provider_account_id"),
+    oidcSid: text("oidc_sid"),
+    revokedBefore: timestamp("revoked_before", {
+      withTimezone: true,
+      mode: "date",
+    })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    targetCheck: check(
+      "oidc_logout_revocations_target_check",
+      sql`${t.providerAccountId} IS NOT NULL OR ${t.oidcSid} IS NOT NULL`,
+    ),
+    idxSid: index("oidc_logout_revocations_sid_idx")
+      .on(t.provider, t.oidcSid)
+      .where(sql`${t.oidcSid} IS NOT NULL`),
+    idxSub: index("oidc_logout_revocations_sub_idx")
+      .on(t.provider, t.providerAccountId, t.revokedBefore)
+      .where(sql`${t.providerAccountId} IS NOT NULL`),
+    idxExpires: index("oidc_logout_revocations_expires_idx").on(t.expiresAt),
+  }),
+);
+
+export const oidcLogoutJtiCache = pgTable(
+  "oidc_logout_jti_cache",
+  {
+    provider: text("provider").notNull(),
+    jti: text("jti").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.provider, t.jti] }),
+    idxExpires: index("oidc_logout_jti_cache_expires_idx").on(t.expiresAt),
   }),
 );
 
@@ -9307,6 +9373,7 @@ export const projectMembers = pgTable(
     role: text("role", {
       enum: ["owner", "admin", "member", "viewer"],
     }).notNull(),
+    managedByProvider: text("managed_by_provider"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -9320,6 +9387,9 @@ export const projectMembers = pgTable(
       t.userId,
     ),
     idxUser: index("project_members_user_idx").on(t.userId),
+    idxManagedByProvider: index("project_members_managed_by_provider_idx")
+      .on(t.userId, t.managedByProvider)
+      .where(sql`${t.managedByProvider} IS NOT NULL`),
   }),
 );
 

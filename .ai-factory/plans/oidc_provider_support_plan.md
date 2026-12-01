@@ -248,7 +248,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
 
 > **Exit criteria:** Migration `0430` applies cleanly on empty and populated DBs (`db:generate` reports no changes; `db:erd --check` clean), all Phase 1 unit + migration integration tests pass under Vitest (`unit` and `integration`), zero `any`, zero regressions.
 
-- [ ] **T06. DB migration `0430_oidc_provider_support` & Drizzle schema (`OIDC-R03`)** (depends on T03)
+- [x] **T06. DB migration `0430_oidc_provider_support` & Drizzle schema (`OIDC-R03`)** (depends on T03)
   - **RED:** Write `web/lib/db/__tests__/migration-0430-oidc.integration.test.ts` (Vitest `integration`, `test-support/pg-container.ts`) asserting: (a) populated pre-`0430` `users`/`accounts`/`project_members` rows survive intact with default NULLs; (b) `oidc_logout_revocations_target_check` rejects a row where both `provider_account_id` and `oidc_sid` are NULL; (c) `oidc_logout_jti_cache` rejects duplicate `(provider, jti)`; (d) expected indexes (`accounts_user_id_idx`, `project_members_managed_by_provider_idx`, revocation & JTI indexes) exist in `pg_indexes`. Run and confirm RED.
   - **GREEN:**
     - Update `web/lib/db/schema.ts`:
@@ -262,28 +262,28 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `web/lib/db/schema.ts`, `web/lib/db/migrations/0430_oidc_provider_support.sql`, `web/lib/db/migrations/meta/_journal.json`, `web/lib/db/migrations/meta/0430_snapshot.json`, `docs/db/erd.dbml`, `web/lib/db/__tests__/migration-0430-oidc.integration.test.ts`.
   - **Logging requirements:** Drizzle migration runner logs applied tag `0430_oidc_provider_support` (`INFO`); verify clean apply with zero SQL warnings.
 
-- [ ] **T07. Env Auth & OIDC config parser (`OIDC-R01`, `OIDC-X01`, `OIDC-X02`, `OIDC-E01`, `OIDC-E02`)** (depends on T04)
+- [x] **T07. Env Auth & OIDC config parser (`OIDC-R01`, `OIDC-X01`, `OIDC-X02`, `OIDC-E01`, `OIDC-E02`)** (depends on T04)
   - **RED:** Write `web/lib/auth/__tests__/config.test.ts` (Vitest `unit`) covering: default empty env → local-only unchanged; `MAISTER_OIDC_*` shorthand defaults (`provisioningMode: "auto_active"`, `localRegistrationEnabled: false`); `MAISTER_AUTH_PROVIDERS` multi-provider JSON (`oidc` + `github`); explicit override of `MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED=true`; conflict error when both shorthand and JSON are set; duplicate/reserved `credentials` id refusal; `localLoginEnabled=false` with 0 providers lockout refusal; `github` rejecting `federatedLogout`/`backchannelLogout`; invalid `projectRolePattern` refusal; non-HTTPS issuer refusal (allowing localhost/127.0.0.1/host.docker.internal or `allowInsecureHttp: true`); `getPublicAuthConfig()` stripping `clientSecret`. Confirm RED.
   - **GREEN:** Implement `web/lib/auth/config.ts` with pure `parseAuthConfig(env)` + memoized runtime `loadAuthConfig()` + `getPublicAuthConfig()` + `isLocalLoginEnabled()` + `isLocalRegistrationEnabled()`.
   - **REFACTOR:** Ensure single Zod schema source of truth for shorthand normalization and JSON array items (DRY), clear `MaisterError("CONFIG")` messages naming only field paths (never values), and confirm GREEN.
   - **Files:** `web/lib/auth/config.ts`, `web/lib/auth/__tests__/config.test.ts`.
   - **Logging requirements:** `pino({ name: "auth-config" })`: `[auth-config.loadAuthConfig]` `INFO` sanitized summary (`localLoginEnabled`, `localRegistrationEnabled`, provider metadata without secrets), `DEBUG` shorthand vs JSON branch, `ERROR` Zod field paths ONLY — zero secret values logged.
 
-- [ ] **T08. AES-256-GCM OIDC token crypto at rest (`OIDC-R04`, `OIDC-X03`, `OIDC-E03`)** (depends on T04)
+- [x] **T08. AES-256-GCM OIDC token crypto at rest (`OIDC-R04`, `OIDC-X03`, `OIDC-E03`)** (depends on T04)
   - **RED:** Write `web/lib/auth/__tests__/token-crypto.test.ts` (Vitest `unit`) covering: encrypt/decrypt round-trip producing `enc:v1:...` prefix; unique IV across identical plaintexts; dedicated `MAISTER_OIDC_TOKEN_ENCRYPTION_KEY` vs HKDF(`AUTH_SECRET`) derivation; cross-row (`provider`/`providerAccountId`) and cross-field (`id_token` vs `refresh_token`) AAD mismatch refusal; tampered ciphertext/tag refusal; missing both keys → `MaisterError("CONFIG")`; error messages never contain plaintext or ciphertext. Confirm RED.
   - **GREEN:** Implement `web/lib/auth/token-crypto.ts` (`server-only`) with `encryptAccountToken`, `decryptAccountToken`, and injectable key-env reader.
   - **REFACTOR:** Confirm zero mutable global key cache leaks across tests, strict constant-length validation on IV/tag, zero `any`, and confirm GREEN.
   - **Files:** `web/lib/auth/token-crypto.ts`, `web/lib/auth/__tests__/token-crypto.test.ts`.
   - **Logging requirements:** `pino({ name: "auth-token-crypto" })`: `DEBUG` key source (`dedicated_env` | `hkdf_auth_secret`), `WARN`/`ERROR` `{ provider, field, reason }` on decrypt failure — NEVER log keys, IVs, tags, ciphertexts, or plaintexts.
 
-- [ ] **T09. Safe OIDC claim extractor, role/project mapper & redirect sanitizer (`OIDC-R05`, `OIDC-E04`, `OIDC-E13`)** (depends on T07)
+- [x] **T09. Safe OIDC claim extractor, role/project mapper & redirect sanitizer (`OIDC-R05`, `OIDC-E04`, `OIDC-E13`)** (depends on T07)
   - **RED:** Write `web/lib/auth/__tests__/oidc-claims.test.ts` and `web/lib/auth/__tests__/safe-redirect.test.ts` (Vitest `unit`) covering: Keycloak nested `realm_access.roles` + `resource_access.maister-web.roles`; Entra/Okta flat `roles`/`groups`; prototype-pollution paths (`__proto__.admin`, `constructor.prototype`) returning `[]`; highest-privilege global role resolution (`admin > member > viewer`), `defaultRole` fallback, and `requireMappedRole: true` refusal; project membership extraction via both `projectRolePattern` and `projectRoleMap` with highest `ProjectRole` per slug; `allowedDomains` & `requiredGroups` filters; bounded `buildSyncedClaimsSummary`; `sanitizeRelativeRedirect` rejecting `https://evil.test`, `//evil.test`, `/\evil`, control chars while preserving `/projects/demo?tab=board`. Confirm RED.
   - **GREEN:** Implement `web/lib/auth/oidc-claims.ts` and `web/lib/auth/safe-redirect.ts` (pure functions, zero DB/HTTP imports).
   - **REFACTOR:** Reuse `GLOBAL_ORDER`/`PROJECT_ORDER` rank logic cleanly without duplicating role order literals (DRY), keep functions small & pure (KISS/SOLID), and confirm GREEN.
   - **Files:** `web/lib/auth/oidc-claims.ts`, `web/lib/auth/safe-redirect.ts`, `web/lib/auth/__tests__/oidc-claims.test.ts`, `web/lib/auth/__tests__/safe-redirect.test.ts`.
   - **Logging requirements:** `pino({ name: "auth-oidc-claims" })`: `DEBUG` `{ providerId, matchedRolesCount, resolvedRole, usedDefault, resolvedProjectCount }`, `WARN` on forbidden prototype-pollution path segment.
 
-- [ ] **T10. OIDC discovery metadata cache (`OIDC-R10`)** (depends on T07)
+- [x] **T10. OIDC discovery metadata cache (`OIDC-R10`)** (depends on T07)
   - **RED:** Write `web/lib/auth/__tests__/oidc-discovery.test.ts` (Vitest `unit` with mocked/injectable `fetch`) covering: discovery document fetch & 15m TTL caching; concurrent singleflight dedup (1 network call for N concurrent callers); 5s timeout abort; explicit provider endpoint overrides bypassing discovery; scheme validation rejecting `http:` non-dev / `javascript:` / `file:` URLs in discovery payload; issuer mismatch rejection. Confirm RED.
   - **GREEN:** Implement `web/lib/auth/oidc-discovery.ts` (`server-only`) with injectable `fetch` and `now()` for deterministic tests.
   - **REFACTOR:** Verify clean singleflight map cleanup on rejection (never cache failed promises!) and confirm GREEN.

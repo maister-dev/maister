@@ -16,9 +16,15 @@ table accounts {
   scope text
   id_token text
   session_state text
+  issuer text
+  provider_email text
+  provider_username text
+  last_synced_at "timestamp with time zone"
+  synced_claims_summary jsonb
 
   indexes {
     (provider, provider_account_id) [pk]
+    user_id [name: 'accounts_user_id_idx']
   }
 }
 
@@ -2655,6 +2661,34 @@ table notification_subscriptions {
   }
 }
 
+table oidc_logout_jti_cache {
+  provider text [not null]
+  jti text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (provider, jti) [pk]
+    expires_at [name: 'oidc_logout_jti_cache_expires_idx']
+  }
+}
+
+table oidc_logout_revocations {
+  id text [pk, not null]
+  provider text [not null]
+  provider_account_id text
+  oidc_sid text
+  revoked_before "timestamp with time zone" [not null, default: `now()`]
+  expires_at "timestamp with time zone" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+
+    (provider, oidc_sid) [name: 'oidc_logout_revocations_sid_idx']
+    (provider, provider_account_id, revoked_before) [name: 'oidc_logout_revocations_sub_idx']
+    expires_at [name: 'oidc_logout_revocations_expires_idx']
+  }
+}
+
 table operational_cleanup_progress {
   id text [pk, not null]
   cursor_id text
@@ -3075,6 +3109,7 @@ table project_members {
   project_id text [not null]
   user_id text [not null]
   role text [not null]
+  managed_by_provider text
   created_at "timestamp with time zone" [not null, default: `now()`]
   added_by text
   updated_at "timestamp with time zone"
@@ -3083,6 +3118,7 @@ table project_members {
   indexes {
     (project_id, user_id) [name: 'project_members_project_user_uq', unique]
     user_id [name: 'project_members_user_idx']
+    (user_id, managed_by_provider) [name: 'project_members_managed_by_provider_idx']
   }
 }
 
@@ -5661,6 +5697,8 @@ table users {
   account_status_updated_by text
   must_change_password boolean [not null, default: false]
   last_login_at "timestamp with time zone"
+  role_managed_by_provider text
+  last_auth_provider text
   created_at "timestamp with time zone" [not null, default: `now()`]
   created_by text
   updated_at "timestamp with time zone"
