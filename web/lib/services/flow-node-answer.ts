@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 import type {
   ExecutionAssignment,
   HitlRequest,
@@ -11,6 +12,12 @@ import pino from "pino";
 import { and, eq, sql } from "drizzle-orm";
 
 import { assertAgentQuestionResponse } from "./agent-question-response";
+import {
+  assertPersonalHumanAnswerAllowed,
+  lockPersonalHumanAnswer,
+  parseHumanAnswerNote,
+} from "./human-hitl-authority";
+import { authorizeRunStructuredAskSelections } from "./structured-ask-options";
 import {
   nodeQuestionEnvelope,
   nodeQuestionReceipt,
@@ -31,6 +38,8 @@ import { MaisterError } from "@/lib/errors";
 import { notifyNodeQuestionChanged } from "@/lib/runs/peek-wake";
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
 const log = pino({
   name: "flow-node-answer",
@@ -126,8 +135,13 @@ export async function answerFlowNodeQuestion(
   questionId: string,
   userId: string,
   answer: unknown,
-  audit?: (tx: Db, status: number) => Promise<void>,
+  options: {
+    additionalNote?: unknown;
+    personalTokenId?: string;
+    audit?: (tx: Db, status: number) => Promise<void>;
+  } = {},
 ) {
+  const note = parseHumanAnswerNote(options.additionalNote);
   const result = await db.transaction(async (tx) => {
     const [run] = await tx
       .select()
@@ -138,6 +152,12 @@ export async function answerFlowNodeQuestion(
     if (!run?.projectId)
       throw new MaisterError("PRECONDITION", "Question project is unavailable");
     await authorizeResponder(tx, run.projectId, userId);
+    const attribution: HumanAnswerAttribution = options.personalTokenId
+      ? await lockPersonalHumanAnswer(tx, options.personalTokenId)
+      : { version: 1, answeredVia: "session", ownerUserId: userId };
+
+    if (attribution.ownerUserId !== userId)
+      throw new MaisterError("UNAUTHORIZED", "Question responder changed");
     const [selector] = await tx
       .select()
       .from(hitlRequests)
@@ -162,6 +182,8 @@ export async function answerFlowNodeQuestion(
       throw new MaisterError("CONFLICT", "Flow question owner disappeared");
     await assertLatestAttempt(tx, attempt);
     assertAgentQuestionResponse(answer, question.schema);
+    const canonical = canonicalStructuredAskResponse(question.schema, answer);
+
     if (Buffer.byteLength(JSON.stringify(answer), "utf8") > 32768)
       throw new MaisterError("NEEDS_INPUT", "Answer exceeds the 32 KiB limit");
     if (
@@ -175,7 +197,8 @@ export async function answerFlowNodeQuestion(
     if (question.flowAnswerAcceptedAt) {
       if (
         question.flowAnswerUserId !== userId ||
-        contentDigest(question.response) !== contentDigest(answer)
+        contentDigest(question.response) !== contentDigest(canonical) ||
+        question.additionalNote !== note
       )
         throw new MaisterError(
           "CONFLICT",
@@ -183,10 +206,11 @@ export async function answerFlowNodeQuestion(
         );
       const status = question.respondedAt ? 200 : 202;
 
-      await audit?.(tx, status);
+      await options.audit?.(tx, status);
 
       return { receipt: nodeQuestionReceipt(question), status };
     }
+    assertPersonalHumanAnswerAllowed(attribution);
     assertQuestionOwner(attempt, question);
     if (
       attempt.status !== "NeedsInput" ||
@@ -196,6 +220,19 @@ export async function answerFlowNodeQuestion(
         "CONFLICT",
         "The attempt is not waiting for this answer",
       );
+    if (attribution.answeredVia === "personal_token")
+      await authorizeRunKnowledgeDisclosure(
+        tx,
+        { kind: "token", tokenId: attribution.tokenId },
+        runId,
+      );
+    await authorizeRunStructuredAskSelections(
+      tx,
+      attribution,
+      run,
+      question.schema,
+      answer,
+    );
     const actor = await ensureUserActor({
       db: tx,
       projectId: run.projectId,
@@ -219,7 +256,9 @@ export async function answerFlowNodeQuestion(
     const [updated] = await tx
       .update(hitlRequests)
       .set({
-        response: answer,
+        response: canonical,
+        additionalNote: note,
+        answerAttribution: attribution,
         flowAnswerUserId: userId,
         flowAnswerAcceptedAt: new Date(),
       })
@@ -260,7 +299,7 @@ export async function answerFlowNodeQuestion(
       },
       "Human answer accepted for the original node",
     );
-    await audit?.(tx, 202);
+    await options.audit?.(tx, 202);
 
     return { receipt: nodeQuestionReceipt(updated), status: 202 };
   });

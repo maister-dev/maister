@@ -482,3 +482,14 @@ export async function hostToolStatus(): Promise<HostTool[]> {
     await probeTool("glab"),
   ];
 }
+
+export function humanHitlSessionOnly(): boolean {
+  const value = process.env.MAISTER_HUMAN_HITL_SESSION_ONLY;
+
+  if (value === undefined || value === "false") return false;
+  if (value === "true") return true;
+  throw new MaisterError(
+    "CONFIG",
+    "MAISTER_HUMAN_HITL_SESSION_ONLY must be true or false",
+  );
+}

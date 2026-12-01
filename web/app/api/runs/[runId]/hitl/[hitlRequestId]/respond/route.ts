@@ -25,6 +25,7 @@ const bodySchema = z
     // M17 ADR-054: responder self-reported confidence in [0,1].
     // Validation happens in the service layer (resolveConfidence → 422 NEEDS_INPUT).
     confidence: z.unknown().optional(),
+    additionalNote: z.string().optional(),
     // Cost-budget governance (ADR-101): raised token ceiling for a budget_breach
     // "raise" decision. Transport-only — re-validated fail-closed (positive int >
     // breached limit) in handleBudgetBreachResponse. Omitting it here lets

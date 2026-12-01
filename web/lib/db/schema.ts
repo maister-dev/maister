@@ -5,6 +5,10 @@ import type {
   SpaceProposalConfirmReceipt,
 } from "@/lib/spaces/proposal-contract";
 import type { ProjectAgentProfileSnapshot } from "@/lib/agents/project-instance-profile";
+import type {
+  SpaceQuestion,
+  SpaceQuestionAnswer,
+} from "@/lib/spaces/structured-ask-contract";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
 import type {
   CompletionGitAnchor,
@@ -156,6 +160,7 @@ import type {
   StandComponentConfig,
   StandTargetConnection,
 } from "@/lib/stand-operations/target-types";
+import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
 import { sql } from "drizzle-orm";
 import {
@@ -5804,6 +5809,9 @@ export const runSessionIncarnations = pgTable(
     terminalReason: jsonb("terminal_reason").$type<Record<string, unknown>>(),
   },
   (t) => ({
+    uniqRunIncarnation: unique(
+      "run_session_incarnations_run_incarnation_uq",
+    ).on(t.runId, t.id),
     uniqHostSession: unique("run_session_incarnations_host_session_uq").on(
       t.executionHostId,
       t.hostSessionId,
@@ -8809,6 +8817,26 @@ export const assignmentEvents = pgTable(
   }),
 );
 
+function humanAnswerAttributionShape(column: AnyPgColumn) {
+  return sql`(${column} IS NULL OR (
+    jsonb_typeof(${column})='object' AND ${column}->'version'='1'::jsonb
+    AND jsonb_typeof(${column}->'ownerUserId')='string'
+    AND length(${column}->>'ownerUserId') BETWEEN 1 AND 192
+    AND (
+      (${column}->>'answeredVia'='session'
+        AND ${column}-ARRAY['version','answeredVia','ownerUserId']='{}'::jsonb)
+      OR (${column}->>'answeredVia'='personal_token'
+        AND jsonb_typeof(${column}->'tokenId')='string' AND length(${column}->>'tokenId') BETWEEN 1 AND 192
+        AND jsonb_typeof(${column}->'tokenLabel')='string' AND length(${column}->>'tokenLabel') BETWEEN 1 AND 256
+        AND ${column}-ARRAY['version','answeredVia','ownerUserId','tokenId','tokenLabel']='{}'::jsonb)
+    )
+  )) IS TRUE`;
+}
+
+function humanAnswerNoteShape(column: AnyPgColumn) {
+  return sql`(${column} IS NULL OR (length(${column}) BETWEEN 1 AND 2000 AND ${column} ~ '[^[:space:]]')) IS TRUE`;
+}
+
 export const hitlRequests = pgTable(
   "hitl_requests",
   {
@@ -8901,12 +8929,55 @@ export const hitlRequests = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    answerAttribution:
+      jsonb("answer_attribution").$type<HumanAnswerAttribution>(),
+    additionalNote: text("additional_note"),
+    scratchQuestionSource: jsonb("scratch_question_source").$type<
+      import("@/lib/scratch-runs/structured-ask-contract").ScratchQuestionSource
+    >(),
+    scratchQuestionIncarnationId: text("scratch_question_incarnation_id"),
+    scratchQuestionReadyAt: timestamp("scratch_question_ready_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
   },
   (t) => ({
+    answerAttributionShape: check(
+      "hitl_requests_answer_attribution_check",
+      humanAnswerAttributionShape(t.answerAttribution),
+    ),
+    additionalNoteShape: check(
+      "hitl_requests_additional_note_check",
+      humanAnswerNoteShape(t.additionalNote),
+    ),
     idxRun: index("hitl_requests_run_idx").on(t.runId),
+    scratchQuestionOwner: foreignKey({
+      name: "hitl_scratch_question_owner_fk",
+      columns: [t.runId, t.scratchQuestionIncarnationId],
+      foreignColumns: [runSessionIncarnations.runId, runSessionIncarnations.id],
+    }).onDelete("cascade"),
+    scratchQuestionPrompt: uniqueIndex("hitl_scratch_question_prompt_uq")
+      .on(t.runId, sql`(${t.scratchQuestionSource}->>'commandId')`)
+      .where(sql`${t.scratchQuestionSource} IS NOT NULL`),
+    scratchQuestionShape: check(
+      "hitl_scratch_question_source_shape_check",
+      sql`((${t.scratchQuestionSource} IS NULL AND ${t.scratchQuestionIncarnationId} IS NULL AND ${t.scratchQuestionReadyAt} IS NULL)
+        OR (${t.kind}='form' AND ${t.stepId}='scratch' AND ${t.scratchQuestionIncarnationId} IS NOT NULL
+          AND jsonb_typeof(${t.scratchQuestionSource})='object'
+          AND ${t.scratchQuestionSource}->'version'='1'::jsonb
+          AND ${t.scratchQuestionSource}->>'incarnationId'=${t.scratchQuestionIncarnationId}
+          AND jsonb_typeof(${t.scratchQuestionSource}->'commandId')='string'
+          AND jsonb_typeof(${t.scratchQuestionSource}->'assignmentId')='string'
+          AND jsonb_typeof(${t.scratchQuestionSource}->'assignmentEpoch')='number'
+          AND jsonb_typeof(${t.scratchQuestionSource}->'promptOrdinal')='number'
+          AND length(${t.scratchQuestionSource}->>'requestKey') BETWEEN 1 AND 128
+          AND ${t.scratchQuestionSource}->>'requestDigest' ~ '^[a-f0-9]{64}$'
+          AND ${t.schema}->'structuredAsk'->>'kind'='structured_ask'
+          AND (${t.response} IS NULL OR ${t.scratchQuestionReadyAt} IS NOT NULL))) IS TRUE`,
+    ),
     flowQuestionOwner: foreignKey({
       name: "hitl_flow_question_owner_fk",
       columns: [t.runId, t.flowNodeAttemptId],
@@ -9103,11 +9174,22 @@ export const taskClarifications = pgTable(
     }),
     supersededByHitlRequestId: text("superseded_by_hitl_request_id"),
     supersededByRunId: text("superseded_by_run_id"),
+    answerAttribution:
+      jsonb("answer_attribution").$type<HumanAnswerAttribution>(),
+    additionalNote: text("additional_note"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
   },
   (t) => ({
+    answerAttributionShape: check(
+      "task_clarifications_answer_attribution_check",
+      humanAnswerAttributionShape(t.answerAttribution),
+    ),
+    additionalNoteShape: check(
+      "task_clarifications_additional_note_check",
+      humanAnswerNoteShape(t.additionalNote),
+    ),
     uniqTaskSequence: unique("task_clarifications_task_seq_uq").on(
       t.taskId,
       t.seq,
@@ -10267,11 +10349,26 @@ export const tokenAuditLog = pgTable(
       { onDelete: "set null" },
     ),
     operation_id: text("operation_id"),
+    human_answer_target_kind: text("human_answer_target_kind", {
+      enum: ["hitl", "task_clarification"],
+    }),
+    human_answer_target_id: text("human_answer_target_id"),
+    human_answer_owner_user_id: text("human_answer_owner_user_id"),
     created_at: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
   },
   (t) => ({
+    humanAnswerShape: check(
+      "token_audit_human_answer_check",
+      sql`((
+        ${t.human_answer_target_kind} IS NULL AND ${t.human_answer_target_id} IS NULL AND ${t.human_answer_owner_user_id} IS NULL
+      ) OR (
+        ${t.human_answer_target_kind} IN ('hitl','task_clarification')
+        AND length(${t.human_answer_target_id}) BETWEEN 1 AND 192
+        AND length(${t.human_answer_owner_user_id}) BETWEEN 1 AND 192
+      )) IS TRUE`,
+    ),
     idxToken: index("token_audit_token_idx").on(t.token_id),
     idxLibrarianTurn: index("token_audit_librarian_turn_idx").on(
       t.librarian_turn_id,
@@ -11651,6 +11748,7 @@ export const librarianCards = pgTable(
       mode: "date",
     }),
     questionAnswer: jsonb("question_answer").$type<Record<string, unknown>>(),
+    additionalNote: text("additional_note"),
     questionDeliveredAt: timestamp("question_delivered_at", {
       withTimezone: true,
       mode: "date",
@@ -11681,6 +11779,10 @@ export const librarianCards = pgTable(
     questionKeyUnique: uniqueIndex("librarian_cards_question_key_uq")
       .on(t.questionTurnId, t.questionKey)
       .where(sql`${t.kind} = 'question'`),
+    additionalNoteShape: check(
+      "librarian_cards_additional_note_shape_check",
+      sql`(${t.additionalNote} IS NULL OR (${t.kind} = 'question' AND ${t.status} = 'accepted' AND length(${t.additionalNote}) BETWEEN 1 AND 2000)) IS TRUE`,
+    ),
     pendingQuestion: uniqueIndex("librarian_cards_pending_question_uq")
       .on(t.questionTurnId)
       .where(sql`${t.kind} = 'question' AND ${t.status} = 'pending'`),
@@ -15226,6 +15328,12 @@ export const spaceDiscussionMessages = pgTable(
       .default([]),
     restrictedOnBind: boolean("restricted_on_bind").notNull().default(false),
     clientMessageId: text("client_message_id"),
+    structuredAsk: jsonb("structured_ask").$type<SpaceQuestion>(),
+    structuredAskRecipientId: text("structured_ask_recipient_id"),
+    structuredAskAnswer: jsonb(
+      "structured_ask_answer",
+    ).$type<SpaceQuestionAnswer>(),
+    askResponseToId: text("ask_response_to_id"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -15242,6 +15350,25 @@ export const spaceDiscussionMessages = pgTable(
     clientMsgUq: uniqueIndex("space_discussion_messages_client_msg_uq")
       .on(t.discussionId, t.authorUserId, t.clientMessageId)
       .where(sql`${t.clientMessageId} IS NOT NULL`),
+    askResponseOwner: foreignKey({
+      name: "space_discussion_messages_ask_response_fk",
+      columns: [t.discussionId, t.askResponseToId],
+      foreignColumns: [t.discussionId, t.id],
+    }).onDelete("cascade"),
+    askResponseUnique: uniqueIndex("space_discussion_messages_ask_response_uq")
+      .on(t.discussionId, t.askResponseToId)
+      .where(sql`${t.askResponseToId} IS NOT NULL`),
+    structuredAskShape: check(
+      "space_discussion_messages_structured_ask_shape_check",
+      sql`(((${t.structuredAsk} IS NULL AND ${t.structuredAskRecipientId} IS NULL AND ${t.structuredAskAnswer} IS NULL)
+        OR (${t.role} = 'assistant' AND ${t.turnId} IS NOT NULL AND length(${t.structuredAskRecipientId}) BETWEEN 1 AND 192
+          AND jsonb_typeof(${t.structuredAsk}) = 'object' AND jsonb_typeof(${t.structuredAsk}->'schema') = 'object'
+          AND ${t.structuredAsk}->'schema'->>'kind' = 'structured_ask'
+          AND (${t.structuredAskAnswer} IS NULL OR (jsonb_typeof(${t.structuredAskAnswer}->'response'->'answers') = 'object'
+            AND ${t.structuredAskAnswer}->>'userId' = ${t.structuredAskRecipientId}
+            AND (${t.structuredAskAnswer}->'additionalNote' = 'null'::jsonb OR length(${t.structuredAskAnswer}->>'additionalNote') BETWEEN 1 AND 2000)))))
+        AND (${t.askResponseToId} IS NULL OR (${t.role} = 'user' AND ${t.structuredAsk} IS NULL AND ${t.askResponseToId} <> ${t.id}))) IS TRUE`,
+    ),
     seqIdx: index("space_discussion_messages_seq_idx").on(
       t.discussionId,
       t.seq.desc(),

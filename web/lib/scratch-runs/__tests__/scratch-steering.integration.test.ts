@@ -1401,4 +1401,167 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
         ),
     ).toEqual([strandedId, next.messageId]);
   }, 180_000);
+
+  it("R1-14 parks consecutive Scratch asks at their own prompt and delivers one accepted answer", async () => {
+    const { generateToken } = await import("@/lib/tokens/secret");
+    const { issueToken } = await import("@/lib/tokens/issue");
+    const { POST: ask } =
+      await import("@/app/api/v1/ext/scratch/human-asks/route");
+    const { answerScratchQuestion } =
+      await import("@/lib/scratch-runs/structured-question");
+    const { SCRATCH_QUESTION_SCOPE, SCRATCH_QUESTION_PREFIX } =
+      await import("@/lib/scratch-runs/structured-ask-contract");
+
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "member" })
+      .onConflictDoNothing();
+    const { runId, done } = await launchHeld(
+      "Clarify two sequential decisions",
+    );
+
+    await runningTurn(runId);
+    await expect
+      .poll(async () => (await prompts(runId)).at(-1)?.state, {
+        timeout: 30000,
+      })
+      .toBe("accepted");
+    const firstPrompt = (await prompts(runId)).at(-1)!;
+    const issuer = generateToken();
+
+    await db.insert(schema.projectTokens).values({
+      id: randomUUID(),
+      project_id: projectId,
+      owner_user_id: USER_ID,
+      token_kind: "project",
+      prefix: issuer.prefix,
+      token_hash: issuer.hash,
+      scopes: [SCRATCH_QUESTION_SCOPE],
+      name:
+        SCRATCH_QUESTION_PREFIX +
+        [
+          runId,
+          firstPrompt.executionAssignmentId,
+          firstPrompt.assignmentEpoch,
+        ].join(":"),
+      expires_at: new Date(Date.now() + 300000),
+    });
+    const personal = await issueToken(
+      {
+        projectId: null,
+        ownerUserId: USER_ID,
+        tokenKind: "user",
+        name: "R1 personal responder",
+        scopes: ["hitl:respond:human"],
+      },
+      db,
+    );
+    const askRound = (requestKey: string) =>
+      ask(
+        new NextRequest("http://localhost/api/v1/ext/scratch/human-asks", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer " + issuer.secret,
+          },
+          body: JSON.stringify({
+            requestKey,
+            question: "Proceed with " + requestKey + "?",
+            schema: {
+              kind: "structured_ask",
+              version: 1,
+              sections: [
+                {
+                  title: "Launch",
+                  questions: [
+                    {
+                      id: "approve",
+                      type: "boolean",
+                      label: "Approve?",
+                      required: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        }),
+      );
+    const initial = await askRound("first");
+
+    expect(initial.status, await initial.clone().text()).toBe(202);
+    const { questionId } = await initial.json();
+
+    expect(await (await askRound("first")).json()).toMatchObject({
+      questionId,
+      state: "checkpoint_pending",
+    });
+    await releasePrompt(runId, 1);
+    await done;
+    await awaitDialog(runId, "NeedsInput");
+    const [opened] = await db
+      .select()
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, questionId));
+
+    expect(opened.scratchQuestionSource?.commandId).toBe(firstPrompt.id);
+    const answer = {
+      runId,
+      questionId,
+      userId: USER_ID,
+      personalTokenId: personal.tokenId,
+      response: { answers: { approve: false } },
+      additionalNote: "Apply the second round.",
+    };
+    const [first, replay] = await Promise.all([
+      answerScratchQuestion(db, answer),
+      answerScratchQuestion(db, answer),
+    ]);
+
+    expect(first.state).toBe("accepted");
+    expect(replay.state).toBe("accepted");
+    const [answerMessage] = await db
+      .select()
+      .from(schema.runMessages)
+      .where(
+        eq(schema.runMessages.viaOperationId, "scratch-ask:" + questionId),
+      );
+
+    expect(answerMessage.content).toContain(answer.additionalNote);
+    service.wakeQueuedScratchDispatch(db, runId);
+    await expect
+      .poll(async () => (await adapterCalls(runId, "session/prompt")).length, {
+        timeout: 30000,
+      })
+      .toBe(2);
+    const next = await askRound("second");
+
+    expect(next.status, await next.clone().text()).toBe(202);
+    const nextId = (await next.json()).questionId;
+
+    expect(nextId).not.toBe(questionId);
+    await releasePrompt(runId, 2);
+    await awaitDialog(runId, "NeedsInput");
+    const [delivered] = await db
+      .select()
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, questionId));
+
+    expect(delivered).toMatchObject({
+      respondedAt: expect.any(Date),
+      additionalNote: answer.additionalNote,
+      answerAttribution: {
+        answeredVia: "personal_token",
+        tokenId: personal.tokenId,
+        ownerUserId: USER_ID,
+      },
+    });
+    expect(
+      (await prompts(runId)).filter(
+        (item) =>
+          (item.ownerRef as { messageId?: string }).messageId ===
+          answerMessage.id,
+      ),
+    ).toHaveLength(1);
+  }, 180_000);
 });

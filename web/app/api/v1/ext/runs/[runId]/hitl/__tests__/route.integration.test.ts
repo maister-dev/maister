@@ -139,7 +139,8 @@ vi.mock("@/lib/execution-host", async (importOriginal) => {
     }),
   };
 });
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireProjectAction: vi.fn(async () => {}),
   requireProjectActionForUser: vi.fn(async () => {}),
 }));
@@ -1375,7 +1376,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     expect(body.code).toBe("UNAUTHORIZED");
   });
 
-  it("refuses a review gate before the shared response service can claim it", async () => {
+  it("R1-07 requires both fresh preview witnesses before a personal rework claim", async () => {
     const { projectId, flowId } = await seedProject(
       `ext-hitl-review-refusal-${randomUUID().slice(0, 8)}`,
     );
@@ -1412,7 +1413,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toMatchObject({
       code: "PRECONDITION",
-      message: expect.stringContaining("Review Workspace"),
+      message: expect.stringContaining("preview fingerprints"),
     });
 
     const rows = await (db as any)
@@ -1424,9 +1425,23 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       .where(eq(schema.hitlRequests.id, hitlId));
 
     expect(rows[0]).toEqual({ response: null, respondedAt: null });
+
+    // A previously recorded workspace decision allows the ordinary approval API.
+    await db.update(schema.hitlRequests).set({ dirtyResolution: "proceed" })
+      .where(eq(schema.hitlRequests.id, hitlId));
+    const approved = await POST(
+      makePostRequest(runId, hitlId, token.secret, { response: { decision: "approve" } }),
+      { params: Promise.resolve({ runId, hitlRequestId: hitlId }) },
+    );
+    expect(approved.status).toBe(200);
+    const [accepted] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlId));
+    expect(accepted).toMatchObject({
+      decision: "approve", respondedAt: expect.any(Date),
+      answerAttribution: { answeredVia: "personal_token", ownerUserId },
+    });
   });
 
-  it("global user token with exact hitl:respond:human answers a non-review human HITL", async () => {
+  it("R1-05/R1-06 exact personal token answer retains first channel, owner and note", async () => {
     const { projectId, flowId } = await seedProject(
       `ext-hitl-human-global-${randomUUID().slice(0, 8)}`,
     );
@@ -1443,6 +1458,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     const req = makePostRequest(runId, hitlId, token.secret, {
       response: { decision: "approved" },
       confidence: 0.9,
+      additionalNote: "Proceed with the canary.",
     });
     const res = await POST(req, {
       params: Promise.resolve({ runId, hitlRequestId: hitlId }),
@@ -1461,6 +1477,14 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       confidence: 0.9,
     });
     expect(hitlRows[0].humanConfidence).toBe(0.9);
+    expect(hitlRows[0].additionalNote).toBe("Proceed with the canary.");
+    expect(hitlRows[0].answerAttribution).toEqual({
+      version: 1,
+      answeredVia: "personal_token",
+      ownerUserId,
+      tokenId: token.tokenId,
+      tokenLabel: "Global HITL Token",
+    });
 
     const auditRows = await db
       .select()
@@ -1471,10 +1495,29 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     expect(auditRows[0]).toMatchObject({
       token_id: token.tokenId,
       project_id: projectId,
+      human_answer_target_kind: "hitl",
+      human_answer_target_id: hitlId,
+      human_answer_owner_user_id: ownerUserId,
       result: "ok",
-      status_code: 200,
+      status_code: 202,
       scope_used: "hitl:respond:human",
     });
+
+    const waiting = await seedHitlRequest(runId, "human");
+    vi.stubEnv("MAISTER_HUMAN_HITL_SESSION_ONLY", "true");
+    try {
+      const refused = await POST(makePostRequest(runId, waiting, token.secret, {
+        response: { decision: "approved" },
+      }), { params: Promise.resolve({ runId, hitlRequestId: waiting }) });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ details: { reason: "human_hitl_session_only" } });
+      const retry = await POST(makePostRequest(runId, hitlId, token.secret, {
+        response: { decision: "approved" }, confidence: 0.9, additionalNote: "Proceed with the canary.",
+      }), { params: Promise.resolve({ runId, hitlRequestId: hitlId }) });
+      expect(retry.status).toBe(200);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("global user token with exact hitl:respond:human answers an agent-question HITL", async () => {

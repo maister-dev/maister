@@ -30,6 +30,11 @@ export type TokenAuditInput = {
   librarianTurnId?: string | null;
   spaceDiscussionTurnId?: string | null;
   operationId?: string | null;
+  humanAnswer?: {
+    targetKind: "hitl" | "task_clarification";
+    targetId: string;
+    ownerUserId: string;
+  };
 };
 
 // The identity half of every audit row a token request writes. A librarian or
@@ -82,6 +87,9 @@ export async function recordTokenAudit(
     librarian_turn_id: input.librarianTurnId ?? null,
     space_discussion_turn_id: input.spaceDiscussionTurnId ?? null,
     operation_id: input.operationId ?? null,
+    human_answer_target_kind: input.humanAnswer?.targetKind ?? null,
+    human_answer_target_id: input.humanAnswer?.targetId ?? null,
+    human_answer_owner_user_id: input.humanAnswer?.ownerUserId ?? null,
   });
 }
 

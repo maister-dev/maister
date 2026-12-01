@@ -2,7 +2,7 @@ import "server-only";
 
 import type { TaskClarificationContext } from "@/lib/tasks/clarifications";
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -60,6 +60,7 @@ export async function getTaskClarificationProjection(
         originKind: taskClarifications.originKind,
         question: taskClarifications.question,
         answer: taskClarifications.answer,
+        additionalNote: sql<string | null>`coalesce(${hitlRequests.additionalNote}, ${taskClarifications.additionalNote})`,
         answeredAt: taskClarifications.answeredAt,
         supersededAt: taskClarifications.supersededAt,
         reTriggerMode: taskClarifications.reTriggerMode,
@@ -72,6 +73,7 @@ export async function getTaskClarificationProjection(
         cancelReason: taskClarifications.cancelReason,
       })
       .from(taskClarifications)
+      .leftJoin(hitlRequests, eq(hitlRequests.id, taskClarifications.sourceHitlRequestId))
       .where(eq(taskClarifications.taskId, taskId))
       .orderBy(asc(taskClarifications.seq), asc(taskClarifications.id)),
     db

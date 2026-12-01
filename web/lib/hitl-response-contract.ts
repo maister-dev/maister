@@ -1,5 +1,15 @@
 import type { TaskLaunchRequest } from "@/lib/tasks/launch-schema";
 
+export type HumanAnswerAttribution =
+  | { version: 1; answeredVia: "session"; ownerUserId: string }
+  | {
+      version: 1;
+      answeredVia: "personal_token";
+      ownerUserId: string;
+      tokenId: string;
+      tokenLabel: string;
+    };
+
 export const HITL_RESPOND_REASONS = [
   "permission_resume_in_flight",
   "assignment_fenced",
@@ -20,6 +30,9 @@ export const HITL_RESPOND_REASONS = [
   // from an answer only there, since the soft gate admits resolve commands.
   "event_outbox_backpressure",
   "budget_restart_preview_required",
+  "structured_ask_option_unavailable",
+  "human_hitl_session_only",
+  "review_workspace_dirty",
 ] as const;
 
 export type HitlRespondReason = (typeof HITL_RESPOND_REASONS)[number];

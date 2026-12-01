@@ -558,6 +558,16 @@ describe("user-origin task clarification", () => {
     expect((await send(librarian.secret)).status).toBe(403);
     expect((await send(valid.secret)).status).toBe(200);
     expect((await send(valid.secret)).status).toBe(409);
+    const [accepted] = await db
+      .select()
+      .from(taskClarifications)
+      .where(eq(taskClarifications.id, opened.clarificationId));
+
+    expect(accepted?.answerAttribution).toMatchObject({
+      answeredVia: "personal_token",
+      ownerUserId: seeded.recipientId,
+      tokenLabel: "Human answer token",
+    });
   });
 
   it("IT-CLR-01/04: owner-message librarian request is idempotent and carries its source", async () => {

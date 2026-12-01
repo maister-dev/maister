@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { RunStatus, ScratchDialogStatus } from "@/lib/db/schema";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import { isTerminalScratchDialogStatus } from "./state";
@@ -82,6 +82,29 @@ export async function closeOpenScratchPermissions(
     log.info(
       { runId, count: closed.length },
       "scratch-open-permissions-closed",
+    );
+
+  const closedQuestions = await tx
+    .update(hitlRequests)
+    .set({
+      respondedAt: at,
+      response: closedAnswerResponse("session_ended", at),
+    })
+    .where(
+      and(
+        eq(hitlRequests.runId, runId),
+        isNotNull(hitlRequests.scratchQuestionSource),
+        isNull(hitlRequests.respondedAt),
+        isNull(hitlRequests.response),
+        isNull(hitlRequests.supersededAt),
+      ),
+    )
+    .returning({ id: hitlRequests.id });
+
+  if (closedQuestions.length > 0)
+    log.info(
+      { runId, count: closedQuestions.length },
+      "scratch-open-questions-closed",
     );
 
   return closed.length;

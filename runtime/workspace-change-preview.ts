@@ -1,0 +1,237 @@
+import { createHash } from "node:crypto";
+
+import { redactEvidenceText } from "./evidence-redaction";
+import { GIT_OBJECT_ID } from "./wait-head";
+
+export const TEXT_PREVIEW_MAX_BYTES = 65_536;
+export const TEXT_PREVIEW_LOOKAHEAD_BYTES = TEXT_PREVIEW_MAX_BYTES + 4096;
+const INVENTORY_MAX_BYTES = 256 * 1024;
+
+export type TextPreview = Readonly<{
+  text: string;
+  truncated: boolean;
+  bytesReturned: number;
+  byteLimit: typeof TEXT_PREVIEW_MAX_BYTES;
+}>;
+
+export type WorkspaceChangeMode = "changes" | "diff" | "file";
+export type WorkspaceChangeSelection = Readonly<{
+  mode: WorkspaceChangeMode;
+  path?: string;
+  sourceWitness?: string;
+  cursor?: string;
+  limit?: number;
+}>;
+export type WorkspaceChangeQuery = WorkspaceChangeSelection & Readonly<{
+  generation: number;
+  base: string;
+}>;
+export type WorkspaceChangeEntry = Readonly<{
+  path: string;
+  oldPath?: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "type_changed";
+}>;
+type ChangeSource = Readonly<{ workspaceId: string; sourceWitness: string }>;
+export type WorkspaceChangePreview = ChangeSource & (
+  | { items: WorkspaceChangeEntry[]; nextCursor: string | null }
+  | { preview: TextPreview; entry?: WorkspaceChangeEntry }
+);
+export type WorkspacePreviewReason =
+  | "resource_unavailable"
+  | "workspace_released"
+  | "changed_file_deleted"
+  | "unsupported_representation"
+  | "stale_source"
+  | "invalid_request"
+  | "change_inventory_too_large";
+
+type ReadGit = (args: readonly string[], maxBytes: number) => Promise<{
+  bytes: Buffer;
+  truncated: boolean;
+}>;
+type ChangeSourceInput = {
+  workspaceId: string;
+  identity: readonly (string | number | null)[];
+  base: string;
+  tree: string;
+  git: ReadGit;
+  fail: (reason: WorkspacePreviewReason) => never;
+};
+
+export async function boundedGitPreviewOutput(
+  execute: () => Promise<Buffer>,
+  maxBytes: number,
+): Promise<{ bytes: Buffer; truncated: boolean }> {
+  try {
+    const bytes = await execute();
+    return { bytes: bytes.subarray(0, maxBytes), truncated: bytes.byteLength > maxBytes };
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+        || !("stdout" in error) || !Buffer.isBuffer(error.stdout) || error.stdout.byteLength < maxBytes)
+      throw error;
+    return { bytes: error.stdout.subarray(0, maxBytes), truncated: true };
+  }
+}
+
+const statusByGit = {
+  A: "added", C: "added", D: "deleted",
+  M: "modified", R: "renamed", T: "type_changed",
+} as const;
+
+export function isLiteralRepositoryPath(path: string): boolean {
+  return Boolean(path.length && path.length <= 4096 &&
+    !/[\\:\u0000-\u001f\u007f\ufffd]/u.test(path) &&
+    path.split("/").every((part) => part && part !== "." && part !== ".."));
+}
+
+export function isPublicChangePath(path: string): boolean {
+  if (!isLiteralRepositoryPath(path) || redactEvidenceText(path).redactions > 0) return false;
+  const parts = path.toLowerCase().split("/");
+  if (parts.some((name) =>
+    [".git", ".maister", ".npmrc", ".netrc", ".git-credentials", ".pypirc"].includes(name)
+    || name.startsWith(".env")
+    || /\.(?:key|pem|p12|pfx)$/.test(name)
+    || /^id_(?:rsa|dsa|ecdsa|ed25519)$/.test(name)
+  )) return false;
+  return !/^\.claude\/(?:agents\/|skills\/|settings\.local\.json(?:\.maister-owned)?$)/i.test(path);
+}
+
+function decodeText(
+  bytes: Uint8Array,
+  cut: boolean,
+  fail: ChangeSourceInput["fail"],
+): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, { stream: cut });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return fail("unsupported_representation");
+  }
+}
+
+/** Screen the bounded lookahead before releasing a complete UTF-8 prefix. */
+export function screenedTextPreview(
+  bytes: Uint8Array,
+  cut: boolean,
+  fail: ChangeSourceInput["fail"],
+): TextPreview {
+  const full = decodeText(bytes, cut, fail);
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/u.test(full)
+      || /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|https?:\/\/[^/\s@]+:[^/\s@]+@/u.test(full)
+      || redactEvidenceText(full).redactions > 0)
+    fail("unsupported_representation");
+  const truncated = cut || bytes.byteLength > TEXT_PREVIEW_MAX_BYTES;
+  const text = truncated
+    ? decodeText(bytes.subarray(0, TEXT_PREVIEW_MAX_BYTES), true, fail)
+    : full;
+  return { text, truncated, byteLimit: TEXT_PREVIEW_MAX_BYTES, bytesReturned: Buffer.byteLength(text, "utf8") };
+}
+
+type BlobChange = WorkspaceChangeEntry & { blob: string | null; eligible: boolean };
+
+function parseChanges(
+  bytes: Buffer,
+  fail: ChangeSourceInput["fail"],
+): BlobChange[] {
+  if (bytes.byteLength === 0) return [];
+  const fields = decodeText(bytes, false, fail).split("\0");
+  if (fields.pop() !== "") fail("unsupported_representation");
+  const changes: BlobChange[] = [];
+  for (let index = 0; index < fields.length;) {
+    const record = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]+) ([a-f0-9]+) ([ACDMRT])\d*$/.exec(fields[index++]);
+    if (!record) return fail("unsupported_representation");
+    const [, oldMode, mode, , blob, code] = record;
+    const firstPath = fields[index++];
+    const oldPath = code === "R" || code === "C" ? firstPath : undefined;
+    const path = oldPath === undefined ? firstPath : fields[index++];
+    if (!path) return fail("unsupported_representation");
+    if (!GIT_OBJECT_ID.test(blob)) return fail("unsupported_representation");
+    changes.push({
+      path,
+      ...(oldPath ? { oldPath } : {}),
+      status: statusByGit[code as keyof typeof statusByGit],
+      blob: mode === "000000" ? null : blob,
+      eligible: isPublicChangePath(path) && (oldPath === undefined || isPublicChangePath(oldPath))
+        && [oldMode, mode].every((value) => /^(?:100644|100755|000000)$/.test(value)),
+    });
+  }
+  return changes.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+}
+
+function cursorOffset(value: string, sourceWitness: string, fail: ChangeSourceInput["fail"]): number {
+  const decoded = Buffer.from(value, "base64url").toString("utf8");
+  const supplied = /^([a-f0-9]{64}):([0-9]{1,6})$/.exec(decoded);
+  if (!supplied) return fail("invalid_request");
+  if (supplied[1] !== sourceWitness) return fail("stale_source");
+  return Number(supplied[2]);
+}
+
+export async function readGitChangePreview(
+  source: ChangeSourceInput,
+  query: WorkspaceChangeSelection,
+): Promise<WorkspaceChangePreview> {
+  const { workspaceId, identity, base, tree, git, fail } = source;
+  if (!GIT_OBJECT_ID.test(base) || !GIT_OBJECT_ID.test(tree)) fail("stale_source");
+  if (query.path !== undefined && !isLiteralRepositoryPath(query.path)) fail("invalid_request");
+  if (query.mode === "file" && (!query.path || !query.sourceWitness)) fail("invalid_request");
+
+  const sourceWitness = createHash("sha256").update(JSON.stringify([workspaceId, ...identity, base, tree])).digest("hex");
+  if (query.sourceWitness !== undefined && query.sourceWitness !== sourceWitness) fail("stale_source");
+  const range = [base, tree, "--"];
+  const native = await git(["diff", "--raw", "--no-ext-diff", "--no-textconv", "--no-abbrev", "--find-renames", "-z", ...range], INVENTORY_MAX_BYTES);
+  if (native.truncated) fail("change_inventory_too_large");
+  const all = parseChanges(native.bytes, fail);
+  const entries = all.filter((entry) => entry.eligible);
+  if (query.mode === "changes") {
+    if (query.path) fail("invalid_request");
+    const offset = query.cursor ? cursorOffset(query.cursor, sourceWitness, fail) : 0;
+    const upper = offset + (query.limit ?? 20);
+    return {
+      workspaceId, sourceWitness,
+      items: entries.slice(offset, upper).map(({ blob: _blob, eligible: _eligible, ...entry }) => entry),
+      nextCursor: upper < entries.length
+        ? Buffer.from(sourceWitness + ":" + upper).toString("base64url")
+        : null,
+    };
+  }
+
+  const selected = query.path ? entries.filter((entry) => entry.path === query.path || entry.oldPath === query.path) : entries;
+  if (query.path && selected.length === 0) fail("resource_unavailable");
+  if (query.mode === "file") {
+    const target = selected.find(({ path }) => path === query.path);
+    if (!target) return fail("resource_unavailable");
+    const { blob, eligible: _eligible, ...entry } = target;
+    if (!blob) return fail("changed_file_deleted");
+    const { bytes, truncated } = await git(["cat-file", "blob", blob], TEXT_PREVIEW_LOOKAHEAD_BYTES);
+    return { workspaceId, sourceWitness, entry, preview: screenedTextPreview(bytes, truncated, fail) };
+  }
+
+  const patches: Buffer[] = [];
+  let available = TEXT_PREVIEW_LOOKAHEAD_BYTES;
+  let truncated = false;
+  const allPaths = all.flatMap((entry) => entry.oldPath ? [entry.path, entry.oldPath] : [entry.path]);
+  for (const [index, entry] of selected.entries()) {
+    const paths = entry.oldPath ? [entry.oldPath, entry.path] : [entry.path];
+    // Literal Git pathspecs still recurse if a former file is now a directory.
+    if (paths.some((path) => allPaths.some((candidate) => candidate.startsWith(path + "/"))))
+      fail("unsupported_representation");
+    if (index === 64) {
+      truncated = true;
+      break;
+    }
+    const patch = await git(
+      ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", ...range, ...paths],
+      available,
+    );
+    if (/(?:^|\n)(?:Binary files .* differ|GIT binary patch)(?:\n|$)/u.test(patch.bytes.toString("utf8")))
+      fail("unsupported_representation");
+    patches.push(patch.bytes);
+    available -= patch.bytes.byteLength;
+    if (patch.truncated || (available === 0 && index < selected.length - 1)) {
+      truncated = true;
+      break;
+    }
+  }
+
+  return { workspaceId, sourceWitness, preview: screenedTextPreview(Buffer.concat(patches), truncated, fail) };
+}

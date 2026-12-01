@@ -196,6 +196,8 @@ export const PROJECT_ACTION_BY_SCOPE: Partial<Record<string, ProjectAction>> = {
   "runs:message": "launchRun",
   "runs:cancel": "recoverRun",
   "runs:read": "readBoard",
+  "runs:changes:read": "readRepoFiles",
+  "runs:artifacts:read": "readRepoFiles",
   // ADR-141: sync + reopen are promote-class — a user token acting cross-project
   // must clear the SAME bar as internal promote, never the `readBoard` fallback.
   "runs:sync": "promoteRun",
@@ -525,6 +527,7 @@ export async function handleExt(
     allowCompanyActorWithoutProject?: boolean;
     auditProjectId?: string | null;
     resolveProjectId?: (ctx: ResolveProjectCtx) => Promise<string | null>;
+    admitProjectlessResource?: (ctx: ResolveProjectCtx) => Promise<boolean>;
     resolveScopeLabel?: (ctx: ResolveScopeCtx) => Promise<string>;
     // ADR-186: a librarian token is refused unless the route opts in. Opting in
     // is a statement that the route is part of the owner's business-work
@@ -743,7 +746,10 @@ export async function handleExt(
       );
     }
 
-    if (resolvedProjectId === null) {
+    if (
+      resolvedProjectId === null &&
+      !(await opts.admitProjectlessResource?.({ actor, db: d }))
+    ) {
       await recordRequiredTokenAudit(
         {
           ...tokenAuditIdentity(actor),
@@ -768,6 +774,7 @@ export async function handleExt(
 
     if (
       actor.projectId !== null &&
+      resolvedProjectId !== null &&
       actor.projectId !== resolvedProjectId &&
       !(await agentMayReach(actor, resolvedProjectId, opts.scopeLabel, d))
     ) {
@@ -790,7 +797,7 @@ export async function handleExt(
       );
     }
 
-    if (actor.projectId === null) {
+    if (actor.projectId === null && resolvedProjectId !== null) {
       const refused = await refuseGlobalOwnerAction(
         actor,
         resolvedProjectId,

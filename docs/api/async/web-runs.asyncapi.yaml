@@ -26,7 +26,11 @@ info:
     read model.
 
 
-    Structured Ask (Designed, ADR-231) uses existing run change wakes to refetch authorized transcript and question views after persistence, acceptance or delivery. A wake alone proves no decision or delivery.
+    Structured Ask (ADR-231) uses Run change wakes to refetch the authorized transcript
+    and question after persistence, acceptance or delivery. On first acceptance, the
+    owner transaction appends a `hitl.responded` event with the HITL ID and
+    `state: accepted`. A Flow owner includes the node ID. Reconnecting clients read
+    the authoritative owner to distinguish acceptance from delivery.
 
   contact:
     name: MAIster maintainers

@@ -7,6 +7,8 @@ import { z } from "zod";
 import { getDb } from "@/lib/db/client";
 import { tasks } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { structuredAskNoteSchema } from "@/lib/structured-ask";
 import { answerClarification } from "@/lib/tasks/clarification-requests";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
@@ -20,7 +22,10 @@ const ENDPOINT =
   "POST /api/v1/ext/projects/[slug]/tasks/[taskId]/clarifications/[id]/answer";
 const SCOPE = "hitl:respond:human";
 const bodySchema = z
-  .object({ answer: z.union([z.string(), z.boolean()]) })
+  .object({
+    answer: z.union([z.string(), z.boolean()]),
+    additionalNote: structuredAskNoteSchema,
+  })
   .strict();
 
 type RouteParams = {
@@ -72,13 +77,17 @@ export async function POST(
         );
 
       try {
-        const { answer } = bodySchema.parse(await req.json());
+        const { answer, additionalNote } = bodySchema.parse(
+          await readBoundedJson(req, 32_768),
+        );
         const receipt = await answerClarification(
           {
             taskId,
             clarificationId: id,
             recipientUserId: ctx.actor.ownerUserId,
             answer,
+            additionalNote,
+            personalTokenId: ctx.actor.tokenId,
             recordAnswered: (tx) =>
               recordRequiredTokenAudit(
                 {
@@ -89,6 +98,11 @@ export async function POST(
                   method: "POST",
                   result: "ok",
                   statusCode: 200,
+                  humanAnswer: {
+                    targetKind: "task_clarification",
+                    targetId: id,
+                    ownerUserId: ctx.actor.ownerUserId!,
+                  },
                 },
                 tx,
               ),

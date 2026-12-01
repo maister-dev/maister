@@ -27,8 +27,11 @@ export async function registerNodeRuntime(): Promise<void> {
   const { assertSupportedNode } = await import("../runtime/node-version");
 
   assertSupportedNode(process.versions.node);
-  const { eventIngestBatchRows, initializeEventStreamLagConfig } =
-    await import("@/lib/instance-config");
+  const {
+    eventIngestBatchRows,
+    humanHitlSessionOnly,
+    initializeEventStreamLagConfig,
+  } = await import("@/lib/instance-config");
 
   const { readSchedulerClockStatus } =
     await import("@/lib/scheduler/timer-config");
@@ -39,6 +42,7 @@ export async function registerNodeRuntime(): Promise<void> {
   // would throw from `startSchedulerTimer()` far below — after the durable
   // workers are already running.
   initializeEventStreamLagConfig();
+  humanHitlSessionOnly();
   eventIngestBatchRows();
   readSchedulerClockStatus();
   const { maximumWaitSeconds } = await import("@/lib/waits/config");

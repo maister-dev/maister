@@ -1667,9 +1667,12 @@ sequenceDiagram
   the owner waits for the prompt, completes L3 restore, and then writes its
   terminal abort. The response fence therefore survives until a late restore is
   impossible.
-- External v1 `respond` rejects `schema.review === true` with `409
-  PRECONDITION` before calling the shared response service. Permission, form,
-  and other eligible human compatibility remains unchanged.
+- R1 admits ordinary human review through a global personal token with exact
+  `hitl:respond:human`, live review authority, and a retained workspace.
+  Rework uses the external preview operation and both current fingerprints.
+  A Plan review or a gate that still needs browser workspace remediation
+  requires a session. The instance policy can require a session for all first
+  acceptances. [Personal Human response contract](external-operations.md).
 - Preview/runner logs use ids, counts, state, and SHA-256 digests only—never
   review summary, thread, chat, diff, or composed packet text.
 

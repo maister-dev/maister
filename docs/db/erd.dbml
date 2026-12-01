@@ -2195,10 +2195,20 @@ table hitl_requests {
   criticality text
   human_confidence real
   responded_at "timestamp with time zone"
+  answer_attribution jsonb
+  additional_note text
+  scratch_question_source jsonb
+  scratch_question_incarnation_id text
+  scratch_question_ready_at "timestamp with time zone"
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
+
     run_id [name: 'hitl_requests_run_idx']
+
+    (run_id, scratch_question_source) [name: 'hitl_scratch_question_prompt_uq', unique]
+
 
     (flow_node_attempt_id, schema) [name: 'hitl_flow_question_turn_uq', unique]
 
@@ -2268,6 +2278,7 @@ table librarian_cards {
   question_key text
   question_checkpoint_at "timestamp with time zone"
   question_answer jsonb
+  additional_note text
   question_delivered_at "timestamp with time zone"
   payload jsonb [not null]
   effect_context jsonb
@@ -2280,6 +2291,7 @@ table librarian_cards {
   indexes {
 
     (question_turn_id, question_key) [name: 'librarian_cards_question_key_uq', unique]
+
     question_turn_id [name: 'librarian_cards_pending_question_uq', unique]
 
     (conversation_id, created_at, id) [name: 'librarian_cards_history_idx']
@@ -3618,6 +3630,7 @@ table run_session_incarnations {
   terminal_reason jsonb
 
   indexes {
+    (run_id, id) [name: 'run_session_incarnations_run_incarnation_uq', unique]
     (execution_host_id, host_session_id) [name: 'run_session_incarnations_host_session_uq', unique]
     run_session_id [name: 'run_session_incarnations_active_run_session_uq', unique]
     (run_id, context_node_attempt_id, created_at, id) [name: 'run_session_incarnations_context_attempt_idx']
@@ -4242,12 +4255,19 @@ table space_discussion_messages {
   visibility_refs jsonb [not null, default: `[]`]
   restricted_on_bind boolean [not null, default: false]
   client_message_id text
+  structured_ask jsonb
+  structured_ask_recipient_id text
+  structured_ask_answer jsonb
+  ask_response_to_id text
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
     (discussion_id, seq) [name: 'space_discussion_messages_disc_seq_uq', unique]
     (discussion_id, id) [name: 'space_discussion_messages_disc_id_uq', unique]
     (discussion_id, author_user_id, client_message_id) [name: 'space_discussion_messages_client_msg_uq', unique]
+
+    (discussion_id, ask_response_to_id) [name: 'space_discussion_messages_ask_response_uq', unique]
+
     (discussion_id, seq) [name: 'space_discussion_messages_seq_idx']
 
 
@@ -5383,9 +5403,13 @@ table task_clarifications {
   superseded_at "timestamp with time zone"
   superseded_by_hitl_request_id text
   superseded_by_run_id text
+  answer_attribution jsonb
+  additional_note text
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
+
     (task_id, seq) [name: 'task_clarifications_task_seq_uq', unique]
     source_hitl_request_id [name: 'task_clarifications_source_hitl_request_uq', unique]
     requested_via_operation_id [name: 'task_clarifications_requested_via_operation_uq', unique]
@@ -5666,9 +5690,13 @@ table token_audit_log {
   librarian_turn_id text
   space_discussion_turn_id text
   operation_id text
+  human_answer_target_kind text
+  human_answer_target_id text
+  human_answer_owner_user_id text
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
     token_id [name: 'token_audit_token_idx']
     librarian_turn_id [name: 'token_audit_librarian_turn_idx']
     space_discussion_turn_id [name: 'token_audit_space_discussion_turn_idx']
@@ -6738,6 +6766,8 @@ ref hitl_requests_parent_hitl_request_id_hitl_requests_id_fk: hitl_requests.pare
 
 ref hitl_requests_source_artifact_id_artifact_instances_id_fk: hitl_requests.source_artifact_id > artifact_instances.id [delete: cascade, update: no action]
 
+ref hitl_scratch_question_owner_fk: hitl_requests.(run_id, scratch_question_incarnation_id) > run_session_incarnations.(run_id, id) [delete: cascade, update: no action]
+
 ref hitl_flow_question_owner_fk: hitl_requests.(run_id, flow_node_attempt_id) > node_attempts.(run_id, id) [delete: cascade, update: no action]
 
 ref hitl_specialist_input_fk: hitl_requests.(specialist_assignment_id, specialist_input_revision) > specialist_input_revisions.(assignment_id, revision) [delete: restrict, update: no action]
@@ -7137,6 +7167,8 @@ ref space_discussion_events_discussion_id_space_discussions_id_fk: space_discuss
 ref space_discussion_messages_discussion_id_space_discussions_id_fk: space_discussion_messages.discussion_id > space_discussions.id [delete: cascade, update: no action]
 
 ref space_discussion_messages_author_user_id_users_id_fk: space_discussion_messages.author_user_id > users.id [delete: set null, update: no action]
+
+ref space_discussion_messages_ask_response_fk: space_discussion_messages.(discussion_id, ask_response_to_id) > space_discussion_messages.(discussion_id, id) [delete: cascade, update: no action]
 
 ref space_discussion_turn_sources_turn_id_space_discussion_turns_id_fk: space_discussion_turn_sources.turn_id > space_discussion_turns.id [delete: cascade, update: no action]
 

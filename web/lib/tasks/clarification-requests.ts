@@ -17,6 +17,12 @@ import {
 } from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { MaisterError } from "@/lib/errors";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import {
+  assertPersonalHumanAnswerAllowed,
+  lockPersonalHumanAnswer,
+  parseHumanAnswerNote,
+} from "@/lib/services/human-hitl-authority";
 import { recordTaskActivity } from "@/lib/social/activity";
 import { subscribe } from "@/lib/social/subscriptions";
 import {
@@ -301,6 +307,8 @@ export async function answerClarification(
     clarificationId: string;
     recipientUserId: string;
     answer: unknown;
+    additionalNote?: unknown;
+    personalTokenId?: string;
     recordAnswered?: (
       db: Db,
       receipt: { clarificationId: string; status: "answered" },
@@ -309,6 +317,19 @@ export async function answerClarification(
   db: Db = getDb(),
 ): Promise<{ clarificationId: string; status: "answered" }> {
   return db.transaction(async (tx) => {
+    const attribution = input.personalTokenId
+      ? await lockPersonalHumanAnswer(tx, input.personalTokenId)
+      : {
+          version: 1 as const,
+          answeredVia: "session" as const,
+          ownerUserId: input.recipientUserId,
+        };
+
+    if (attribution.ownerUserId !== input.recipientUserId)
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Clarification token owner changed",
+      );
     await lockActiveUser(tx as unknown as Db, input.recipientUserId);
     const [row] = await tx
       .select()
@@ -329,22 +350,30 @@ export async function answerClarification(
         "only the addressed recipient can answer this clarification",
       );
     if (row.status !== "open") throw notOpen(row.id);
+    assertPersonalHumanAnswerAllowed(attribution);
     const [task] = await tx
       .select({ projectId: tasks.projectId })
       .from(tasks)
       .where(eq(tasks.id, row.taskId));
 
     if (!task) throw new MaisterError("PRECONDITION", "task is unavailable");
-    await requireProjectActionForUser(
-      input.recipientUserId,
-      task.projectId,
-      "answerHitl",
-    );
+    if (
+      !(await lockProjectWriteGrant(tx, task.projectId, input.recipientUserId, [
+        "answerHitl",
+      ]))
+    )
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "The responder's clarification permission is unavailable",
+      );
     const answer = validatedAnswer(row.answerFormat, input.answer);
+    const additionalNote = parseHumanAnswerNote(input.additionalNote);
     const [updated] = await tx
       .update(taskClarifications)
       .set({
         answer,
+        answerAttribution: attribution,
+        additionalNote,
         answeredByUserId: input.recipientUserId,
         answeredAt: new Date(),
         status: "answered",
@@ -365,6 +394,7 @@ export async function answerClarification(
       requesterUserId: row.requesterUserId,
       recipientUserId: input.recipientUserId,
       blocking: row.blocking,
+      answeredVia: attribution.answeredVia,
     };
 
     await recordTaskActivity(tx, {

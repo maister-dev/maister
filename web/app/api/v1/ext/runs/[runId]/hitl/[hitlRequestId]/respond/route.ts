@@ -1,14 +1,20 @@
 import "server-only";
 
-import { and, eq } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { after, NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { publicHitlRespondError } from "@/lib/hitl-response-error";
-import { isReviewSchema } from "@/lib/flows/hitl-validate";
+import { isSpecialPlanReview } from "@/lib/services/personal-hitl-review";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import {
+  HUMAN_HITL_SCOPE,
+  requiresPersonalHumanGrant,
+} from "@/lib/services/human-hitl-authority";
 import { respondToHitl } from "@/lib/services/hitl";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
@@ -17,6 +23,7 @@ import {
   recordRequiredTokenAudit,
 } from "@/lib/tokens/ext-handler";
 import { tokenHasExactScope } from "@/lib/tokens/scopes";
+import { admitCompanyHitlRun } from "@/lib/runs/personal-hitl-reader";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { hitlRequests, runs } = schemaModule as unknown as Record<string, any>;
@@ -26,15 +33,20 @@ type Db = any;
 
 const ENDPOINT = "POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond";
 const SCOPE = "hitl:respond";
-const HUMAN_SCOPE = "hitl:respond:human";
+const HUMAN_SCOPE = HUMAN_HITL_SCOPE;
 const log = pino({
   name: "ext-hitl-respond",
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-function isHumanOnlyHitlKind(kind: string | undefined): boolean {
-  return kind === "human" || kind === "agent_question";
-}
+const responseBodySchema = z.strictObject({
+  optionId: z.string().min(1).optional(),
+  response: z.unknown().optional(),
+  confidence: z.unknown().optional(),
+  additionalNote: z.string().optional(),
+  reviewSourceFingerprint: z.string().optional(),
+  reviewFeedbackFingerprint: z.string().optional(),
+});
 
 type RouteParams = {
   params: Promise<{ runId: string; hitlRequestId: string }>;
@@ -55,6 +67,8 @@ export async function POST(
       method: "POST",
       requireScope: true,
       successAuditInWork: true,
+      allowGlobalActorWithoutProject: true,
+      admitProjectlessResource: admitCompanyHitlRun(runId),
       resolveProjectId: async ({ db }) => {
         const runRows = await db
           .select({ projectId: runs.projectId })
@@ -65,7 +79,7 @@ export async function POST(
       },
       resolveScopeLabel: async ({ db }) => {
         const hitlRows = await db
-          .select({ kind: hitlRequests.kind })
+          .select({ kind: hitlRequests.kind, schema: hitlRequests.schema })
           .from(hitlRequests)
           .where(
             and(
@@ -74,27 +88,29 @@ export async function POST(
             ),
           );
 
-        return isHumanOnlyHitlKind(hitlRows[0]?.kind) ? HUMAN_SCOPE : SCOPE;
+        return requiresPersonalHumanGrant(
+          hitlRows[0]?.kind,
+          hitlRows[0]?.schema,
+        )
+          ? HUMAN_SCOPE
+          : SCOPE;
       },
       db,
     },
     async (ctx) => {
-      // Parse request body — all fields are optional at the HTTP layer;
-      // respondToHitl validates per hitl kind.
-      const raw = await req.json().catch(() => undefined);
-      const body = raw !== null && typeof raw === "object" ? raw : {};
-      const { optionId, response, confidence } = body as {
-        optionId?: string;
-        response?: unknown;
-        confidence?: unknown;
-      };
-
       // Existence-hide: a run outside the token's project is indistinguishable
       // from a missing run (both 404).
       const runRows = await db
         .select({ id: runs.id, projectId: runs.projectId })
         .from(runs)
-        .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
+        .where(
+          and(
+            eq(runs.id, runId),
+            ctx.projectId
+              ? eq(runs.projectId, ctx.projectId)
+              : and(isNull(runs.projectId), isNotNull(runs.companyId)),
+          ),
+        );
 
       if (runRows.length === 0) {
         return NextResponse.json(
@@ -125,12 +141,12 @@ export async function POST(
         );
       }
 
-      if (isReviewSchema(hitlRows[0].schema)) {
+      if (isSpecialPlanReview(hitlRows[0].schema)) {
         return NextResponse.json(
           {
             code: "PRECONDITION",
             message:
-              "review gates must be decided in the authenticated Review Workspace",
+              "plan review gates require the authenticated Review Workspace",
           },
           { status: 409 },
         );
@@ -147,7 +163,20 @@ export async function POST(
           { status: 403 },
         );
       }
-      const humanOnly = isHumanOnlyHitlKind(hitlKind);
+      const humanOnly = requiresPersonalHumanGrant(
+        hitlKind,
+        hitlRows[0].schema,
+      );
+
+      if (!ctx.projectId && !humanOnly)
+        return NextResponse.json(
+          {
+            code: "UNAUTHORIZED",
+            message:
+              "This company decision requires its native browser surface",
+          },
+          { status: 403 },
+        );
       const scopeUsed = humanOnly ? HUMAN_SCOPE : SCOPE;
       const actor =
         humanOnly &&
@@ -160,6 +189,7 @@ export async function POST(
               userId: ctx.actor.ownerUserId,
               label: ctx.actor.actorLabel,
               preauthorizedProjectId: ctx.projectId,
+              personalTokenId: ctx.actor.tokenId,
             }
           : {
               kind: "api_token" as const,
@@ -170,21 +200,50 @@ export async function POST(
             };
 
       try {
+        const raw = await readBoundedJson(req, 32768);
+        const parsed = responseBodySchema.safeParse(raw);
+
+        if (!parsed.success)
+          return NextResponse.json(
+            { code: "CONFIG", message: "Invalid HITL response body" },
+            { status: 400 },
+          );
+
         return await respondToHitl(
-          { runId, hitlRequestId, body: { optionId, response, confidence } },
+          {
+            runId,
+            hitlRequestId,
+            body: parsed.data,
+            bodyKeys: Object.keys(parsed.data),
+          },
           actor,
           {
             db,
+            wakeFlowQueue: () =>
+              after(async () => {
+                const { promoteNextPending } = await import("@/lib/scheduler");
+
+                await promoteNextPending({ db, pool: "flow" });
+              }),
             recordSuccessAudit: (tx, statusCode) =>
               recordRequiredTokenAudit(
                 {
                   ...tokenAuditIdentity(ctx.actor),
-                  projectId: ctx.projectId,
+                  projectId: ctx.projectId || null,
                   scopeUsed,
                   endpoint: ENDPOINT,
                   method: "POST",
                   result: "ok",
                   statusCode,
+                  ...(actor.kind === "user"
+                    ? {
+                        humanAnswer: {
+                          targetKind: "hitl",
+                          targetId: hitlRequestId,
+                          ownerUserId: actor.userId,
+                        },
+                      }
+                    : {}),
                 },
                 tx,
               ),
@@ -198,11 +257,13 @@ export async function POST(
           // mid-transaction", "project slug not found"), so it must fall through
           // to httpStatusForExtCode (409 — retryable), NOT a terminal 404.
           const status =
-            err.code === "UNAUTHORIZED"
-              ? 403
-              : err.code === "NEEDS_INPUT"
-                ? 422
-                : httpStatusForExtCode(err.code);
+            err.details?.reason === "json_body_too_large"
+              ? 413
+              : err.code === "UNAUTHORIZED"
+                ? 403
+                : err.code === "NEEDS_INPUT"
+                  ? 422
+                  : httpStatusForExtCode(err.code);
           const responseBody = publicHitlRespondError(err);
 
           log.warn(

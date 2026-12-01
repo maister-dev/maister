@@ -91,7 +91,7 @@ export type TaskLaunchInputV2Snapshot = Omit<
     version: 2;
     clarifications: ReadonlyArray<
       TaskLaunchInputV1Snapshot["clarifications"][number] &
-        Readonly<{ seq: number }>
+        Readonly<{ seq: number; additionalNote?: string }>
     >;
   }>;
 export type TaskLaunchInputSnapshot =
