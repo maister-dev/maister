@@ -9,7 +9,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AuthCard } from "@/components/auth/auth-card";
 
 vi.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, string>) =>
+    values?.provider ? `${key}:${values.provider}` : key,
 }));
 
 (
@@ -46,10 +47,11 @@ function fill(form: HTMLFormElement, name: string, value: string): void {
   });
 }
 
-const { authenticate, register } = vi.hoisted(() => ({
+const { authenticate, authenticateWithProvider, register } = vi.hoisted(() => ({
   authenticate: vi.fn(async (_prior: unknown, _form: FormData) => ({
     error: "invalid" as const,
   })),
+  authenticateWithProvider: vi.fn(async () => undefined),
   register:
     vi.fn<
       (request: {
@@ -60,10 +62,17 @@ const { authenticate, register } = vi.hoisted(() => ({
     >(),
 }));
 
-vi.mock("@/app/(auth)/actions", () => ({ authenticate, register }));
+vi.mock("@/app/(auth)/actions", () => ({
+  authenticate,
+  authenticateWithProvider,
+  register,
+}));
 
-it("keeps login form payloads and announces the localized sign-in error", async () => {
+it("keeps login form payloads and announces the localized sign-in error in local-only mode", async () => {
   render(createElement(AuthCard, { redirectTo: "/work" }));
+
+  // No SSO buttons in local-only mode
+  expect(document.querySelector('[data-testid="sso-providers"]')).toBeNull();
 
   const form = document.querySelector("form")!;
 
@@ -147,4 +156,96 @@ it("UT-UIB-07 alerts on registration failure and announces the pending account a
     name: "Reader",
     password: "ExampleSecurePass12",
   });
+});
+
+it("renders SSO buttons and hides registration in hybrid mode when localRegistrationEnabled=false", async () => {
+  render(
+    createElement(AuthCard, {
+      redirectTo: "/projects/demo",
+      localLoginEnabled: true,
+      localRegistrationEnabled: false,
+      providers: [
+        { id: "keycloak", name: "Keycloak Corp", kind: "oidc" },
+        { id: "github", name: "GitHub", kind: "github" },
+      ],
+    }),
+  );
+
+  // Register tab hidden
+  expect(document.querySelectorAll('button[role="tab"]')).toHaveLength(0);
+
+  // Local login form still rendered
+  expect(document.querySelector('input[name="email"]')).not.toBeNull();
+
+  // SSO provider buttons rendered and invoke authenticateWithProvider
+  const kcBtn = document.querySelector<HTMLButtonElement>(
+    'button[data-provider-id="keycloak"]',
+  )!;
+  const ghBtn = document.querySelector<HTMLButtonElement>(
+    'button[data-provider-id="github"]',
+  )!;
+
+  expect(kcBtn.textContent).toContain("ssoContinueWith:Keycloak Corp");
+  expect(ghBtn.textContent).toContain("ssoContinueWith:GitHub");
+
+  await act(async () => {
+    kcBtn.click();
+  });
+
+  expect(authenticateWithProvider).toHaveBeenCalledWith(
+    "keycloak",
+    "/projects/demo",
+  );
+});
+
+it("hides credentials form and registration tab in SSO-only mode (localLoginEnabled=false)", () => {
+  render(
+    createElement(AuthCard, {
+      redirectTo: "/",
+      localLoginEnabled: false,
+      localRegistrationEnabled: false,
+      providers: [{ id: "keycloak", name: "Keycloak", kind: "oidc" }],
+    }),
+  );
+
+  expect(document.querySelector('input[name="email"]')).toBeNull();
+  expect(document.querySelector('input[name="password"]')).toBeNull();
+  expect(
+    document.querySelector('button[data-provider-id="keycloak"]'),
+  ).not.toBeNull();
+});
+
+it("renders localized alert messages for every OIDC error code via initialError", () => {
+  const cases: Array<[string, string]> = [
+    ["pending", "errorPending"],
+    ["disabled", "errorDisabled"],
+    ["domain_not_allowed", "errorDomainNotAllowed"],
+    ["group_required", "errorGroupRequired"],
+    ["role_required", "errorRoleRequired"],
+    ["account_not_provisioned", "errorAccountNotProvisioned"],
+    ["link_conflict", "errorLinkConflict"],
+    ["email_unverified", "errorEmailUnverified"],
+    ["email_conflict", "errorEmailConflict"],
+    ["email_missing", "errorEmailMissing"],
+    ["session_revoked", "errorSessionRevoked"],
+    ["oidc_error", "errorOidcGeneric"],
+    ["registration_disabled", "errorRegistrationDisabled"],
+  ];
+
+  for (const [code, expectedKey] of cases) {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    document.body.replaceChildren();
+
+    render(
+      createElement(AuthCard, {
+        redirectTo: "/",
+        initialError: code,
+      }),
+    );
+
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      expectedKey,
+    );
+  }
 });

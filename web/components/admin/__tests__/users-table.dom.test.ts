@@ -114,3 +114,50 @@ function expectFilterQuery(expected: Record<string, string>): void {
   ).toEqual(expected);
   expect(options).toEqual({ scroll: false });
 }
+
+it("renders IdP provider badges and locks IdP-managed role and OIDC-only password controls in UserEditModal", async () => {
+  render(
+    createElement(AdminUsersTable, {
+      filters: { projectId: "all", q: "", role: "all", status: "all" },
+      page: 1,
+      perPage: 25,
+      projectOptions: [],
+      total: 1,
+      users: [
+        {
+          id: "u-oidc-1",
+          name: "Keycloak Member",
+          email: "kc.member@example.com",
+          role: "member",
+          status: "active",
+          mustChangePassword: false,
+          lastLoginAt: "2026-01-01T00:00:00Z",
+          createdAt: "2026-01-01T00:00:00Z",
+          statusUpdatedAt: null,
+          statusUpdatedBy: null,
+          projects: [],
+          hasLocalPassword: false,
+          providers: ["keycloak"],
+          roleManagedByProvider: "keycloak",
+          isRoleIdpManaged: true,
+        },
+      ],
+    }),
+  );
+
+  expect(document.body.textContent).toContain("keycloak");
+
+  const editBtn = document.querySelector<HTMLButtonElement>(
+    'button[aria-label*="Keycloak Member"]',
+  )!;
+
+  await act(async () => editBtn.click());
+
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+  expect(dialog).not.toBeNull();
+  expect(dialog.querySelector('input[name="new-password"]')).toBeNull();
+  expect(
+    dialog.querySelector('[data-testid="role-idp-managed-hint"]'),
+  ).not.toBeNull();
+});

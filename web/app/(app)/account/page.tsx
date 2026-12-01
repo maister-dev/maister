@@ -11,8 +11,10 @@ import { countPushEndpoints } from "@/lib/notifications/subscriptions";
 import { publicVapidKey } from "@/lib/notifications/vapid";
 import { PageHeader } from "@/components/ui/page-header";
 import { buttonRecipe } from "@/components/ui/primitives";
+import { isLocalLoginEnabled } from "@/lib/auth/config";
 import { requireActiveSession } from "@/lib/authz";
 import { listOwnerTokens } from "@/lib/tokens/list";
+import { getUserAuthSummary } from "@/lib/users";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("account");
@@ -24,10 +26,13 @@ export default async function AccountPage(): Promise<ReactElement> {
   const user = await requireActiveSession();
   const t = await getTranslations("account");
   const tNotifications = await getTranslations("notifications");
-  const [tokens, registeredEndpoints] = await Promise.all([
+  const [tokens, registeredEndpoints, authSummary] = await Promise.all([
     listOwnerTokens(user.id),
     countPushEndpoints(user.id),
+    getUserAuthSummary(user.id),
   ]);
+  const canChangePassword =
+    authSummary.hasLocalPassword && isLocalLoginEnabled();
   const personalTokens = tokens.map((token) => ({
     id: token.id,
     name: token.name,
@@ -46,12 +51,14 @@ export default async function AccountPage(): Promise<ReactElement> {
     <div className="flex w-full flex-col gap-6">
       <PageHeader
         actions={
-          <Link
-            className={buttonRecipe({ size: "md", variant: "secondary" })}
-            href="/account/password"
-          >
-            {t("passwordLink")}
-          </Link>
+          canChangePassword ? (
+            <Link
+              className={buttonRecipe({ size: "md", variant: "secondary" })}
+              href="/account/password"
+            >
+              {t("passwordLink")}
+            </Link>
+          ) : undefined
         }
         eyebrow={t("eyebrow")}
         subtitle={t("sub")}
@@ -102,6 +109,55 @@ export default async function AccountPage(): Promise<ReactElement> {
           name={user.name ?? user.email ?? ""}
         />
       </section>
+
+      {authSummary.linkedProviders.length > 0 ? (
+        <section
+          className="rounded-[14px] border border-line bg-paper p-6 shadow-[var(--shadow-sm)]"
+          data-testid="connected-identity-providers"
+        >
+          <div className="mb-4 flex items-center justify-between gap-4">
+            <div>
+              <h2 className="m-0 text-[17px] font-semibold tracking-[-0.015em] text-ink">
+                {t("connectedProvidersTitle")}
+              </h2>
+              <p className="mt-1 text-[12.5px] leading-[1.5] text-mute">
+                {t("connectedProvidersSub")}
+              </p>
+            </div>
+            {authSummary.isRoleIdpManaged && authSummary.roleManagedByProvider ? (
+              <span className="rounded-full border border-line bg-ivory px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-2">
+                {t("roleManagedByProvider", {
+                  provider: authSummary.roleManagedByProvider,
+                })}
+              </span>
+            ) : null}
+          </div>
+          <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
+            {authSummary.linkedProviders.map((linked) => (
+              <li
+                key={linked.providerId}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-ivory/40 px-4 py-3"
+              >
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-ink">
+                    {linked.providerName}
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-mute">
+                    {linked.providerEmail ?? linked.providerUsername ?? linked.providerId}
+                  </div>
+                </div>
+                {linked.lastSyncedAt ? (
+                  <span className="font-mono text-[10.5px] text-mute">
+                    {t("lastSyncedAt", {
+                      date: linked.lastSyncedAt.toISOString().slice(0, 16).replace("T", " "),
+                    })}
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <PersonalTokensPanel tokens={personalTokens} />
     </div>

@@ -29,12 +29,16 @@ export interface AdminUserProjectRow {
 export interface AdminUserRow {
   createdAt: string;
   email: string;
+  hasLocalPassword?: boolean;
   id: string;
+  isRoleIdpManaged?: boolean;
   lastLoginAt: string | null;
   mustChangePassword: boolean;
   name: string | null;
   projects: AdminUserProjectRow[];
+  providers?: string[];
   role: GlobalRole;
+  roleManagedByProvider?: string | null;
   status: AccountStatus;
   statusUpdatedAt: string | null;
   statusUpdatedBy: string | null;
@@ -245,6 +249,13 @@ export function AdminUsersTable({
                   editLabel={t("edit")}
                   neverLabel={t("neverLoggedIn")}
                   roleLabel={t(`role.${user.role}`)}
+                  roleManagedLabel={
+                    user.isRoleIdpManaged && user.roleManagedByProvider
+                      ? t("roleSyncedBy", {
+                          provider: user.roleManagedByProvider,
+                        })
+                      : null
+                  }
                   statusLabel={t(`status.${user.status}`)}
                   user={user}
                   onEdit={() => setEditing(user)}
@@ -291,6 +302,7 @@ export function AdminUsersTable({
 function UserRow({
   user,
   roleLabel,
+  roleManagedLabel,
   statusLabel,
   neverLabel,
   editLabel,
@@ -300,11 +312,13 @@ function UserRow({
   neverLabel: string;
   onEdit: () => void;
   roleLabel: string;
+  roleManagedLabel: string | null;
   statusLabel: string;
   user: AdminUserRow;
 }): ReactElement {
   const shownProjects = user.projects.slice(0, 3);
   const overflow = user.projects.length - shownProjects.length;
+  const providers = user.providers ?? [];
 
   return (
     <tr className="border-b border-line align-middle last:border-b-0">
@@ -315,6 +329,18 @@ function UserRow({
         <div className="max-w-[280px] truncate font-mono text-[10.5px] tracking-[0.03em] text-mute">
           {user.email}
         </div>
+        {providers.length > 0 ? (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {providers.map((providerId) => (
+              <span
+                key={providerId}
+                className="rounded-full border border-line bg-ivory px-2 py-px font-mono text-[9.5px] font-semibold text-ink-2"
+              >
+                {providerId}
+              </span>
+            ))}
+          </div>
+        ) : null}
       </td>
       <td className="px-4 py-3.5">
         <StatusChip
@@ -330,7 +356,14 @@ function UserRow({
         </StatusChip>
       </td>
       <td className="px-4 py-3.5">
-        <StatusChip tone="muted">{roleLabel}</StatusChip>
+        <div className="flex flex-col items-start gap-1">
+          <StatusChip tone="muted">{roleLabel}</StatusChip>
+          {roleManagedLabel ? (
+            <span className="font-mono text-[9.5px] text-mute">
+              {roleManagedLabel}
+            </span>
+          ) : null}
+        </div>
       </td>
       <td className="px-4 py-3.5">
         {user.projects.length === 0 ? (

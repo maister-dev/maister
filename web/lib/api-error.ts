@@ -1,6 +1,7 @@
 import type { MaisterErrorCode } from "@/lib/errors-core";
 
 import { adminUserErrorKey } from "@/lib/admin-user-error";
+import { projectMemberErrorKey } from "@/lib/project-member-error";
 import { schedulerJobErrorKey } from "@/lib/scheduler/job-error";
 
 // Client-safe (no server-only): error-body reader for fetch calls against
@@ -51,7 +52,9 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
 
   const reason = body?.details?.reason;
   const reasonKey =
-    adminUserErrorKey(code, reason) ?? schedulerJobErrorKey(code, reason);
+    adminUserErrorKey(code, reason) ??
+    projectMemberErrorKey(code, reason) ??
+    schedulerJobErrorKey(code, reason);
 
   if (reasonKey) return t(reasonKey);
 

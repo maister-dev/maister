@@ -21,6 +21,14 @@ const ADMIN_USER_ERRORS = {
     code: "PRECONDITION",
     key: "adminUserDeleteReferenced",
   },
+  admin_user_role_idp_managed: {
+    code: "PRECONDITION",
+    key: "adminUserRoleIdpManaged",
+  },
+  admin_user_password_idp_managed: {
+    code: "PRECONDITION",
+    key: "adminUserPasswordIdpManaged",
+  },
 } as const satisfies Record<string, { code: MaisterErrorCode; key: string }>;
 
 export type AdminUserErrorReason = keyof typeof ADMIN_USER_ERRORS;

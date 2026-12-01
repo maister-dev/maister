@@ -1111,7 +1111,20 @@
     "strength1": "Add more characters — at least 12.",
     "strength2": "OK · add a digit or symbol for stronger.",
     "strength3": "Strong.",
-    "strength4": "Excellent."
+    "strength4": "Excellent.",
+    "ssoContinueWith": "Continue with {provider}",
+    "ssoDivider": "or continue with email",
+    "errorRegistrationDisabled": "Local self-registration is disabled on this instance.",
+    "errorDomainNotAllowed": "Your email domain is not allowed to sign in with this provider.",
+    "errorGroupRequired": "Your identity provider account is missing a required group.",
+    "errorRoleRequired": "Your identity provider account does not map to an allowed MAIster role.",
+    "errorAccountNotProvisioned": "No MAIster account exists for this identity yet. Ask an administrator to create it.",
+    "errorLinkConflict": "An account with this email already exists and automatic linking is disabled.",
+    "errorEmailUnverified": "Your email address must be verified by your identity provider before linking.",
+    "errorEmailConflict": "This email address is already assigned to another MAIster account.",
+    "errorEmailMissing": "Your identity provider did not supply an email address.",
+    "errorSessionRevoked": "Your session was ended by your identity provider. Please sign in again.",
+    "errorOidcGeneric": "Single sign-on failed. Try again or contact your administrator."
   },
   "side": {
     "spineEyeReady": "Supervisor ready · this instance",
@@ -4307,7 +4320,12 @@
       "admin": "admin",
       "member": "member",
       "viewer": "viewer"
-    }
+    },
+    "connectedProvidersTitle": "Connected identity providers",
+    "connectedProvidersSub": "External single sign-on accounts linked to your MAIster profile.",
+    "roleManagedByProvider": "Role synced from {provider}",
+    "lastSyncedAt": "Last synced {date} UTC",
+    "passwordProviderManaged": "Your password is managed by your identity provider. Local password changes are unavailable for this account."
   },
   "adminExecutionHost": {
     "eyebrow": "Admin",
@@ -4757,7 +4775,10 @@
       "admin": "admin",
       "member": "member",
       "viewer": "viewer"
-    }
+    },
+    "roleSyncedBy": "Synced ({provider})",
+    "roleManagedHint": "Role is automatically synced on login from {provider}.",
+    "passwordManagedByIdpHint": "This user signs in via an external identity provider and has no local password."
   },
   "roles": {
     "admin": "admin",
@@ -5565,7 +5586,10 @@
     "noCandidates": "No users found.",
     "alreadyMember": "This user is already a member.",
     "staleConflict": "This member was changed by someone else. Refresh and try again.",
-    "lastError": "Something went wrong. Try again."
+    "lastError": "Something went wrong. Try again.",
+    "idpSynced": "IdP: {provider}",
+    "idpManagedHint": "Membership is synced on login from {provider}.",
+    "idpManagedError": "This membership is managed by an identity provider and cannot be edited manually."
   },
   "flowEditor": {
     "toolbar": {
@@ -5974,7 +5998,10 @@
     "NOT_FOUND": "Not found",
     "requestFailed": "Request failed. Try again.",
     "serverResponse": "Show server response",
-    "configPublicationBusy": "Finish or recover the active configuration save in Settings → Git before changing exportable settings."
+    "configPublicationBusy": "Finish or recover the active configuration save in Settings → Git before changing exportable settings.",
+    "adminUserRoleIdpManaged": "This user's global role is managed by an identity provider.",
+    "adminUserPasswordIdpManaged": "Cannot set a local password for an identity-provider-only account.",
+    "projectMemberIdpManaged": "This project membership is managed by an identity provider."
   },
   "webhooks": {
     "empty": "No webhook subscriptions configured.",

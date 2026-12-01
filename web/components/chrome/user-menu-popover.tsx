@@ -33,7 +33,9 @@ export function UserMenuPopover({
   const [open, setOpen] = useState(false);
   const links = [
     { href: "/account", name: settingsLabel },
-    { href: "/account/password", name: passwordLabel },
+    ...(user.canChangePassword !== false
+      ? [{ href: "/account/password", name: passwordLabel }]
+      : []),
   ];
 
   return (

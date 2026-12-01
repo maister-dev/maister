@@ -21,9 +21,11 @@ export function AccountPasswordForm(): ReactElement {
       ? "passwordMismatch"
       : state?.status === "error" && state.error === "weak"
         ? "passwordWeak"
-        : state?.status === "error"
-          ? "passwordError"
-          : null;
+        : state?.status === "error" && state.error === "provider_managed"
+          ? "passwordProviderManaged"
+          : state?.status === "error"
+            ? "passwordError"
+            : null;
 
   return (
     <form

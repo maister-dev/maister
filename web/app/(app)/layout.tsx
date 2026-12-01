@@ -23,7 +23,9 @@ import { ProjectRail } from "@/components/product-workspace/project-rail";
 import { WorkspaceRail } from "@/components/product-workspace/workspace-rail";
 import { summarizeAdapterReadiness } from "@/lib/acp-runners/readiness-summary";
 import { loadRunnerReadinessRows } from "@/lib/acp-runners/runner-readiness-rows";
+import { isLocalLoginEnabled } from "@/lib/auth/config";
 import { getSessionUser } from "@/lib/authz";
+import { getUserAuthSummary } from "@/lib/users";
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { readLibrarianIndicator } from "@/lib/librarian/view";
@@ -110,6 +112,7 @@ export default async function AppLayout({
     updates,
     reviewCounter,
     librarianIndicator,
+    authSummary,
   ] = await Promise.all([
     sessionUser
       ? getVisibleProjectIds(sessionUser.id, sessionUser.role).then(
@@ -131,6 +134,7 @@ export default async function AppLayout({
           () => "none" as const,
         )
       : ("none" as const),
+    getUserAuthSummary(sessionUser.id),
   ]);
 
   const runnersReadiness = summarizeAdapterReadiness({
@@ -143,6 +147,8 @@ export default async function AppLayout({
         name: sessionUser.name ?? sessionUser.email ?? "you",
         email: sessionUser.email ?? "",
         role: sessionUser.role,
+        canChangePassword:
+          authSummary.hasLocalPassword && isLocalLoginEnabled(),
         initials: initialsOf(
           sessionUser.name ?? null,
           sessionUser.email ?? null,

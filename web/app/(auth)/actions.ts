@@ -4,7 +4,11 @@ import pino from "pino";
 import { z } from "zod";
 
 import { signIn } from "@/auth";
-import { isLocalRegistrationEnabled } from "@/lib/auth/config";
+import {
+  getConfiguredProvider,
+  isLocalRegistrationEnabled,
+} from "@/lib/auth/config";
+import { sanitizeRelativeRedirect } from "@/lib/auth/safe-redirect";
 import { isMaisterError } from "@/lib/errors";
 import { resolveLandingRoute } from "@/lib/navigation/landing";
 import { registerPendingUser, verifyCredentialAccount } from "@/lib/users";
@@ -130,4 +134,31 @@ export async function authenticate(
 
     throw error;
   }
+}
+
+export async function authenticateWithProvider(
+  providerId: string,
+  redirectTo = "/",
+): Promise<void> {
+  const provider = getConfiguredProvider(providerId);
+
+  if (!provider) {
+    log.warn(
+      { providerId },
+      "[action-auth.authenticateWithProvider] unknown provider requested",
+    );
+
+    return;
+  }
+
+  const safeNext = sanitizeRelativeRedirect(redirectTo, "/");
+
+  log.info(
+    { providerId: provider.id, safeNext },
+    "[action-auth.authenticateWithProvider] starting external provider sign-in",
+  );
+
+  await signIn(provider.id, {
+    redirectTo: `/api/auth/post-login?next=${encodeURIComponent(safeNext)}`,
+  });
 }

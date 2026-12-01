@@ -5,6 +5,8 @@ import { getTranslations } from "next-intl/server";
 
 import { AuthCard } from "@/components/auth/auth-card";
 import { SidePanel } from "@/components/auth/side-panel";
+import { getPublicAuthConfig } from "@/lib/auth/config";
+import { sanitizeRelativeRedirect } from "@/lib/auth/safe-redirect";
 import { getPlatformStatus } from "@/lib/execution-host";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -16,16 +18,23 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ callbackUrl?: string }>;
+  searchParams: Promise<{ callbackUrl?: string; error?: string }>;
 }): Promise<ReactElement> {
-  const { callbackUrl } = await searchParams;
-  const redirectTo = callbackUrl ?? "/";
+  const { callbackUrl, error } = await searchParams;
+  const redirectTo = sanitizeRelativeRedirect(callbackUrl, "/");
+  const publicAuth = getPublicAuthConfig();
   const platformStatus = await getPlatformStatus();
 
   return (
     <>
       <div className="relative z-[2] flex flex-1 basis-1/2 items-center justify-center bg-paper-warm px-10 pb-20 pt-12">
-        <AuthCard redirectTo={redirectTo} />
+        <AuthCard
+          initialError={error}
+          localLoginEnabled={publicAuth.localLoginEnabled}
+          localRegistrationEnabled={publicAuth.localRegistrationEnabled}
+          providers={publicAuth.providers}
+          redirectTo={redirectTo}
+        />
       </div>
       <aside
         aria-hidden="true"

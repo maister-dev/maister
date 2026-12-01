@@ -418,3 +418,99 @@ describe("schema audit columns reachable", () => {
     expect(rows[0].addedBy).toBe(ACTOR);
   });
 });
+
+describe("IdP-managed project membership locks (T18)", () => {
+  it("lists managedByProvider and blocks role change/removal while provider is active sync_on_login, releasing when provider removed", async () => {
+    const { resetAuthConfigCache } = await import("@/lib/auth/config");
+    const projectId = await seedProject();
+    const userId = await seedUser("idp-managed");
+    const memberId = randomUUID();
+
+    await db.insert(projectMembers).values({
+      id: memberId,
+      projectId,
+      userId,
+      role: "member",
+      addedBy: "oidc:keycloak",
+      managedByProvider: "keycloak",
+    });
+
+    const prevProviders = process.env.MAISTER_AUTH_PROVIDERS;
+
+    process.env.MAISTER_AUTH_PROVIDERS = JSON.stringify([
+      {
+        id: "keycloak",
+        kind: "oidc",
+        name: "Keycloak",
+        issuer: "https://idp.example.com/realms/maister",
+        clientId: "maister-web",
+        clientSecret: "kc-secret",
+        roleSyncMode: "sync_on_login",
+        roleMap: { member: ["maister-member"] },
+      },
+    ]);
+    resetAuthConfigCache();
+
+    try {
+      const listed = await api.listProjectMembers(projectId);
+
+      expect(listed[0]).toMatchObject({
+        memberId,
+        managedByProvider: "keycloak",
+        isIdpManaged: true,
+      });
+
+      await expect(
+        api.changeProjectMemberRole({
+          projectId,
+          memberId,
+          role: "admin",
+          expectedRole: "member",
+          actorId: ACTOR,
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_member_idp_managed" },
+      });
+
+      await expect(
+        api.removeProjectMember({
+          projectId,
+          memberId,
+          expectedRole: "member",
+          actorId: ACTOR,
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_member_idp_managed" },
+      });
+    } finally {
+      if (prevProviders === undefined) {
+        delete process.env.MAISTER_AUTH_PROVIDERS;
+      } else {
+        process.env.MAISTER_AUTH_PROVIDERS = prevProviders;
+      }
+      resetAuthConfigCache();
+    }
+
+    // Provider removed from config -> lock released, mutations succeed
+    await expect(
+      api.changeProjectMemberRole({
+        projectId,
+        memberId,
+        role: "admin",
+        expectedRole: "member",
+        actorId: ACTOR,
+      }),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      api.removeProjectMember({
+        projectId,
+        memberId,
+        expectedRole: "admin",
+        actorId: ACTOR,
+      }),
+    ).resolves.toBeUndefined();
+  });
+});

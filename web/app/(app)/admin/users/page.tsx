@@ -90,6 +90,10 @@ export default async function AdminUsersPage({
     statusUpdatedAt: user.statusUpdatedAt?.toISOString() ?? null,
     statusUpdatedBy: user.statusUpdatedBy ?? null,
     projects: user.projects,
+    hasLocalPassword: user.hasLocalPassword,
+    providers: user.providers,
+    roleManagedByProvider: user.roleManagedByProvider,
+    isRoleIdpManaged: user.isRoleIdpManaged,
   }));
 
   return (

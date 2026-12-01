@@ -384,7 +384,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
 
 > **Exit criteria:** All Phase 3 DOM, route, real-Postgres integration, and `i18n-client-namespaces` tests pass; all migrated existing tests are green; EN + RU message parity is complete.
 
-- [ ] **T16. Login page & `AuthCard` multi-provider SSO UI (`OIDC-R13`)** (depends on T09, T12, T13)
+- [x] **T16. Login page & `AuthCard` multi-provider SSO UI (`OIDC-R13`)** (depends on T09, T12, T13)
   - **RED:** Migrate and expand `web/components/auth/__tests__/auth-card.dom.test.ts` (Vitest `unit`) covering: local-only default (no SSO buttons, Login + Register tabs); hybrid mode (SSO buttons + local Login form, Register hidden when `localRegistrationEnabled=false`); SSO-only mode (`localLoginEnabled=false` hides credentials form & Register tab); localized error alerts for all OIDC error codes (`pending`, `disabled`, `domain_not_allowed`, `group_required`, `role_required`, `account_not_provisioned`, `link_conflict`, `email_unverified`, `email_conflict`, `email_missing`, `session_revoked`, `oidc_error`, `registration_disabled`). Confirm RED.
   - **GREEN:**
     - Add `authenticateWithProvider(providerId, redirectTo)` in `web/app/(auth)/actions.ts`: validate `providerId` against configured external providers, sanitize `redirectTo` via `sanitizeRelativeRedirect`, invoke `signIn(providerId, { redirectTo: "/api/auth/post-login?next=..." })`.
@@ -393,7 +393,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `web/app/(auth)/login/page.tsx`, `web/app/(auth)/actions.ts`, `web/components/auth/auth-card.tsx`, `web/components/auth/__tests__/auth-card.dom.test.ts`.
   - **Logging requirements:** `[action-auth.authenticateWithProvider]` `DEBUG`/`INFO` `{ providerId, safeNext }`, `WARN` on unknown `providerId`.
 
-- [ ] **T17. `/account`, `/account/password`, and `UserMenu` for OIDC-only vs hybrid accounts (`OIDC-R14`)** (depends on T11, T12, T15)
+- [x] **T17. `/account`, `/account/password`, and `UserMenu` for OIDC-only vs hybrid accounts (`OIDC-R14`)** (depends on T11, T12, T15)
   - **RED:** Add integration test cases in `web/lib/__tests__/users.integration.test.ts` covering `getUserAuthSummary(userId)` (never returns `passwordHash` or encrypted tokens; accurately distinguishes local-only, OIDC-only, and hybrid accounts) and `updateAccountPassword` server guard refusing OIDC-only users (`passwordHash === null`) and `!localLoginEnabled`. Confirm RED.
   - **GREEN:**
     - Add `getUserAuthSummary(userId)` in `web/lib/users.ts`.
@@ -404,7 +404,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `web/lib/users.ts`, `web/app/(app)/layout.tsx`, `web/components/chrome/user-menu.tsx`, `web/components/chrome/user-menu-popover.tsx`, `web/app/(app)/account/page.tsx`, `web/app/(app)/account/password/page.tsx`, `web/app/(app)/account/actions.ts`, `web/lib/__tests__/users.integration.test.ts`.
   - **Logging requirements:** `[action-account.updateAccountPassword]` `WARN` `{ userId, reason: "oidc_only_account" | "local_auth_disabled" }` on refused password change.
 
-- [ ] **T18. `/admin/users` and Project Members IdP-managed guards, unified error reasons & UI (`OIDC-R15`, `OIDC-T07`)** (depends on T11, T12, T17)
+- [x] **T18. `/admin/users` and Project Members IdP-managed guards, unified error reasons & UI (`OIDC-R15`, `OIDC-T07`)** (depends on T11, T12, T17)
   - **RED:**
     - Expand `web/app/api/admin/users/[userId]/__tests__/route.test.ts` and `web/lib/__tests__/users.integration.test.ts`: `409 PRECONDITION` `admin_user_role_idp_managed` when editing global role of active `sync_on_login` user; `409 PRECONDITION` `admin_user_password_idp_managed` when resetting password of OIDC-only user; admin Disable/Activate still succeeds; role becomes editable if provider is removed or switched off `sync_on_login`.
     - Expand `web/app/api/projects/[slug]/members/[memberId]/__tests__/route.test.ts` and `web/lib/__tests__/project-members.integration.test.ts`: `GET` returns `managedByProvider`; `PATCH`/`DELETE` returns `409 PRECONDITION` with `details.reason: "project_member_idp_managed"` while provider is active `sync_on_login`, and succeeds after provider removal/downgrade.
@@ -419,7 +419,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `web/lib/admin-user-error.ts`, `web/lib/project-member-error.ts`, `web/lib/users.ts`, `web/app/(app)/admin/users/page.tsx`, `web/components/admin/users-table.tsx`, `web/components/admin/user-edit-modal.tsx`, `web/lib/project-members.ts`, `web/app/api/projects/[slug]/members/route.ts`, `web/app/api/projects/[slug]/members/[memberId]/route.ts`, `web/components/project/project-members-panel.tsx`, plus the 6 test files listed above.
   - **Logging requirements:** `[users.updateAdminUser]` `WARN` `{ adminUserId, targetUserId, reason }`; `[project-members.changeProjectMemberRole|removeProjectMember]` `WARN` `{ projectId, memberId, managedByProvider, reason }`.
 
-- [ ] **T19. EN + RU i18n message catalogs & `CLIENT_NAMESPACES` verification (`OIDC-R15`)** (depends on T16, T17, T18)
+- [x] **T19. EN + RU i18n message catalogs & `CLIENT_NAMESPACES` verification (`OIDC-R15`)** (depends on T16, T17, T18)
   - **RED:** Run `pnpm --filter maister-web test:unit lib/__tests__/i18n-client-namespaces.test.ts` and add a key-parity assertion check confirming every new EN key has a matching RU translation.
   - **GREEN:** Populate all new keys in `web/messages/en.json` and `web/messages/ru.json` across `auth`, `account`, `accountMenu`, `adminUsers`, `projectMembers`, and `apiErrors` (update `web/i18n/client-namespaces.ts` only if a new namespace was added).
   - **REFACTOR:** Verify zero hardcoded English UI strings in modified components and confirm GREEN.

@@ -56,22 +56,24 @@ export function UserEditModal({
 
   const passwordTooShort = password.length > 0 && password.length < 12;
   const canDelete = user.status === "pending" && user.lastLoginAt === null;
+  const isRoleLocked = Boolean(user.isRoleIdpManaged);
+  const isOidcOnly = user.hasLocalPassword === false;
   const dirty =
     name.trim() !== (user.name ?? "") ||
     email.trim() !== user.email ||
-    role !== user.role ||
+    (!isRoleLocked && role !== user.role) ||
     (status !== user.status && status !== "pending") ||
-    password.length >= 12;
+    (!isOidcOnly && password.length >= 12);
 
   async function save(): Promise<void> {
     const patch: Record<string, unknown> = {};
 
     if (name.trim() !== (user.name ?? "")) patch.name = name.trim();
     if (email.trim() !== user.email) patch.email = email.trim();
-    if (role !== user.role) patch.role = role;
+    if (!isRoleLocked && role !== user.role) patch.role = role;
     if (status !== user.status && status !== "pending") patch.status = status;
 
-    if (password.length >= 12) {
+    if (!isOidcOnly && password.length >= 12) {
       patch.password = password;
       patch.mustChangePassword = forceChange;
     }
@@ -248,17 +250,29 @@ export function UserEditModal({
               onChange={setEmail}
             />
 
-            <SelectField
-              disabled={busy}
-              label={t("roleLabel")}
-              options={[
-                { label: t("role.viewer"), value: "viewer" },
-                { label: t("role.member"), value: "member" },
-                { label: t("role.admin"), value: "admin" },
-              ]}
-              value={role}
-              onChange={(nextValue) => setRole(nextValue as GlobalRole)}
-            />
+            <div className="flex flex-col gap-1">
+              <SelectField
+                disabled={busy || isRoleLocked}
+                label={t("roleLabel")}
+                options={[
+                  { label: t("role.viewer"), value: "viewer" },
+                  { label: t("role.member"), value: "member" },
+                  { label: t("role.admin"), value: "admin" },
+                ]}
+                value={role}
+                onChange={(nextValue) => setRole(nextValue as GlobalRole)}
+              />
+              {isRoleLocked ? (
+                <span
+                  className="font-mono text-[10px] text-mute"
+                  data-testid="role-idp-managed-hint"
+                >
+                  {t("roleManagedHint", {
+                    provider: user.roleManagedByProvider ?? "IdP",
+                  })}
+                </span>
+              ) : null}
+            </div>
 
             <SelectField
               disabled={busy}
@@ -277,31 +291,42 @@ export function UserEditModal({
 
           <div className="flex flex-col gap-2 rounded-lg border border-line bg-ivory/40 px-3.5 py-3">
             <span className={FIELD_LABEL_CLASS}>{t("resetPassword")}</span>
-            <TextField
-              aria-label={t("resetPassword")}
-              autoComplete="new-password"
-              disabled={busy}
-              minLength={12}
-              name="new-password"
-              placeholder={t("passwordPlaceholder")}
-              spellCheck={false}
-              type="password"
-              value={password}
-              onChange={setPassword}
-            />
-            {passwordTooShort ? (
-              <span className="font-mono text-[10.5px] text-danger">
-                {t("passwordHint")}
-              </span>
-            ) : null}
+            {isOidcOnly ? (
+              <p
+                className="m-0 text-[12px] leading-[1.5] text-mute"
+                data-testid="password-idp-managed-hint"
+              >
+                {t("passwordManagedByIdpHint")}
+              </p>
+            ) : (
+              <>
+                <TextField
+                  aria-label={t("resetPassword")}
+                  autoComplete="new-password"
+                  disabled={busy}
+                  minLength={12}
+                  name="new-password"
+                  placeholder={t("passwordPlaceholder")}
+                  spellCheck={false}
+                  type="password"
+                  value={password}
+                  onChange={setPassword}
+                />
+                {passwordTooShort ? (
+                  <span className="font-mono text-[10.5px] text-danger">
+                    {t("passwordHint")}
+                  </span>
+                ) : null}
 
-            <CheckboxField
-              disabled={busy || password.length === 0}
-              isSelected={forceChange}
-              onChange={setForceChange}
-            >
-              {t("forceChange")}
-            </CheckboxField>
+                <CheckboxField
+                  disabled={busy || password.length === 0}
+                  isSelected={forceChange}
+                  onChange={setForceChange}
+                >
+                  {t("forceChange")}
+                </CheckboxField>
+              </>
+            )}
           </div>
 
           <div className="flex flex-col gap-1.5">

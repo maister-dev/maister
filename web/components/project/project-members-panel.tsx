@@ -13,11 +13,14 @@ import { Button } from "@/components/ui/button";
 import { ModalSurface } from "@/components/ui/modal";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
+import { isProjectMemberErrorReason } from "@/lib/project-member-error";
 
 export interface ProjectMemberSerialised {
   addedBy: string | null;
   createdAt: string;
   email: string;
+  isIdpManaged?: boolean;
+  managedByProvider?: string | null;
   memberId: string;
   name: string | null;
   role: ProjectRole;
@@ -78,10 +81,13 @@ function RemoveDialog({
         const body = (await res.json().catch(() => null)) as {
           code?: string;
           message?: string;
+          details?: { reason?: unknown };
         } | null;
         const code = body?.code;
 
-        if (code === "CONFLICT") {
+        if (isProjectMemberErrorReason(code, body?.details?.reason)) {
+          setError(t("idpManagedError"));
+        } else if (code === "CONFLICT") {
           setError(t("staleConflict"));
         } else {
           setError(body?.message ?? t("lastError"));
@@ -196,10 +202,13 @@ function RoleDialog({
         const body = (await res.json().catch(() => null)) as {
           code?: string;
           message?: string;
+          details?: { reason?: unknown };
         } | null;
         const code = body?.code;
 
-        if (code === "CONFLICT") {
+        if (isProjectMemberErrorReason(code, body?.details?.reason)) {
+          setError(t("idpManagedError"));
+        } else if (code === "CONFLICT") {
           setError(t("staleConflict"));
         } else {
           setError(body?.message ?? t("lastError"));
@@ -590,14 +599,27 @@ export function ProjectMembersPanel({
                     </div>
                   </td>
                   <td className="px-4 py-3.5">
-                    <span
-                      className={clsx(
-                        badgeBase,
-                        "border-line bg-ivory text-ink-2",
-                      )}
-                    >
-                      {roleLabel(t, m.role)}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={clsx(
+                          badgeBase,
+                          "border-line bg-ivory text-ink-2",
+                        )}
+                      >
+                        {roleLabel(t, m.role)}
+                      </span>
+                      {m.managedByProvider ? (
+                        <span
+                          className="rounded-full border border-line bg-paper px-2 py-0.5 font-mono text-[9.5px] text-mute"
+                          data-testid="idp-managed-badge"
+                          title={t("idpManagedHint", {
+                            provider: m.managedByProvider,
+                          })}
+                        >
+                          {t("idpSynced", { provider: m.managedByProvider })}
+                        </span>
+                      ) : null}
+                    </div>
                   </td>
                   <td
                     suppressHydrationWarning
@@ -612,6 +634,7 @@ export function ProjectMembersPanel({
                       <div className="flex items-center justify-end gap-2">
                         <Button
                           aria-label={`${t("changeRole")} · ${m.name ?? m.email}`}
+                          disabled={Boolean(m.isIdpManaged)}
                           size="sm"
                           type="button"
                           variant="secondary"
@@ -621,6 +644,7 @@ export function ProjectMembersPanel({
                         </Button>
                         <Button
                           aria-label={`${t("remove")} · ${m.name ?? m.email}`}
+                          disabled={Boolean(m.isIdpManaged)}
                           size="sm"
                           type="button"
                           variant="danger-soft"

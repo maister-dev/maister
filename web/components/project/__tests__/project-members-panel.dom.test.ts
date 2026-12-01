@@ -132,3 +132,35 @@ it("UT-UIB-13 submits the selected role through the existing member mutation", a
   );
   expect(refresh).toHaveBeenCalledOnce();
 });
+
+it("shows synced provider badge and disables role/remove buttons for IdP-managed project members", () => {
+  act(() =>
+    root.render(
+      createElement(ProjectMembersPanel, {
+        slug: "fixture",
+        canManage: true,
+        selfUserId: "admin-1",
+        members: [
+          {
+            addedBy: "oidc:keycloak",
+            createdAt: "2026-01-01T00:00:00Z",
+            email: "synced@example.test",
+            memberId: "member-idp",
+            name: "Synced User",
+            role: "member",
+            userId: "user-idp",
+            managedByProvider: "keycloak",
+            isIdpManaged: true,
+          },
+        ],
+      }),
+    ),
+  );
+
+  expect(host.querySelector('[data-testid="idp-managed-badge"]')).not.toBeNull();
+  const changeBtn = findButton(host, "changeRole · Synced User");
+  const removeBtn = findButton(host, "remove · Synced User");
+
+  expect(changeBtn.disabled).toBe(true);
+  expect(removeBtn.disabled).toBe(true);
+});

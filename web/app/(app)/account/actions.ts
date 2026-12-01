@@ -14,7 +14,8 @@ import { resolveFederatedLogoutUrl } from "@/lib/auth/federated-logout";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
-import { hashPassword } from "@/lib/password";
+import { isMaisterError } from "@/lib/errors";
+import { changeOwnLocalPassword } from "@/lib/users";
 
 const log = pino({
   name: "action-account",
@@ -43,7 +44,10 @@ export type AccountProfileState =
 
 export type AccountPasswordState =
   | { status: "saved" }
-  | { status: "error"; error: "weak" | "mismatch" | "generic" }
+  | {
+      status: "error";
+      error: "weak" | "mismatch" | "provider_managed" | "generic";
+    }
   | undefined;
 
 export async function updateProfile(
@@ -89,12 +93,19 @@ export async function updateAccountPassword(
     return { status: "error", error: "mismatch" };
   }
 
-  const passwordHash = await hashPassword(parsed.data.password);
+  try {
+    await changeOwnLocalPassword(user.id, parsed.data.password);
+  } catch (err) {
+    if (isMaisterError(err) && err.code === "PRECONDITION") {
+      log.warn(
+        { userId: user.id, reason: err.details?.reason },
+        "[action-account.updateAccountPassword] refused password change",
+      );
 
-  await db()
-    .update(users)
-    .set({ passwordHash, mustChangePassword: false })
-    .where(eq(users.id, user.id));
+      return { status: "error", error: "provider_managed" };
+    }
+    throw err;
+  }
 
   log.info({ userId: user.id }, "account password updated");
 

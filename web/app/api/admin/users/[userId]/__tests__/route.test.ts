@@ -106,6 +106,39 @@ describe("/api/admin/users/[userId]", () => {
       expect(body.code).not.toBe("CONFIG");
       expect(updateAdminUserMock).not.toHaveBeenCalled();
     });
+
+    it("surfaces 409 PRECONDITION with details.reason for IdP-managed role and password guards", async () => {
+      const { PATCH } = await import("../route");
+
+      updateAdminUserMock.mockRejectedValueOnce(
+        new MaisterError("PRECONDITION", "role managed by IdP", {
+          details: { reason: "admin_user_role_idp_managed" },
+        }),
+      );
+      const roleRes = await PATCH(patchRequest({ role: "viewer" }), makeParams());
+
+      expect(roleRes.status).toBe(409);
+      await expect(roleRes.json()).resolves.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_role_idp_managed" },
+      });
+
+      updateAdminUserMock.mockRejectedValueOnce(
+        new MaisterError("PRECONDITION", "password managed by IdP", {
+          details: { reason: "admin_user_password_idp_managed" },
+        }),
+      );
+      const pwRes = await PATCH(
+        patchRequest({ password: "NewPassword1234!" }),
+        makeParams(),
+      );
+
+      expect(pwRes.status).toBe(409);
+      await expect(pwRes.json()).resolves.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_password_idp_managed" },
+      });
+    });
   });
 
   describe("DELETE", () => {

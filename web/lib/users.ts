@@ -9,7 +9,11 @@ import { randomUUID } from "node:crypto";
 import { and, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { isLocalLoginEnabled } from "@/lib/auth/config";
+import {
+  getConfiguredProvider,
+  isActiveSyncOnLoginProvider,
+  isLocalLoginEnabled,
+} from "@/lib/auth/config";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -24,6 +28,7 @@ import { isUniqueViolation } from "@/lib/db/pg-error";
 
 const log = pino({ name: "users", level: process.env.LOG_LEVEL ?? "info" });
 const {
+  accounts,
   actorIdentities,
   nodeAttempts,
   projectMembers,
@@ -72,12 +77,16 @@ export interface AdminUserProject {
 export interface AdminUserListItem {
   createdAt: Date;
   email: string;
+  hasLocalPassword: boolean;
   id: string;
+  isRoleIdpManaged: boolean;
   lastLoginAt: Date | null;
   mustChangePassword: boolean;
   name: string | null;
   projects: AdminUserProject[];
+  providers: string[];
   role: GlobalRole;
+  roleManagedByProvider: string | null;
   status: AccountStatus;
   statusUpdatedAt: Date | null;
   statusUpdatedBy: string | null;
@@ -290,6 +299,8 @@ export async function listAdminUsers(
       statusUpdatedAt: users.accountStatusUpdatedAt,
       statusUpdatedBy: users.accountStatusUpdatedBy,
       createdAt: users.createdAt,
+      roleManagedByProvider: users.roleManagedByProvider,
+      hasLocalPassword: sql<boolean>`${users.passwordHash} IS NOT NULL`,
     })
     .from(users)
     .where(built.where)
@@ -303,22 +314,28 @@ export async function listAdminUsers(
 
   if (rows.length === 0) return [];
 
-  const membershipRows = await client
-    .select({
-      userId: projectMembers.userId,
-      role: projectMembers.role,
-      id: projects.id,
-      name: projects.name,
-      slug: projects.slug,
-    })
-    .from(projectMembers)
-    .innerJoin(projects, eq(projects.id, projectMembers.projectId))
-    .where(
-      inArray(
-        projectMembers.userId,
-        rows.map((r) => r.id),
-      ),
-    );
+  const userIds = rows.map((r) => r.id);
+
+  const [membershipRows, accountRows] = await Promise.all([
+    client
+      .select({
+        userId: projectMembers.userId,
+        role: projectMembers.role,
+        id: projects.id,
+        name: projects.name,
+        slug: projects.slug,
+      })
+      .from(projectMembers)
+      .innerJoin(projects, eq(projects.id, projectMembers.projectId))
+      .where(inArray(projectMembers.userId, userIds)),
+    client
+      .select({
+        userId: accounts.userId,
+        provider: accounts.provider,
+      })
+      .from(accounts)
+      .where(inArray(accounts.userId, userIds)),
+  ]);
 
   const byUser = new Map<string, AdminUserProject[]>();
 
@@ -329,7 +346,24 @@ export async function listAdminUsers(
     byUser.set(m.userId, list);
   }
 
-  return rows.map((row) => ({ ...row, projects: byUser.get(row.id) ?? [] }));
+  const providersByUser = new Map<string, string[]>();
+
+  for (const a of accountRows) {
+    const list = providersByUser.get(a.userId) ?? [];
+
+    if (!list.includes(a.provider)) {
+      list.push(a.provider);
+    }
+    providersByUser.set(a.userId, list);
+  }
+
+  return rows.map((row) => ({
+    ...row,
+    hasLocalPassword: Boolean(row.hasLocalPassword),
+    isRoleIdpManaged: isActiveSyncOnLoginProvider(row.roleManagedByProvider),
+    providers: providersByUser.get(row.id) ?? [],
+    projects: byUser.get(row.id) ?? [],
+  }));
 }
 
 export async function countAdminUsers(
@@ -390,7 +424,12 @@ export async function updateAdminUser(
       }
 
       const rows = await tx
-        .select({ role: users.role, accountStatus: users.accountStatus })
+        .select({
+          role: users.role,
+          accountStatus: users.accountStatus,
+          passwordHash: users.passwordHash,
+          roleManagedByProvider: users.roleManagedByProvider,
+        })
         .from(users)
         .where(eq(users.id, targetUserId))
         .for("update");
@@ -403,6 +442,56 @@ export async function updateAdminUser(
           {
             details: {
               reason: "admin_user_missing" satisfies AdminUserErrorReason,
+            },
+          },
+        );
+      }
+
+      if (
+        input.role !== undefined &&
+        input.role !== target.role &&
+        isActiveSyncOnLoginProvider(target.roleManagedByProvider)
+      ) {
+        log.warn(
+          {
+            adminUserId,
+            targetUserId,
+            reason: "admin_user_role_idp_managed",
+          },
+          "[users.updateAdminUser] refused IdP-managed role edit",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          "Global role is managed by an active identity provider",
+          {
+            details: {
+              reason:
+                "admin_user_role_idp_managed" satisfies AdminUserErrorReason,
+            },
+          },
+        );
+      }
+
+      if (
+        (input.password !== undefined ||
+          input.mustChangePassword !== undefined) &&
+        !target.passwordHash
+      ) {
+        log.warn(
+          {
+            adminUserId,
+            targetUserId,
+            reason: "admin_user_password_idp_managed",
+          },
+          "[users.updateAdminUser] refused password edit for OIDC-only account",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          "Password reset is not available for identity-provider-only accounts",
+          {
+            details: {
+              reason:
+                "admin_user_password_idp_managed" satisfies AdminUserErrorReason,
             },
           },
         );
@@ -673,4 +762,104 @@ export async function hardDeleteAdminUser(
       "admin hard-deleted unused pending user",
     );
   });
+}
+
+export interface LinkedIdentityProviderSummary {
+  providerId: string;
+  providerName: string;
+  providerEmail: string | null;
+  providerUsername: string | null;
+  lastSyncedAt: Date | null;
+}
+
+export interface UserAuthSummary {
+  hasLocalPassword: boolean;
+  lastAuthProvider: string | null;
+  roleManagedByProvider: string | null;
+  isRoleIdpManaged: boolean;
+  linkedProviders: LinkedIdentityProviderSummary[];
+}
+
+export async function getUserAuthSummary(
+  userId: string,
+): Promise<UserAuthSummary> {
+  const [userRows, accountRows] = await Promise.all([
+    db()
+      .select({
+        passwordHash: users.passwordHash,
+        lastAuthProvider: users.lastAuthProvider,
+        roleManagedByProvider: users.roleManagedByProvider,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1),
+    db()
+      .select({
+        provider: accounts.provider,
+        providerEmail: accounts.providerEmail,
+        providerUsername: accounts.providerUsername,
+        lastSyncedAt: accounts.lastSyncedAt,
+      })
+      .from(accounts)
+      .where(eq(accounts.userId, userId)),
+  ]);
+
+  const user = userRows[0];
+  const roleManagedByProvider = user?.roleManagedByProvider ?? null;
+
+  return {
+    hasLocalPassword: Boolean(user?.passwordHash),
+    lastAuthProvider: user?.lastAuthProvider ?? null,
+    roleManagedByProvider,
+    isRoleIdpManaged: isActiveSyncOnLoginProvider(roleManagedByProvider),
+    linkedProviders: accountRows.map((row) => ({
+      providerId: row.provider,
+      providerName: getConfiguredProvider(row.provider)?.name ?? row.provider,
+      providerEmail: row.providerEmail ?? null,
+      providerUsername: row.providerUsername ?? null,
+      lastSyncedAt: row.lastSyncedAt ?? null,
+    })),
+  };
+}
+
+export async function changeOwnLocalPassword(
+  userId: string,
+  newPassword: string,
+): Promise<void> {
+  if (!isLocalLoginEnabled()) {
+    log.warn(
+      { userId, reason: "local_auth_disabled" },
+      "[users.changeOwnLocalPassword] refused: local auth disabled",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      "Local password changes are disabled when local sign-in is off",
+      { details: { reason: "local_auth_disabled" } },
+    );
+  }
+
+  const rows = await db()
+    .select({ passwordHash: users.passwordHash })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!rows[0]?.passwordHash) {
+    log.warn(
+      { userId, reason: "oidc_only_account" },
+      "[users.changeOwnLocalPassword] refused: OIDC-only account",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      "This account signs in through an external identity provider and has no local password",
+      { details: { reason: "oidc_only_account" } },
+    );
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+
+  await db()
+    .update(users)
+    .set({ passwordHash, mustChangePassword: false, updatedAt: new Date() })
+    .where(eq(users.id, userId));
 }
