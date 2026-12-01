@@ -434,7 +434,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
 
 > **Exit criteria:** `docker compose -f compose.keycloak.yml config` and `docker compose -f compose.yml -f compose.keycloak.yml config` validate cleanly; `compose.yml` & `compose.production.yml` remain Postgres-only per ADR-023; all env templates stay in lockstep with `docs/configuration.md`.
 
-- [ ] **T20. Add `compose.keycloak.yml`, pre-seeded realm JSON, and `.env.keycloak.example` (`OIDC-R16`)** (depends on T07, T14)
+- [x] **T20. Add `compose.keycloak.yml`, pre-seeded realm JSON, and `.env.keycloak.example` (`OIDC-R16`)** (depends on T07, T14)
   - **Deliverable:**
     - Create `compose.keycloak.yml` (repo root):
       - Service `keycloak` using pinned `quay.io/keycloak/keycloak:26.2.5` (verify latest 26.x stable tag at implementation time) in `start-dev --import-realm --health-enabled=true` mode (H2/file dev storage — no second Postgres container; explicit header noting local dev/testing only).
@@ -448,7 +448,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
   - **Files:** `compose.keycloak.yml`, `deploy/keycloak/realm-maister.json`, `deploy/keycloak/.env.keycloak.example`.
   - **Logging requirements:** Validate `realm-maister.json` parses cleanly (unit/contract check) and `.env.keycloak.example` documents `LOG_LEVEL=debug` for tracing claims without echoing secrets.
 
-- [ ] **T21. Deployment wiring across `.env.example`, `deploy/maister.env.example`, `compose.yml`, and `docs/getting-started.md` (`OIDC-R16`)** (depends on T07, T20)
+- [x] **T21. Deployment wiring across `.env.example`, `deploy/maister.env.example`, `compose.yml`, and `docs/getting-started.md` (`OIDC-R16`)** (depends on T07, T20)
   - **Deliverable:**
     - Update `.env.example` and `deploy/maister.env.example` with all `MAISTER_AUTH_*`, `MAISTER_OIDC_*`, and `MAISTER_OIDC_TOKEN_ENCRYPTION_KEY` variables, production HTTPS/`NODE_EXTRA_CA_CERTS` notes, and clear statement that leaving them unset preserves simple local DB auth.
     - Add a concise ADR-023 comment in `compose.yml` pointing operators to host env templates and `compose.keycloak.yml`.

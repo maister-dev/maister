@@ -14,6 +14,9 @@ name: ${COMPOSE_PROJECT_NAME:-maister}
 # `docs/configuration.md` env table.
 # Librarian retention uses MAISTER_LIBRARIAN_HISTORY_RETENTION_DAYS and
 # MAISTER_LIBRARIAN_SNAPSHOT_RETENTION_DAYS in the host-run web environment.
+# OIDC / OAuth2 federation settings (`MAISTER_AUTH_*`, `MAISTER_OIDC_*`) also
+# live in the host web env (`.env.example`, `deploy/maister.env.example`); for
+# local dev/testing with Keycloak, layer `compose.keycloak.yml` alongside this file.
 services:
   postgres:
     # ADR-122 (Project Brain): pgvector-enabled PG16 — the brain lineage does
