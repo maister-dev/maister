@@ -1058,15 +1058,17 @@ describe("MCP stdio wire contract", () => {
         "project_members_list",
       ];
 
-      expect(names).toEqual(
-        toolNamesForToolset(undefined).filter(
-          (name) => !directoryTools.includes(name),
-        ),
-      );
+      const personalTools = [
+        "run_diff", "run_changes", "run_changed_file", "run_artifacts",
+        "run_artifact_text", "hitl_lookup_options", "hitl_review_preview",
+      ];
+      const unavailableTools = [...directoryTools, ...personalTools];
+      expect(names).toEqual(toolNamesForToolset(undefined).filter((name) =>
+        !unavailableTools.includes(name)));
 
       const count = requests.length;
 
-      for (const name of directoryTools) {
+      for (const name of unavailableTools) {
         const refused = await projectRun.callTool({
           name,
           arguments: name === "project_list" ? {} : { slug: "work" },

@@ -3,11 +3,13 @@ import "server-only";
 import type { ArtifactInstance, ArtifactLocator } from "@/lib/db/schema";
 import type { Db } from "./runner-core";
 
-import { open, readFile, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
+import { isPublicChangePath } from "../../../../runtime/workspace-change-preview";
 
 import { truncateUtf8 } from "@/lib/utf8";
 import * as schemaModule from "@/lib/db/schema";
@@ -105,6 +107,44 @@ async function readBounded(
     return textContent(text, truncated);
   } finally {
     await fh.close();
+  }
+}
+
+/** A retained public artifact file confined to its run's canonical runtime directory. */
+export async function readRetainedArtifactFile(
+  input: { locatorPath: string; projectSlug: string; runId: string; runtimeRoot: string; maxBytes: number },
+): Promise<{ kind: "bytes"; bytes: Uint8Array; truncated: boolean } | { kind: "gone" | "notfound" }> {
+  if (!isPublicChangePath(input.locatorPath)) return { kind: "notfound" };
+  try {
+    const runtime = await realpath(input.runtimeRoot);
+    if (![input.projectSlug, input.runId].every((part) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,191}$/.test(part)))
+      return { kind: "notfound" };
+    const runDirectory = path.join(runtime, ".maister", input.projectSlug, "runs", input.runId);
+    const absolute = path.join(runDirectory, input.locatorPath);
+    if (!absolute.startsWith(runDirectory + path.sep) || await realpath(absolute) !== absolute)
+      return { kind: "notfound" };
+    const file = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      const current = await lstat(absolute);
+      if (!stat.isFile() || stat.nlink !== 1 || !current.isFile() || current.dev !== stat.dev ||
+          current.ino !== stat.ino || await realpath(absolute) !== absolute) return { kind: "notfound" };
+      const data = Buffer.alloc(input.maxBytes + 1);
+      let offset = 0;
+      while (offset < data.length) {
+        const { bytesRead } = await file.read(data, offset, data.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      return { kind: "bytes", bytes: data.subarray(0, Math.min(offset, input.maxBytes)), truncated: offset > input.maxBytes };
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { kind: "gone" };
+    if (code === "ELOOP" || code === "ENOTDIR") return { kind: "notfound" };
+    throw error;
   }
 }
 

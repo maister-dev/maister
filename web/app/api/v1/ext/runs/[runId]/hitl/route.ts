@@ -6,7 +6,7 @@ import type {
   HitlStoredResponse,
 } from "@/lib/hitl-response-contract";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -21,6 +21,14 @@ import {
 } from "@/lib/queries/hitl";
 import { runProjectResolver } from "@/lib/tokens/run-project";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import {
+  externalHitlDetails,
+  pageExternalHitl,
+  readExternalHitlQuery,
+} from "@/lib/runs/external-hitl-view";
+import { admitCompanyHitlRun, personalHitlReader } from "@/lib/runs/personal-hitl-reader";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
+import { privateJson } from "@/lib/api/private-json";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs } = schemaModule as unknown as Record<string, any>;
@@ -46,6 +54,7 @@ type ExtHitlRequestDTO = {
 
 function toExtHitlDTO(
   row: HitlRequest & { responseIsNotNull: boolean },
+  personal: boolean,
 ): ExtHitlRequestDTO {
   return {
     hitlRequestId: row.id,
@@ -57,7 +66,8 @@ function toExtHitlDTO(
     // external trust boundary. The OpenAPI contract documents schema=null for
     // permission; the actionable surface is `options` (projected below).
     schema:
-      row.kind === "permission"
+      row.kind === "permission" ||
+      (!personal && structuredAskDeclaration(row.schema) !== undefined)
         ? null
         : projectQuestionForm(row.kind, row.schema ?? null),
     options: extractOptions(row.kind, row.schema),
@@ -88,6 +98,8 @@ export async function GET(
     {
       scopeLabel: SCOPE,
       admitLibrarian: true,
+      allowGlobalActorWithoutProject: true,
+      admitProjectlessResource: admitCompanyHitlRun(runId),
       resolveProjectId: runProjectResolver(runId),
       endpoint: ENDPOINT,
       method: "GET",
@@ -101,7 +113,14 @@ export async function GET(
         const runRows = await db
           .select({ id: runs.id })
           .from(runs)
-          .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
+          .where(
+            and(
+              eq(runs.id, runId),
+              ctx.projectId
+                ? eq(runs.projectId, ctx.projectId)
+                : and(isNull(runs.projectId), isNotNull(runs.companyId)),
+            ),
+          );
 
         if (runRows.length === 0) {
           return NextResponse.json(
@@ -116,18 +135,44 @@ export async function GET(
         };
 
         await assertRunKnowledgeDisclosure(db, recipient, runId);
-        const rows = await getHitlRequestsForRun(runId, ctx.projectId, { db });
+        const rows = await getHitlRequestsForRun(runId, ctx.projectId || null, {
+          db,
+        });
 
         const externallyVisible = rows.filter(
           (row) => row.kind !== "decision_request",
         );
 
+        const query = readExternalHitlQuery(req, false);
+        const result = await pageExternalHitl({
+          items: externallyVisible.map((row) => ({
+            ...row,
+            hitlRequestId: row.id,
+            createdAt: row.createdAt.toISOString(),
+            row,
+          })),
+          query,
+          tokenId: ctx.actor.tokenId,
+          scope: runId,
+          project: async ({ row }) => ({
+            ...toExtHitlDTO(row, personalHitlReader(ctx.actor)),
+            ...(await externalHitlDetails(db, ctx.actor, {
+              runId,
+              projectId: ctx.projectId || null,
+              hitlRequestId: row.id,
+              schema: row.schema,
+              attribution: row.answerAttribution,
+              additionalNote: row.additionalNote ?? undefined,
+            })),
+          }),
+        });
+
         await assertRunKnowledgeDisclosure(db, recipient, runId);
 
-        return NextResponse.json(
-          { hitl: externallyVisible.map(toExtHitlDTO) },
-          { status: 200 },
-        );
+        return privateJson({
+          hitl: result.items,
+          nextCursor: result.nextCursor,
+        });
       } catch (error) {
         if (!isMaisterError(error)) throw error;
 

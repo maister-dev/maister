@@ -8,6 +8,14 @@ import { getDb } from "@/lib/db/client";
 import { getCrossProjectHitlInbox } from "@/lib/queries/portfolio";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { requirePersonalOrLibrarianActor } from "@/lib/tokens/personal-actor";
+import {
+  externalHitlDetails,
+  pageExternalHitl,
+  readExternalHitlQuery,
+} from "@/lib/runs/external-hitl-view";
+import { assertRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { personalHitlReader } from "@/lib/runs/personal-hitl-reader";
+import { privateJson } from "@/lib/api/private-json";
 
 const ENDPOINT = "GET /api/v1/ext/hitl";
 const SCOPE = "hitl:inbox:read";
@@ -37,12 +45,22 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         }
 
         const owner = await requireActiveUserById(ctx.actor.ownerUserId);
+        const requested = readExternalHitlQuery(req, true);
+        const query = {
+          ...requested,
+          includeCompany:
+            requested.includeCompany && personalHitlReader(ctx.actor),
+        };
+        const recipient = {
+          kind: "token" as const,
+          tokenId: ctx.actor.tokenId,
+        };
         const inbox = await getCrossProjectHitlInbox(
           owner.id,
           owner.role,
           {
-            recipient: { kind: "token", tokenId: ctx.actor.tokenId },
-            companyIds: [],
+            recipient,
+            ...(query.includeCompany ? {} : { companyIds: [] }),
           },
           db,
         );
@@ -51,23 +69,42 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         // web-internal inbox item carries assignment/actor/agent/schema fields
         // that are NOT part of the external contract and must not cross this
         // boundary (docs/api/external/operations.openapi.yaml).
-        const items = inbox.items
-          .filter((item) => item.kind !== "decision_request")
-          .map((item) => ({
-            projectId: item.projectId,
-            projectSlug: item.projectSlug,
+        const page = await pageExternalHitl({
+          items: inbox.items.filter((item) => item.kind !== "decision_request"),
+          query,
+          tokenId: ctx.actor.tokenId,
+          scope: "inbox",
+          project: async (item) => ({
+            ...("companyId" in item
+              ? { companyId: item.companyId }
+              : {
+                  projectId: item.projectId,
+                  projectSlug: item.projectSlug,
+                }),
             runId: item.runId,
             hitlRequestId: item.hitlRequestId,
             kind: item.kind,
             title: item.prompt,
             createdAt: item.createdAt,
             answerState: item.answerState,
-          }));
+            ...(await externalHitlDetails(db, ctx.actor, {
+              runId: item.runId,
+              projectId: item.projectId,
+              hitlRequestId: item.hitlRequestId,
+              schema: item.schema,
+              attribution: item.answerAttribution,
+              additionalNote: item.additionalNote,
+            })),
+          }),
+        });
 
-        return NextResponse.json(
-          { items, count: items.length },
-          { status: 200 },
+        await assertRunsKnowledgeDisclosure(
+          db,
+          recipient,
+          page.items.map((item) => item.runId),
         );
+
+        return privateJson(page);
       } catch (error) {
         if (!isMaisterError(error)) throw error;
 

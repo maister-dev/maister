@@ -11,6 +11,7 @@ import type {
   WorkspacePullRequestQuery,
   WorkspacePullRequestStatus,
 } from "../../../runtime/workspace-prepare";
+import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
 import type { Db } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
@@ -228,6 +229,27 @@ export async function readAddressedWorkspaceReviewFingerprint(
     });
 
   return transport.getWorkspaceReviewFingerprint(handle, { generation, base });
+}
+
+export async function readAddressedWorkspaceChangePreview(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  query: Omit<WorkspaceChangeQuery, "generation">,
+  defaultHostTransport = defaultTransport(),
+): Promise<WorkspaceChangePreview> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultHostTransport,
+  );
+
+  if (!transport.getWorkspaceChangePreview)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot read a bounded workspace preview",
+    );
+
+  return transport.getWorkspaceChangePreview(handle, { ...query, generation });
 }
 
 export async function readAddressedWorkspacePublicationTarget(

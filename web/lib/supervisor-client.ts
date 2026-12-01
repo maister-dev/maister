@@ -9,6 +9,7 @@ import type {
 } from "../../runtime/package-skill-tree";
 import type { WorkspaceCheckpointRequest, WorkspaceRestoreRequest, WorkspaceRetainedRequest, WorkspacePublicationTarget, WorkspaceReviewFingerprint, WorkspaceRevisionObservation, WorkspaceSourceRefPage } from "../../runtime/workspace-prepare";
 import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
+import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
 import type {
   WorkspacePublicationRequest,
@@ -74,7 +75,7 @@ import {
   type MaisterErrorCode,
 } from "@/lib/errors";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
-import { WorkspacePrepareAcceptanceSchema, WorkspaceCommandReceiptSchema, WorkspaceEvidenceObjectSchema, WorkspacePublicationTargetSchema, WorkspacePullRequestStatusSchema, WorkspaceReviewFingerprintSchema, WorkspaceStatusSchema } from "@/lib/execution-host/workspace-prepare-schema";
+import { WorkspaceChangePreviewSchema, WorkspacePrepareAcceptanceSchema, WorkspaceCommandReceiptSchema, WorkspaceEvidenceObjectSchema, WorkspacePublicationTargetSchema, WorkspacePullRequestStatusSchema, WorkspaceReviewFingerprintSchema, WorkspaceStatusSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import {
   DEFAULT_EVENT_STREAM_LAG_AGE_MS,
   isHostBacklogLagEligible,
@@ -2151,6 +2152,41 @@ export async function getWorkspaceReviewFingerprint(
     throw new MaisterError("ACP_PROTOCOL", "Selected host returned a different review fingerprint range");
 
   return parsed.data;
+}
+
+export async function getWorkspaceChangePreview(
+  handle: string,
+  input: WorkspaceChangeQuery,
+): Promise<WorkspaceChangePreview> {
+  const query = new URLSearchParams();
+
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) query.set(key, String(value));
+  }
+  const result = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/change-preview?${query}`,
+    ctx: "getWorkspaceChangePreview",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+  });
+  const preview = WorkspaceChangePreviewSchema.safeParse(result.body);
+
+  if (
+    !preview.success ||
+    preview.data.workspaceId !== handle ||
+    (input.sourceWitness !== undefined &&
+      preview.data.sourceWitness !== input.sourceWitness) ||
+    (input.mode === "changes") !== "items" in preview.data ||
+    ("preview" in preview.data &&
+      (input.mode === "file") !== (preview.data.entry !== undefined))
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned an invalid workspace preview",
+    );
+
+  return preview.data;
 }
 
 async function getWorkspaceEvidence(handle: string, resource: "diff" | "log", query: URLSearchParams, generation: number): Promise<WorkspaceEvidenceObject> {

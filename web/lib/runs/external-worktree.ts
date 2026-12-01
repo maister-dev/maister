@@ -1,0 +1,174 @@
+import "server-only";
+
+import type {
+  WorkspaceChangePreview,
+  WorkspaceChangeSelection,
+} from "../../../runtime/workspace-change-preview";
+import type { Db } from "@/lib/execution-host/db";
+import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
+
+import { eq } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
+
+import { isLiteralRepositoryPath } from "../../../runtime/workspace-change-preview";
+import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
+
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { runs, workspaces } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { readAddressedWorkspaceChangePreview } from "@/lib/execution-host/workspace-preparation";
+import { contentDigest } from "@/lib/evaluations/digest";
+import { evidenceUnavailable } from "@/lib/runs/external-evidence";
+import {
+  readSharedRunWorktrees,
+  usesSharedRunWorktree,
+} from "@/lib/runs/shared-run-workspace";
+import { readLocalWorktreeChangePreview } from "@/lib/worktree";
+
+const log = pino({
+  name: "external-worktree",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+const selection = z.strictObject({
+  workspaceId: z.string().min(1).max(192).optional(),
+  sourceWitness: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  path: z.string().refine(isLiteralRepositoryPath).optional(),
+  cursor: z.string().min(1).max(2048).optional(),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+});
+
+function fromQuery(params: URLSearchParams, resource: "changes" | "diff") {
+  const keys = [...params.keys()];
+  const parsed = selection.safeParse(Object.fromEntries(params));
+
+  if (!parsed.success || new Set(keys).size !== keys.length)
+    throw new MaisterError("CONFIG", "Invalid worktree selector", {
+      details: { reason: "invalid_request" },
+    });
+  const { workspaceId, ...values } = parsed.data;
+  const mode = resource === "diff" ? "diff" : values.path ? "file" : "changes";
+
+  if (
+    (mode === "file" && !values.sourceWitness) ||
+    (mode !== "changes" &&
+      (values.cursor !== undefined || values.limit !== undefined))
+  )
+    throw new MaisterError("CONFIG", "Invalid file or page selector", {
+      details: { reason: "invalid_request" },
+    });
+
+  return {
+    workspaceId,
+    query: { ...values, mode } satisfies WorkspaceChangeSelection,
+  };
+}
+
+function workspaceWitness(workspace: typeof workspaces.$inferSelect): string {
+  return contentDigest({
+    id: workspace.id,
+    runId: workspace.runId,
+    projectId: workspace.projectId,
+    path: workspace.worktreePath,
+    owner: workspace.preparationAssignmentId,
+    host: workspace.executionHostId,
+    handle: workspace.executionWorkspaceId,
+    generation: workspace.workspaceGeneration,
+    base: workspace.baseCommit,
+    removed: workspace.removedAt,
+  });
+}
+
+export async function listRunEvidenceWorkspaces(
+  db: Db,
+  run: typeof runs.$inferSelect,
+) {
+  const rows = usesSharedRunWorktree(run)
+    ? (await readSharedRunWorktrees(db, run.rootRunId)).map(
+        ({ workspaces: workspace }) => workspace,
+      )
+    : await db.select().from(workspaces).where(eq(workspaces.runId, run.id));
+
+  return rows.filter((row) => row.projectId === run.projectId);
+}
+
+async function selectWorkspace(
+  db: Db,
+  run: typeof runs.$inferSelect,
+  workspaceId: string | undefined,
+) {
+  const rows = await listRunEvidenceWorkspaces(db, run);
+  const owned = rows.filter((row) => !workspaceId || row.id === workspaceId);
+  const retained = owned.filter(({ removedAt }) => removedAt === null);
+
+  if (retained.length > 1)
+    throw new MaisterError("CONFIG", "A workspace selector is required", {
+      details: { reason: "workspace_selector_required" },
+    });
+  const workspace = retained[0];
+
+  if (!workspace) {
+    if (owned.length) evidenceUnavailable("workspace_released");
+    evidenceUnavailable("resource_unavailable");
+  }
+  if (!workspace.baseCommit || !GIT_OBJECT_ID.test(workspace.baseCommit))
+    evidenceUnavailable("resource_unavailable");
+
+  return { workspace, base: workspace.baseCommit };
+}
+
+export async function readExternalWorktree(input: {
+  db: Db;
+  run: typeof runs.$inferSelect;
+  principal: KnowledgeRecipient;
+  resource: "changes" | "diff";
+  params: URLSearchParams;
+  signal: AbortSignal;
+}): Promise<WorkspaceChangePreview> {
+  const { db, run, principal: recipient, resource, params, signal } = input;
+  const { workspaceId, query } = fromQuery(params, resource);
+  const { workspace, base } = await selectWorkspace(db, run, workspaceId);
+
+  if (workspace.runId !== run.id)
+    await assertRunKnowledgeDisclosure(db, recipient, workspace.runId);
+  const result =
+    workspace.ownershipKind === "host_owned"
+      ? await readAddressedWorkspaceChangePreview(db, workspace, {
+          ...query,
+          base,
+        })
+      : await readLocalWorktreeChangePreview({
+          workspaceId: workspace.id,
+          worktreePath: workspace.worktreePath ?? "",
+          parentRepoPath: workspace.parentRepoPath ?? "",
+          base,
+          selection: query,
+          signal,
+        });
+  const current = await selectWorkspace(db, run, workspace.id);
+
+  if (workspaceWitness(current.workspace) !== workspaceWitness(workspace))
+    evidenceUnavailable("stale_source");
+  if (workspace.runId !== run.id)
+    await assertRunKnowledgeDisclosure(db, recipient, workspace.runId);
+  log.debug(
+    {
+      runId: run.id,
+      workspaceId: workspace.id,
+      resource,
+      ...("preview" in result
+        ? {
+            bytes: result.preview.bytesReturned,
+            truncated: result.preview.truncated,
+          }
+        : { count: result.items.length }),
+    },
+    "External worktree preview prepared",
+  );
+
+  return { ...result, workspaceId: workspace.id };
+}

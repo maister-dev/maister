@@ -60,6 +60,8 @@ import { REPLAYED_HEADER } from "./command-receipts";
 import { applyFence } from "./execution-fence";
 import { prepareOwnedWorkspace } from "./prepare-owned-workspace";
 import { isSupervisorError, SupervisorError } from "./types";
+import { readOwnedWorkspaceChangePreview } from "./workspace-change-preview";
+import { isLiteralRepositoryPath } from "../../runtime/workspace-change-preview";
 import { materializeWorkspaceInputs } from "./workspace-input-materialization";
 import { inspectWorkspace, loadPreparedWorkspace } from "./workspace-status";
 import { readWorkspaceReviewFingerprint, sealWorkspaceDiff } from "./workspace-diff";
@@ -147,6 +149,20 @@ const logQuery = workspaceQuery.extend({
   head: z.string().regex(GIT_OBJECT_ID).optional(),
 }).refine(({ base, head, cursor, limit }) => (!base && !head) || Boolean(base && head && cursor === undefined && limit === undefined));
 const reviewFingerprintQuery = workspaceQuery.extend({ base: z.string().regex(GIT_OBJECT_ID) });
+const changePreviewQuery = workspaceQuery
+  .extend({
+    base: z.string().regex(GIT_OBJECT_ID),
+    mode: z.enum(["changes", "diff", "file"]),
+    path: z.string().refine(isLiteralRepositoryPath).optional(),
+    sourceWitness: sha256.optional(),
+    cursor: z.string().min(1).max(2048).optional(),
+    limit: z.coerce.number().int().min(1).max(50).optional(),
+  })
+  .refine(
+    ({ mode, path, sourceWitness, cursor, limit }) =>
+      (mode === "changes" ? !path : !cursor && limit === undefined) &&
+      (mode !== "file" || Boolean(path && sourceWitness)),
+  );
 const publicationTargetQuery = workspaceQuery.extend({
   remoteId: opaqueId,
   targetRef: z.string().refine(isWorkspaceSourceRef),
@@ -766,6 +782,66 @@ export function registerWorkspacePreparation(args: {
 
     return result ?? reply.status(404).send(missingWorkspace);
   });
+  app.get<StatusRequest>(
+    "/v1/workspaces/:id/change-preview",
+    async (req, reply) => {
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = changePreviewQuery.safeParse(req.query);
+
+      if (!handle.success || !parsed.success)
+        return reply
+          .status(400)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "invalid_request",
+              "Invalid workspace preview selector",
+            ),
+          );
+      try {
+        const result = await readOwnedWorkspaceChangePreview(
+          state,
+          handle.data,
+          parsed.data,
+        );
+
+        return (
+          result ??
+          reply
+            .status(410)
+            .send(
+              refusal(
+                "PRECONDITION",
+                "workspace_released",
+                "Workspace is no longer retained",
+              ),
+            )
+        );
+      } catch (error) {
+        if (!isSupervisorError(error)) throw error;
+        const reason = error.details?.reason;
+        const statuses: Record<string, number> = {
+          invalid_request: 400,
+          resource_unavailable: 404,
+          workspace_released: 410,
+          changed_file_deleted: 410,
+          unsupported_representation: 415,
+          stale_source: 409,
+          stale_workspace_generation: 409,
+          change_inventory_too_large: 409,
+        };
+
+        if (typeof reason !== "string" || !Object.hasOwn(statuses, reason))
+          throw error;
+
+        return reply
+          .status(statuses[reason])
+          .send(
+            refusal(error.code, reason, "Workspace preview is unavailable"),
+          );
+      }
+    },
+  );
   app.get<StatusRequest>("/v1/workspaces/:id/publication-target", async (req, reply) => {
     const handle = workspaceHandle.safeParse(req.params.id);
     const parsed = publicationTargetQuery.safeParse(req.query);

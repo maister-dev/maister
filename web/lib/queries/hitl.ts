@@ -22,6 +22,11 @@ import {
 } from "drizzle-orm";
 
 import {
+  projectUnresolvedStructuredAsk,
+  structuredAskDeclaration,
+  structuredAskSchema,
+} from "@/lib/structured-ask";
+import {
   readableKnowledgeRunIds,
   assertRunsKnowledgeDisclosure,
 } from "@/lib/brain/knowledge-run-disclosure";
@@ -82,7 +87,7 @@ function db(): NodePgDatabase<typeof schema> {
  */
 export async function getHitlRequestsForRun(
   runId: string,
-  projectId: string,
+  projectId: string | null,
   deps?: { db?: NodePgDatabase<typeof schema> },
 ): Promise<(HitlRequest & { responseIsNotNull: boolean })[]> {
   const client = deps?.db ?? db();
@@ -94,7 +99,14 @@ export async function getHitlRequestsForRun(
   const runRows = await client
     .select({ id: runs.id, status: runs.status })
     .from(runs)
-    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)));
+    .where(
+      and(
+        eq(runs.id, runId),
+        projectId === null
+          ? and(isNull(runs.projectId), isNotNull(runs.companyId))
+          : eq(runs.projectId, projectId),
+      ),
+    );
 
   const run = runRows[0];
 
@@ -163,6 +175,8 @@ export interface HitlItem {
   kind: HitlRequest["kind"];
   answerState: HitlAnswerState;
   storedResponse: HitlStoredResponse | null;
+  answerAttribution?: HitlRequest["answerAttribution"];
+  additionalNote?: string;
   assignmentId: string | null;
   assignmentStatus: Assignment["status"] | null;
   assignmentActionKind: Assignment["actionKind"] | null;
@@ -279,6 +293,8 @@ export type HitlRowBase = {
   kind: HitlRequest["kind"];
   prompt: string;
   rawSchema: unknown;
+  answerAttribution?: HitlRequest["answerAttribution"];
+  additionalNote?: string | null;
   storedResponse: unknown;
   responseIsNotNull: boolean;
   humanConfidence?: number | null;
@@ -347,6 +363,8 @@ export function mapRowsToHitlItems(
       responseIsNotNull: row.responseIsNotNull,
       respondedAt: null,
       confidence: row.humanConfidence,
+      answerAttribution: row.answerAttribution,
+      additionalNote: row.additionalNote,
     });
     const budgetAvailableOptions =
       row.kind === "budget_breach"
@@ -427,6 +445,14 @@ export function mapRowsToHitlItems(
 
 /** Browser form data excludes the native question's server-owned execution witnesses. */
 export function projectQuestionForm(kind: string, schema: unknown): unknown {
+  const declaration = structuredAskDeclaration(schema);
+
+  if (declaration !== undefined) {
+    const parsed = structuredAskSchema.safeParse(declaration);
+
+    return parsed.success ? projectUnresolvedStructuredAsk(parsed.data) : null;
+  }
+
   if (
     kind !== "agent_question" ||
     schema === null ||
@@ -483,6 +509,8 @@ export async function getHitlInbox(
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      answerAttribution: hitlRequests.answerAttribution,
+      additionalNote: hitlRequests.additionalNote,
       storedResponse: hitlRequests.response,
       responseIsNotNull: sql<boolean>`${hitlRequests.response} is not null`,
       humanConfidence: hitlRequests.humanConfidence,

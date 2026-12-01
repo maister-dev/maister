@@ -2,6 +2,11 @@ import { z } from "zod";
 
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import {
+  isLiteralRepositoryPath,
+  isPublicChangePath,
+  TEXT_PREVIEW_MAX_BYTES,
+} from "../../../runtime/workspace-change-preview";
+import {
   isWorkspaceAssignmentOwner,
   isWorkspaceGenerationTarget,
   isWorkspaceCancelTarget,
@@ -23,6 +28,39 @@ const handle = z.string().regex(/^ws_[a-f0-9]{32}$/);
 const opaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const generation = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const gitObject = z.string().regex(GIT_OBJECT_ID);
+const changePath = z
+  .string()
+  .refine(isLiteralRepositoryPath)
+  .refine(isPublicChangePath);
+const changeEntry = z.strictObject({
+  path: changePath,
+  oldPath: changePath.optional(),
+  status: z.enum(["added", "modified", "deleted", "renamed", "type_changed"]),
+});
+const changeSource = { workspaceId: handle, sourceWitness: digest };
+
+export const WorkspaceChangePreviewSchema = z.union([
+  z.strictObject({
+    ...changeSource,
+    items: z.array(changeEntry).max(50),
+    nextCursor: z.string().max(2048).nullable(),
+  }),
+  z.strictObject({
+    ...changeSource,
+    entry: changeEntry.optional(),
+    preview: z
+      .strictObject({
+        text: z.string().max(TEXT_PREVIEW_MAX_BYTES),
+        truncated: z.boolean(),
+        bytesReturned: z.number().int().min(0).max(TEXT_PREVIEW_MAX_BYTES),
+        byteLimit: z.literal(TEXT_PREVIEW_MAX_BYTES),
+      })
+      .refine(
+        ({ text, bytesReturned }) =>
+          Buffer.byteLength(text, "utf8") === bytesReturned,
+      ),
+  }),
+]);
 const pullRequestPayload = z.strictObject({
   baseRef: z.string().refine(isWorkspaceSourceRef),
   baseCommit: gitObject,

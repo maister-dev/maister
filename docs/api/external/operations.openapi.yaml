@@ -4621,6 +4621,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: cursor
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 2048 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50 }
       responses:
         "200":
           description: Pending HITL requests for the run.
@@ -4633,6 +4639,7 @@ paths:
                   hitl:
                     type: array
                     items: { $ref: "#/components/schemas/ExtHitlRequestDTO" }
+                  nextCursor: { type: string, nullable: true, maxLength: 2048 }
         "401":
           $ref: "#/components/responses/TokenUnauthorized"
         "403":
@@ -5573,16 +5580,16 @@ paths:
             schema: { $ref: "#/components/schemas/TaskClarificationAnswerBody" }
       responses:
         "200":
-          description: The answered clarification.
+          description: The committed answer receipt.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                required: [clarification]
+                required: [clarificationId, status]
                 properties:
-                  clarification:
-                    { $ref: "#/components/schemas/TaskClarification" }
+                  clarificationId: { type: string, format: uuid }
+                  status: { type: string, enum: [answered] }
         "401":
           $ref: "#/components/responses/TokenUnauthorized"
         "403":
@@ -5591,6 +5598,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: The request exceeds 32 KiB.
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
@@ -10357,8 +10366,8 @@ paths:
                   - reviewSourceFingerprint
                   - reviewFeedbackFingerprint
                 properties:
-                  reviewSourceFingerprint: *a6
-                  reviewFeedbackFingerprint: *a6
+                  reviewSourceFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
+                  reviewFeedbackFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
         "400":
           description: invalid request.
           content:
@@ -10453,7 +10462,7 @@ paths:
       summary: Ask from the credential-bound Scratch prompt
       security:
         - projectToken: []
-      x-required-scope: hitl:request
+      x-required-scope: hitl:scratch:request
       parameters: []
       requestBody:
         required: true
@@ -11798,6 +11807,17 @@ components:
           $ref: "#/components/schemas/R1Artifact"
         preview:
           $ref: "#/components/schemas/R1TextPreview"
+    R1WorkspaceSelectors:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [workspaceId, diff, changes]
+        properties:
+          workspaceId: { type: string }
+          diff: { type: string }
+          changes: { type: string }
+
     R1CompanyHitlInboxItem:
       type: object
       additionalProperties: false
@@ -11838,6 +11858,8 @@ components:
             - answer_stored
         structuredAsk:
           $ref: "#/components/schemas/StructuredAsk"
+        attribution: { $ref: "#/components/schemas/R1AnswerAttribution" }
+        additionalNote: { type: string, maxLength: 2000 }
         links:
           type: object
           additionalProperties:
@@ -15099,6 +15121,9 @@ components:
           edit_lock_not_held,
           event_outbox_backpressure,
           budget_restart_preview_required,
+          structured_ask_option_unavailable,
+          human_hitl_session_only,
+          review_workspace_dirty,
         ]
       description: |
         `agent_session_ended` is deprecated: no producer since 2026-09-26 (a
@@ -17380,9 +17405,8 @@ components:
       type: object
       description: |
         (0063 Implemented) Cross-project pending HITL item visible to a global
-        personal-token owner. The route projects each item to EXACTLY these
-        fields — web-internal inbox data (assignment/actor/agent/schema) never
-        crosses this boundary. NEVER includes `acp_session_id`, absolute
+        personal-token owner. Only the public form and authorized context
+        cross this boundary. The projection excludes `acp_session_id`, absolute
         worktree paths, token material, or supervisor-internal handles.
       required:
         [
@@ -17436,6 +17460,11 @@ components:
         additionalNote: { type: string, maxLength: 2000 }
         links: { type: object, additionalProperties: { type: string } }
 
+        workspaces: { $ref: "#/components/schemas/R1WorkspaceSelectors" }
+        schemaTruncated:
+          type: string
+          enum: [legacy_schema_too_large]
+          description: A legacy schema exceeded the bounded page. Follow links.detail to the authorized Run.
     HitlAnswerState:
       type: string
       enum: [open, answer_stored]
@@ -17538,6 +17567,11 @@ components:
         additionalNote: { type: string, maxLength: 2000 }
         links: { type: object, additionalProperties: { type: string } }
 
+        workspaces: { $ref: "#/components/schemas/R1WorkspaceSelectors" }
+        schemaTruncated:
+          type: string
+          enum: [legacy_schema_too_large]
+          description: A legacy schema exceeded the bounded page. Follow links.detail to the authorized Run.
     ExtHitlRespondBody:
       type: object
       description: |
@@ -17573,8 +17607,8 @@ components:
             `hitl_requests.human_confidence`. Ignored for `permission`.
 
         additionalNote: { type: string, maxLength: 2000 }
-        reviewSourceFingerprint: { type: string, pattern: "^[a-f0-9]{64}$" }
-        reviewFeedbackFingerprint: { type: string, pattern: "^[a-f0-9]{64}$" }
+        reviewSourceFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
+        reviewFeedbackFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
 
     ExtHitlRespondResponse:
       type: object
@@ -18557,6 +18591,10 @@ components:
       required: [answer]
       properties:
         answer: { $ref: "#/components/schemas/TaskClarificationAnswer" }
+        additionalNote:
+          type: string
+          maxLength: 2000
+          description: Optional clarification saved with the accepted answer.
 
     TaskClarification:
       type: object

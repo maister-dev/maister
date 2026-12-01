@@ -705,7 +705,7 @@ export async function getPortfolio(
         claimOwnerUserId: null,
         viewerUserId: null,
         worktreePresent: row.worktreePath
-          ? (row.worktreePath !== null && presence.get(row.worktreePath) === true)
+          ? row.worktreePath !== null && presence.get(row.worktreePath) === true
           : null,
         publishedBranch: row.workspaceId ? row.publishedBranch : undefined,
         prUrl: row.workspaceId ? row.prUrl : undefined,
@@ -1185,7 +1185,8 @@ export async function getRailWorkspaceGroups(
         archivedBranch: row.archivedBranch,
         claimOwnerUserId: null,
         viewerUserId: null,
-        worktreePresent: row.worktreePath !== null && presence.get(row.worktreePath) === true,
+        worktreePresent:
+          row.worktreePath !== null && presence.get(row.worktreePath) === true,
         publishedBranch: row.publishedBranch,
         prUrl: row.prUrl,
         prState: row.prState ?? null,
@@ -1384,6 +1385,8 @@ export async function getCrossProjectHitlInbox(
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      answerAttribution: hitlRequests.answerAttribution,
+      additionalNote: hitlRequests.additionalNote,
       storedResponse: hitlRequests.response,
       responseIsNotNull: sql<boolean>`${hitlRequests.response} is not null`,
       humanConfidence: hitlRequests.humanConfidence,

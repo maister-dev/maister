@@ -64,7 +64,9 @@ export async function POST(
     if (!isMaisterError(err)) throw err;
 
     const status =
-      err.code === "UNAUTHENTICATED"
+      err.details?.reason === "json_body_too_large"
+        ? 413
+        : err.code === "UNAUTHENTICATED"
         ? 401
         : err.code === "UNAUTHORIZED"
           ? 403

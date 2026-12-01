@@ -51,10 +51,11 @@ export async function POST(
       db,
     },
     async (ctx) => {
+      const ownerUserId = ctx.actor.ownerUserId;
       if (
         ctx.actor.tokenKind !== "user" ||
         ctx.actor.projectId !== null ||
-        !ctx.actor.ownerUserId ||
+        !ownerUserId ||
         !tokenHasExactScope(ctx.actor.scopes, SCOPE)
       ) {
         return NextResponse.json(
@@ -84,7 +85,7 @@ export async function POST(
           {
             taskId,
             clarificationId: id,
-            recipientUserId: ctx.actor.ownerUserId,
+            recipientUserId: ownerUserId,
             answer,
             additionalNote,
             personalTokenId: ctx.actor.tokenId,
@@ -101,7 +102,7 @@ export async function POST(
                   humanAnswer: {
                     targetKind: "task_clarification",
                     targetId: id,
-                    ownerUserId: ctx.actor.ownerUserId!,
+                    ownerUserId,
                   },
                 },
                 tx,
@@ -123,7 +124,7 @@ export async function POST(
         return NextResponse.json(
           { code: err.code, message: err.message, details: err.details },
           {
-            status: httpStatusForExtCode(err.code),
+            status: err.details?.reason === "json_body_too_large" ? 413 : httpStatusForExtCode(err.code),
           },
         );
       }

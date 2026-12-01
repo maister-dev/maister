@@ -292,7 +292,11 @@ function refineMcpServerFields(
   const remote = value.transport === "sse" || value.transport === "http";
 
   if (!remote) {
-    if (!value.command && !value.distribution && value.platformOrigin !== "maister_facade") {
+    if (
+      !value.command &&
+      !value.distribution &&
+      value.platformOrigin !== "maister_facade"
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: "stdio MCP server requires a command",
@@ -539,10 +543,23 @@ export const StartSessionRequestSchema = z
       .optional(),
     capabilityProfileObjectId: z.string().guid().optional(),
     capabilityInstructionsObjectId: z.string().guid().optional(),
-    claudePermissions: z.object({
-      allow: z.array(z.string().min(1).max(512).regex(/^[^\p{Cc}]+$/u)).min(1).max(128).optional(),
-      defaultMode: z.enum(CLAUDE_NATIVE_MODES).optional(),
-    }).strict().optional(),
+    claudePermissions: z
+      .object({
+        allow: z
+          .array(
+            z
+              .string()
+              .min(1)
+              .max(512)
+              .regex(/^[^\p{Cc}]+$/u),
+          )
+          .min(1)
+          .max(128)
+          .optional(),
+        defaultMode: z.enum(CLAUDE_NATIVE_MODES).optional(),
+      })
+      .strict()
+      .optional(),
     outputObjects: z.array(RuntimeObjectOutputBindingSchema).max(32).optional(),
     adapterLaunch: AdapterLaunchSchema.optional(),
     mcpServers: z.array(McpServerInputSchema).max(64).optional(),
@@ -768,6 +785,11 @@ export const REASON_TOKENS = [
   "request_too_large",
   "stale_assignment_epoch",
   "stale_workspace_generation",
+  "stale_source",
+  "resource_unavailable",
+  "changed_file_deleted",
+  "unsupported_representation",
+  "change_inventory_too_large",
   "workspace_preparation_pending",
   "workspace_input_changed",
   "read_only_process_unavailable",

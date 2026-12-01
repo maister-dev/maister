@@ -1733,8 +1733,8 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [
         ["loadProjectConfig", "node:fs/promises.readFile", "read"],
         ["readFlowManifest", "node:fs/promises.readFile", "read"],
-        ["readFormSchemaDocWithBytes", "node:fs/promises.realpath", "stat"],
-        ["readFormSchemaDocWithBytes", "node:fs/promises.readFile", "read"],
+        ["readFlowSchemaDocument", "node:fs/promises.realpath", "stat"],
+        ["readFlowSchemaDocument", "node:fs/promises.readFile", "read"],
       ],
     ),
     ...classified(
@@ -1854,7 +1854,8 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "Read the shipped migration SQL for the once-only PostgreSQL lifecycle repair after Web writer cutover.",
       [["reconcileSkippedSessionCrashes", "node:fs/promises.readFile", "read"]],
       {
-        authority: "operator CLI: pnpm db:migrate and the elected Web worker after old writers drain",
+        authority:
+          "operator CLI: pnpm db:migrate and the elected Web worker after old writers drain",
         lifetime: "One durable post-cutover backfill per database",
       },
     ),
@@ -1877,7 +1878,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "lib/services/runs.ts",
       "manager-flow-state",
       "Read the retained revision installation resolved by admission for bounded workspace input capture.",
-      [["executeFlowLaunch", "lib/execution-host/workspace-input-capture.ts#captureWorkspaceFlowAssets", "wrapper"]],
+      [
+        [
+          "executeFlowLaunch",
+          "lib/execution-host/workspace-input-capture.ts#captureWorkspaceFlowAssets",
+          "wrapper",
+        ],
+      ],
     ),
     ...classified(
       "lib/execution-host/capability-profile.ts",
@@ -1929,6 +1936,11 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "wrapper",
         ],
         [
+          "validatePackageRootSchemaReferences",
+          "lib/config.ts#readHitlFormSchemaDoc",
+          "wrapper",
+        ],
+        [
           "loadManifestOrThrow",
           "lib/config.ts#loadRetainedFlowManifest",
           "wrapper",
@@ -1972,6 +1984,10 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
       [
         ["readBounded", "node:fs/promises.open", "open"],
+        ["readRetainedArtifactFile", "node:fs/promises.realpath", "stat"],
+        ["readRetainedArtifactFile", "node:fs/promises.lstat", "stat"],
+        ["readRetainedArtifactFile", "node:fs/promises.open", "open"],
+        ["readRetainedArtifactFile", "node:fs.constants", "unresolved"],
         ["resolveFile", "node:fs/promises.realpath", "stat"],
         ["resolveFile", "node:fs/promises.readFile", "read"],
       ],
@@ -2073,11 +2089,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "wrapper",
         ],
         ["runReviewHuman", "lib/atomic.ts#atomicWriteJson", "wrapper"],
-        [
-          "runFormCollect",
-          "lib/config.ts#readAndValidateFormSchemaDoc",
-          "wrapper",
-        ],
+        ["runFormCollect", "lib/config.ts#readHitlFormSchemaDoc", "wrapper"],
         ["runFormCollect", "lib/atomic.ts#atomicWriteJson", "wrapper"],
         [
           "runGraph",
@@ -2565,7 +2577,11 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "lib/project-dependencies/content-digest.ts#localDirectoryContentDigest",
           "wrapper",
         ],
-        ["installPackageRevision", "lib/config.ts#loadRetainedFlowManifest", "wrapper"],
+        [
+          "installPackageRevision",
+          "lib/config.ts#loadRetainedFlowManifest",
+          "wrapper",
+        ],
       ],
     ),
     ...classified(
@@ -3110,6 +3126,8 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["withTempIndexCopy", "node:fs/promises.mkdtemp", "write"],
         ["withTempIndexCopy", "node:fs/promises.copyFile", "write"],
         ["withTempIndexCopy", "node:fs/promises.rm", "remove"],
+        ["verifyPreviewWorktreePath", "node:fs/promises.realpath", "stat"],
+        ["readLocalWorktreeChangePreview", "node:fs/promises.utimes", "write"],
         [
           "withIntentToAddTempIndex",
           "node:child_process.execFile",
@@ -3496,6 +3514,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     "repository-worktree",
     [
       ["executeRepositoryGit", false],
+      ["executeRepositoryGitBytes", false],
       ["executeReviewedRepositoryGit", false],
     ],
   ),
@@ -3735,6 +3754,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["loadRetainedFlowManifest", true],
     ["readAndValidateFormSchemaDoc", true],
     ["readFormSchemaDocWithBytes", true],
+    ["readHitlFormSchemaDoc", true],
     ["resolveOutputResultSchema", true],
     ["resolveOutputResultSchemaWithIdentity", true],
   ]),
@@ -3788,14 +3808,20 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     "repository-worktree",
     [["publishCapabilityBundle", false]],
   ),
-  ...wrappers("lib/execution-host/events/lifecycle-projector.ts", "migration-tooling", [
-    ["reconcileSkippedSessionCrashes", false],
-  ]),
-  ...wrappers("lib/execution-host/workspace-input-capture.ts", "manager-flow-state", [
-    ["captureAddressedAgentPackages", false],
-    ["captureWorkspaceBundles", false],
-    ["captureWorkspaceFlowAssets", true],
-  ]),
+  ...wrappers(
+    "lib/execution-host/events/lifecycle-projector.ts",
+    "migration-tooling",
+    [["reconcileSkippedSessionCrashes", false]],
+  ),
+  ...wrappers(
+    "lib/execution-host/workspace-input-capture.ts",
+    "manager-flow-state",
+    [
+      ["captureAddressedAgentPackages", false],
+      ["captureWorkspaceBundles", false],
+      ["captureWorkspaceFlowAssets", true],
+    ],
+  ),
   ...wrappers("lib/flows.ts", "manager-flow-state", [
     ["ensureSymlink", true],
     ["gitClone", true],
@@ -3811,6 +3837,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ]),
   ...wrappers("lib/flows/graph/artifact-content.ts", "manager-flow-state", [
     ["resolveArtifactContent", false],
+    ["readRetainedArtifactFile", false],
   ]),
   ...wrappers("lib/runs/rework-claim-produces.ts", "manager-flow-state", [
     ["captureReworkProducedFiles", false],
@@ -4070,6 +4097,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["diffRangeBounded", false],
     ["diffRunWorkspace", false],
     ["diffWorkingTree", false],
+    ["readLocalWorktreeChangePreview", false],
     ["diffWorkingTreeChangeStats", false],
     ["fetchRemote", false],
     ["forceWithLeasePush", false],

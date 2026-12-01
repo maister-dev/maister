@@ -5565,20 +5565,22 @@ paths:
             schema: { $ref: "#/components/schemas/TaskClarificationAnswerBody" }
       responses:
         "200":
-          description: The answered clarification.
+          description: The committed answer receipt.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                required: [clarification]
+                required: [clarificationId, status]
                 properties:
-                  clarification:
-                    { $ref: "#/components/schemas/TaskClarification" }
+                  clarificationId: { type: string, format: uuid }
+                  status: { type: string, enum: [answered] }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "413":
+          description: The request exceeds 32 KiB.
         "422": { $ref: "#/components/responses/Config" }
   /api/projects/{slug}/tasks/{number}/clarifications/{clarificationId}:
     delete:
@@ -28193,7 +28195,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/R1PrivateAnswer"
+              $ref: "#/components/schemas/R1SpaceAnswer"
       responses:
         "200":
           description: Authorized result.
@@ -29421,6 +29423,15 @@ components:
         additionalNote:
           type: string
           maxLength: 2000
+    R1SpaceAnswer:
+      type: object
+      additionalProperties: false
+      required: [expectedScopeGeneration, expectedContextEpoch, response]
+      properties:
+        expectedScopeGeneration: { type: integer, minimum: 1, maximum: 2147483647 }
+        expectedContextEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
+        response: { $ref: "#/components/schemas/StructuredAskResponse" }
+        additionalNote: { type: string, maxLength: 2000 }
     R1QuestionAnswerReceipt:
       type: object
       additionalProperties: false
@@ -40746,6 +40757,9 @@ components:
         - edit_lock_not_held
         - event_outbox_backpressure
         - budget_restart_preview_required
+        - structured_ask_option_unavailable
+        - human_hitl_session_only
+        - review_workspace_dirty
       description: |
         `agent_session_ended` is deprecated: it has no producer since
         2026-09-26 (a dead session answers 409 `session_ended`) and stays in the
@@ -43597,6 +43611,10 @@ components:
       required: [answer]
       properties:
         answer: { $ref: "#/components/schemas/TaskClarificationAnswer" }
+        additionalNote:
+          type: string
+          maxLength: 2000
+          description: Optional clarification saved with the accepted answer.
 
     TaskClarification:
       type: object

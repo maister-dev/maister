@@ -807,6 +807,79 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       },
     },
   },
+  run_diff: {
+    description:
+      "Read the bounded text patch for a run. Filter with an exact changed path. Requires exact personal runs:changes:read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        workspaceId: { type: "string", minLength: 1, maxLength: 192 },
+        sourceWitness: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        path: { type: "string", minLength: 1, maxLength: 4096 },
+      },
+      required: ["runId"],
+      additionalProperties: false,
+    },
+  },
+  run_changes: {
+    description:
+      "List authorized changed paths and obtain the source witness for run_changed_file. Requires exact personal runs:changes:read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        workspaceId: { type: "string", minLength: 1, maxLength: 192 },
+        sourceWitness: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        cursor: { type: "string", minLength: 1, maxLength: 2048 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+      },
+      required: ["runId"],
+      additionalProperties: false,
+    },
+  },
+  run_changed_file: {
+    description:
+      "Read bounded UTF-8 from an exact changed file in the witnessed run workspace. Requires exact personal runs:changes:read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        workspaceId: { type: "string", minLength: 1, maxLength: 192 },
+        sourceWitness: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        path: { type: "string", minLength: 1, maxLength: 4096 },
+      },
+      required: ["runId", "sourceWitness", "path"],
+      additionalProperties: false,
+    },
+  },
+  run_artifacts: {
+    description:
+      "List shared run artifacts and their validity and available representations. Requires exact personal runs:artifacts:read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        cursor: { type: "string", minLength: 1, maxLength: 2048 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+      },
+      required: ["runId"],
+      additionalProperties: false,
+    },
+  },
+  run_artifact_text: {
+    description:
+      "Read the supported bounded text representation of one shared run artifact. Requires exact personal runs:artifacts:read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        artifactId: { type: "string", minLength: 1, maxLength: 192 },
+      },
+      required: ["runId", "artifactId"],
+      additionalProperties: false,
+    },
+  },
   run_activity: {
     description:
       "Get semantic assistant activity for one run, with mutation-horizon replay via sinceId. Requires a project-bound token with runs:read.",
@@ -1029,14 +1102,20 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     },
   },
   product_artifact_publish: {
-    description: "Publish a self-contained static HTML result for this Run. Use a stable intent key. To revise a result, supply both its result ID and the expected current revision. The server binds the active attempt. If sealed, use the exact reference.href in a descriptive Markdown link in your reply. If pending, repeat with identical input and intentKey.",
+    description:
+      "Publish a self-contained static HTML result for this Run. Use a stable intent key. To revise a result, supply both its result ID and the expected current revision. The server binds the active attempt. If sealed, use the exact reference.href in a descriptive Markdown link in your reply. If pending, repeat with identical input and intentKey.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["runId", "intentKey", "title", "html"],
       properties: {
         runId: { type: "string", format: "uuid" },
-        intentKey: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$" },
+        intentKey: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          pattern: "^[A-Za-z0-9._-]+$",
+        },
         title: { type: "string", minLength: 1, maxLength: 120 },
         html: { type: "string", minLength: 1, maxLength: 65536 },
         resultId: { type: "string", format: "uuid" },
@@ -1347,8 +1426,27 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       type: "object",
       properties: {
         runId: { type: "string" },
+        cursor: { type: "string", minLength: 1, maxLength: 2048 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
       },
       required: ["runId"],
+    },
+  },
+  hitl_lookup_options: {
+    description:
+      "Search a declared Structured Ask catalog under current personal-token authority. Pass nextCursor to continue the same search.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        hitlRequestId: { type: "string", minLength: 1, maxLength: 192 },
+        questionId: { type: "string", minLength: 1, maxLength: 192 },
+        q: { type: "string", maxLength: 128 },
+        cursor: { type: "string", minLength: 1, maxLength: 2048 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+      },
+      required: ["runId", "hitlRequestId", "questionId"],
+      additionalProperties: false,
     },
   },
   hitl_inbox: {
@@ -1356,12 +1454,30 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       "List pending HITL requests across projects visible to the owner of a global personal token",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        cursor: { type: "string", minLength: 1, maxLength: 2048 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+        includeCompany: { type: "boolean" },
+      },
+    },
+  },
+  hitl_review_preview: {
+    description:
+      "Preview an ordinary Human review rework decision without submitting it. Pass both returned fingerprints to hitl_respond. Requires an exact personal Human answer grant.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        hitlRequestId: { type: "string", minLength: 1, maxLength: 192 },
+        response: { type: "object" },
+      },
+      required: ["runId", "hitlRequestId", "response"],
+      additionalProperties: false,
     },
   },
   hitl_respond: {
     description:
-      "Answer a pending permission/form HITL request for a run. Human-kind requests require a global personal token with exact hitl:respond:human scope; project tokens and wildcard scopes are refused for human gates. A valid upstream JSON error body is returned unchanged in tool content with isError=true; clients can use code and details.reason without parsing message text. Missing-token, network and non-JSON upstream failures use plain-text tool errors.",
+      "Answer a pending HITL request for a run. Human-kind requests, Structured Ask and agent questions require a global personal token with exact hitl:respond:human scope and current owner authority. For an ordinary review rework, first call hitl_review_preview and supply both fingerprints. A valid upstream JSON error is returned unchanged in tool content with isError=true.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1370,13 +1486,22 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
         optionId: { type: "string", minLength: 1 },
         response: { type: "object" },
         confidence: { type: "number", minimum: 0, maximum: 1 },
+        additionalNote: { type: "string", maxLength: 2000 },
+        reviewSourceFingerprint: {
+          type: "string",
+          pattern: "^sha256:[a-f0-9]{64}$",
+        },
+        reviewFeedbackFingerprint: {
+          type: "string",
+          pattern: "^sha256:[a-f0-9]{64}$",
+        },
       },
       required: ["runId", "hitlRequestId"],
     },
   },
   ask_human: {
     description:
-      'Create a task-bound Human-ask clarification for this running standalone agent. The server derives the requesting agent and source run from the ephemeral token; use reTriggerMode="triage" only from core:triager. schema is the MAIster form grammar, NOT JSON Schema. Example: {"schemaVersion":1,"fields":[{"name":"scope","type":"string","required":true,"label":"Delivery scope","options":["sort_first","manual_rank"]}]}. Options suggest answers; the human can supply another value. Use fields for nested objects and items for typed arrays; supported field types are string, number, boolean, enum, array, object and json.',
+      'Ask a Human a task-bound question from this running standalone agent. The server derives the requesting agent and source run. Use reTriggerMode="triage" only from core:triager. Use Structured Ask v1 with kind="structured_ask", version=1, and ordered sections. Each question has an id, type, label and required flag. Ask one independent round at a time. End the turn after recording the question and ask dependent questions after the response. Legacy MAIster forms with schemaVersion=1 and fields remain supported.',
     inputSchema: {
       ...askHumanInputSchema,
       type: "object",
@@ -1801,7 +1926,14 @@ export async function dispatchTool(opts: {
 
   if (!res.ok) {
     if (
+      name === "run_diff" ||
+      name === "run_changes" ||
+      name === "run_changed_file" ||
+      name === "run_artifacts" ||
+      name === "run_artifact_text" ||
       name === "hitl_respond" ||
+      name === "hitl_review_preview" ||
+      name === "hitl_lookup_options" ||
       name === "ask_human" ||
       isLaunchAdmissionTool(name) ||
       isDelegationAdmissionTool(name) ||
@@ -2442,6 +2574,38 @@ function resolveRouting(
 
       return { method: "GET", path: `/api/v1/ext/activity${suffix}` };
     }
+    case "run_diff":
+    case "run_changes":
+    case "run_changed_file":
+    case "run_artifacts":
+    case "run_artifact_text": {
+      const runId = encodeURIComponent(String(args.runId));
+      const resource =
+        name === "run_diff"
+          ? "diff"
+          : name === "run_artifacts"
+            ? "artifacts"
+            : name === "run_artifact_text"
+              ? "artifacts/" + encodeURIComponent(String(args.artifactId))
+              : "changes";
+      const params = new URLSearchParams();
+
+      for (const key of [
+        "workspaceId",
+        "sourceWitness",
+        "path",
+        "cursor",
+        "limit",
+      ]) {
+        if (args[key] !== undefined) params.set(key, String(args[key]));
+      }
+      const pathname = "/api/v1/ext/runs/" + runId + "/" + resource;
+
+      return {
+        method: "GET",
+        path: params.size ? pathname + "?" + params : pathname,
+      };
+    }
     case "run_activity": {
       const { runId, sinceId, limit, salience } = args as {
         runId: string;
@@ -2511,7 +2675,11 @@ function resolveRouting(
       };
     }
     case "product_artifact_publish": {
-      const { runId, ...input } = args as { runId: string } & Record<string, unknown>;
+      const { runId, ...input } = args as { runId: string } & Record<
+        string,
+        unknown
+      >;
+
       return {
         method: "POST",
         path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/product-artifacts`,
@@ -2763,25 +2931,87 @@ function resolveRouting(
       };
     }
     case "hitl_list": {
-      const { runId } = args as { runId: string };
+      const query = new URLSearchParams();
 
-      return { method: "GET", path: `/api/v1/ext/runs/${runId}/hitl` };
+      for (const key of ["cursor", "limit"]) {
+        if (args[key] !== undefined) query.set(key, String(args[key]));
+      }
+      const path = `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/hitl`;
+
+      return { method: "GET", path: query.size ? `${path}?${query}` : path };
     }
-    case "hitl_inbox":
-      return { method: "GET", path: `/api/v1/ext/hitl` };
+    case "hitl_lookup_options": {
+      const lookup = ["runId", "hitlRequestId", "questionId"].map((key) =>
+        encodeURIComponent(String(args[key])),
+      );
+      const [runId, hitlRequestId, questionId] = lookup;
+      const query = new URLSearchParams();
+
+      for (const key of ["q", "limit", "cursor"]) {
+        if (args[key] !== undefined) query.set(key, String(args[key]));
+      }
+      const pathname = `/api/v1/ext/runs/${runId}/hitl/${hitlRequestId}/lookup/${questionId}`;
+
+      return {
+        method: "GET",
+        path: query.size ? `${pathname}?${query}` : pathname,
+      };
+    }
+    case "hitl_inbox": {
+      const query = new URLSearchParams();
+
+      for (const key of ["cursor", "limit", "includeCompany"]) {
+        if (args[key] !== undefined) query.set(key, String(args[key]));
+      }
+
+      return {
+        method: "GET",
+        path: query.size ? `/api/v1/ext/hitl?${query}` : "/api/v1/ext/hitl",
+      };
+    }
+    case "hitl_review_preview": {
+      const { runId, hitlRequestId, response } = args as {
+        runId: string;
+        hitlRequestId: string;
+        response: Record<string, unknown>;
+      };
+
+      return {
+        method: "POST",
+        path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(hitlRequestId)}/review-feedback-preview`,
+        body: { response },
+      };
+    }
     case "hitl_respond": {
-      const { runId, hitlRequestId, optionId, response, confidence } = args as {
+      const {
+        runId,
+        hitlRequestId,
+        optionId,
+        response,
+        confidence,
+        additionalNote,
+        reviewSourceFingerprint,
+        reviewFeedbackFingerprint,
+      } = args as {
         runId: string;
         hitlRequestId: string;
         optionId?: string;
         response?: unknown;
         confidence?: number;
+        additionalNote?: string;
+        reviewSourceFingerprint?: string;
+        reviewFeedbackFingerprint?: string;
       };
       const body: Record<string, unknown> = {};
 
       if (optionId !== undefined) body.optionId = optionId;
       if (response !== undefined) body.response = response;
       if (confidence !== undefined) body.confidence = confidence;
+      if (additionalNote !== undefined) body.additionalNote = additionalNote;
+      if (reviewSourceFingerprint !== undefined)
+        body.reviewSourceFingerprint = reviewSourceFingerprint;
+      if (reviewFeedbackFingerprint !== undefined)
+        body.reviewFeedbackFingerprint = reviewFeedbackFingerprint;
 
       return {
         method: "POST",
@@ -2977,8 +3207,9 @@ export function toolNamesForToolset(
 function questionOrigin(
   toolset?: string,
   origin?: string,
-): "librarian" | "flow-node" | null {
+): "librarian" | "flow-node" | "scratch" | null {
   if (toolset === "librarian") return "librarian";
+  if (toolset === "scratch-ask") return "scratch";
   if (toolset === "flow-node" || origin === "flow-node") return "flow-node";
 
   return null;
@@ -2994,7 +3225,7 @@ export function toolSpecForToolset(
   if (name === "ask_human" && questionOrigin(toolset, askHumanOrigin))
     return {
       description:
-        "Ask a human to clarify this execution. Supply a stable requestKey and the MAIster form schema. Suggested options on a string field allow a custom answer. Stop this turn once the question has been recorded.",
+        "Ask a human to clarify this execution. Supply a stable requestKey and Structured Ask v1 (kind structured_ask, version 1, ordered sections). Ask one independent round, then end the turn. After the answer arrives, ask any dependent questions in a new round. Legacy MAIster forms are also accepted.",
       inputSchema: { ...scopedAskHumanInputSchema, type: "object" },
     };
   if (toolset === "librarian" && name === "memory_propose") {

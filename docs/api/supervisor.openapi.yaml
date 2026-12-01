@@ -5420,6 +5420,11 @@ components:
         - turn_lost
         - unknown_workspace
         - workspace_released
+        - stale_source
+        - resource_unavailable
+        - changed_file_deleted
+        - unsupported_representation
+        - change_inventory_too_large
         - workspace_rejected
         - source_ref_unapproved
         - source_commit_unavailable
