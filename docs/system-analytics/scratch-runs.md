@@ -831,7 +831,7 @@ canonical writer and are not qualified. Retained messages remain
 in place; this change does not rewind cursors or repair previously skipped
 history automatically.
 
-### Scratch Structured Ask (Designed)
+### Scratch Structured Ask (Implemented)
 
 The request binds to the exact admitted prompt and incarnation. Stop and terminal settlement close its open questions. [R1 contract](hitl.md).
 

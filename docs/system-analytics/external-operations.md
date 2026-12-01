@@ -740,7 +740,7 @@ Proposal preview cursors bind the exact proposal snapshot and the issuing PAT. A
 
 Global personal tokens must include explicit `agent_memory:read` to read vault-dependent knowledge. Native search, records, revisions, evidence, conflicts, witnesses and proposal reads apply the grant to the complete current source graph before response metadata and pagination. Proposal inspection also requires the current owner review permission or originating-author propose permission as applicable. A missing or concealed exact reference returns `404`. Concealed members of a collection contribute no item or continuation. The personal MCP profile inherits these checks through the same HTTP routes.
 
-### Personal Human decisions and run evidence (Designed)
+### Personal Human decisions and run evidence (Implemented)
 
 [Structured Ask](structured-ask.md) uses the exact global personal scope `hitl:respond:human`. A plain legacy form or permission still uses its established grant. All tagged v1 Human questions and forms use the exact human grant. Eligible ordinary human review uses the same transition and source/preflight guards as the session path. Assignment question response additionally requires `assignments:answer` and the live owner, claimant and source checks at both entry points. User-origin task clarification uses the addressed recipient action. Company questions use explicit Company and source grants. Space and personal Librarian questions remain native session operations. Existing machine tools do not gain these permissions.
 

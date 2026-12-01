@@ -1,6 +1,6 @@
 # Structured Ask
 
-**Status:** Designed. [ADR-231](../decisions.md#adr-231-structured-ask-and-personal-human-answers).
+**Status:** Implemented. [ADR-231](../decisions.md#adr-231-structured-ask-and-personal-human-answers).
 
 ## Purpose
 

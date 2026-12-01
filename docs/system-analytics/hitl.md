@@ -1136,7 +1136,7 @@ type}`; the stage `type` MUST be resolved by compiling each distinct flow
   or server-only handles, and degrade any unreadable field to `null` (never 500
   for a missing peek).
 
-### Structured Ask and personal acceptance (Designed)
+### Structured Ask and personal acceptance (Implemented)
 
 [Structured Ask](structured-ask.md) adds a strict declaration and canonical values to the native question owners. First acceptance includes the note and immutable responder channel. The owning transaction commits the claim, answer, and required audit. Delivery completion records the native receipt. A replay compares the canonical answer including its note and native retry witnesses. An authorized same-content replay retains the original channel. A different answer conflicts.
 

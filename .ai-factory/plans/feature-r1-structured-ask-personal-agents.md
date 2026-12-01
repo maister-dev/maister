@@ -3,7 +3,7 @@
 Branch: `feature/r1-structured-ask-personal-agents`  
 Created: 2026-12-01  
 Baseline: `b010cea8d` on local `master`  
-Status: Implementing. Specification-driven design (SDD), test-driven implementation (TDD).
+Status: Complete and locally qualified on 2026-12-02. Specification-driven design (SDD), test-driven implementation (TDD).
 
 ## Settings
 
@@ -194,7 +194,7 @@ Compiled MCP stdio passes discovery, lookup, witnessed file inspection, answer s
 
 - [x] **17. Run the user journeys through real entry points** (after 12–16). Run the EN/RU Playwright journeys added with the UI tasks in `web/e2e`. Exercise each named inline surface plus Inbox/Inspector through its normal entry point. Use one deep multi-surface journey per locale; cover remaining host layouts with small mounting, authorized submission or read-only summary checks according to their role. Exercise keyboard-only ranking/lookup, draft restore after navigation and reload, untouched recommendations/manual overrides, note, token submission from a separate client and immutable summary on SSE update/reconnect in both themes. Include accessible read-only states, stale/denied lookup and same-request cross-tab conflict. Use real Postgres and authenticated test tokens for round trips. Capture sanitized status/IDs and test names. Exercise stock host keyboard/focus and both themes across the two locale journeys, without running all field-type or RBAC permutations on each host.
 - [x] **18. Verify contract conformance and publish user guidance** (after 17). Run the frozen task 02 examples against real HTTP responses and MCP stdio and compare persisted receipts, redaction, replay/error fields and source witnesses. Validate surfaced SSE events against their existing channel specs. Resolve any discrepancy in the owning spec and repeat its RED/GREEN acceptance case. Finish `docs/system-analytics/{hitl,external-operations}.md`, `docs/screens/inbox.md`, affected conversation/Run screen docs, `docs/flow-dsl.md`, `docs/configuration.md`, `docs/database-schema.md`, owning `docs/db` diagrams, error taxonomy and relevant EN/RU operator/user guidance. Include scope/policy setup, legacy assignment client upgrade, external inspection example and sequential-round example. Validate agent-facing JSON mirrors, actual tool descriptions, the ADR record/index links and generated ERDs. Keep implementation status pending through qualification. Record validator outcomes.
-- [ ] **19. Qualify the final revision** (after 18). Recheck ADR/migration IDs against current master after integration. Verify migration SQL, journal, snapshot, schema checks, generated ERDs and a clean second `db:generate`. For changed packages (`maister-web`, `@maister/mcp`, `@maister/supervisor`) run typecheck, lint, unit and integration via their package scripts. Build the actual MCP distribution and run `pnpm --filter @maister/mcp verify:stdio-contract`. Run `pnpm --filter maister-web validate:ask-human-schema`, `pnpm validate:contracts`, `pnpm validate:docs:all`, `pnpm --filter maister-web test:e2e` and the applicable Flow/Librarian/execution-host E2E projects. Confirm new specs actually execute. Record exact revision, runner, pass/fail and any outstanding gate. Cross-check every R1 ID against a named passing test, including novel failure modes and the positive path for every new grant. Update the implemented R1/R8 boundary in the roadmap and product gap analysis only after all required gates pass; rerun docs/contracts on that final revision.
+- [x] **19. Qualify the final revision** (after 18). Recheck ADR/migration IDs against current master after integration. Verify migration SQL, journal, snapshot, schema checks, generated ERDs and a clean second `db:generate`. For changed packages (`maister-web`, `@maister/mcp`, `@maister/supervisor`) run typecheck, lint, unit and integration via their package scripts. Build the actual MCP distribution and run `pnpm --filter @maister/mcp verify:stdio-contract`. Run `pnpm --filter maister-web validate:ask-human-schema`, `pnpm validate:contracts`, `pnpm validate:docs:all`, `pnpm --filter maister-web test:e2e` and the applicable Flow/Librarian/execution-host E2E projects. Confirm new specs actually execute. Record exact revision, runner, pass/fail and any outstanding gate. Cross-check every R1 ID against a named passing test, including novel failure modes and the positive path for every new grant. Update the implemented R1/R8 boundary in the roadmap and product gap analysis only after all required gates pass; rerun docs/contracts on that final revision.
 
 The EN/RU Chromium journeys passed with a real token answer, a competing
 browser tab refused with 409, and the original recorded decision unchanged.
@@ -211,6 +211,14 @@ The contract and docs validators passed, the ERD is current, and a second
 Drizzle generation produced no migration. Mintlify validation and link
 checks passed. Local master `104138bd1` still ends at migration 0429 and
 ADR-230, leaving this plan's IDs unoccupied.
+
+The frozen Web integration run on `6c42d13f1` passed 6,934 tests in 772 files
+with 11 configured skips and zero failures. The complete default Chromium
+suite passed all 381 tests with one worker. Its isolated checkout contained the
+same production source and browser fixtures. The earlier aggregate Docker
+port-binding refusal had a clean standalone rerun and the final aggregate
+finished without it. Qualification used macOS arm64, Node 24.22.3 and a real
+PostgreSQL 16 test database.
 
 ## Acceptance evidence
 

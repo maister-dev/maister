@@ -5,7 +5,7 @@ The launch form uses shared runner, branch, and reasoning selectors. Its file pi
 Structured Ask appears inline at the agent turn that opened the question.
 After the answer is accepted, the card shows the recorded decision while the
 original turn resumes. A later question starts a new round.
-[Scratch question lifecycle](../../system-analytics/scratch-runs.md#scratch-structured-ask-designed)
+[Scratch question lifecycle](../../system-analytics/scratch-runs.md#scratch-structured-ask-implemented)
 
 ## ADR-140 target state (Designed)
 

@@ -98,7 +98,7 @@ Cancellation while a turn is running retains the requested outcome, revokes its 
 
 Scoped MCP exposes knowledge search, exact knowledge records, and repository tree and text-file reads. Project and task context is assembled from the selected projects. Repository tools require the live turn token, an actively selected project, and the actor's native `readRepoFiles` grant. The first successful read pins the registered default branch commit per project and turn. Tree reads expose at most 200 entries per page and file reads return at most 32 KiB of tracked text. The tool commits the exact project, path, revision, and disclosure digest before returning data. Knowledge reads likewise commit exact revisions and source restrictions before return. Later replies inherit earlier message restrictions. Viewers must pass every recorded source check even when the UI shows only 40 citations. Replies written before complete tool capture remain restricted.
 
-### Discussion Structured Ask (Designed)
+### Discussion Structured Ask (Implemented)
 
 The initiating turn may publish an ordered question under its frozen scope. The current respondent and source checks govern a new answer and exactly one follow-up turn. [R1 contract](structured-ask.md).
 
