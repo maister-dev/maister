@@ -1049,6 +1049,7 @@ export function NodeSideForm({
           <SchemaRefField
             label={labels.formSchema}
             labels={labels.schemaRef}
+            purpose="hitl"
             readOnly={readOnly}
             schemaFiles={schemaFiles}
             testid="node-form-schema"
@@ -1590,6 +1591,7 @@ export function NodeSideForm({
         <SchemaRefField
           label={labels.outputSchema}
           labels={labels.schemaRef}
+          purpose="output"
           readOnly={readOnly}
           schemaFiles={schemaFiles}
           testid="node-output-schema"

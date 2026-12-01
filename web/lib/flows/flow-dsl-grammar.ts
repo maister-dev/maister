@@ -136,6 +136,16 @@ Fields common to every node: \`id\`, \`type\`, \`transitions\`, \`input\`, \`out
   (required) is the JSON form it collects against, finishing on
   \`transitions.success\`.
 
+## Structured Ask form nodes (engine_min >= 3.16.0)
+
+A form node's schema may be a legacy document with \`schemaVersion\` and
+\`fields\`, or Structured Ask v1 with \`kind: "structured_ask"\`,
+\`version: 1\` and ordered \`sections\`. Each question has a unique \`id\`,
+\`type\`, \`label\` and \`required\`. The response has an \`answers\` map
+keyed by question ID. Use another form node or \`ask_human\` round after
+reading the first answer when later questions depend on it. Result exports,
+result profiles and \`output.result.schema\` use the legacy grammar.
+
 ## Durable waits (engine_min >= 3.14.0)
 
 A \`type: wait\` node declares \`timeout\` in positive seconds, an \`on\`

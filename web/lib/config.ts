@@ -32,6 +32,12 @@ import {
   type NodeDef,
   type NodeMcpsConfig,
 } from "@/lib/config.schema";
+import {
+  STRUCTURED_ASK_ENGINE_MIN,
+  structuredAskDeclaration,
+  structuredAskSchema,
+  type StructuredAsk,
+} from "@/lib/structured-ask";
 import { MaisterError } from "@/lib/errors";
 import { FLOW_NATIVE_CONTRACT_ENGINE_MIN } from "@/lib/run-results/flow-native-contract";
 import { OPERATIONAL_EVIDENCE_CONTRACT } from "@/lib/agents/kind";
@@ -2328,6 +2334,47 @@ export async function readFormSchemaDocWithBytes(
   flowInstallPath: string,
   relPath: string,
 ): Promise<{ schema: FormSchema; bytes: Buffer }> {
+  const { data, bytes, resolvedPath } = await readFlowSchemaDocument(
+    flowInstallPath,
+    relPath,
+  );
+
+  return {
+    schema: parseFormSchemaDoc(data, `invalid form_schema (${resolvedPath})`),
+    bytes,
+  };
+}
+
+export async function readHitlFormSchemaDoc(
+  flowInstallPath: string,
+  relPath: string,
+  engineMin: string | undefined,
+): Promise<FormSchema | StructuredAsk> {
+  const { data, resolvedPath } = await readFlowSchemaDocument(
+    flowInstallPath,
+    relPath,
+  );
+
+  if (structuredAskDeclaration(data) === undefined) {
+    return parseFormSchemaDoc(data, `invalid form_schema (${resolvedPath})`);
+  }
+  if (!semverGte(engineMin ?? "", STRUCTURED_ASK_ENGINE_MIN))
+    throw new MaisterError(
+      "CONFIG",
+      `Structured Ask requires compat.engine_min >= ${STRUCTURED_ASK_ENGINE_MIN}`,
+    );
+  const parsed = structuredAskSchema.safeParse(data);
+
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", "Invalid Structured Ask form document");
+
+  return parsed.data;
+}
+
+async function readFlowSchemaDocument(
+  flowInstallPath: string,
+  relPath: string,
+): Promise<{ data: unknown; bytes: Buffer; resolvedPath: string }> {
   const base = path.resolve(flowInstallPath);
   const joined = path.resolve(base, relPath);
 
@@ -2389,10 +2436,7 @@ export async function readFormSchemaDocWithBytes(
     );
   }
 
-  return {
-    schema: parseFormSchemaDoc(data, `invalid form_schema (${resolvedPath})`),
-    bytes,
-  };
+  return { data, bytes, resolvedPath };
 }
 
 export async function resolveOutputResultSchema(

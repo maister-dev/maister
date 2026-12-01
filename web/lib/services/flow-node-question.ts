@@ -12,6 +12,8 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { storeHumanAskForm } from "./agent-question-contract";
+
 import { flowQuestionTokenPrefix } from "@/lib/agents/tokens";
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
 import {
@@ -371,7 +373,7 @@ function writeFlowNodeQuestion(
         kind: "agent_question",
         prompt: body.question,
         schema: {
-          ...body.schema,
+          ...storeHumanAskForm(body.schema),
           ...source,
           requestingAgent: token.name.slice(prefix.length),
           tokenId,

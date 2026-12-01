@@ -43,6 +43,7 @@ import { ensureWorktreeGitExclude } from "@/lib/capabilities/materialize";
 import {
   loadRetainedFlowManifest,
   readAndValidateFormSchemaDoc,
+  readHitlFormSchemaDoc,
   type CapabilityRefIdsInput,
 } from "@/lib/config";
 import { OUTPUT_COORDINATOR_ENGINE_MIN } from "@/lib/config.schema";
@@ -447,8 +448,10 @@ async function validatePackageRootSchemaReferences(args: {
   readonly installedPath: string;
   readonly manifest: FlowYamlV1;
 }): Promise<number> {
+  const outputReferences = new Set<string>();
   const references = collectReferencedSchemaPaths(
     args.manifest as unknown as Record<string, unknown>,
+    outputReferences,
   );
 
   const engineMin = args.manifest.compat?.engine_min ?? "";
@@ -461,10 +464,9 @@ async function validatePackageRootSchemaReferences(args: {
       );
     }
 
-    const doc = await readAndValidateFormSchemaDoc(
-      args.installedPath,
-      reference,
-    );
+    const doc = outputReferences.has(reference)
+      ? await readAndValidateFormSchemaDoc(args.installedPath, reference)
+      : await readHitlFormSchemaDoc(args.installedPath, reference, engineMin);
 
     // ADR-162 (C-11): the json field type and typed array items arrived with
     // engine 3.6.0. Refuse at install, where the manifest and the document meet.
@@ -852,6 +854,7 @@ export async function installRevision(opts: {
           )
         : await gitRevParseHead({ dir: sourceDir, source, version, signal }));
     const layoutDigest = await materialLayoutDigest(sourceDir);
+
     await opts.onResolve?.(resolvedRevision, layoutDigest);
     target = systemCachePath(flowId, resolvedRevision);
     const manifestForIntent = await loadManifestOrThrow(
@@ -1189,7 +1192,8 @@ async function installFlowPluginImpl(
     );
   } else if (execTrust === "trusted") {
     const setupStatus =
-      rev.setupStatus === "pending" && projectFlowSetupOwner(projectId) === "manager"
+      rev.setupStatus === "pending" &&
+      projectFlowSetupOwner(projectId) === "manager"
         ? await runRevisionSetup({
             db,
             revisionId: rev.revisionId,

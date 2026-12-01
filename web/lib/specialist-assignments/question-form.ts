@@ -1,7 +1,9 @@
 import "server-only";
 
-import type { FormFieldItems, FormSchema } from "@/lib/config.schema";
+import type { FormFieldItems } from "@/lib/config.schema";
+import type { HumanAskForm } from "@/lib/services/agent-question-contract";
 
+import { isStructuredAskForm } from "@/lib/services/agent-question-contract";
 import { MaisterError } from "@/lib/errors";
 import { validateStructuredOutput } from "@/lib/flows/output-schema";
 
@@ -38,7 +40,7 @@ function assertAnswerableFields(spec: FormFieldItems): void {
 
 /** A retained native question must be representable by the same bounded, unsafe-key-free answer grammar. */
 export function assertAnswerableAssignmentQuestionForm(
-  schema: FormSchema,
+  schema: HumanAskForm,
 ): void {
   if (
     [
@@ -53,5 +55,7 @@ export function assertAnswerableAssignmentQuestionForm(
       "Clarification forms cannot supply server question, prompt or session metadata",
       { details: { reason: "assignment_question_server_metadata" } },
     );
-  assertAnswerableFields({ type: "object", fields: schema.fields });
+  if (!isStructuredAskForm(schema)) {
+    assertAnswerableFields({ type: "object", fields: schema.fields });
+  }
 }

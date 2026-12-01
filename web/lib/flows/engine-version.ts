@@ -105,7 +105,8 @@ const log = pino({
 // 3.13.0 adds typed ACP retry selectors.
 // 3.14.0 adds bounded durable waits (ADR-216) and run-branch publication.
 // 3.15.0 adds autonomous completion declarations (ADR-217).
-export const MAISTER_ENGINE_VERSION = "3.15.0";
+// 3.16.0 adds tagged Structured Ask documents for Human form nodes (ADR-231).
+export const MAISTER_ENGINE_VERSION = "3.16.0";
 
 // Minimum engine version a graph (`nodes[]`) manifest must declare in
 // `compat.engine_min` (ADR-026). Enforced in `loadFlowManifest`.

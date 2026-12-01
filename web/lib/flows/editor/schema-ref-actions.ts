@@ -1,5 +1,6 @@
 import {
   parseFormSchemaJson,
+  parseHitlSchemaJson,
   serializeFormSchema,
 } from "@/lib/flows/editor/form-schema-edit";
 import {
@@ -13,12 +14,18 @@ export type SchemaWriteIntent =
   | { ok: true; path: string; ref: string; content: string }
   | { ok: false; error: string };
 
+type SchemaPurpose = "hitl" | "output";
+
 export function buildSchemaWriteFromTitle(
   title: string,
   existingFilePaths: readonly string[],
   content: string,
+  purpose: SchemaPurpose = "output",
 ): SchemaWriteIntent {
-  const parsed = parseFormSchemaJson(content);
+  const parsed =
+    purpose === "hitl"
+      ? parseHitlSchemaJson(content)
+      : parseFormSchemaJson(content);
 
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
@@ -35,8 +42,12 @@ export function buildSchemaWriteFromTitle(
 export function buildSchemaWriteFromRef(
   ref: string,
   content: string,
+  purpose: SchemaPurpose = "output",
 ): SchemaWriteIntent {
-  const parsed = parseFormSchemaJson(content);
+  const parsed =
+    purpose === "hitl"
+      ? parseHitlSchemaJson(content)
+      : parseFormSchemaJson(content);
 
   if (!parsed.ok) return { ok: false, error: parsed.error };
 

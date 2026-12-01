@@ -204,9 +204,10 @@ import {
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
 import {
-  readAndValidateFormSchemaDoc,
+  readHitlFormSchemaDoc,
   validateFormSchemaVersion,
 } from "@/lib/config";
+import { storeHumanAskForm } from "@/lib/services/agent-question-contract";
 import { semverGte } from "@/lib/flows/engine-version";
 import {
   assertNodeLaunchable,
@@ -1414,7 +1415,7 @@ export async function runFormCollect(
   node: CompiledNode,
   loaded: LoadedRun,
   settings: FormSettings,
-  ctx: { runtimeRoot: string; db: Db },
+  ctx: { runtimeRoot: string; db: Db; nodeAttemptId?: string },
 ): Promise<NodeResult> {
   const startedAt = Date.now();
   const dir = runDir(ctx.runtimeRoot, loaded.projectSlug, loaded.run.id);
@@ -1437,12 +1438,14 @@ export async function runFormCollect(
     };
   }
 
-  const schema = await readAndValidateFormSchemaDoc(
+  const document = await readHitlFormSchemaDoc(
     loaded.flowInstallPath,
     settings.form_schema,
+    loaded.manifest.compat?.engine_min,
   );
 
-  validateFormSchemaVersion(schema, FORM_SCHEMA_VERSION);
+  if ("schemaVersion" in document) validateFormSchemaVersion(document, FORM_SCHEMA_VERSION);
+  const schema = storeHumanAskForm(document);
 
   const prompt = `Awaiting form input for "${node.id}"`;
   const needsInputPath = path.join(dir, "needs-input.json");
@@ -1460,15 +1463,19 @@ export async function runFormCollect(
   const criticality = settings.criticality ?? null;
 
   const persistHitlRequestAndAssignment = async (tx: Db): Promise<void> => {
-    await createHitlRequest(tx, {
-      id: hitlRequestId,
-      runId: loaded.run.id,
-      stepId: node.id,
-      kind: "form",
-      schema,
-      prompt,
-      criticality,
-    });
+    await createHitlRequest(
+      tx,
+      {
+        id: hitlRequestId,
+        runId: loaded.run.id,
+        stepId: node.id,
+        kind: "form",
+        schema,
+        prompt,
+        criticality,
+      },
+      { transcriptNodeAttemptId: ctx.nodeAttemptId },
+    );
     await createHitlAssignmentForRun({
       db: tx,
       runId: loaded.run.id,

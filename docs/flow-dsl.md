@@ -13,6 +13,19 @@ store invalid draft YAML while an author is working, but publish/export/install
 requires the manifest and graph validation described in this document. Authoring
 does not run `setup.sh`, scripts, agents, or hooks.
 
+### Structured Ask forms
+
+A `form` node can use a version 1 Structured Ask document in
+`settings.form_schema` when the Flow requires engine 3.16.0 or later. Both
+inline and referenced declarations use the same validator. Existing
+`form_schema` documents retain their behavior, and `output.result.schema`
+continues to use the result grammar. See the
+[Structured Ask contract](system-analytics/structured-ask.md#version-1-declaration-and-answer).
+
+For dependent questions, ask only independent questions in the first request.
+Use that answer to choose the next round. A section organizes questions in
+the form. Flow transitions or the next agent turn determine what to ask next.
+
 ## Node types
 
 A Flow is a directed graph declared through `nodes[]`. Every node has a unique

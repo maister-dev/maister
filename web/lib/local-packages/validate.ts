@@ -92,6 +92,7 @@ function validateLifecycleSchemaArtifacts(
   // ADR-162: lowest declared compat.engine_min per reference, so a json/items
   // document referenced by a below-floor manifest blocks here too.
   const referenceFloors = new Map<string, string | undefined>();
+  const outputReferences = new Set<string>();
 
   for (const file of input.files) {
     if (!isFlowPath(file.path)) continue;
@@ -115,6 +116,7 @@ function validateLifecycleSchemaArtifacts(
     addSchemaReferenceFloors(
       manifest as Record<string, unknown>,
       referenceFloors,
+      outputReferences,
     );
 
     const references = collectReferencedSchemaPaths(
@@ -136,6 +138,7 @@ function validateLifecycleSchemaArtifacts(
 
   for (const reference of collectPackageResultProfileSchemaPaths(input.files)) {
     allReferences.add(reference);
+    outputReferences.add(reference);
     if (!referenceFloors.has(reference)) {
       referenceFloors.set(reference, lowestMemberFloor);
     }
@@ -154,7 +157,11 @@ function validateLifecycleSchemaArtifacts(
   );
   const issues = [
     ...validateSchemaFiles(schemaCandidates, allReferences),
-    ...validateFormSchemaReferences(input.files, referencesToValidate),
+    ...validateFormSchemaReferences(
+      input.files,
+      referencesToValidate,
+      outputReferences,
+    ),
   ];
   const seen = new Set<string>();
 

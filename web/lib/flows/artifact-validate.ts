@@ -32,6 +32,11 @@ import {
 } from "@/lib/flows/editor/reference-sources";
 import { semverGte } from "@/lib/flows/semver";
 import { shellLintFindings } from "@/lib/flows/shell-lint";
+import {
+  STRUCTURED_ASK_ENGINE_MIN,
+  structuredAskDeclaration,
+  structuredAskSchema,
+} from "@/lib/structured-ask";
 
 // NEW content-validation codes (spec §6.1), kept disjoint from the existing
 // `AuthoredFlowPackageValidationIssueCode` so consumers can widen the union.
@@ -113,7 +118,40 @@ export function validateArtifactContent(
     }
   }
 
-  return issues;
+  if (input.manifest !== null) {
+    const floors = new Map<string, string | undefined>();
+    const resultRefs = new Set<string>();
+
+    addSchemaReferenceFloors(input.manifest, floors, resultRefs);
+    const taggedFiles = input.files.filter(isTaggedSchemaFile);
+    const taggedFloors = new Map(
+      [...floors].filter(([ref]) =>
+        taggedFiles.some((file) => file.path === ref),
+      ),
+    );
+
+    issues.push(
+      ...validateFormSchemaReferences(taggedFiles, taggedFloors, resultRefs),
+    );
+  }
+
+  return dedupeIssues(issues);
+}
+
+function isTaggedSchemaFile(
+  file: Pick<AuthoredFlowPackageFile, "path" | "content">,
+): boolean {
+  if (
+    classifyPackageFilePath(file.path) !== "schema" ||
+    !file.path.endsWith(".json")
+  )
+    return false;
+  try {
+    return structuredAskDeclaration(JSON.parse(file.content)) !== undefined;
+  } catch {
+    // The existing per-file JSON validator reports invalid JSON.
+    return false;
+  }
 }
 
 // Frontmatter contracts apply ONLY to the runtime-consumed definition files
@@ -204,7 +242,10 @@ function validateSchemaFile(
     return;
   }
 
-  const grammar = formSchemaSchema.safeParse(parsed);
+  const grammar =
+    structuredAskDeclaration(parsed) === undefined
+      ? formSchemaSchema.safeParse(parsed)
+      : structuredAskSchema.safeParse(parsed);
 
   if (grammar.success) return;
 
@@ -252,6 +293,7 @@ function isRootSchemaReferencePath(value: string): boolean {
 function validateReferencedSchemaDocument(
   file: Pick<AuthoredFlowPackageFile, "path" | "content">,
   engineMin: string | undefined,
+  outputReference: boolean,
   issues: ArtifactContentIssue[],
 ): void {
   let parsed: unknown;
@@ -265,6 +307,27 @@ function validateReferencedSchemaDocument(
       path: file.path,
       message: `Schema file ${file.path} is not valid JSON.`,
     });
+
+    return;
+  }
+
+  if (structuredAskDeclaration(parsed) !== undefined) {
+    const schema = structuredAskSchema.safeParse(parsed);
+    const problem = outputReference
+      ? "cannot be used as an execution result schema"
+      : !semverGte(engineMin ?? "", STRUCTURED_ASK_ENGINE_MIN)
+        ? `requires compat.engine_min >= ${STRUCTURED_ASK_ENGINE_MIN}`
+        : !schema.success
+          ? "is not a valid Structured Ask declaration"
+          : null;
+
+    if (problem)
+      issues.push({
+        severity: "block",
+        code: "form_schema_invalid",
+        path: file.path,
+        message: `Structured Ask form ${file.path} ${problem}.`,
+      });
 
     return;
   }
@@ -309,6 +372,7 @@ function validateReferencedSchemaDocument(
 export function validateFormSchemaReferences(
   files: readonly Pick<AuthoredFlowPackageFile, "path" | "content">[],
   references: SchemaReferenceFloors,
+  outputReferences: ReadonlySet<string>,
 ): ArtifactContentIssue[] {
   const filesByPath = new Map(files.map((file) => [file.path, file]));
   const issues: ArtifactContentIssue[] = [];
@@ -336,7 +400,12 @@ export function validateFormSchemaReferences(
       continue;
     }
 
-    validateReferencedSchemaDocument(file, references.get(reference), issues);
+    validateReferencedSchemaDocument(
+      file,
+      references.get(reference),
+      outputReferences.has(reference),
+      issues,
+    );
   }
 
   return issues;
@@ -352,6 +421,7 @@ export type SchemaReferenceFloors = ReadonlyMap<string, string | undefined>;
 export function addSchemaReferenceFloors(
   manifest: Record<string, unknown>,
   floors: Map<string, string | undefined>,
+  outputReferences: Set<string>,
 ): void {
   const compat = manifest.compat;
   const engineMin =
@@ -359,7 +429,10 @@ export function addSchemaReferenceFloors(
       ? compat.engine_min
       : undefined;
 
-  for (const reference of collectReferencedSchemaPaths(manifest)) {
+  for (const reference of collectReferencedSchemaPaths(
+    manifest,
+    outputReferences,
+  )) {
     if (!floors.has(reference)) {
       floors.set(reference, engineMin);
       continue;
@@ -429,6 +502,7 @@ export function validatePackageArtifactContent(
   files: readonly AuthoredFlowPackageFile[],
 ): ArtifactContentIssue[] {
   const references = new Map<string, string | undefined>();
+  const outputReferences = new Set<string>();
 
   for (const file of files) {
     if (!isFlowPackageFilePath(file.path)) continue;
@@ -437,7 +511,7 @@ export function validatePackageArtifactContent(
       const manifest = parseYaml(file.content);
 
       if (isRecord(manifest)) {
-        addSchemaReferenceFloors(manifest, references);
+        addSchemaReferenceFloors(manifest, references, outputReferences);
       }
     } catch {
       // Flow YAML parse/compile validation is server-authoritative; no inferred
@@ -447,7 +521,7 @@ export function validatePackageArtifactContent(
 
   return dedupeIssues([
     ...validateArtifactContent({ files, manifest: null }),
-    ...validateFormSchemaReferences(files, references),
+    ...validateFormSchemaReferences(files, references, outputReferences),
   ]);
 }
 
@@ -546,10 +620,11 @@ function pushUnknownFrontmatterKeys(
 // match the persisted `files[].path` (e.g. `schemas/review.json`).
 export function collectReferencedSchemaPaths(
   manifest: Record<string, unknown>,
+  outputReferences = new Set<string>(),
 ): Set<string> {
   const refs = new Set<string>();
 
-  addSchemaRefsFromList(manifest.nodes, refs);
+  addSchemaRefsFromList(manifest.nodes, refs, outputReferences);
 
   // ADR-165: the export schema is a RUNTIME reference — the launcher resolves it
   // from the pinned install path, so it needs the same floor folding and the
@@ -558,12 +633,17 @@ export function collectReferencedSchemaPaths(
 
   if (isRecord(result) && isRecord(result.export)) {
     addRef(result.export.schema, refs);
+    addRef(result.export.schema, outputReferences);
   }
 
   return refs;
 }
 
-function addSchemaRefsFromList(value: unknown, refs: Set<string>): void {
+function addSchemaRefsFromList(
+  value: unknown,
+  refs: Set<string>,
+  outputReferences: Set<string>,
+): void {
   if (!Array.isArray(value)) return;
 
   for (const entry of value) {
@@ -573,6 +653,7 @@ function addSchemaRefsFromList(value: unknown, refs: Set<string>): void {
 
     if (isRecord(settings)) {
       addRef(settings.form_schema, refs);
+      if (entry.type !== "form") addRef(settings.form_schema, outputReferences);
     }
     const output = entry.output;
 
@@ -581,6 +662,7 @@ function addSchemaRefsFromList(value: unknown, refs: Set<string>): void {
 
       if (isRecord(resultBlock)) {
         addRef(resultBlock.schema, refs);
+        addRef(resultBlock.schema, outputReferences);
       }
     }
   }
