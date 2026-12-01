@@ -464,7 +464,7 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
 
 > **Exit criteria:** Full hermetic OIDC E2E spec + unmodified local-DB E2E specs (`auth.spec.ts`, `auth-lifecycle.spec.ts`) are 100% green, live `compose.keycloak.yml` smoke procedure verified, and every item on the adversarial security checklist passes with zero findings.
 
-- [ ] **T22. Hermetic Playwright OIDC E2E (`web/e2e/oidc-sso.spec.ts`), local-DB regression & adversarial security pass (`OIDC-R09`–`R16`, `OIDC-T01`–`T07`, `OIDC-E13`)** (depends on T13, T14, T15, T16, T17, T18, T19, T20)
+- [x] **T22. Hermetic Playwright OIDC E2E (`web/e2e/oidc-sso.spec.ts`), local-DB regression & adversarial security pass (`OIDC-R09`–`R16`, `OIDC-T01`–`T07`, `OIDC-E13`)** (depends on T13, T14, T15, T16, T17, T18, T19, T20)
   - **RED:** Create hermetic local OIDC IdP fixture `web/e2e/_fixtures/mock-oidc-idp.ts` (Discovery, RS256 JWKS, Authorize, Token issuing signed `id_token` with `sid` + `realm_access.roles` + `groups`, UserInfo, `end_session_endpoint`, and helper to POST signed Back-Channel Logout) and write `web/e2e/oidc-sso.spec.ts` asserting:
     1. Hybrid `/login` renders SSO button + local credentials form (Register hidden by default).
     2. Full PKCE OIDC round-trip for `maister-admin` → auto-activates → `NAV-02` lands on Desk (`/`) → `/admin/users` displays provider chip + locked role selector.

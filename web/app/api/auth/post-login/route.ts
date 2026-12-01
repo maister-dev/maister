@@ -3,7 +3,10 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
-import { sanitizeRelativeRedirect } from "@/lib/auth/safe-redirect";
+import {
+  resolveRequestPublicOrigin,
+  sanitizeRelativeRedirect,
+} from "@/lib/auth/safe-redirect";
 import { getSessionUser } from "@/lib/authz";
 import { resolveLandingRoute } from "@/lib/navigation/landing";
 
@@ -13,10 +16,11 @@ const log = pino({
 });
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
+  const origin = resolveRequestPublicOrigin(req);
   const user = await getSessionUser();
 
   if (!user) {
-    return NextResponse.redirect(new URL("/login", req.nextUrl), {
+    return NextResponse.redirect(new URL("/login", origin), {
       status: 302,
       headers: { "Cache-Control": "no-store" },
     });
@@ -27,13 +31,13 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       user.accountStatus === "disabled" ? "disabled" : "pending";
 
     return NextResponse.redirect(
-      new URL(`/api/auth/session-invalidated?reason=${reason}`, req.nextUrl),
+      new URL(`/api/auth/session-invalidated?reason=${reason}`, origin),
       { status: 302, headers: { "Cache-Control": "no-store" } },
     );
   }
 
   if (user.mustChangePassword) {
-    return NextResponse.redirect(new URL("/change-password", req.nextUrl), {
+    return NextResponse.redirect(new URL("/change-password", origin), {
       status: 302,
       headers: { "Cache-Control": "no-store" },
     });
@@ -50,7 +54,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     "[api-auth-post-login] redirecting after sign-in",
   );
 
-  return NextResponse.redirect(new URL(destination, req.nextUrl), {
+  return NextResponse.redirect(new URL(destination, origin), {
     status: 302,
     headers: { "Cache-Control": "no-store" },
   });

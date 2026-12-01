@@ -98,6 +98,16 @@ describe("post-login landing & loop-free session invalidation (T13)", () => {
 
     expect(evilRes.status).toBe(302);
     expect(new URL(evilRes.headers.get("location")!).pathname).toBe("/work");
+
+    // Preserves browser Host header (e.g. 127.0.0.1 vs localhost) so session cookies stay on-origin
+    const hostRes = await GET(
+      new NextRequest("http://localhost:3000/api/auth/post-login", {
+        headers: { host: "127.0.0.1:58398" },
+      }),
+    );
+
+    expect(hostRes.status).toBe(302);
+    expect(hostRes.headers.get("location")).toBe("http://127.0.0.1:58398/work");
   });
 
   it("IT-EDGE-OIDC-13: GET /api/auth/session-invalidated expires Auth.js cookies and proxy.ts allows /login?error=... without redirect loop", async () => {

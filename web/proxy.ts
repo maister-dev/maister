@@ -2,6 +2,7 @@ import NextAuth from "next-auth";
 import { NextResponse } from "next/server";
 
 import authConfig from "@/auth.config";
+import { resolveRequestPublicOrigin } from "@/lib/auth/safe-redirect";
 
 const { auth } = NextAuth(authConfig);
 const EXECUTION_HOST_ADMIN_PATH = "/admin/execution-host";
@@ -10,19 +11,20 @@ const PEEK_PARAMS = ["peek", "peekView", "peekNode"] as const;
 
 export default auth(async (req) => {
   const { nextUrl } = req;
+  const publicOrigin = resolveRequestPublicOrigin(req);
   const isLoggedIn = Boolean(req.auth);
   const isLoginPage = nextUrl.pathname === "/login";
 
   if (isLoginPage) {
     if (isLoggedIn && !nextUrl.searchParams.has("error")) {
-      return NextResponse.redirect(new URL("/", nextUrl));
+      return NextResponse.redirect(new URL("/", publicOrigin));
     }
 
     return NextResponse.next();
   }
 
   if (!isLoggedIn) {
-    const url = new URL("/login", nextUrl);
+    const url = new URL("/login", publicOrigin);
 
     url.searchParams.set("callbackUrl", nextUrl.pathname + nextUrl.search);
 
@@ -36,7 +38,7 @@ export default auth(async (req) => {
     const userId = req.auth?.user?.id;
 
     if (typeof userId !== "string") {
-      return NextResponse.redirect(new URL("/login", nextUrl));
+      return NextResponse.redirect(new URL("/login", publicOrigin));
     }
 
     const { hasActiveGlobalRoleById } = await import("@/lib/authz");

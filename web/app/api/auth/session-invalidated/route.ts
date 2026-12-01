@@ -3,6 +3,7 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { resolveRequestPublicOrigin } from "@/lib/auth/safe-redirect";
 import { OIDC_SIGN_IN_ERROR_CODES } from "@/lib/auth/types";
 
 const log = pino({
@@ -18,6 +19,7 @@ const AUTH_COOKIES_TO_CLEAR = [
 ] as const;
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
+  const origin = resolveRequestPublicOrigin(req);
   const rawReason = req.nextUrl.searchParams.get("reason") ?? "";
   const reason = OIDC_SIGN_IN_ERROR_CODES.has(rawReason)
     ? rawReason
@@ -25,7 +27,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   log.info({ reason }, "[api-auth-session-invalidated] clearing session cookies");
 
-  const target = new URL("/login", req.nextUrl);
+  const target = new URL("/login", origin);
 
   target.searchParams.set("error", reason);
 

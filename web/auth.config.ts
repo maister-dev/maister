@@ -1,7 +1,10 @@
 import type { NextAuthConfig } from "next-auth";
 import type { GlobalRole } from "@/lib/db/schema";
 
+import { sanitizeRelativeRedirect } from "@/lib/auth/safe-redirect";
+
 const THIRTY_DAYS_SECONDS = 60 * 60 * 24 * 30;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
  * Edge-safe Auth.js config shared by the Node `auth.ts` (which adds the
@@ -19,6 +22,36 @@ export const authConfig = {
   },
   providers: [],
   callbacks: {
+    redirect({ url, baseUrl }) {
+      if (url.startsWith("/")) {
+        return `${baseUrl}${sanitizeRelativeRedirect(url)}`;
+      }
+
+      try {
+        const target = new URL(url);
+        const base = new URL(baseUrl);
+
+        if (target.origin === base.origin) {
+          return url;
+        }
+
+        // Next.js 16 NextRequest normalizes 127.0.0.1/[::1] to localhost; preserve
+        // the browser's loopback hostname on matching scheme+port so session
+        // cookies set on 127.0.0.1 are not lost across the callback redirect.
+        if (
+          target.protocol === base.protocol &&
+          target.port === base.port &&
+          LOOPBACK_HOSTS.has(target.hostname) &&
+          LOOPBACK_HOSTS.has(base.hostname)
+        ) {
+          return url;
+        }
+      } catch {
+        // Fall through to baseUrl for malformed targets.
+      }
+
+      return baseUrl;
+    },
     // Edge-safe JWT callback (no DB). Seeds claims from `user` at sign-in.
     // The Node `auth.ts` overrides this with a DB-refreshing + OIDC revocation
     // variant so role, status, and revocations stay authoritative on every request.
