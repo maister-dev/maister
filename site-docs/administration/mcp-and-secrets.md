@@ -132,6 +132,22 @@ project binding and execution host supply local runtime details.
 MAIster snapshots the resolved MCP set on the Run. Later binding edits never
 alter what a past Run used.
 
+## Inspect a Human request with personal tooling
+
+Create a personal API token in your account and select the Human response
+permission if the client should submit decisions. Include the Inbox read
+permission to discover requests. Select changed-file or artifact read access
+only if the client needs to inspect the originating Run. MAIster checks the
+token owner's current permissions on each call.
+
+In the personal MCP toolset, start with `hitl_inbox`. Use `run_changes` to get
+the changed paths and a source witness. Pass that witness to `run_diff` or
+`run_changed_file`. Use `run_artifacts` and `run_artifact_text` for text
+evidence. If the source changes, refresh the list before using its preview.
+For review rework, get both current fingerprints from `hitl_review_preview`
+before calling `hitl_respond`. The Run displays **via API token** with the
+recorded answer. Instance policy can require browser approval.
+
 ## Failure signals
 
 | Signal | What to check |

@@ -750,7 +750,7 @@ An external client opts in to company inbox items with `includeCompany=true`. De
 
 **R1-05.** A current exact-scoped global personal credential must still pass domain and source entitlement before each eligible Human write. Wildcards or revocation must not confer a write.
 
-**R1-08.** Exact `runs:changes:read` and live run/repository access must hold for changed paths and patches. Resolve the workspace from the run and require a selected authorized workspace if ambiguous. Compare exact source witnesses across list, patch and file reads.
+**R1-08.** Exact `runs:changes:read` and live run/repository access must hold for changed paths and patches. Resolve the workspace from the run and require a selected authorized workspace if ambiguous. Compare exact source witnesses across list, patch and file reads. Build the dirty tree in a disposable index and object store with clean filters disabled.
 
 **R1-09.** Exact `runs:artifacts:read` and current source disclosure must hold before returning allowlisted metadata or bounded text. Preserve every validity state and the actual revision bytes. Private conversation runtime payloads are excluded.
 

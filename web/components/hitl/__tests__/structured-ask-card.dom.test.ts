@@ -12,7 +12,7 @@ vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-it("R1-11 keeps intentional edits across mounts, fills untouched recommendations, and freezes a token answer", async () => {
+it("R1-10 keeps intentional edits across mounts, fills untouched recommendations, and freezes a token answer", async () => {
   const { StructuredAskCard } = await import("../structured-ask-card");
   const schema = structuredAskSchema.parse({
     kind: "structured_ask",

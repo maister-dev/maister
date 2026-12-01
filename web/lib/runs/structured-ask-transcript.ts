@@ -8,8 +8,14 @@ import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hitlRequests, runs } from "@/lib/db/schema";
-import { projectStructuredAskDefaults, readVisibleStructuredAskChoices } from "@/lib/services/structured-ask-options";
-import { projectStructuredAskReferences } from "@/lib/services/structured-ask-references";
+import {
+  projectStructuredAskDefaults,
+  readVisibleStructuredAskChoices,
+} from "@/lib/services/structured-ask-options";
+import {
+  authorizePinnedWorktreeReferences,
+  projectStructuredAskReferences,
+} from "@/lib/services/structured-ask-references";
 
 import {
   projectUnresolvedStructuredAsk,
@@ -36,48 +42,117 @@ export type TranscriptStructuredAsk = {
 
 export async function resolveTranscriptAskReferences<
   Message extends { id: string; structuredAsk?: TranscriptStructuredAsk },
->(db: Db, userId: string, runId: string, messages: Message[]): Promise<Message[]> {
-  const questionIds = [...new Set(messages.flatMap(({ structuredAsk }) => structuredAsk ? [structuredAsk.id] : []))];
+>(
+  db: Db,
+  userId: string,
+  runId: string,
+  messages: Message[],
+): Promise<Message[]> {
+  const questionIds = [
+    ...new Set(
+      messages.flatMap(({ structuredAsk }) =>
+        structuredAsk ? [structuredAsk.id] : [],
+      ),
+    ),
+  ];
   if (!questionIds.length) return messages;
-  const rows = await db.select({
-    id: hitlRequests.id, schema: hitlRequests.schema, projectId: runs.projectId,
-    response: hitlRequests.response, deliveredAt: hitlRequests.respondedAt,
-  }).from(hitlRequests).innerJoin(runs, eq(runs.id, hitlRequests.runId))
+  const rows = await db
+    .select({
+      id: hitlRequests.id,
+      schema: hitlRequests.schema,
+      projectId: runs.projectId,
+      companyId: runs.companyId,
+      response: hitlRequests.response,
+      deliveredAt: hitlRequests.respondedAt,
+    })
+    .from(hitlRequests)
+    .innerJoin(runs, eq(runs.id, hitlRequests.runId))
     .where(and(eq(runs.id, runId), inArray(hitlRequests.id, questionIds)));
   const owned = new Map(rows.map((row) => [row.id, row]));
-  const reader = { version: 1 as const, answeredVia: "session" as const, ownerUserId: userId };
+  const reader = {
+    version: 1 as const,
+    answeredVia: "session" as const,
+    ownerUserId: userId,
+  };
 
-  return Promise.all(messages.map(async (message) => {
-    const ask = message.structuredAsk;
-    const row = ask ? owned.get(ask.id) : undefined;
-    if (!ask || !row) return message;
-    const form = structuredAskSchema.safeParse(structuredAskDeclaration(row.schema));
-    if (!form.success) return message;
-    const references = await projectStructuredAskReferences(db, form.data, {
-      userId, principal: { kind: "user", userId }, projectIds: row.projectId ? [row.projectId] : [],
-      allowTasks: true, allowBrain: true,
-    });
-    const scope = { id: runId, projectId: row.projectId };
-    const schema = await projectStructuredAskDefaults(db, reader, scope, form.data, references);
-    const rawAnswer = row.response && typeof row.response === "object" && "answers" in row.response
-      ? structuredAskResponseSchema.safeParse({ answers: row.response.answers }) : null;
-    if (!ask.answer || !rawAnswer?.success) return { ...message, structuredAsk: { ...ask, schema } };
+  return Promise.all(
+    messages.map(async (message) => {
+      const ask = message.structuredAsk;
+      const row = ask ? owned.get(ask.id) : undefined;
+      if (!ask || !row) return message;
+      const form = structuredAskSchema.safeParse(
+        structuredAskDeclaration(row.schema),
+      );
+      if (!form.success) return message;
+      const principal = { kind: "user" as const, userId };
+      const references = await projectStructuredAskReferences(db, form.data, {
+        userId,
+        principal,
+        projectIds: row.projectId ? [row.projectId] : [],
+        companyId: row.companyId,
+        allowTasks: true,
+        allowBrain: true,
+        allowWorktree: await authorizePinnedWorktreeReferences(db, {
+          runId,
+          projectId: row.projectId,
+          userId,
+          principal,
+          storedSchema: row.schema,
+        }),
+      });
+      const scope = {
+        id: runId,
+        projectId: row.projectId,
+        companyId: row.companyId,
+      };
+      const schema = await projectStructuredAskDefaults(
+        db,
+        reader,
+        scope,
+        form.data,
+        references,
+      );
+      const rawAnswer =
+        row.response &&
+        typeof row.response === "object" &&
+        "answers" in row.response
+          ? structuredAskResponseSchema.safeParse({
+              answers: row.response.answers,
+            })
+          : null;
+      if (!ask.answer || !rawAnswer?.success)
+        return { ...message, structuredAsk: { ...ask, schema } };
 
-    const selections = await readVisibleStructuredAskChoices(db, reader, scope, form.data, rawAnswer.data.answers);
-    const lookupLabels = Object.fromEntries([...selections].map(([key, items]) => [
-      key, Object.fromEntries(items.map(({ id, label }) => [id, label.slice(0, 256)])),
-    ]));
-    const answers = { ...ask.answer.response.answers };
-    for (const id of selections.keys()) answers[id] = rawAnswer.data.answers[id];
-    const complete = Object.keys(answers).length === Object.keys(rawAnswer.data.answers).length;
-    const enriched = {
-      ...ask,
-      schema,
-      pendingDelivery: row.deliveredAt === null && complete,
-      answer: { ...ask.answer, response: { answers }, lookupLabels },
-    };
-    return { ...message, structuredAsk: enriched };
-  }));
+      const selections = await readVisibleStructuredAskChoices(
+        db,
+        reader,
+        scope,
+        form.data,
+        rawAnswer.data.answers,
+      );
+      const lookupLabels = Object.fromEntries(
+        [...selections].map(([key, items]) => [
+          key,
+          Object.fromEntries(
+            items.map(({ id, label }) => [id, label.slice(0, 256)]),
+          ),
+        ]),
+      );
+      const answers = { ...ask.answer.response.answers };
+      for (const id of selections.keys())
+        answers[id] = rawAnswer.data.answers[id];
+      const complete =
+        Object.keys(answers).length ===
+        Object.keys(rawAnswer.data.answers).length;
+      const enriched = {
+        ...ask,
+        schema,
+        pendingDelivery: row.deliveredAt === null && complete,
+        answer: { ...ask.answer, response: { answers }, lookupLabels },
+      };
+      return { ...message, structuredAsk: enriched };
+    }),
+  );
 }
 const attribution = z.discriminatedUnion("answeredVia", [
   z.strictObject({

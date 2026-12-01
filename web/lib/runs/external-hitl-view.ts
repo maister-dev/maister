@@ -16,18 +16,21 @@ import {
 import { contentDigest } from "@/lib/evaluations/digest";
 import { lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
 import { isReviewSchema } from "@/lib/flows/hitl-validate";
-import {
-  listRunEvidenceWorkspaces,
-  readExternalWorktree,
-} from "@/lib/runs/external-worktree";
+import { listRunEvidenceWorkspaces } from "@/lib/runs/external-worktree";
 import { isSpecialPlanReview } from "@/lib/services/personal-hitl-review";
 import { projectStructuredAskDefaults } from "@/lib/services/structured-ask-options";
-import { projectStructuredAskReferences } from "@/lib/services/structured-ask-references";
+import {
+  authorizePinnedWorktreeReferences,
+  projectStructuredAskReferences,
+} from "@/lib/services/structured-ask-references";
 import {
   structuredAskDeclaration,
   structuredAskSchema,
 } from "@/lib/structured-ask";
-import { admitCompanyHitlRun, personalHitlReader } from "./personal-hitl-reader";
+import {
+  admitCompanyHitlRun,
+  personalHitlReader,
+} from "./personal-hitl-reader";
 import { tokenHasScope } from "@/lib/tokens/scopes";
 
 const pageSize = 256 * 1024;
@@ -77,7 +80,10 @@ function compare(left: Order, right: Order): number {
   );
 }
 
-export async function pageExternalHitl<Source extends Candidate, Item extends object>(input: {
+export async function pageExternalHitl<
+  Source extends Candidate,
+  Item extends object,
+>(input: {
   items: readonly Source[];
   query: ReturnType<typeof readExternalHitlQuery>;
   tokenId: string;
@@ -136,23 +142,36 @@ export async function pageExternalHitl<Source extends Candidate, Item extends ob
       if (last) break;
       const legacy = projected as Record<string, unknown>;
       if (legacy.structuredAsk !== undefined)
-        throw new MaisterError("PRECONDITION", "Structured Ask exceeds the bounded page limit");
+        throw new MaisterError(
+          "PRECONDITION",
+          "Structured Ask exceeds the bounded page limit",
+        );
       projected = {
         ...projected,
         ...("schema" in projected ? { schema: null } : {}),
         ...("storedResponse" in projected ? { storedResponse: null } : {}),
         ...("options" in projected ? { options: [] } : {}),
-        ...("prompt" in projected && typeof projected.prompt === "string" ? { prompt: projected.prompt.slice(0, 4_096) } : {}),
-        ...("title" in projected && typeof projected.title === "string" ? { title: projected.title.slice(0, 4_096) } : {}),
+        ...("prompt" in projected && typeof projected.prompt === "string"
+          ? { prompt: projected.prompt.slice(0, 4_096) }
+          : {}),
+        ...("title" in projected && typeof projected.title === "string"
+          ? { title: projected.title.slice(0, 4_096) }
+          : {}),
         schemaTruncated: "legacy_schema_too_large",
         links: {
-          ...(legacy.links && typeof legacy.links === "object" ? legacy.links : {}),
-          detail: "/runs/" + encodeURIComponent(candidate.runId) + "?inspector=open",
+          ...(legacy.links && typeof legacy.links === "object"
+            ? legacy.links
+            : {}),
+          detail:
+            "/runs/" + encodeURIComponent(candidate.runId) + "?inspector=open",
         },
       };
       size = Buffer.byteLength(JSON.stringify(projected), "utf8") + 1;
       if (size + used > pageSize)
-        throw new MaisterError("PRECONDITION", "Legacy HITL summary exceeds the bounded page limit");
+        throw new MaisterError(
+          "PRECONDITION",
+          "Legacy HITL summary exceeds the bounded page limit",
+        );
     }
     used += size;
     page.push(projected);
@@ -176,6 +195,7 @@ export async function externalHitlDetails(
     runId: string;
     hitlRequestId: string;
     projectId: string | null;
+    companyId?: string | null;
     schema: unknown;
     attribution?: HumanAnswerAttribution | null;
     additionalNote?: string;
@@ -190,18 +210,18 @@ export async function externalHitlDetails(
   const links: Record<string, string> = {};
   const principal = { kind: "token" as const, tokenId: actor.tokenId };
 
-  if (!row.projectId && tokenHasScope(actor.scopes, "runs:artifacts:read") &&
-      await admitCompanyHitlRun(row.runId)({ db, actor }))
+  if (
+    !row.projectId &&
+    tokenHasScope(actor.scopes, "runs:artifacts:read") &&
+    (await admitCompanyHitlRun(row.runId)({ db, actor }))
+  )
     links.artifacts = run + "/artifacts";
   let selectors: { workspaceId: string; diff: string; changes: string }[] = [];
-  let worktreeReferenceAuthority: Parameters<
-    typeof projectStructuredAskReferences
-  >[2]["allowWorktree"];
 
   if (
     parsed.success &&
     tokenHasScope(actor.scopes, "hitl:read") &&
-    row.projectId
+    (row.projectId || row.companyId)
   )
     links.lookupOptions = hitl + "/lookup/{questionId}";
   if (
@@ -256,57 +276,6 @@ export async function externalHitlDetails(
         if (selectors.length === 1) {
           links.diff = selectors[0]!.diff;
           links.changes = selectors[0]!.changes;
-          const workspaceId = selectors[0]!.workspaceId;
-          const patches = new Map<string, string | null>();
-
-          worktreeReferenceAuthority = async (ref) => {
-            if (!patches.has(ref.path)) {
-              try {
-                const preview = await readExternalWorktree({
-                  db,
-                  run: source,
-                  principal,
-                  resource: "diff",
-                  params: new URLSearchParams({ workspaceId, path: ref.path }),
-                  signal: AbortSignal.timeout(5_000),
-                });
-
-                patches.set(
-                  ref.path,
-                  "preview" in preview && (await canRead())
-                    ? preview.preview.text
-                    : null,
-                );
-              } catch (error) {
-                if (
-                  !isMaisterError(error) ||
-                  ![
-                    "PRECONDITION",
-                    "CONFLICT",
-                    "EXECUTOR_UNAVAILABLE",
-                    "UNAUTHORIZED",
-                  ].includes(error.code)
-                )
-                  throw error;
-                patches.set(ref.path, null);
-              }
-            }
-            const patch = patches.get(ref.path);
-
-            if (typeof patch !== "string") return false;
-            if (ref.kind === "file") return true;
-
-            return [
-              ...patch.matchAll(/^@@ [^\n]+ \+(\d+)(?:,(\d+))? @@/gm),
-            ].some((match) => {
-              const start = Number(match[1]);
-              const size = Number(match[2] ?? 1);
-
-              return (
-                size > 0 && ref.startLine >= start && ref.endLine < start + size
-              );
-            });
-          };
         }
       }
     }
@@ -326,18 +295,41 @@ export async function externalHitlDetails(
     }
   }
 
-  const definition = parsed.success ? await projectStructuredAskReferences(db, parsed.data, {
-    userId: actor.ownerUserId,
-    principal,
-    projectIds: row.projectId ? [row.projectId] : [],
-    allowTasks: tokenHasScope(actor.scopes, "tasks:read"),
-    allowBrain: tokenHasScope(actor.scopes, "knowledge:read"),
-    allowWorktree: worktreeReferenceAuthority,
-  }) : null;
-  const disclosed = definition && parsed.success ? await projectStructuredAskDefaults(db, {
-    version: 1, answeredVia: "personal_token", ownerUserId: actor.ownerUserId,
-    tokenId: actor.tokenId, tokenLabel: actor.actorLabel,
-  }, { id: row.runId, projectId: row.projectId }, parsed.data, definition) : null;
+  const definition = parsed.success
+    ? await projectStructuredAskReferences(db, parsed.data, {
+        userId: actor.ownerUserId,
+        principal,
+        projectIds: row.projectId ? [row.projectId] : [],
+        companyId: row.companyId,
+        allowTasks: tokenHasScope(actor.scopes, "tasks:read"),
+        allowBrain: tokenHasScope(actor.scopes, "knowledge:read"),
+        allowWorktree: tokenHasScope(actor.scopes, "runs:changes:read")
+          ? await authorizePinnedWorktreeReferences(db, {
+              runId: row.runId,
+              projectId: row.projectId,
+              userId: actor.ownerUserId,
+              principal,
+              storedSchema: row.schema,
+            })
+          : undefined,
+      })
+    : null;
+  const disclosed =
+    definition && parsed.success
+      ? await projectStructuredAskDefaults(
+          db,
+          {
+            version: 1,
+            answeredVia: "personal_token",
+            ownerUserId: actor.ownerUserId,
+            tokenId: actor.tokenId,
+            tokenLabel: actor.actorLabel,
+          },
+          { id: row.runId, projectId: row.projectId, companyId: row.companyId },
+          parsed.data,
+          definition,
+        )
+      : null;
   return {
     ...(disclosed ? { structuredAsk: disclosed } : {}),
     ...(row.attribution ? { attribution: row.attribution } : {}),

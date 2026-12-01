@@ -1402,7 +1402,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     ).toEqual([strandedId, next.messageId]);
   }, 180_000);
 
-  it("R1-14 parks consecutive Scratch asks at their own prompt and delivers one accepted answer", async () => {
+  it("R1-11 parks consecutive Scratch asks at their own prompt and delivers one accepted answer", async () => {
     const { generateToken } = await import("@/lib/tokens/secret");
     const { issueToken } = await import("@/lib/tokens/issue");
     const { POST: ask } =

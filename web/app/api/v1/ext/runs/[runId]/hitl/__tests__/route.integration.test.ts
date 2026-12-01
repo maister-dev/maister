@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import Ajv, { type AnySchemaObject } from "ajv";
 import { parse } from "yaml";
@@ -30,6 +32,8 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { git, initRepoWithWorktree } from "@/test-support/git-fixture";
+import { rolloutAnswers, rolloutAsk } from "@/test-support/structured-ask-fixture";
 
 const schema = schemaModule as unknown as Record<string, any>;
 const auditMockState = vi.hoisted(() => ({
@@ -147,7 +151,8 @@ vi.mock("@/lib/authz", async (importOriginal) => ({
 vi.mock("@/auth", () => ({
   auth: vi.fn(async () => null),
 }));
-vi.mock("@/lib/worktree", () => ({
+vi.mock(import("@/lib/worktree"), async (importOriginal) => ({
+  ...(await importOriginal()),
   addWorktree: vi.fn(async () => {}),
   removeWorktree: vi.fn(async () => {}),
   listBranches: vi.fn(async () => ["main"]),
@@ -1376,6 +1381,43 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     expect(body.code).toBe("UNAUTHORIZED");
   });
 
+  it("R1-01 persists and delivers the same canonical answer through an actual Human form", async () => {
+    const { projectId, flowId } = await seedProject("r1-rollout-" + randomUUID().slice(0, 8));
+    const ownerUserId = await seedUser("rollout-owner");
+    await seedProjectMember(projectId, ownerUserId);
+    const { runId, taskId } = await seedRun(projectId, flowId, "NeedsInput");
+    const hitlRequestId = await seedHitlRequest(runId, "form");
+    await db.update(schema.hitlRequests).set({ schema: { structuredAsk: rolloutAsk } })
+      .where(eq(schema.hitlRequests.id, hitlRequestId));
+    const token = await issueGlobalUserToken(ownerUserId, ["hitl:respond:human", "tasks:read"]);
+    const additionalNote = "Keep the readback within the selected rollout.";
+    const response = { answers: { ...rolloutAnswers, tasks: [taskId] } };
+    const expected = {
+      answers: {
+        ...rolloutAnswers,
+        tasks: [taskId],
+        deadline: "2028-02-29T12:00:00Z",
+        checks: [{ value: "full" }, { value: "smoke" }],
+      },
+    };
+    const root = await mkdtemp(join(tmpdir(), "r1-composite-answer-"));
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", root);
+    try {
+      const result = await POST(makePostRequest(runId, hitlRequestId, token.secret, { response, additionalNote }), {
+        params: Promise.resolve({ runId, hitlRequestId }),
+      });
+      expect(result.status, await result.clone().text()).toBe(200);
+      const [row] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlRequestId));
+      expect(row).toMatchObject({ response: expected, respondedAt: expect.any(Date), additionalNote });
+      const [project] = await db.select({ slug: schema.projects.slug }).from(schema.projects).where(eq(schema.projects.id, projectId));
+      const delivered = await readFile(join(root, ".maister", project.slug, "runs", runId, "input-step-1.json"), "utf8");
+      expect(JSON.parse(delivered)).toEqual({ ...expected, additionalNote });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("R1-07 requires both fresh preview witnesses before a personal rework claim", async () => {
     const { projectId, flowId } = await seedProject(
       `ext-hitl-review-refusal-${randomUUID().slice(0, 8)}`,
@@ -1396,6 +1438,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
           transitions: { approve: "done", rework: "implement" },
           reworkTargets: ["implement"],
           workspacePolicies: ["keep"],
+          commentsVar: "comments",
         },
       })
       .where(eq(schema.hitlRequests.id, hitlId));
@@ -1426,19 +1469,43 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
 
     expect(rows[0]).toEqual({ response: null, respondedAt: null });
 
-    // A previously recorded workspace decision allows the ordinary approval API.
-    await db.update(schema.hitlRequests).set({ dirtyResolution: "proceed" })
-      .where(eq(schema.hitlRequests.id, hitlId));
-    const approved = await POST(
-      makePostRequest(runId, hitlId, token.secret, { response: { decision: "approve" } }),
-      { params: Promise.resolve({ runId, hitlRequestId: hitlId }) },
-    );
-    expect(approved.status).toBe(200);
-    const [accepted] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlId));
-    expect(accepted).toMatchObject({
-      decision: "approve", respondedAt: expect.any(Date),
-      answerAttribution: { answeredVia: "personal_token", ownerUserId },
-    });
+    const root = await mkdtemp(join(tmpdir(), "r1-personal-review-"));
+    try {
+      const { repoPath, worktreePath, branch } = await initRepoWithWorktree(root);
+      const baseCommit = await git(repoPath, "rev-parse", "HEAD");
+      await db.update(schema.workspaces).set({ parentRepoPath: repoPath, worktreePath, branch, baseCommit })
+        .where(eq(schema.workspaces.runId, runId));
+      // The browser already elected to proceed with the retained workspace.
+      await db.update(schema.hitlRequests).set({ dirtyResolution: "proceed" })
+        .where(eq(schema.hitlRequests.id, hitlId));
+      const { POST: preview } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview/route");
+      const response = { decision: "rework", comments: "Fix the parser." };
+      const params = { params: Promise.resolve({ runId, hitlRequestId: hitlId }) };
+      const load = () => preview(makePostRequest(runId, hitlId, token.secret, { response }), params);
+      const first = await load();
+      expect(first.status).toBe(200);
+      const stale = await first.json();
+      expect(stale).toEqual({
+        reviewSourceFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+        reviewFeedbackFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+      });
+      await writeFile(join(worktreePath, "parser.txt"), "Changed review source\n");
+      await git(worktreePath, "add", "parser.txt");
+      expect((await POST(makePostRequest(runId, hitlId, token.secret, { response, ...stale }), params)).status).toBe(409);
+      const current = await load();
+      expect(current.status).toBe(200);
+      const witnesses = await current.json();
+      expect(witnesses.reviewSourceFingerprint).not.toBe(stale.reviewSourceFingerprint);
+      const submitted = await POST(makePostRequest(runId, hitlId, token.secret, { response, ...witnesses }), params);
+      expect(submitted.status, await submitted.clone().text()).toBe(200);
+      const [accepted] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlId));
+      expect(accepted).toMatchObject({
+        decision: "rework", respondedAt: expect.any(Date),
+        answerAttribution: { answeredVia: "personal_token", ownerUserId },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("R1-05/R1-06 exact personal token answer retains first channel, owner and note", async () => {

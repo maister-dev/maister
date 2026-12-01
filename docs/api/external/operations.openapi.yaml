@@ -11533,9 +11533,11 @@ components:
         - type: object
           additionalProperties: false
           required:
+            - version
             - answeredVia
             - ownerUserId
           properties:
+            version: { type: integer, enum: [1] }
             answeredVia:
               type: string
               enum:
@@ -11547,11 +11549,13 @@ components:
         - type: object
           additionalProperties: false
           required:
+            - version
             - answeredVia
             - ownerUserId
             - tokenId
             - tokenLabel
           properties:
+            version: { type: integer, enum: [1] }
             answeredVia:
               type: string
               enum:

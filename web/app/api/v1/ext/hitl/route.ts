@@ -1,10 +1,12 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
+import { and, eq } from "drizzle-orm";
 
 import { requireActiveUserById } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
+import { hitlRequests } from "@/lib/db/schema";
 import { getCrossProjectHitlInbox } from "@/lib/queries/portfolio";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { requirePersonalOrLibrarianActor } from "@/lib/tokens/personal-actor";
@@ -16,6 +18,7 @@ import {
 import { assertRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { personalHitlReader } from "@/lib/runs/personal-hitl-reader";
 import { privateJson } from "@/lib/api/private-json";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
 
 const ENDPOINT = "GET /api/v1/ext/hitl";
 const SCOPE = "hitl:inbox:read";
@@ -74,7 +77,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           query,
           tokenId: ctx.actor.tokenId,
           scope: "inbox",
-          project: async (item) => ({
+          project: async (item) => {
+            const [stored] = personalHitlReader(ctx.actor) && structuredAskDeclaration(item.schema) !== undefined
+              ? await db.select({ schema: hitlRequests.schema }).from(hitlRequests).where(and(
+                  eq(hitlRequests.runId, item.runId), eq(hitlRequests.id, item.hitlRequestId),
+                ))
+              : [];
+
+            return {
             ...("companyId" in item
               ? { companyId: item.companyId }
               : {
@@ -90,12 +100,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
             ...(await externalHitlDetails(db, ctx.actor, {
               runId: item.runId,
               projectId: item.projectId,
+              companyId: "companyId" in item ? item.companyId : null,
               hitlRequestId: item.hitlRequestId,
-              schema: item.schema,
+              schema: stored?.schema ?? item.schema,
               attribution: item.answerAttribution,
               additionalNote: item.additionalNote,
             })),
-          }),
+            };
+          },
         });
 
         await assertRunsKnowledgeDisclosure(

@@ -12,6 +12,7 @@ import type { ReadinessState } from "@/lib/flows/graph/readiness-core";
 import type { HitlItem } from "@/lib/queries/hitl";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
 import {
   and,
   asc,
@@ -1511,8 +1512,12 @@ export async function getCrossProjectHitlInbox(
     nodeInterruptByHitlId,
   );
 
-  const items: CrossProjectHitlItem[] = baseItems.map((item, idx) => {
+  const items: CrossProjectHitlItem[] = await Promise.all(baseItems.map(async (base, idx) => {
     const row = visibleRows[idx];
+    const rich = recipient.kind === "user"
+      ? await projectSessionRunStructuredAsk(client, userId, row, row.rawSchema)
+      : undefined;
+    const item = rich ? { ...base, schema: rich } : base;
 
     if (row.projectId === null) {
       if (row.companyId === null)
@@ -1543,7 +1548,7 @@ export async function getCrossProjectHitlInbox(
       projectName: proj.name,
       taskId: visibleRows[idx].taskId ?? null,
     };
-  });
+  }));
 
   // Sort: criticality DESC (critical>high>medium>low>null), then createdAt ASC (already asc from DB).
   items.sort((a, b) => {

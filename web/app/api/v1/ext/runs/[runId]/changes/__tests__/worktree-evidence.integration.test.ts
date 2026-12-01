@@ -1,7 +1,7 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,6 +57,7 @@ it("R1-08 preserves the exact dirty source, confines literal file reads, and bou
   git(root, "init", "-b", "main", repo);
   git(repo, "config", "user.name", "R1 tests");
   git(repo, "config", "user.email", "r1@example.invalid");
+  await writeFile(join(repo, ".gitattributes"), "readme.txt filter=r1-preview\n");
   await writeFile(join(repo, "remove.txt"), "before\n");
   await writeFile(join(repo, "old.txt"), "rename target\n");
   git(repo, "add", "--", ".");
@@ -66,12 +67,16 @@ it("R1-08 preserves the exact dirty source, confines literal file reads, and bou
   git(repo, "worktree", "add", "-b", "run-work", checkout, base);
   git(checkout, "mv", "old.txt", "new.txt");
   git(checkout, "commit", "-m", "Rename");
+  git(repo, "config", "filter.r1-preview.clean", "printf filtered-content");
   await rm(join(checkout, "remove.txt"));
   await writeFile(join(checkout, ".env"), "DO_NOT_EXPOSE=hidden");
   await writeFile(join(checkout, "large.txt"), "long line\n".repeat(12000));
   await writeFile(join(checkout, "readme.txt"), "untracked draft\n");
   await symlink(join(repo, "remove.txt"), join(checkout, "escape.txt"));
   const initialIndex = git(checkout, "diff", "--cached", "--name-status");
+  const untrackedBlob = git(checkout, "hash-object", "--no-filters", "readme.txt");
+  const blobPersisted = () => spawnSync("git", ["-C", repo, "cat-file", "-e", untrackedBlob]).status === 0;
+  expect(blobPersisted()).toBe(false);
 
   const projectId = await seedProject(database.db);
   const runId = await seedRun(database.db, {
@@ -186,4 +191,5 @@ it("R1-08 preserves the exact dirty source, confines literal file reads, and bou
     ).status,
   ).toBe(409);
   expect(git(checkout, "diff", "--cached", "--name-status")).toBe(initialIndex);
+  expect(blobPersisted()).toBe(false);
 });

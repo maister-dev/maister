@@ -11,7 +11,7 @@ import "server-only";
  * event are one function, and `UT-NTF-13` fails the build if a sixteenth writer
  * appears.
  *
- * It is deliberately a THIN wrapper. `values` is passed through untouched,
+ * It is deliberately a THIN wrapper. The Structured Ask source witness is server-owned,
  * because `hitl_requests` carries four shape CHECK constraints that differ per
  * `kind` (agent-question supersession, activation state, retrigger mode,
  * decision-request shape) — redesigning the call sites' value objects would put
@@ -34,7 +34,8 @@ import { hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { appendRunMessage } from "@/lib/execution-host/events/run-message-store";
-import { structuredAskDeclaration } from "@/lib/structured-ask";
+import { captureRunWorktreeReference } from "@/lib/runs/external-worktree";
+import { structuredAskDeclaration, structuredAskSchema } from "@/lib/structured-ask";
 
 // FIXME(any): dual drizzle-orm peer-dep variants, as elsewhere in lib/runs.
 type Db = any;
@@ -57,7 +58,7 @@ export async function createHitlRequest(
   options: CreateHitlRequestOptions = {},
 ): Promise<void> {
   await assertHitlBudgetAdmission(tx, values.runId);
-  await tx.insert(hitlRequests).values(values);
+  await tx.insert(hitlRequests).values(await bindQuestionWorktree(tx, values));
   await anchorStructuredAsk(tx, values, options);
   await emitHitlDecisionOpened(tx, values, options);
 }
@@ -79,7 +80,7 @@ export async function createHitlRequestIfAbsent<
   await assertHitlBudgetAdmission(tx, values.runId);
   const [inserted] = (await tx
     .insert(hitlRequests)
-    .values(values)
+    .values(await bindQuestionWorktree(tx, values))
     .onConflictDoNothing()
     .returning(returning)) as Array<Record<string, unknown>>;
 
@@ -89,6 +90,20 @@ export async function createHitlRequestIfAbsent<
   }
 
   return inserted;
+}
+
+async function bindQuestionWorktree(tx: Db, values: HitlInsertValues): Promise<HitlInsertValues> {
+  const input = structuredAskDeclaration(values.schema);
+
+  if (input === undefined) return values;
+  const form = structuredAskSchema.parse(input);
+
+  if (!form.contextRefs?.some(({ kind }) => kind === "file" || kind === "hunk"))
+    return values;
+  const referenceWorktree = await captureRunWorktreeReference(tx, values.runId);
+  const envelope = values.schema === input ? { structuredAsk: form } : values.schema as object;
+
+  return { ...values, schema: { ...envelope, referenceWorktree } };
 }
 
 async function anchorStructuredAsk(

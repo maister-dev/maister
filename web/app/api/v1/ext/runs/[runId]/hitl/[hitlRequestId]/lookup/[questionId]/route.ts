@@ -5,6 +5,7 @@ import type { NextRequest, NextResponse } from "next/server";
 import { privateJson, privateErrorResponse } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { admitCompanyHitlRun } from "@/lib/runs/personal-hitl-reader";
 import { readRunStructuredAskOptions } from "@/lib/services/structured-ask-options";
 import { handleExt } from "@/lib/tokens/ext-handler";
 import { runProjectResolver } from "@/lib/tokens/run-project";
@@ -27,6 +28,8 @@ export async function GET(
     {
       scopeLabel: "hitl:read",
       requireScope: true,
+      allowGlobalActorWithoutProject: true,
+      admitProjectlessResource: admitCompanyHitlRun(selectors.runId),
       resolveProjectId: runProjectResolver(selectors.runId),
       endpoint,
       method: "GET",

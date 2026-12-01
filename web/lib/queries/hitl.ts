@@ -9,6 +9,7 @@ import type {
   HitlStoredResponse,
 } from "@/lib/hitl-response-contract";
 
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
 import {
   and,
   asc,
@@ -608,7 +609,7 @@ export async function getHitlInbox(
     client,
     visibleRows,
   );
-  const items = mapRowsToHitlItems(
+  const baseItems = mapRowsToHitlItems(
     visibleRows,
     assignmentsByHitlId,
     actorsById,
@@ -616,6 +617,14 @@ export async function getHitlInbox(
     now,
     nodeInterruptByHitlId,
   );
+
+  const userId = deps?.recipient?.kind === "user" ? deps.recipient.userId : undefined;
+  const items = userId ? await Promise.all(baseItems.map(async (item, index) => {
+    const row = visibleRows[index];
+    const definition = await projectSessionRunStructuredAsk(client, userId, { runId: row.runId, projectId }, row.rawSchema);
+
+    return definition ? { ...item, schema: definition } : item;
+  })) : baseItems;
 
   if (deps?.recipient)
     await assertRunsKnowledgeDisclosure(

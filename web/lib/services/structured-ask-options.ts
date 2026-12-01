@@ -2,7 +2,10 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
-import type { StructuredAsk, StructuredAskQuestion } from "@/lib/structured-ask";
+import type {
+  StructuredAsk,
+  StructuredAskQuestion,
+} from "@/lib/structured-ask";
 import type { TokenActor } from "@/lib/tokens/verify";
 
 import { and, eq, gt, ilike, inArray, isNull, or, sql } from "drizzle-orm";
@@ -13,6 +16,7 @@ import {
   requireActiveUserById,
   requireProjectActionForUser,
 } from "@/lib/authz";
+import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import {
   assertRunKnowledgeDisclosure,
   authorizeRunKnowledgeDisclosure,
@@ -48,7 +52,7 @@ import {
   structuredAskSchema,
 } from "@/lib/structured-ask";
 import { tokenHasScope } from "@/lib/tokens/scopes";
-import { isReviewableChangePath } from "@/lib/runs/reviewable-changes";
+import { isPublicChangePath } from "../../../runtime/workspace-change-preview";
 import { listBranches, listRegularRepositoryFiles } from "@/lib/worktree";
 
 const log = pino({
@@ -194,6 +198,7 @@ export async function authorizeRunStructuredAskSelections(
 
   if (!user) choiceUnavailable();
   const projectId = run.projectId;
+  const brainOwner = lookupBrainOwner(run);
 
   if (recipient.kind === "user" && run.id)
     await authorizeRunKnowledgeDisclosure(tx, recipient, run.id);
@@ -216,7 +221,12 @@ export async function authorizeRunStructuredAskSelections(
         : [];
 
     if (!ids.length) continue;
-    if (!projectId && catalog !== "projects" && catalog !== "runners")
+    if (
+      !projectId &&
+      catalog !== "projects" &&
+      catalog !== "runners" &&
+      catalog !== "brain_records"
+    )
       choiceUnavailable();
     if (catalog === "tasks" && projectId) {
       const available = await tx
@@ -237,12 +247,16 @@ export async function authorizeRunStructuredAskSelections(
         )
           choiceUnavailable();
       }
-      const names = await tx.select({ id: projects.id, label: projects.name }).from(projects).where(inArray(projects.id, ids));
+      const names = await tx
+        .select({ id: projects.id, label: projects.name })
+        .from(projects)
+        .where(inArray(projects.id, ids));
       if (names.length !== ids.length) choiceUnavailable();
       selections.set(id, names);
       continue;
     }
     if (catalog === "brain_records") {
+      if (!brainOwner) choiceUnavailable();
       const visible: StructuredAskOption[] = [];
       for (const recordId of [...ids].sort()) {
         try {
@@ -251,8 +265,11 @@ export async function authorizeRunStructuredAskSelections(
           });
 
           if (
-            record.owner.kind !== "project" ||
-            record.owner.projectId !== projectId
+            brainOwner.kind === "project"
+              ? record.owner.kind !== "project" ||
+                record.owner.projectId !== brainOwner.projectId
+              : record.owner.kind !== "company" ||
+                record.owner.companyId !== brainOwner.companyId
           )
             choiceUnavailable();
           visible.push({ id: recordId, label: record.title });
@@ -283,31 +300,59 @@ export async function authorizeRunStructuredAskSelections(
     const available = new Set(options.map((option) => option.id));
 
     if (ids.some((selected) => !available.has(selected))) choiceUnavailable();
-    selections.set(id, options.filter((option) => ids.includes(option.id)));
+    selections.set(
+      id,
+      options.filter((option) => ids.includes(option.id)),
+    );
   }
   return selections;
 }
 
-type LookupScope = { id?: string; projectId: string | null; sourceProjectIds?: readonly string[] };
+type LookupScope = {
+  id?: string;
+  projectId: string | null;
+  companyId?: string | null;
+  sourceProjectIds?: readonly string[];
+};
+
+function lookupBrainOwner({ projectId, companyId }: LookupScope) {
+  if (projectId) return { kind: "project" as const, projectId };
+  return companyId ? { kind: "company" as const, companyId } : null;
+}
 
 export async function readVisibleStructuredAskChoices(
-  db: Db, reader: HumanAnswerAttribution, scope: LookupScope,
-  form: StructuredAsk, answers: Record<string, unknown>,
+  db: Db,
+  reader: HumanAnswerAttribution,
+  scope: LookupScope,
+  form: StructuredAsk,
+  answers: Record<string, unknown>,
 ): Promise<ReadonlyMap<string, readonly StructuredAskOption[]>> {
   const result = new Map<string, readonly StructuredAskOption[]>();
-  const lookupIds = form.sections.flatMap(({ questions }) => questions)
-    .filter((question) => question.type === "lookup" && question.source.kind === "server")
+  const lookupIds = form.sections
+    .flatMap(({ questions }) => questions)
+    .filter(
+      (question) =>
+        question.type === "lookup" && question.source.kind === "server",
+    )
     .map(({ id }) => id);
   for (const id of lookupIds) {
     if (!Object.hasOwn(answers, id)) continue;
     try {
-      const resolved = await db.transaction((tx) => authorizeRunStructuredAskSelections(
-        tx, reader, scope, form, { answers: { [id]: answers[id] } },
-      ));
+      const resolved = await db.transaction((tx) =>
+        authorizeRunStructuredAskSelections(tx, reader, scope, form, {
+          answers: { [id]: answers[id] },
+        }),
+      );
       if (resolved.has(id)) result.set(id, resolved.get(id)!);
     } catch (error) {
-      if (!isMaisterError(error) || !(error.details?.reason === "structured_ask_option_unavailable" ||
-        error.details?.reason === "structured_ask_lookup_unavailable" || isRunKnowledgeUnavailable(error)))
+      if (
+        !isMaisterError(error) ||
+        !(
+          error.details?.reason === "structured_ask_option_unavailable" ||
+          error.details?.reason === "structured_ask_lookup_unavailable" ||
+          isRunKnowledgeUnavailable(error)
+        )
+      )
         throw error;
     }
   }
@@ -315,31 +360,57 @@ export async function readVisibleStructuredAskChoices(
 }
 
 export async function projectStructuredAskDefaults(
-  db: Db, reader: HumanAnswerAttribution, scope: LookupScope, source: StructuredAsk,
+  db: Db,
+  reader: HumanAnswerAttribution,
+  scope: LookupScope,
+  source: StructuredAsk,
   definition = projectUnresolvedStructuredAsk(source),
 ): Promise<StructuredAsk> {
-  const suggestions = source.sections.flatMap(({ questions }) => questions).filter(
-    (question): question is Lookup => question.type === "lookup" && question.source.kind === "server",
-  );
-  const safeDefaults = new Map<string, { defaultValue?: Lookup["defaultValue"]; recommended?: Lookup["recommended"] }>();
+  const suggestions = source.sections
+    .flatMap(({ questions }) => questions)
+    .filter(
+      (question): question is Lookup =>
+        question.type === "lookup" && question.source.kind === "server",
+    );
+  const safeDefaults = new Map<
+    string,
+    {
+      defaultValue?: Lookup["defaultValue"];
+      recommended?: Lookup["recommended"];
+    }
+  >();
   for (const question of suggestions) {
-    const values: { defaultValue?: Lookup["defaultValue"]; recommended?: Lookup["recommended"] } = {};
+    const values: {
+      defaultValue?: Lookup["defaultValue"];
+      recommended?: Lookup["recommended"];
+    } = {};
     for (const key of ["defaultValue", "recommended"] as const) {
       const value = question[key];
       if (value === undefined) continue;
-      const visible = await readVisibleStructuredAskChoices(db, reader, scope, source, { [question.id]: value });
+      const visible = await readVisibleStructuredAskChoices(
+        db,
+        reader,
+        scope,
+        source,
+        { [question.id]: value },
+      );
       if (visible.has(question.id)) values[key] = value;
     }
     if (Object.keys(values).length) safeDefaults.set(question.id, values);
   }
-  return safeDefaults.size ? {
-    ...definition,
-    sections: definition.sections.map((section) => ({
-      ...section,
-      questions: section.questions.map((question) => question.type === "lookup"
-        ? { ...question, ...safeDefaults.get(question.id) } : question),
-    })),
-  } : definition;
+  return safeDefaults.size
+    ? {
+        ...definition,
+        sections: definition.sections.map((section) => ({
+          ...section,
+          questions: section.questions.map((question) =>
+            question.type === "lookup"
+              ? { ...question, ...safeDefaults.get(question.id) }
+              : question,
+          ),
+        })),
+      }
+    : definition;
 }
 
 function requireCatalogScope(reader: Reader, question: Lookup): void {
@@ -365,6 +436,7 @@ export async function readRunStructuredAskOptions(
     .select({
       schema: hitlRequests.schema,
       projectId: runs.projectId,
+      companyId: runs.companyId,
       scratchSource: hitlRequests.scratchQuestionSource,
       scratchReadyAt: hitlRequests.scratchQuestionReadyAt,
     })
@@ -377,15 +449,21 @@ export async function readRunStructuredAskOptions(
       ),
     );
 
-  if (!row?.projectId || (row.scratchSource && !row.scratchReadyAt))
+  if (
+    !row ||
+    (!row.projectId && !row.companyId) ||
+    (row.scratchSource && !row.scratchReadyAt)
+  )
     unavailable();
-  const { projectId } = row;
+  const { projectId, companyId } = row;
   const recipient =
     reader.kind === "session"
       ? { kind: "user" as const, userId: responder }
       : { kind: "token" as const, tokenId: reader.actor.tokenId };
   const authorize = async (): Promise<void> => {
-    await requireProjectActionForUser(responder, projectId, "readBoard");
+    if (projectId)
+      await requireProjectActionForUser(responder, projectId, "readBoard");
+    else await assertCompanyRunReadAccess(db, responder, selectors.runId);
     await assertRunKnowledgeDisclosure(db, recipient, selectors.runId);
   };
 
@@ -397,6 +475,7 @@ export async function readRunStructuredAskOptions(
     schema: row.schema,
     query,
     projectId,
+    companyId,
     key: selectors.hitlRequestId,
     questionId: selectors.questionId,
     runId: selectors.runId,
@@ -412,6 +491,7 @@ export async function readStructuredAskOptionPage(
     schema: unknown;
     query: URLSearchParams;
     projectId: string | null;
+    companyId?: string | null;
     sourceProjectIds?: readonly string[];
     key: string;
     questionId: string;
@@ -426,6 +506,7 @@ export async function readStructuredAskOptionPage(
     schema,
     query,
     projectId,
+    companyId,
     key,
     questionId,
     runId,
@@ -464,6 +545,7 @@ export async function readStructuredAskOptionPage(
     runId: runId ?? null,
     recipient,
     projectId,
+    companyId: companyId ?? null,
     sourceProjectIds: sourceProjectIds ?? null,
     q,
     source,
@@ -496,9 +578,10 @@ export async function readStructuredAskOptionPage(
   };
 
   if (source.kind === "server" && source.catalog === "brain_records") {
-    if (!projectId) unavailable();
+    const owner = lookupBrainOwner(input);
+    if (!owner) unavailable();
     const page = await searchKnowledge(db, recipient, {
-      owner: { kind: "project", projectId },
+      owner,
       q,
       limit,
       cursor: cursor.sourceCursor,
@@ -604,6 +687,7 @@ async function readCatalog(
           and(
             eq(projectMembers.projectId, projectId),
             eq(users.accountStatus, "active"),
+            eq(users.mustChangePassword, false),
             inArray(projectMembers.role, ["member", "admin", "owner"]),
           ),
         );
@@ -676,26 +760,8 @@ async function readCatalog(
       );
 
       return files
-        .filter(isPublicRepositoryPath)
+        .filter(isPublicChangePath)
         .map((path) => ({ id: path, label: path }));
     }
   }
-}
-
-function isPublicRepositoryPath(path: string): boolean {
-  return (
-    isReviewableChangePath(path) &&
-    path.split("/").every((part) => {
-      const name = part.toLowerCase();
-
-      return (
-        name !== ".git" &&
-        name !== ".maister" &&
-        name !== ".npmrc" &&
-        name !== ".netrc" &&
-        !name.startsWith(".env") &&
-        !/\.(?:key|pem|p12|pfx)$/.test(name)
-      );
-    })
-  );
 }

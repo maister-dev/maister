@@ -1,4 +1,5 @@
 import type { WorkspaceSourceRefPage } from "../../runtime/workspace-prepare";
+import type { GitPreviewObjectEnvironment } from "../../runtime/git-preview-objects";
 
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
@@ -59,9 +60,13 @@ export async function executeWorkspaceGitBytes(
     timeout?: number;
     indexFile?: string;
     maxBuffer?: number;
+    previewObjects?: GitPreviewObjectEnvironment;
   }> = {},
 ): Promise<Buffer> {
-  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0" };
+  const env: NodeJS.ProcessEnv = {
+    GIT_TERMINAL_PROMPT: "0",
+    ...options.previewObjects,
+  };
 
   if (options.indexFile !== undefined) env.GIT_INDEX_FILE = options.indexFile;
   for (const name of GIT_ENVIRONMENT) {

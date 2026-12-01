@@ -5,7 +5,7 @@ import type { ReactElement, ReactNode } from "react";
 import type { NativeInputInspection } from "@/lib/orchestrator/native-input-read";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
@@ -139,7 +139,9 @@ import {
   getSessionUser,
   projectRolesForActions,
 } from "@/lib/authz";
-import { workspaces } from "@/lib/db/schema";
+import { hitlRequests, workspaces } from "@/lib/db/schema";
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   readAddressedWorkspacePublicationTarget,
@@ -575,6 +577,20 @@ export default async function RunDetailLayout({
   } catch (error) {
     if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
     throw error;
+  }
+  const structuredAskIds = detail.pendingHitls
+    .filter(({ schema }) => structuredAskDeclaration(schema) !== undefined)
+    .map(({ hitlRequestId }) => hitlRequestId);
+  const structuredAsks = new Map<string, unknown>();
+  if (structuredAskIds.length) {
+    const db = getDb();
+    const rows = await db.select({ id: hitlRequests.id, schema: hitlRequests.schema })
+      .from(hitlRequests).where(and(eq(hitlRequests.runId, runId), inArray(hitlRequests.id, structuredAskIds)));
+    await Promise.all(rows.map(async ({ id, schema }) => {
+      const definition = await projectSessionRunStructuredAsk(db, user.id, { runId, projectId: detail.projectId }, schema);
+
+      if (definition) structuredAsks.set(id, definition);
+    }));
   }
   const waitId =
     detail.runKind === "flow" ? await latestRunWaitId(detail.runId) : null;
@@ -2534,7 +2550,7 @@ export default async function RunDetailLayout({
                           prompt={detail.pendingHitl.prompt}
                           reviewCounts={reviewGateCounts}
                           runId={detail.runId}
-                          schema={detail.pendingHitl.schema}
+                          schema={structuredAsks.get(detail.pendingHitl.hitlRequestId) ?? detail.pendingHitl.schema}
                           storedResponse={detail.pendingHitl.storedResponse}
                         />
                       }
@@ -2569,7 +2585,7 @@ export default async function RunDetailLayout({
                       prompt={detail.pendingHitl.prompt}
                       reviewCounts={reviewGateCounts}
                       runId={detail.runId}
-                      schema={detail.pendingHitl.schema}
+                      schema={structuredAsks.get(detail.pendingHitl.hitlRequestId) ?? detail.pendingHitl.schema}
                       storedResponse={detail.pendingHitl.storedResponse}
                     />
                   )}
@@ -2644,7 +2660,7 @@ export default async function RunDetailLayout({
                   pendingHitl.kind === "human" ? reviewGateCounts : null
                 }
                 runId={detail.runId}
-                schema={pendingHitl.schema}
+                schema={structuredAsks.get(pendingHitl.hitlRequestId) ?? pendingHitl.schema}
                 storedResponse={pendingHitl.storedResponse}
               />
             </section>

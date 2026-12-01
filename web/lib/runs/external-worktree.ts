@@ -16,7 +16,7 @@ import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { runs, workspaces } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { readAddressedWorkspaceChangePreview } from "@/lib/execution-host/workspace-preparation";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { evidenceUnavailable } from "@/lib/runs/external-evidence";
@@ -121,6 +121,76 @@ async function selectWorkspace(
   return { workspace, base: workspace.baseCommit };
 }
 
+async function readWorkspaceChange(
+  db: Db,
+  workspace: typeof workspaces.$inferSelect,
+  base: string,
+  query: WorkspaceChangeSelection,
+  signal: AbortSignal,
+): Promise<WorkspaceChangePreview> {
+  return workspace.ownershipKind === "host_owned"
+    ? readAddressedWorkspaceChangePreview(db, workspace, { ...query, base })
+    : readLocalWorktreeChangePreview({
+        workspaceId: workspace.id,
+        worktreePath: workspace.worktreePath ?? "",
+        parentRepoPath: workspace.parentRepoPath ?? "",
+        base,
+        selection: query,
+        signal,
+      });
+}
+
+/** Capture an opaque source witness before a new question is published. */
+export async function captureRunWorktreeReference(
+  db: Db,
+  runId: string,
+): Promise<{ workspaceId: string; sourceWitness: string } | null> {
+  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+
+  if (!run?.projectId) return null;
+  const candidates = (await listRunEvidenceWorkspaces(db, run)).filter(
+    ({ removedAt, baseCommit }) =>
+      !removedAt && baseCommit && GIT_OBJECT_ID.test(baseCommit),
+  );
+  if (candidates.length !== 1) return null;
+  const workspace = candidates[0]!;
+
+  try {
+    const { workspaceId, sourceWitness } = await readWorkspaceChange(
+      db,
+      workspace,
+      workspace.baseCommit!,
+      { mode: "changes", limit: 1 },
+      AbortSignal.timeout(5_000),
+    );
+    const current = await selectWorkspace(db, run, workspace.id);
+
+    return workspaceWitness(current.workspace) === workspaceWitness(workspace)
+      ? { workspaceId, sourceWitness }
+      : null;
+  } catch (error) {
+    if (!isUnavailableReferenceSource(error)) throw error;
+    log.debug(
+      { runId, workspaceId: workspace.id },
+      "Question worktree source unavailable",
+    );
+
+    return null;
+  }
+}
+
+export function isUnavailableReferenceSource(error: unknown): boolean {
+  return (
+    isMaisterError(error) &&
+    [
+      "PRECONDITION",
+      "CONFLICT",
+      "EXECUTOR_UNAVAILABLE",
+      "UNAUTHORIZED",
+    ].includes(error.code)
+  );
+}
+
 export async function readExternalWorktree(input: {
   db: Db;
   run: typeof runs.$inferSelect;
@@ -135,20 +205,7 @@ export async function readExternalWorktree(input: {
 
   if (workspace.runId !== run.id)
     await assertRunKnowledgeDisclosure(db, recipient, workspace.runId);
-  const result =
-    workspace.ownershipKind === "host_owned"
-      ? await readAddressedWorkspaceChangePreview(db, workspace, {
-          ...query,
-          base,
-        })
-      : await readLocalWorktreeChangePreview({
-          workspaceId: workspace.id,
-          worktreePath: workspace.worktreePath ?? "",
-          parentRepoPath: workspace.parentRepoPath ?? "",
-          base,
-          selection: query,
-          signal,
-        });
+  const result = await readWorkspaceChange(db, workspace, base, query, signal);
   const current = await selectWorkspace(db, run, workspace.id);
 
   if (workspaceWitness(current.workspace) !== workspaceWitness(workspace))

@@ -56,6 +56,15 @@ function toExtHitlDTO(
   row: HitlRequest & { responseIsNotNull: boolean },
   personal: boolean,
 ): ExtHitlRequestDTO {
+  const hiddenStructuredAsk = !personal && structuredAskDeclaration(row.schema) !== undefined;
+  const answer = projectHitlAnswer({
+    kind: row.kind,
+    schema: row.schema,
+    response: row.response,
+    responseIsNotNull: row.responseIsNotNull,
+    respondedAt: row.respondedAt,
+    confidence: row.humanConfidence,
+  });
   return {
     hitlRequestId: row.id,
     stepId: row.stepId,
@@ -66,21 +75,14 @@ function toExtHitlDTO(
     // external trust boundary. The OpenAPI contract documents schema=null for
     // permission; the actionable surface is `options` (projected below).
     schema:
-      row.kind === "permission" ||
-      (!personal && structuredAskDeclaration(row.schema) !== undefined)
+      row.kind === "permission" || hiddenStructuredAsk
         ? null
         : projectQuestionForm(row.kind, row.schema ?? null),
     options: extractOptions(row.kind, row.schema),
     criticality: row.criticality ?? null,
     requestedAt: row.createdAt.toISOString(),
-    ...projectHitlAnswer({
-      kind: row.kind,
-      schema: row.schema,
-      response: row.response,
-      responseIsNotNull: row.responseIsNotNull,
-      respondedAt: row.respondedAt,
-      confidence: row.humanConfidence,
-    }),
+    ...answer,
+    storedResponse: hiddenStructuredAsk ? null : answer.storedResponse,
   };
 }
 
@@ -111,7 +113,7 @@ export async function GET(
         // Existence-hide: a run outside the token's project is indistinguishable
         // from a missing run (both 404).
         const runRows = await db
-          .select({ id: runs.id })
+          .select({ id: runs.id, companyId: runs.companyId })
           .from(runs)
           .where(
             and(
@@ -159,6 +161,7 @@ export async function GET(
             ...(await externalHitlDetails(db, ctx.actor, {
               runId,
               projectId: ctx.projectId || null,
+              companyId: runRows[0].companyId,
               hitlRequestId: row.id,
               schema: row.schema,
               attribution: row.answerAttribution,

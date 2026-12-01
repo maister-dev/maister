@@ -337,6 +337,8 @@ async function persistAssignmentQuestionAnswer(
           id: question.runId,
           projectId:
             typeof head.project_id === "string" ? head.project_id : null,
+          companyId:
+            typeof head.company_id === "string" ? head.company_id : null,
         },
         question.schema,
         input.response,

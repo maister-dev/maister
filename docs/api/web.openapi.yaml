@@ -29342,9 +29342,11 @@ components:
         - type: object
           additionalProperties: false
           required:
+            - version
             - answeredVia
             - ownerUserId
           properties:
+            version: { type: integer, enum: [1] }
             answeredVia:
               type: string
               enum:
@@ -29356,11 +29358,13 @@ components:
         - type: object
           additionalProperties: false
           required:
+            - version
             - answeredVia
             - ownerUserId
             - tokenId
             - tokenLabel
           properties:
+            version: { type: integer, enum: [1] }
             answeredVia:
               type: string
               enum:
@@ -38936,6 +38940,36 @@ components:
         role: { type: string, enum: [user, assistant, tool, system] }
         content: { type: string }
         createdAt: { type: string, format: date-time }
+        structuredAsk:
+          $ref: "#/components/schemas/TranscriptStructuredAsk"
+    TranscriptStructuredAsk:
+      type: object
+      additionalProperties: false
+      required: [id, prompt, schema, closed, pendingDelivery]
+      description: A persisted inline question on its original transcript row. Current grants govern which source references, selected IDs and labels are disclosed.
+      properties:
+        id: { type: string }
+        prompt: { type: string }
+        schema: { $ref: "#/components/schemas/StructuredAsk" }
+        closed: { type: boolean }
+        pendingDelivery: { type: boolean }
+        answer:
+          type: object
+          additionalProperties: false
+          required: [response]
+          properties:
+            response: { $ref: "#/components/schemas/StructuredAskResponse" }
+            note: { type: string, nullable: true, maxLength: 2000 }
+            lookupLabels:
+              type: object
+              description: Authorized selection labels keyed first by question ID, then by selected option ID.
+              additionalProperties:
+                type: object
+                additionalProperties: { type: string, maxLength: 256 }
+            attribution:
+              allOf:
+                - { $ref: "#/components/schemas/R1AnswerAttribution" }
+              nullable: true
     RunTranscriptResponse:
       oneOf:
         - type: object

@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import pino from "pino";
 import { z } from "zod";
 
+import { disableGitPreviewFilters, isolatedGitPreviewObjects } from "../../runtime/git-preview-objects";
 import {
   boundedGitPreviewOutput,
   readGitChangePreview,
@@ -2741,6 +2742,7 @@ export async function readLocalWorktreeChangePreview(input: {
     args: readonly string[],
     max: number,
     env = cLocaleGitEnv(),
+    config: readonly string[] = [],
   ) => {
     timer.throwIfAborted();
 
@@ -2752,8 +2754,11 @@ export async function readLocalWorktreeChangePreview(input: {
           "core.fsmonitor=false",
           "-c",
           "core.hooksPath=/dev/null",
+          "-c",
+          "core.splitIndex=false",
           "--no-optional-locks",
           "--no-replace-objects",
+          ...config,
           ...args,
         ],
         { timeout: 4000, maxBuffer: max, env },
@@ -2774,29 +2779,29 @@ export async function readLocalWorktreeChangePreview(input: {
     if ((await output(wt, common)) !== (await output(parent, common)))
       return fail("stale_source");
     const head = await output(wt, ["rev-parse", "--verify", "HEAD"]);
-    const tree = await withTempIndexCopy(wt, async (env) => {
+    const repositoryObjects = await output(wt, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+    const disabledFilters = disableGitPreviewFilters(
+      await execute(wt, ["config", "--null", "--list", "--name-only"], 65536),
+    );
+    const result = await withTempIndexCopy(wt, async (env) => {
       const index = env.GIT_INDEX_FILE;
 
       if (!index) return fail("stale_source");
+      const previewEnv = { ...env, ...await isolatedGitPreviewObjects(index, repositoryObjects) };
       await fsUtimes(index, 1, 1);
-      await execute(wt, ["add", "-A", "--", "."], 8192, env);
+      await execute(wt, ["add", "-A", "--", "."], 8192, previewEnv, disabledFilters);
+      const tree = (await execute(wt, ["write-tree"], 8192, previewEnv)).toString("utf8").trim();
 
-      return (await execute(wt, ["write-tree"], 8192, env))
-        .toString("utf8")
-        .trim();
-    });
-    const result = await readGitChangePreview(
-      {
+      return readGitChangePreview({
         workspaceId: input.workspaceId,
         identity: [head],
         base: input.base,
         tree,
         fail,
         git: (args, max) =>
-          boundedGitPreviewOutput(() => execute(wt, args, max + 1), max),
-      },
-      input.selection,
-    );
+          boundedGitPreviewOutput(() => execute(wt, args, max + 1, previewEnv), max),
+      }, input.selection);
+    });
 
     if (
       (await output(wt, ["rev-parse", "--verify", "HEAD"])) !== head ||

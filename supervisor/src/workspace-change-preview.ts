@@ -8,6 +8,10 @@ import type { HostState } from "./host-state";
 import { realpath } from "node:fs/promises";
 
 import {
+  disableGitPreviewFilters,
+  isolatedGitPreviewObjects,
+} from "../../runtime/git-preview-objects";
+import {
   boundedGitPreviewOutput,
   readGitChangePreview,
 } from "../../runtime/workspace-change-preview";
@@ -48,6 +52,8 @@ export async function readOwnedWorkspaceChangePreview(
 
   const deadline = Date.now() + 10_000;
   const git = [
+    "-c",
+    "core.splitIndex=false",
     "--no-optional-locks",
     "--no-replace-objects",
     "-C",
@@ -66,48 +72,74 @@ export async function readOwnedWorkspaceChangePreview(
       base,
       head.commit,
     ]);
-    const tree = await withPreparedGitIndex(
+    const repositoryObjects = await executeWorkspaceGit(
+      [...git, "rev-parse", "--path-format=absolute", "--git-path", "objects"],
+      4000,
+    );
+    const disabledFilters = disableGitPreviewFilters(
+      await executeWorkspaceGitBytes(
+        [...git, "config", "--null", "--list", "--name-only"],
+        { timeout: 4000 },
+      ),
+    );
+    const preview = await withPreparedGitIndex(
       workspace,
       git,
       async (indexFile) => {
-        await executeWorkspaceGitBytes([...git, "add", "-A", "--", "."], {
+        const previewObjects = await isolatedGitPreviewObjects(
           indexFile,
-          timeout: 4000,
-        });
+          repositoryObjects,
+        );
 
-        return (
+        await executeWorkspaceGitBytes(
+          [...git, ...disabledFilters, "add", "-A", "--", "."],
+          {
+            indexFile,
+            previewObjects,
+            timeout: 4000,
+          },
+        );
+        const tree = (
           await executeWorkspaceGitBytes([...git, "write-tree"], {
             indexFile,
+            previewObjects,
             timeout: 4000,
           })
         )
           .toString("utf8")
           .trim();
-      },
-    );
-    const preview = await readGitChangePreview(
-      {
-        workspaceId: handle,
-        identity: [generation, fence.assignmentId, fence.epoch, head.commit],
-        base,
-        tree,
-        fail,
-        git: async (args, max) => {
-          const remaining = deadline - Date.now();
 
-          if (remaining <= 0) return fail("stale_source");
+        return readGitChangePreview(
+          {
+            workspaceId: handle,
+            identity: [
+              generation,
+              fence.assignmentId,
+              fence.epoch,
+              head.commit,
+            ],
+            base,
+            tree,
+            fail,
+            git: (args, max) => {
+              const remaining = deadline - Date.now();
 
-          return boundedGitPreviewOutput(
-            () =>
-              executeWorkspaceGitBytes([...git, ...args], {
-                timeout: Math.min(remaining, 4000),
-                maxBuffer: max + 1,
-              }),
-            max,
-          );
-        },
+              if (remaining <= 0) return fail("stale_source");
+
+              return boundedGitPreviewOutput(
+                () =>
+                  executeWorkspaceGitBytes([...git, ...args], {
+                    previewObjects,
+                    timeout: Math.min(remaining, 4000),
+                    maxBuffer: max + 1,
+                  }),
+                max,
+              );
+            },
+          },
+          selection,
+        );
       },
-      selection,
     );
     const current = state.getFence(workspace.runId);
     const verified = await observePreparedGitHead(workspace);
