@@ -20,9 +20,13 @@ the project Members tab are shipped and covered by unit + integration tests.
 - **`project_members.role`** — `owner | admin | member | viewer`. `owner` confers
   no capability beyond `admin` in the current implementation; global admins are
   implicit owners of every project and are not required to have an explicit row.
-- **Audit columns (migration 0029)** — nullable `added_by` (FK to `users.id`,
+- **Audit columns (migration 0029)** — nullable `added_by` (text actor identity,
   set on insert), `updated_at` (timestamp, set on role change), `updated_by`
-  (FK to `users.id`, set on role change).
+  (text actor identity, set on role change).
+- **Provider-managed rows (Designed — [ADR-231](../decisions/adr-231.md))** —
+  nullable `managed_by_provider` identifies OIDC-synced memberships; see
+  [`oidc-federation.md`](oidc-federation.md) for ownership isolation and
+  `project_member_idp_managed` refusal rules.
 - **`manageMembers` action** — the `PROJECT_ACTION_MIN` value is `admin`,
   meaning any member with `project_members.role >= admin` or a global admin
   may mutate the roster. Reads (`GET` list) require `viewer+`.

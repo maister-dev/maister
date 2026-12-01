@@ -56,7 +56,8 @@ flowchart TD
 ## Layout & regions
 
 - **Header**: compact account eyebrow, title, short description, and
-  "Change password" action.
+  "Change password" action (hidden for OIDC-only accounts with `password_hash IS NULL` or when `MAISTER_AUTH_LOCAL_ENABLED=false`; Designed — ADR-231).
+- **Connected Identity Providers section (Designed — ADR-231)**: displays linked external providers (`provider`, `providerEmail`, `lastSyncedAt`, role-sync badge). `/account/password` shows a provider-managed notice and refuses password writes for OIDC-only accounts.
 - **Profile section**: existing display-name form, read-only email, and global
   role badge. This remains first.
 - **Personal API tokens section**: appears below Profile. It has a compact

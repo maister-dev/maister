@@ -191,6 +191,7 @@ flowchart TD
 | [`work.md`](work.md) | Cross-project work table | `/work` | Implemented (ADR-170, ADR-174) |
 | [`activity.md`](activity.md) | Cross-project activity feed + read cursor | `/activity` | Implemented (ADR-169, ADR-171) |
 | [`inbox.md`](inbox.md) | Unified inbox | `/inbox` | Implemented (WI-1) |
+| [`login.md`](login.md) | Login and registration (local credentials + OIDC/OAuth2 SSO) | `/login` | Implemented local; Designed OIDC/SSO (ADR-231) |
 | [`account.md`](account.md) | Account settings (profile, password, personal API tokens) | `/account` | Implemented profile/password; personal API tokens Implemented |
 | [`mcps.md`](mcps.md) | Platform MCP catalog (admin) | `/mcps` | Implemented (WI-2) |
 | [`observatory.md`](observatory.md) | Observatory (delivery attribution, cost/budget, flow-ledger process metrics) | `/observatory`, `/projects/{slug}/observatory` | Existing panels and ADR-134 additions Implemented |

@@ -75,6 +75,8 @@ One row per file — this table is the **canonical index** of the folder
 | Home navigation | [`home-navigation.md`](home-navigation.md) | Home information architecture (ADR-172): `/` renders the Desk, the portfolio moves to `/projects`, the rail re-cut and total route classifier, and the non-admin default landing route. |
 | HITL | [`hitl.md`](hitl.md) | Human input loop (permission + form + human-review). |
 | Identity and access | [`identity-access.md`](identity-access.md) | Users, Auth.js sessions, RBAC gates, account settings. |
+| OIDC and OAuth2 federation | [`oidc-federation.md`](oidc-federation.md) | Designed ([ADR-231](../decisions/adr-231.md)): external OIDC/GitHub providers, JIT provisioning, verified-email linking, AES-256-GCM token persistence, global/project role sync, RP-Initiated and Back-Channel Logout 1.0. |
+| OIDC federation traceability | [`oidc-federation-traceability.md`](oidc-federation-traceability.md) | Requirement, edge-case, task, and primary-test coverage matrix for [ADR-231](../decisions/adr-231.md). |
 | Host diagnostics | [`host-diagnostics.md`](host-diagnostics.md) | Implemented: supervisor diagnostics snapshot, singleflight, forced refresh and web freshness classes (ADR-224). |
 | Client messages | [`client-messages.md`](client-messages.md) | Implemented: root client i18n message pruning and the client namespace list contract (ADR-225). |
 | Instance configuration | [`instance-config.md`](instance-config.md) | Read-only host roots, host-tool status, admin `/settings` page. |

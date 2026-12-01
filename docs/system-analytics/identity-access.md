@@ -495,6 +495,7 @@ memoized readers below.
   [`../database-schema.md#sessions`](../database-schema.md#sessions),
   [`../database-schema.md#project_members`](../database-schema.md#project_members).
 - Project membership management: [`project-membership.md`](project-membership.md).
+- OIDC and OAuth2 federation (Designed — [ADR-231](../decisions/adr-231.md)): [`oidc-federation.md`](oidc-federation.md).
 - Personal token behavior:
   [`external-operations.md`](external-operations.md),
   [`hitl.md`](hitl.md),

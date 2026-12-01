@@ -7614,7 +7614,11 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Project not found or archived (`PRECONDITION`), or concurrent update race (`CONFLICT`).
+          description: |
+            Project not found or archived (`PRECONDITION`), IdP-managed row
+            cannot be edited manually (`PRECONDITION` with `details.reason:
+            project_member_idp_managed`; Designed — ADR-231), or concurrent
+            update race (`CONFLICT`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7817,10 +7821,11 @@ paths:
         split config lives in `web/auth.config.ts` (credentials provider
         definition + `authorized` callback for middleware).
 
-        MAIster ships **credentials-only** authentication. OAuth providers
-        are not configured. The `accounts`, `sessions`, and
-        `verification_tokens` tables exist for the Drizzle adapter
-        contract.
+        MAIster supports local credentials (default) plus optional env-configured
+        OIDC (`kind: "oidc"`) and GitHub OAuth 2.0 (`kind: "github"`) providers
+        in pure JWT mode (Designed — ADR-231; `reconcileOidcSignIn` owns
+        transactional `users`/`accounts`/`project_members` writes with AES-256-GCM
+        encrypted tokens).
 
         Do not enumerate sub-paths here — see the Auth.js v5 docs for the
         canonical path list. Source: `web/auth.ts`, `web/auth.config.ts`.
@@ -7900,6 +7905,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/RegisterUserResponse" }
+        "403":
+          description: |
+            Local user registration is disabled (`UNAUTHORIZED` with
+            `details.reason: local_registration_disabled`; Designed — ADR-231).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "409":
           description: Email already registered (`CONFLICT`).
           content:
@@ -7910,6 +7922,82 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+
+  /api/auth/post-login:
+    get:
+      tags: [auth]
+      summary: Resolve NAV-02 post-login landing redirect (Designed — ADR-231)
+      description: |
+        Resolves the signed-in user's role-appropriate landing route (`/` for
+        global admins, `/work` for members/viewers, or a validated same-origin
+        relative `next` path) after external OIDC/OAuth2 sign-in. Rejects
+        absolute/external or scheme-relative `next` values.
+      operationId: authPostLogin
+      parameters:
+        - name: next
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "302":
+          description: Redirect to resolved same-origin destination (or `/login` when unauthenticated).
+
+  /api/auth/session-invalidated:
+    get:
+      tags: [auth]
+      summary: Clear stale Auth.js session cookies and redirect to login (Designed — ADR-231)
+      description: |
+        Expires Auth.js session cookies on revoked or disabled browser sessions
+        and redirects to `/login?error=<reason>` so edge `proxy.ts` does not
+        bounce stale cookies back into `(app)`.
+      operationId: authSessionInvalidated
+      parameters:
+        - name: reason
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [session_revoked, disabled, pending]
+      responses:
+        "302":
+          description: Session cookies expired; redirects to `/login?error=<reason>`.
+
+  /api/auth/oidc/backchannel-logout/{providerId}:
+    post:
+      tags: [auth]
+      summary: OIDC Back-Channel Logout 1.0 receiver (Designed — ADR-231)
+      description: |
+        Accepts `application/x-www-form-urlencoded` `logout_token` (body capped
+        at 16 KiB) from a configured `kind: "oidc"` provider with
+        `backchannelLogout: true`. Verifies asymmetric JWKS signature and OIDC
+        BCL 1.0 §2.4 claims, records single-use `(provider, jti)` in
+        `oidc_logout_jti_cache`, and persists a revocation row in
+        `oidc_logout_revocations` atomically. Always responds with
+        `Cache-Control: no-store`.
+      operationId: oidcBackchannelLogout
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9][a-z0-9_-]{0,31}$"
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [logout_token]
+              properties:
+                logout_token: { type: string }
+      responses:
+        "200":
+          description: "Logout token accepted and revocation persisted (`Cache-Control: no-store`)."
+        "400":
+          description: "Malformed, oversized, untrusted, invalid-claims, or replayed `logout_token` (`Cache-Control: no-store`)."
+        "404":
+          description: "Unknown provider or Back-Channel Logout disabled (`Cache-Control: no-store`)."
 
   /api/admin/users:
     post:
@@ -7985,7 +8073,9 @@ paths:
             Duplicate email returns `CONFLICT` with `admin_user_email_in_use`
             in `details.reason`. The `PRECONDITION` reasons are
             `admin_user_self_disable`, `admin_user_self_demote`,
-            `admin_user_last_active_admin`, and `admin_user_missing`.
+            `admin_user_last_active_admin`, `admin_user_missing`,
+            `admin_user_role_idp_managed`, and `admin_user_password_idp_managed`
+            (the latter two Designed — ADR-231).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -34225,6 +34315,7 @@ components:
         role: { $ref: "#/components/schemas/ProjectMemberRole" }
         createdAt: { type: string, format: date-time }
         addedBy: { type: string, nullable: true }
+        managedByProvider: { type: string, nullable: true }
     MemberCandidate:
       type: object
       required: [id, email]

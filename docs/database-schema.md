@@ -284,6 +284,9 @@ preparation evidence and the supervisor owns the verified cache files.
   accountStatusUpdatedAt?,
   accountStatusUpdatedBy?,
   mustChangePassword: boolean,    // DEFAULT false; true forces a password change
+  lastLoginAt?,                   // last successful sign-in timestamp
+  roleManagedByProvider?,         // (Designed, 0430, ADR-231) nullable provider id owning global role under sync_on_login
+  lastAuthProvider?,              // (Designed, 0430, ADR-231) "credentials" or external provider id
   createdAt,
   createdBy?,                     // audit (M-admin-surface, ADR-062) web-tier identity that created the row
   updatedAt?,                     // audit (M-admin-surface, ADR-062) last admin edit timestamp
@@ -326,19 +329,53 @@ the user to `/change-password` until they set a new password (cleared by the
 
 ## `accounts`
 
-(Introduced with the auth layer — Drizzle adapter contract for Auth.js v5.)
+(Introduced with the auth layer; upgraded in `0430_oidc_provider_support`, **Designed — ADR-231**.)
 
 ```ts
 {
-  userId,                         // FK -> users.id (cascade)
+  userId,                         // FK -> users.id (cascade); indexed (accounts_user_id_idx)
   type, provider, providerAccountId,   // PK (provider, providerAccountId)
-  refresh_token?, access_token?, expires_at?,
-  token_type?, scope?, id_token?, session_state?
+  refresh_token?, access_token?, expires_at?, // tokens stored as AES-256-GCM enc:v1:... ciphertext
+  token_type?, scope?, id_token?, session_state?,
+  issuer?,                        // canonical OIDC issuer URL or https://github.com
+  providerEmail?,                 // last lowercase email asserted by provider
+  providerUsername?,              // preferred_username / GitHub login
+  lastSyncedAt?,                  // last OIDC/OAuth2 reconciliation timestamp
+  syncedClaimsSummary?            // bounded jsonb {globalRoles, projectMappings, groups}
 }
 ```
 
-Stores OAuth provider account links. MAIster ships credentials-only auth;
-this table is populated by Auth.js when OAuth providers are added (Phase 2).
+Stores external OIDC/OAuth2 provider account links managed transactionally by `web/lib/auth/oidc-sync.ts`. Raw provider tokens are encrypted at rest with AES-256-GCM and row+field AAD (`web/lib/auth/token-crypto.ts`).
+
+## `oidc_logout_revocations`
+
+**(Designed — migration `0430_oidc_provider_support`, ADR-231.)** Durable OIDC Back-Channel Logout 1.0 revocation ledger checked on live OIDC sessions and pruned past `expires_at` by `system_sweep`.
+
+```ts
+{
+  id,                             // PK UUID
+  provider,                       // configured OIDC provider id
+  providerAccountId?,             // OIDC sub (nullable if sid set)
+  oidcSid?,                       // OIDC sid (nullable if sub set)
+  revokedBefore,                  // timestamptz cutoff compared against sessionIssuedAtMs
+  expiresAt,                      // default now() + 35 days (> 30d JWT maxAge)
+  createdAt
+}
+```
+
+CHECK `oidc_logout_revocations_target_check` enforces `(provider_account_id IS NOT NULL OR oidc_sid IS NOT NULL)`.
+
+## `oidc_logout_jti_cache`
+
+**(Designed — migration `0430_oidc_provider_support`, ADR-231.)** Single-use `(provider, jti)` replay guard for OIDC Back-Channel Logout tokens; pruned past `expires_at` by `system_sweep`.
+
+```ts
+{
+  provider,                       // PK (provider, jti)
+  jti,
+  expiresAt
+}
+```
 
 ## `sessions`
 
@@ -374,6 +411,7 @@ this table is populated by Auth.js when OAuth providers are added (Phase 2).
   projectId,                      // FK -> projects.id (cascade)
   userId,                         // FK -> users.id (cascade)
   role: 'owner' | 'admin' | 'member' | 'viewer',
+  managedByProvider?,             // (Designed, 0430, ADR-231) NULL = manual, providerId = OIDC-synced
   createdAt,
   addedBy?,                       // audit (M-admin-surface, ADR-062) web-tier identity that added the member
   updatedAt?,                     // audit (M-admin-surface, ADR-062) last role-change timestamp
