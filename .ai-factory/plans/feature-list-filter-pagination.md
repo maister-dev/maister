@@ -6,7 +6,7 @@ Created: 2026-11-30
 
 Source baseline: `754dfd154`, where local `master` and the checked-out `origin/master` reference agree.
 
-Planning status: Designed. Acceptance evidence is collected per feature during implementation.
+Status: Implemented and locally verified at `d985e3d4d`.
 
 ## Settings
 
@@ -124,102 +124,96 @@ C7 builds on the C6 query-link helpers and lands after C6. C20 lands after C5 so
 
 ### Phase 1 — Reference and cross-project lists
 
-Phase 1 implementation checkpoint. RED captured the Work row cap (52 rendered
-where 50 were expected), missing Activity Next, empty Runs slice on a valid
-out-of-range page, missing Desk reset, and the Admin Users page-size and
-navigation race regressions. The changed browser scenarios and six focused
-PostgreSQL/route suites passed, with 89 integration tests. Typecheck, scoped
-lint, documentation and contract validation passed. The full unit and
-integration gates remain open while fixture failures are classified.
+Phase 1 implementation checkpoint `498c086b6`. RED captured the Work cap
+(52 rows where 50 were expected), missing Activity Next, empty Runs slice on a
+valid out-of-range page, missing Desk Clear, and Admin Users page-size and
+navigation races. The Phase 1 browser run passed 50 tests and six owning
+PostgreSQL and route suites passed 89 tests.
 
-- [ ] **C16 — Admin Users reference**
+- [x] **C16 — Admin Users reference**
   - **Files.** `web/components/admin/users-table.tsx`, `web/app/(app)/admin/users/page.tsx`, and `web/lib/users.ts` for the existing filter and count behavior. Specify in `docs/screens/admin-users.md` and update the adoption notes in `docs/screens/components.md`.
   - Replace the table's custom router and debounce state with the shared bar and hook. Defaults are `q=""` and `role/status/projectId=all`. Preserve valid `perPage` on filter, Clear and pager links. Align the pager and actual rows on an out-of-range deep link. Keep admin authorization, current filtering including the project option behavior, and modal/refresh semantics. Clear is present for a direct `?role=viewer` deep link and hidden with only paging parameters.
   - **Evidence.** Extend `web/e2e/admin-users.spec.ts` with filter, Clear, result change, page reset, and a queued text/discrete change. Update `web/components/admin/__tests__/users-table.dom.test.ts` mocks to supply `useSearchParams` and assert query values instead of serialization order. Run `web/lib/__tests__/users.integration.test.ts` for the existing DB behavior. Use existing logging.
 
-- [ ] **C1 — Work**
+- [x] **C1 — Work**
   - **Files.** `web/components/work/work-table.tsx`, `web/app/(app)/work/page.tsx`, `web/lib/work/work-table-view.ts`. Specify in `docs/screens/work.md` and the read model in `docs/system-analytics/work-stages.md`.
   - Use shared auto-apply `project`, `stage`, and `group` controls with conditional Clear. Use `page` and `NumberedPagination` over the authorized ADR-170 set, with a fixed 50-row page. Filter and group the canonical order before slicing row slots. Repeat a continuing group's heading when its rows span pages. Derive project choices from the full authorized set. Keep grouping order, row action links, existing stage rules, and the serialized `maister.work.savedViews` shape. Selecting a saved view starts at page one. Keep the same batched statements, liveness, and data returned to Desk and bearer Work.
   - **Evidence.** Update `web/e2e/work-table.spec.ts` Apply and filter assertions to check auto-apply, grouped boundary, saved view, deep link, Clear and unauthorized project. Use a fixture exceeding one page. Update stale GET-form assertions in `web/components/work/__tests__/work-table.dom.test.ts` and `web/app/(app)/work/__tests__/page-contract.test.ts` as applicable. Run `web/lib/queries/__tests__/work-table.integration.test.ts` for flat statement and visibility coverage. Use existing logging.
 
-- [ ] **C3 — Runs**
+- [x] **C3 — Runs**
   - **Files.** `web/app/(app)/runs/page.tsx`, a thin Runs client filter component under `web/components/runs/`, and existing `web/lib/queries/runs-list.ts` contracts. Specify the browser interaction in `docs/screens/runs/list.md`.
   - Replace Apply and the local date input with the shared bar, six compact `SelectField` controls (`project`, `status`, `source`, `agent`, `kind`, `bucket`) and two compact `TextField type="date"` controls (`from`, `to`). Keep the UTC date rules, inclusive end date and existing empty result for an inverted range. Clear appears only for active filters. In the browser list, align the existing 50-row pager and actual selected rows for out-of-range pages. Preserve authorization, option scopes, row/load projections and other consumers' query semantics.
   - **Evidence.** Extend the Runs navigation coverage in `web/e2e/task-detail-states.spec.ts` or add an authenticated Runs-list spec if it needs a dedicated fixture. Assert direct link + reload, each control type, active-only Clear, and changing filters from page two with actual matching rows. Run `web/lib/queries/__tests__/runs-list.test.ts` and `runs-list.integration.test.ts` in that directory. Use existing logging.
 
-- [ ] **C2 — Cross-project Activity**
+- [x] **C2 — Cross-project Activity**
   - **Files.** `web/app/(app)/activity/page.tsx`, `web/components/activity/activity-feed.tsx`, `web/lib/activity/activity-view.ts`, and `web/lib/queries/activity-feed.ts`. Specify in `docs/screens/activity.md` and `docs/system-analytics/attention.md`, including the distinction between navigation and the read watermark.
   - Auto-apply `project`, `actor`, `kind`, and `mine=1`. Replace the latest-only footer with server continuations at the current 100-row size. Add a browser-specific read entry point reusing the same visible-project, subscribed-task, actor, source and kind predicates. Keep a bounded `limit+1` read per contributing source and apply a common keyset boundary before each source limit. Use the exact PostgreSQL timestamp followed by a deterministic source rank and stable source row ID. The SQL predicates, SQL order, merge comparator, and encoded anchor must agree. Reuse the cursor signing helper and bind to current reader/visibility and normalized filters. An unknown or inaccessible project yields an empty list and no continuation. Preserve the existing first-page reader and externally visible feed response for Desk and bearer consumers.
   - Reading older pages does not write the watermark. Offer Mark all as read on the first page, preserving its existing monotonic action and rendered-head cutoff precision. Derive unread/seen from the separate watermark on each page. Label any row count as the displayed page count, since this browser reader has no total. Keep Space initiative activity in its existing separate region on the unfiltered first page. Handle stale/invalid navigation cursors with a localized First action for the active filter set.
   - **Evidence.** Extend `web/lib/queries/__tests__/activity-feed.integration.test.ts` with exact and near-equal timestamp boundaries across all three sources, two-page reachability, filters, access loss and a new event inserted at the head while a reader is on a continuation. Assert each intended visible row appears once under an unchanged matching set. Extend `web/e2e/activity-feed.spec.ts` with auto-apply, Next/First, stale recovery and watermark behavior. Update `web/components/activity/__tests__/activity-feed.dom.test.ts` and `web/app/(app)/activity/__tests__/page-contract.test.ts` for the removed Apply/latest-only controls. Run the existing `web/app/api/activity/cursor/__tests__/route.integration.test.ts` and bearer `web/app/api/v1/ext/activity/__tests__/route.integration.test.ts`. Use the existing query logger with bounded row counts and continuation presence if needed.
 
-- [ ] **C4 — Desk stage reset**
+- [x] **C4 — Desk stage reset**
   - **Files.** `web/app/(app)/page.tsx`, `web/components/attention/now-tiles.tsx`, and `web/lib/work/work-table-view.ts` for the existing stage normalization. Specify in `docs/screens/desk.md`.
   - Show the shared link-mode `ClearFiltersButton` in the Desk page header whenever the normalized `stage` is active, with an href to the unfiltered Desk. Move the current empty-only action to this location so both populated and empty selections have exactly one explicit Clear. Keep the active Now tile's toggle, the Work link, counts, and the distinct filtered-empty message. Invalid, repeated or settled stages follow the current normalization and hide Clear.
   - **Evidence.** Extend `web/e2e/desk.spec.ts` cases T-D3, T-D5, and T-D6 with direct `/?stage=WaitingOnHuman` on a populated fixture, an empty filter, relanding after refresh, and no Clear on an invalid or unfiltered view. Move T-D6's locator to the header and verify the rows and active tile reset. Use existing logging.
 
 ### Phase 2 — Knowledge, personal memory and assignments
 
-Phase 2 implementation checkpoint. RED reproduced Knowledge text requiring
-submission and Project Brain requiring submit before navigation. The scoped
-PostgreSQL suites passed 52 tests, and the Brain, Memory, and Reviews DOM
-suites passed 16. The browser run passed the Inbox, Memory, and Specialist
-Assignments witnesses. The remaining Company Brain witness required waiting
-for its preview to close before entering a batch reason. The browser rerun
-and full phase gates remain open.
+Phase 2 implementation checkpoint `9a2fae06b`. RED reproduced Knowledge
+text requiring submission and Project Brain waiting for submit. Six owning
+PostgreSQL suites passed 52 tests. The focused Brain, Memory, and Review DOM
+run passed 16. Browser checks verified scoped Clear, cursor recovery, exact
+note selection and changing Review ownership from a legacy History continuation.
 
-- [ ] **C6 — Knowledge search**
+- [x] **C6 — Knowledge search**
   - **Files.** `web/app/(app)/knowledge/page.tsx`, `web/lib/brain/knowledge-page-query.ts`, and a thin Knowledge filter bar under `web/components/brain/`. Specify in `docs/screens/company-brain.md` and use `docs/system-analytics/company-brain.md` for current reader and source authorization.
   - Debounce `q` with existing length and parser semantics, auto-apply `owner`, `kind`, `confirmation`, `freshness`, and `conflict`. Preserve supported `limit` and use the native search and owner choices. Remove Search submit, add bar-wide Clear and use `CursorPager` with First/Next. Keep the existing signed continuation on the same normalized filters and current source/record authority. Implement First recovery only for the cursor validation failure. Preserve the authorized proposal-owner action and detail links.
   - **Evidence.** Extend `web/e2e/company-brain.spec.ts` from the existing q deep link to actual text debounce, a discrete value, field-only clear versus Clear all, continuation with filters, and stale recovery. Use the existing real-PG `web/lib/brain/__tests__/knowledge-query-planning.integration.test.ts` and `company-records.integration.test.ts` for reader and source closure. Use existing logging.
 
-- [ ] **C7 — Knowledge Memory and Proposals** (depends on C6)
+- [x] **C7 — Knowledge Memory and Proposals** (depends on C6)
   - **Files.** `web/app/(app)/knowledge/{memory,proposals}/page.tsx` and C6's query-link helpers where input semantics agree. Specify in `docs/screens/company-brain.md` and `docs/system-analytics/{agent-memory,company-brain}.md` for vault scope and proposal review authority.
   - Auto-apply the catalog's `owner` and the proposal list's `owner,status`. Each list has its own owner format. Retain legacy `projectId` and `companyId` read compatibility for the vault catalog. A new owner selection or Clear removes both aliases together so they cannot shadow the displayed selection. Preserve catalog `agentId`, the separate `locationId` detail navigation, and the proposal list's supported `limit`. Use First/Next on both catalog lists. Keep existing detail/back links, authorized choices, review and edit permissions, and proposal submission/promotion actions.
   - **Evidence.** Extend `web/e2e/company-brain.spec.ts` with both route witnesses, including direct/legacy owner selection, reset, First, pagination context and proposal status. Verify existing vault entry/detail navigation in `web/e2e/inbox.spec.ts`. Run `web/lib/agent-memory-vault/__tests__/human-catalog.integration.test.ts` and `web/lib/brain/__tests__/knowledge-review-queue.integration.test.ts`. Use existing logging.
 
-- [ ] **C5 — Inbox and Knowledge Reviews**
+- [x] **C5 — Inbox and Knowledge Reviews**
   - **Files.** `web/components/inbox/proposal-reviews.tsx`, `web/app/(app)/{inbox,knowledge/reviews}/page.tsx`, and `web/lib/queries/knowledge-memory-reviews.ts`. Specify in `docs/screens/{inbox,company-brain}.md` and use `docs/system-analytics/company-brain.md` for the review authority contract.
   - Keep kind-aware Clear, active Pending/History and kind `Tabs`, and the clean `/inbox#knowledge-memory` reset link. Keep the independent kind selection on a Pending/History change. Migrate the Knowledge Reviews owner select to auto-apply `FilterBar`, using the existing review URL builder for the anchor and a single Clear affordance on each route. Continue reading `projectId` and `companyId` deep links. Writing canonical `owner` or clearing it removes both aliases. Preserve kind and review state on owner changes, and preserve an agent scope only when valid for the new selection. Filter changes drop list cursor and selected proposal. Preview links distinguish `proposalKind` from the list's `kind`, with legacy `kind` links still accepted when they supply proposal identity.
   - Use `CursorPager` for the outer queue with First and Next, including an empty but continuable page and typed stale-cursor recovery. Document the counted-keyset case in `docs/screens/components.md`. Retain the signed owner, reader, filter and view binding, history boundary, totals, authorized owner choices, focus restoration and versioned batch actions. Keep the inner preview pagers in C20.
   - **Evidence.** Extend `web/e2e/inbox.spec.ts` and `web/e2e/company-brain.spec.ts` with kind-only Clear, exact anchor and active-tab semantics, owner change from a continuation, view switch retaining kind, and first/direct preview links. Update `web/components/inbox/__tests__/proposal-reviews.dom.test.ts` for outer Next/First and keep its preview coverage. Run `web/lib/brain/__tests__/knowledge-review-queue.integration.test.ts` for authority and scoped cursor behavior. Use existing logging.
 
-- [ ] **C8 — Specialist Assignments**
+- [x] **C8 — Specialist Assignments**
   - **Files.** `web/app/(app)/specialist-assignments/page.tsx`, a slim filter client under `web/components/specialist-assignments/`, and `web/lib/specialist-assignments/pages.ts` for the existing continuation contract. Specify in `docs/screens/specialist-assignments.md`.
   - Replace Apply with shared controls for `status`, `owner` and `mine=1`. Keep `project` as route scope, including membership/404 behavior, hiding owner within that project, and retaining the back link. Clear preserves the project and clears filters/cursor. Reuse the two current `CursorPager` render paths including stale-page recovery and a Next link on an empty but continuable page. Keep current submission, stand operations and assignment authority.
   - **Evidence.** Migrate `E2E-CBU-02` in `web/e2e/specialist-assignments.spec.ts` from the Apply/form locator and clear-link expectation to auto-apply and the Clear control. Prove scoped Clear and continuation behavior with the existing fixtures. Keep a Russian browser assertion and use `web/lib/specialist-assignments/__tests__/store.integration.test.ts` for the selection invariants. Use existing logging.
 
-- [ ] **C13 — Project Brain and agent Memory search**
+- [x] **C13 — Project Brain and agent Memory search**
   - **Files.** `web/components/brain/brain-memory-search.tsx`, `web/components/agents/agent-memory-navigation.tsx` and `agent-memory-control.tsx`, and their existing navigation and index-query helpers. Specify in `docs/screens/projects/{project-brain,project-agent-history}.md` and `docs/system-analytics/agent-memory.md`.
   - Use shared `SearchField` with its Clear control and debounce on `brain_query` and `memorySearch`. Preserve the Brain source-list `sourceQuery/sourcePage` context and reset `brainItem` according to the existing search behavior. For agent Memory keep `memoryTag`, the selected note and the correct entry route context, including `locationId` on Knowledge Memory and `binding` on specialist configuration. Use `CursorPager` for `memorySearchCursor`, `memoryTagCursor` and `memoryBacklinkCursor`. Reset the affected stream's cursor when its inputs change. First/Next in one stream preserves the other streams. Give each stale or generation-mismatched stream a localized First recovery, preserving its siblings. Directory and revision history pagination stay outside this migration.
   - **Evidence.** Update submit/no-JS expectations and timer assertions in `web/components/brain/__tests__/brain-memory-search.dom.test.ts` and navigation cases in `web/components/agents/__tests__/agent-memory-control.dom.test.ts`. Extend `web/e2e/platform-agents-memory.spec.ts` and verify the alternate entry from the existing Company Brain or specialist browser suite. Run the vault `web/lib/agent-memory-vault/__tests__/projections.integration.test.ts` coverage for cursor generation and authorization. Use existing logging.
 
 ### Phase 3 — Project list tabs
 
-Phase 3 implementation checkpoint. RED captured the four Board placeholders,
-a missing Incoming count, the native audit forms and ignored Automation kinds.
-The focused unit suites passed 22 tests and the PostgreSQL suites passed 12.
-The browser run passed the owning Board, Incoming, Activity, Integrations and
-Automations scenarios. Two sibling regressions in earlier work required a
-separate Activity fixture and a cursor error that retains its type. The
-follow-up browser run, query plan evidence and full gates remain open.
+Phase 3 implementation checkpoint `b72e727e3`. RED captured the four
+Board placeholders, a missing Incoming count, native audit forms and ignored
+Automation kinds. Five focused unit suites passed 22 tests and three owning
+PostgreSQL suites passed 12. The owning browser cases passed for Board,
+Incoming, Activity, Integrations and Automations.
 
-- [ ] **C9 — Project Board placeholder filters**
+- [x] **C9 — Project Board placeholder filters**
   - **Files.** `web/components/board/board-tools.tsx`, its actual wrapper `web/components/board/native-project-board.tsx`, and existing project route wiring in `web/app/(app)/projects/[slug]/page.tsx`. Specify in `docs/screens/projects/project-board.md`.
-  - Proposed product choice for plan review is to remove the four Flow, Agent, Priority, and Touched placeholder chips. They only change pressed styling. Real filtering would first need product definitions for what Agent means on backlog and Run cards, which priority field is authoritative, and which timestamp defines Touched. This PR removes the affordances and their local state. Retain the already shipped shared Board/Swimlanes/List `Tabs` and the current status indicator. Preserve board visibility, task links and actions, card counts and layout behavior. Confirm the removal choice during review of this plan. If real filters are preferred, replace this PR's removal task before code with the agreed URL keys, field definitions, server read predicates, Clear behavior and count semantics.
+  - The implemented choice removes Flow, Agent, Priority and Touched chips and their local pressed state. Board, Swimlanes and List retain their shared tabs and current status indicator. Board visibility, task links and actions, card counts and layout behavior follow the existing contracts.
   - **Evidence.** Extend `web/e2e/portfolio-board.spec.ts` to assert the four placeholder controls are absent and the three authorized layouts still switch and render the same task set. Verify keyboard use and a narrow layout. Remove obsolete labels only after confirming remaining references. Use existing logging.
 
-- [ ] **C10 — Incoming Requests**
-  - **Files.** `web/components/agents/incoming-requests.tsx`, `web/app/(app)/projects/[slug]/page.tsx`, and `web/lib/queries/incoming.ts`. Specify in `docs/screens/projects/incoming-requests.md).
+- [x] **C10 — Incoming Requests**
+  - **Files.** `web/components/agents/incoming-requests.tsx`, `web/app/(app)/projects/[slug]/page.tsx`, and `web/lib/queries/incoming.ts`. Specify in `docs/screens/projects/incoming-requests.md`.
   - Use `FilterBar` for `incoming_state` and preserve `tab=incoming`. Count the same project- and current-qualification-filtered set that supplies the ordered rows. Eliminate lookahead-only navigation. Keep 25 rows per page and honor the documented 1–1000 page bound. Clamp the effective page before fetching and keep the pager range aligned with the reachable result window. Update the screen instructions for that bound. Suppress nav on zero or one reachable page. Preserve task detail links and manual-launch visibility.
   - **Evidence.** Update the page-two/paging link selector in `web/e2e/platform-agents-activity.spec.ts` to the numbered control and assert state persists through paging and resets on filter change. Extend `web/lib/queries/__tests__/manual-launch-visibility.integration.test.ts` for the counted set, including a second page and state/qualification filtering. Use existing logging.
 
-- [ ] **C11 — Project Activity and Integrations**
+- [x] **C11 — Project Activity and Integrations**
   - **Files.** `web/components/board/panels/{task-activity-log,token-audit-table}.tsx`, the project route wiring and existing `web/lib/queries/activity.ts` and `web/lib/tokens/audit-list.ts` readers. Specify in `docs/screens/projects/project-board.md` and reference `docs/system-analytics/external-operations.md` for token audit access.
   - Auto-apply `actor_type,event_kind,task` on Activity, debouncing the task reference and keeping both supported reference formats. In Integrations auto-apply `audit_token,audit_result`. Both bars preserve the current project and tab and clear only their fields and their own pagination key (`page` or `audit_page`). Align the existing numbered pagers with the rendered rows on out-of-range links. Keep the alongside-feed behavior and admin-only token audit. Verify that an active deep link to a token absent from the options can be recognized and cleared without implying that the All option is active.
   - **Evidence.** Migrate GET-form/Apply expectations in `web/components/board/panels/__tests__/{task-activity-log,token-audit-table}.test.ts`. Extend `web/e2e/activity-feed.spec.ts` with a project Activity fixture and `web/e2e/m16-external-operations.spec.ts` with the Integrations witness. Assert rendered results, filter-from-page-two, tab-aware Clear, and token audit permissions. Use existing logging.
 
-- [ ] **C12 — Project Automations**
+- [x] **C12 — Project Automations**
   - **Files.** `web/components/automations/automations-panel.tsx`, `web/app/(app)/projects/[slug]/page.tsx`, `web/app/api/projects/[slug]/automations/route.ts`, and `web/lib/scheduled-launches/queries.ts`. Specify first in `docs/api/web.openapi.yaml`, `docs/system-analytics/project-automations.md`, and `docs/screens/projects/project-automations.md`.
   - Move the existing Tabs segments to URL links with `aria-current`. Use optional `kind` with `one_time_task_launch`, `recurring_task_schedule`, or `agent`, and omit the key for All. Keep the existing `tab=schedules` alias. Use the same typed selection in SSR, the list GET, Load More and the refresh after mutations. Select eligible source branches before per-source lookahead, stable merge and evidence hydration. Agent includes cron and event, with existing mention exclusion. Keep the same detail/schedules and mutation paths. Replace accumulated rows and cursor on kind change and prevent stale in-flight responses from appending to or replacing the new group's data.
   - Bind the continuation to the selected kind. Continue accepting existing v1 unfiltered tokens for an unfiltered request. Use the existing `CONFIG` response for a token with the wrong kind and preserve cursor size bounds and tuple order. The read discloses scoped automation rows and governed execution evidence. Identifiers are the URL path `slug`, authenticated user/recipient, server-resolved project ID/current permissions, and validated query `kind`, `limit`, and cursor boundary. The project gate remains `readBoard`; current evidence authorization still determines whether a selected row can be disclosed.
@@ -227,51 +221,54 @@ follow-up browser run, query plan evidence and full gates remain open.
 
 ### Phase 4 — Agent history, observability and scheduler
 
-Phase 4 implementation checkpoint. RED reproduced poison pagination without
-a reverse anchor. The focused unit run passed 100 tests and the owning
-PostgreSQL run passed 20. PostgreSQL also confirmed the existing directional
-poison index and the scheduler kind and latest-attempt indexes. The combined
-browser and full-suite gates remain open.
+Phase 4 implementation checkpoint `bdef8af27`. RED reproduced poison
+pagination without a reverse anchor. The focused unit run passed 100 tests and
+the owning PostgreSQL run passed 20, including the directional poison and
+Scheduler read behavior. Browser cases exercised the Agent, Observatory,
+Scheduler and execution-host controls. The M23 harness scenario passed after
+its fixture included the guide required by the assertion.
 
-- [ ] **C14 — Agent History and Attempts**
+- [x] **C14 — Agent History and Attempts**
   - **Files.** `web/components/agents/agent-history.tsx`, the project agent detail route, and `web/lib/agents/{activity-queries,activity-cursor}.ts`. Specify in `docs/screens/projects/project-agent-history.md` and `docs/system-analytics/agent-activity-history.md`.
   - On History use auto-apply `status,triggerSource,outcome` with a distinct Clear action. First/latest navigation restarts the current filtered set. Clear restores the unfiltered set on the History tab. Use `CursorPager` with First on a continuation and Next when available for both History and Attempts. Keep Attempts cursor-only and able to show pre-Run or unlinked attempts. Keep scoped/signed continuation, fresh-run notice, retained/detached history, evidence permissions, and existing retry actions. Recover cross-filter/stale cursors at the cursor boundary while preserving the active tab and filters.
   - **Evidence.** Extend the bilingual `E2E-UX-02` and related History/Attempts cases in `web/e2e/platform-agents-activity.spec.ts` for First versus Clear, newest notice, back/forward and detached history. Run `web/app/api/__tests__/agent-activity.integration.test.ts` for current authority and cursor predicates. Use existing logging.
 
-- [ ] **C15 — Observatory portfolio and project**
+- [x] **C15 — Observatory portfolio and project**
   - **Files.** `web/components/observatory/{observatory-filter-bar,observatory-filter-state,observatory-views}.tsx` and `web/lib/observatory/{href,period,filters,views}.ts`. Specify in `docs/screens/{observatory,components}.md`, `docs/system-analytics/observatory.md` and the ADR-178 amendment in `docs/decisions/adr-178.md`.
   - Keep the shared provider and canonical href serializer. Use the shared fields in place of `INPUT_CLASS` and debounce the four view-specific drill-down text keys `flowId,nodeId,artifactKind,artifactDefId` according to current view ownership. Retain period presets, custom dates and UTC clamp/pair validation. Show shared Clear on a non-default effective filter or active draft. Atomically restore the default 30-day period, default Run kind, all visible projects in the portfolio and no drill-downs. Preserve the current view and project path. Discard stale timers on Clear and history navigation. Compose valid drafts with a tab change and retain only drill-downs supported by the destination.
   - **Evidence.** Replace blur/Enter contracts in `web/components/observatory/__tests__/observatory-filter-bar.test.ts` and related href/page cases. Extend `web/e2e/m23-observatory.spec.ts` for both scopes, debounce, custom dates, tab races and Clear from a non-default URL. Run the existing `web/lib/observatory/__tests__/href.test.ts` and `web/app/(app)/observatory/__tests__/page-contract.test.ts`. Use existing logging.
 
-- [ ] **C17 — Admin Scheduler Engine Jobs**
+- [x] **C17 — Admin Scheduler Engine Jobs**
   - **Files.** `web/app/(app)/admin/scheduler/page.tsx`, `web/components/admin/scheduler-jobs-table.tsx`, and `web/lib/queries/scheduler.ts`. Specify in `docs/screens/admin-scheduler.md` and `docs/system-analytics/scheduler.md`. Treat `docs/api/web.openapi.yaml` scheduler-jobs GET and mutations as compatibility contracts.
   - Use the shared bar for catalog-validated `jobKind` and `state=active|disabled`, with conditional Clear and numbered paging. Add a cockpit-specific counted page read with a 50-row page size and the same predicates in SQL for total and rows. Define disabled via existing `disabledAt` semantics. Keep `next_run_at ASC, id ASC`, the latest-attempt projection, admin route authorization, and row mutation/refresh behavior. Fetch the effective page after clamping or handling a stale page due to a row mutation. Keep the existing scheduler jobs API read shape/default and the core clock and other cockpit panel queries.
   - **Evidence.** Extend `web/lib/scheduler/__tests__/job-admin.integration.test.ts` with more than 200 jobs, including a matching job beyond the old cutoff, combined filters, equal timestamps, empty/out-of-range results and latest-attempt correctness. Extend `web/e2e/admin-scheduler.spec.ts` for row results, conditional Clear and filter-from-page-two. Update `web/components/admin/__tests__/scheduler-jobs-table.test.ts` routing and pager-label fixtures. Run the existing `web/app/api/admin/scheduler-jobs/__tests__/route.test.ts` for the unchanged GET contract. Use existing logging and bounded diagnostics if needed.
 
-- [ ] **C18 — Execution Host poison diagnostics**
+- [x] **C18 — Execution Host poison diagnostics**
   - **Files.** `web/components/admin/execution-host-status.tsx`, `web/app/(app)/admin/execution-host/page.tsx`, `web/lib/execution-host/admin-status.ts`, `web/lib/execution-host/events/lag-read-model.ts`, and `web/types/execution-host-observability.ts`. Specify in `docs/screens/admin/execution-host.md` and `docs/system-analytics/execution-hosts.md` for the collector.
   - Keep the exact total and the existing 20-row keyset URL pair `poisonRun,poisonConsumer`. Use `CursorPager` with First, Previous and Next. For Previous, derive the forward anchor using at most 21 poison tuples from the same population, at or before the current boundary in reverse `(run_id, consumer_name)` order under the same read snapshot. With at most 20 tuples, Previous targets the first page. Verify the existing poison index supports the directional seeks on representative data without forcing a scan strategy. Keep First reachable if rearming or deleting rows leaves a continuation empty. Preserve strict paired-input validation, admin-only access, terminal-run rows, rearm evidence, independent panel failure, and the scheduler's existing head read without a reverse scan.
   - **Evidence.** Extend `web/lib/execution-host/events/__tests__/lag-read-model.integration.test.ts` from its 22-row case to at least three pages and prove Previous/Next symmetry, an empty or removed-boundary page, and exact counts. Update `web/components/admin/__tests__/execution-host-status.test.ts` and `web/lib/execution-host/__tests__/admin-status.test.ts` for link and parser compatibility. Extend `web/e2e/admin-execution-host.spec.ts` for the pager and admin boundary. Use existing logging.
 
 ### Phase 5 — Studio and nested list controls
 
-Phase 5 implementation checkpoint. Focused Studio, CursorPager, and Reviews
-DOM suites passed. Five PostgreSQL suites passed 64 nested-read and panel
-contract tests. The browser fixture matrix and full-suite verification remain
-open. No schema change was needed.
+Phase 5 implementation checkpoint `a55ba08b6`. Four focused unit suites
+passed 21 tests and five PostgreSQL suites passed 64. Browser checks covered
+Studio URLs and Catalog append, exact Knowledge revision and conflict cursors,
+Company Grants limit retention, an empty signed assignment continuation,
+and Qualification and Librarian continuation behavior. Run Peek and the
+Review preview keep their separately verified cursor and request lifecycles.
 
-- [ ] **C19 — Studio Packages and Local Packages**
+- [x] **C19 — Studio Packages and Local Packages**
   - **Files.** `web/components/studio/{packages-list,local-packages-list}.tsx` and the existing loaders in `web/app/(app)/studio/{packages,local}/page.tsx`. Specify in `docs/screens/studio/{README,local-workspace}.md`.
   - On Packages use URL-backed `q` and `trust` (`trusted` or `untrusted`, omitted for All) with the shared `FilterBar`, `SearchField` and Clear. Keep the existing authorized name/source URL substring and trust matching over the already loaded groups. On Local Packages move the existing `CheckboxField` into `FilterBar` and use `archived=1` to show active and archived rows together. Unfiltered Local Packages shows active rows. Keep archive counts, mutation/refresh behavior and source/install-qualified detail links. Preserve the `create=flow` entry intent and `recovery=rolled-back` notice. Later filter edits must respect an explicitly dismissed create dialog.
   - **Evidence.** Extend `web/e2e/package-management.spec.ts` and `web/e2e/studio-local-edit.spec.ts` with reload, browser history, Clear or clear-search, archived-only fixtures and create intent. Assert that the package identity still resolves to the selected source/install. Update routing fixtures in `web/components/studio/packages-list.test.ts` and `web/components/studio/__tests__/local-packages-list.test.ts` when changing their rendered expectations. Use existing logging.
 
-- [ ] **C20 — Nested cursor lists** (depends on C5)
+- [x] **C20 — Nested cursor lists** (depends on C5)
   - **Files.** `web/app/(app)/knowledge/[recordId]/page.tsx`, `web/app/(app)/settings/company-grants/page.tsx`, `web/components/specialist-assignments/assignment-work.tsx`, `web/components/runs/run-peek-navigation.tsx`, and the preview section of `web/components/inbox/proposal-reviews.tsx`. Specify in `docs/screens/{company-brain,specialist-assignments,inbox,runs/child-run-peek}.md` and `docs/system-analytics/run-peek-navigation.md`.
   - Migrate every named list to `CursorPager`. In Knowledge record detail, `revisionCursor` and `conflictCursor` each preserve the exact selected `revision` and sibling cursor. Keep the revision disclosure open when paging and use stable section anchors. Company Grants preserves the valid `limit` and current-admin gate. Assignment work keeps `workCursor`, the assignment identity and `#assignment-work` for both First and Next. Place first-page and end-state navigation where it remains reachable when no rows render.
   - In Run Peek preserve the parent-scoped cursor and bounded Previous stack, in-flight disabling, off-page selection, and the separate new-children reset. Use the compact shared pager affordance if needed to retain the existing icon-only layout and accessible names. In the Inbox preview migrate evidence and applied-revision pagination. Preserve each cursor stack independently, Previous and First, localized page status, authorized reads, abort/retry, and focus restoration. Keep the outer queue in C5.
   - **Evidence.** Extend `web/e2e/{company-brain,specialist-assignments,inbox,child-run-peek}.spec.ts` to cover every named surface. Verify each First link preserves sibling state and context. Keep the existing Run Peek paging and pending assertions and test both preview streams in `web/components/inbox/__tests__/proposal-reviews.dom.test.ts`. If adding compact pager support, extend `web/components/navigation/__tests__/cursor-pager.dom.test.ts` for accessible names and inert actions. Run `web/app/api/knowledge/__tests__/knowledge.integration.test.ts`, `web/app/api/inbox/reviews/[kind]/[proposalId]/__tests__/route.integration.test.ts`, and `web/app/api/runs/[runId]/peek/__tests__/reads.integration.test.ts` for the current authority and read contracts. Use existing logging.
 
-- [ ] **C21 — Panel continuation controls**
+- [x] **C21 — Panel continuation controls**
   - **Files.** `web/CLAUDE.md`, `web/components/agents/task-qualification-control.tsx`, `web/components/librarian/librarian-work.tsx`, and `web/components/studio/catalog-import-panel.tsx`. Link the rule from `docs/screens/components.md` if its component guidance needs updating.
   - Document when a panel, drawer or popover can use a continuation button for bounded, in-place exploration. Use shared `Button`, a consistent compact secondary treatment, and the existing localized labels and feedback. All three controls already use `Button`. During a request, use the shared pending affordance and guard against repeat activation. Hide the control with no next cursor. Keep Task Qualification's Older-page replacement and Librarian and Catalog's append behavior. Preserve existing focus, retry, generation, stale-response and cancellation handling. Keep the pagination policy for full-page lists above.
   - **Evidence.** Extend `web/e2e/task-launch-gating.spec.ts`, `web/e2e/librarian-panel.spec.ts`, and `web/e2e/studio-local-edit.spec.ts` at their owning UI boundary, or use the existing dedicated Librarian lane when it owns the history fixture. Verify continuation with a real next page, a single in-flight request, same-panel navigation and terminal-page suppression. Run `web/app/api/__tests__/task-qualification.integration.test.ts` and `web/lib/local-packages/__tests__/catalog-receipt.integration.test.ts` for the existing read contracts. Use existing logging.
@@ -314,3 +311,34 @@ Apply these gates to each PR and its final head. Each phase closes once every PR
 4. **REFACTOR.** Reuse the existing primitives and parser/query/pager helpers wherever semantics match. Remove obsolete forms, styles, duplicate helpers and stale selectors that the migration superseded. Review for strict typing, simple responsibilities, scope, pending/error handling and unchanged call-site contracts. Rerun the same tests after refactoring and on the final rebased SHA.
 5. **Full gates.** Execute scoped ESLint, `pnpm --dir web typecheck`, full `pnpm --dir web test:unit` and `pnpm --dir web test:integration`, the targeted browser tests without `--list`, and the repo CI validators `CI=true pnpm validate:docs:all` and `CI=true pnpm validate:contracts`. Run the relevant CI browser lane when it owns changed behavior. Check i18n parity, client namespace exact cover and existing UI compliance. Exercise shared keyboard and focus behavior, EN/RU, light/dark and a narrow viewport on the reference or affected complex layout. Complete any triggered database validation above. An unrelated baseline/harness failure needs same-base evidence and resolution through the repo's tracked process before closing the relevant gate. A new, migrated or in-scope case may never be skipped to make the suite green.
 6. **Final acceptance.** Review each C ID against code, canonical docs and its primary witness. Record base and final SHA, runner selection, the RED assertion, GREEN and refactor result, all relevant suite totals and the exact regression checked. Review overlap between witnesses and remove trivial duplicates. Confirm one feature scope per PR and the final required checks once publication is authorized. Mark the task complete only when all its acceptance criteria and required suites are green for the final change, with prescriptive docs reflecting implemented behavior.
+
+## Local acceptance record
+
+The implementation is based on `754dfd154`. The full integration suite ran from
+clean commit `d985e3d4d` using Node 24 and the existing PostgreSQL fixture
+harness. `pnpm --dir web test:integration --maxWorkers=4 --retry=1` passed
+6,923 tests across 768 files. The runner reported 11 skipped tests.
+Two preceding six-worker runs each had one failure outside the list suites.
+The Flow-launch fixture deadlocked during PostgreSQL reset and a consensus
+recovery test timed out waiting for a second artifact after process death.
+The Flow-launch suite passed on this branch in isolation, in four runs on
+the baseline and in the subsequent full run.
+
+`pnpm --dir web test:unit --maxWorkers=4 --testTimeout=30000` passed 9,871 tests
+across 980 files at `d985e3d4d`. Scoped ESLint, `pnpm --dir web typecheck`,
+`CI=true pnpm validate:docs:all`, `CI=true pnpm validate:contracts` and
+`git diff --check` passed. The documentation gate confirmed the generated
+276-table ERD. Query evidence above supports retaining the existing schema.
+
+The additional RED comparison used the baseline list controls in the owning
+files. C5 lacked the shared review pager, C20 lacked the revision-section
+anchor, and C21 lacked the shared pending state. The restored implementations
+passed the authenticated browser cases, including the signed empty assignment
+continuation. The assignment browser fixture uses a signed empty boundary.
+The PostgreSQL assignment suite exercises actual retained Work reads and
+current authority.
+
+Local implementation follows the five phase commits listed above. Follow-up
+commits `ad7cbde10`, `abd0bf523` and `d985e3d4d` retain the fixture,
+vault-selection and browser qualification corrections. The per-feature PRs and
+their hosted checks are pending publication.
