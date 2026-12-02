@@ -45,7 +45,7 @@ vi.mock(
 );
 
 type FakeDb = {
-  execute: (query: unknown) => Promise<void>;
+  execute: (query: unknown) => Promise<{ rows: Record<string, unknown>[] }>;
   select: (fields?: unknown) => {
     from: (table: unknown) => {
       where: (predicate: unknown) => {
@@ -91,7 +91,7 @@ function tableName(table: unknown): string | null {
 }
 
 const fakeDb: FakeDb = {
-  execute: async () => undefined,
+  execute: async () => ({ rows: [] }),
   select: () => ({
     from: (table: unknown) => {
       const rows = async () => {

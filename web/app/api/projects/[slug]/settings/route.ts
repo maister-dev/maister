@@ -8,11 +8,7 @@ import { z } from "zod";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertBrainSchemaApplied } from "@/lib/brain/guard";
 import { saveBrainAutonomyConfig } from "@/lib/brain/autonomy";
-import {
-  getBrainSettings,
-  isBrainFullyConfigured,
-  reconcileBrainIndexJobs,
-} from "@/lib/brain/settings";
+import { reconcileBrainIndexJobs } from "@/lib/brain/settings";
 import {
   applyBrainIndexingProfile,
   enqueueAllBrainSourcesReindex,
@@ -57,8 +53,7 @@ const patchBodySchema = z
     // ADR-121 §4.3: per-project queue settings. `null` clears the override (env
     // defaults apply). `.strict()` + `maxInFlightAuto.min(1)` reject bad input → 422.
     taskQueueSettings: taskQueueSettingsSchema.nullable().optional(),
-    // ADR-122: toggle the Project Brain for this repo. Enabling refuses CONFIG
-    // unless the platform embedding config AND distill_model are set (enable-gate).
+    // ADR-122: toggle the Project Brain for this repo.
     brainEnabled: z.boolean().optional(),
     // ADR-126: auto-promotion lane config. `null` clears to shipped defaults +
     // master OFF. `.strict()` rejects unknown keys → 422.
@@ -208,10 +203,8 @@ export async function PATCH(
       await assertRunnerUsable(body.syncRunnerId);
     }
 
-    // ADR-122 enable-gate: a project can never be enabled into an
-    // unharvest-able state — platform embedding config + distill_model first.
-    // A dedicated distillation provider may override the embedding provider,
-    // but it is optional for compatibility.
+    // ADR-232 lexical-first activation: Project Brain requires only that the Brain
+    // migration lineage is applied (no embedding or distill_model gate).
     if (
       body.brainEnabled === true ||
       body.homeResolution !== undefined ||
@@ -222,17 +215,6 @@ export async function PATCH(
       // A Postgres database that never ran `db:migrate:brain` refuses with the exact command
       // instead of letting harvest/recall hit raw 42P01s post-enable.
       await assertBrainSchemaApplied(db);
-    }
-
-    if (body.brainEnabled === true) {
-      const brainSettings = await getBrainSettings(db);
-
-      if (!isBrainFullyConfigured(brainSettings)) {
-        throw new MaisterError(
-          "CONFIG",
-          "Project Brain cannot be enabled until the platform embedding provider and distillation model are configured",
-        );
-      }
     }
 
     const update: Record<string, unknown> = {};

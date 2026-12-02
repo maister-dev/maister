@@ -20,6 +20,7 @@ export const RRF_WEIGHTS = {
   trigram: 0.55,
 } as const;
 export const RRF_SCORE_SCALE = 1_000_000_000;
+export const MAX_VECTOR_COSINE_DISTANCE = 0.65;
 export const DEFAULT_HYBRID_CB_TTL_MS = 60_000;
 export const DEFAULT_HYBRID_EMBED_TIMEOUT_MS = 1_500;
 export const DEFAULT_SNIPPET_MAX_CHARS = 240;
@@ -536,6 +537,23 @@ function resolveCandidateRanks<TMeta>(
   return ranks;
 }
 
+export function normalizeRrfScore(
+  rawRrf: number,
+  activeLegs: readonly HybridLegName[],
+  k: number = RRF_K,
+  weights: Partial<Record<HybridLegName, number>> = RRF_WEIGHTS,
+): number {
+  if (!Number.isFinite(rawRrf) || rawRrf <= 0) return 0;
+
+  const maxPossibleRrf = activeLegs.reduce(
+    (sum, leg) => sum + (weights[leg] ?? RRF_WEIGHTS[leg]) / (k + 1),
+    0,
+  );
+  const linear = maxPossibleRrf > 0 ? Math.min(1, rawRrf / maxPossibleRrf) : 0;
+
+  return (2 * linear) / (1 + linear);
+}
+
 export function fuseRrfRankings<TMeta = unknown>(
   legs: readonly RrfLegInput<TMeta>[],
   opts: {
@@ -611,18 +629,11 @@ export function fuseRrfRankings<TMeta = unknown>(
         ? [...presentLegs]
         : legs.map((l) => l.leg);
 
-  const maxPossibleRrf = activeLegNames.reduce(
-    (sum, leg) => sum + weights[leg] / (k + 1),
-    0,
-  );
-
   const results: FusedRrfResult<TMeta>[] = [];
 
   for (const entry of acc.values()) {
     const scoreScaled = BigInt(Math.round(entry.rawRrf * RRF_SCORE_SCALE));
-    const linear =
-      maxPossibleRrf > 0 ? Math.min(1, entry.rawRrf / maxPossibleRrf) : 0;
-    const score = (2 * linear) / (1 + linear);
+    const score = normalizeRrfScore(entry.rawRrf, activeLegNames, k, weights);
 
     results.push({
       id: entry.id,

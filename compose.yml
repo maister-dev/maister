@@ -14,6 +14,9 @@ name: ${COMPOSE_PROJECT_NAME:-maister}
 # `docs/configuration.md` env table.
 # Librarian retention uses MAISTER_LIBRARIAN_HISTORY_RETENTION_DAYS and
 # MAISTER_LIBRARIAN_SNAPSHOT_RETENTION_DAYS in the host-run web environment.
+# Ambient memory injection & vault vectors (ADR-231/232) use
+# MAISTER_AMBIENT_MEMORY_MAX_CHARS, MAISTER_AMBIENT_MEMORY_TIMEOUT_MS, and
+# MAISTER_AGENT_MEMORY_VECTOR_ENABLED=auto in the host-run web environment.
 services:
   postgres:
     # ADR-122 (Project Brain): pgvector-enabled PG16 — the brain lineage does

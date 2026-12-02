@@ -45,6 +45,7 @@ import { retryRefusal } from "./retry-guards";
 import { inspectFlowRunners } from "@/lib/acp-runners/flow-preflight";
 import { resolveCompanyAgentRunner } from "@/lib/acp-runners/resolve";
 import { capabilityAgentSchema } from "@/lib/config.schema";
+import { resolveLaunchBrainContext } from "@/lib/brain/ambient-config";
 import { canonicalKnowledgeRestrictions } from "@/lib/brain/knowledge-disclosure";
 import {
   platformAcpRunners,
@@ -396,9 +397,13 @@ async function insertCompanyFlowRun(
     });
   }
   const definition = context.effective.parsed;
+  const resolvedBrainContext = await resolveLaunchBrainContext(tx, {
+    projectId: null,
+  });
 
   await tx.insert(runs).values({
     id: runId,
+    brainContext: resolvedBrainContext,
     agentScheduleId: execution.triggerReservation?.scheduleId ?? null,
     triggerEventId: execution.triggerReservation?.triggerEventId ?? null,
     agentChainDepth: execution.triggerReservation?.agentChainDepth ?? 0,

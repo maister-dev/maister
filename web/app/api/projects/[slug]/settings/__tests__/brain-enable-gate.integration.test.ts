@@ -12,6 +12,7 @@ import {
   vi,
 } from "vitest";
 
+import { resetBrainSchemaProbe } from "@/lib/brain/guard";
 import { updateBrainSettings } from "@/lib/brain/settings";
 import {
   seedBrainProject,
@@ -233,14 +234,16 @@ describe("project settings brain enable-gate (T5.2)", () => {
     );
   });
 
-  it("refuses to enable (422 CONFIG) when the distill model is unset, and does NOT persist", async () => {
-    // embedding set but distill unset
+  it("enables the Brain (200) lexical-first when distillModel is unset and embedding config is empty", async () => {
     await updateBrainSettings(
       {
-        embeddingBaseUrl: "https://api.test/v1",
-        embeddingModel: "m",
-        embeddingDimensions: 1536,
+        embeddingBaseUrl: null,
+        embeddingModel: null,
+        embeddingDimensions: null,
+        embeddingApiKeyRef: null,
+        distillBaseUrl: null,
         distillModel: null,
+        distillApiKeyRef: null,
       },
       dbRef,
     );
@@ -251,11 +254,35 @@ describe("project settings brain enable-gate (T5.2)", () => {
       params: Promise.resolve({ slug }),
     });
 
-    expect(res.status).toBe(422);
-    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(await brainEnabledOf(projectId)).toBe(true);
+  });
 
-    expect(body.code).toBe("CONFIG");
-    expect(await brainEnabledOf(projectId)).toBe(false); // not persisted
+  it("refuses with 409 PRECONDITION when the Brain schema is NOT applied", async () => {
+    const projectId = await seedBrainProject(ctx.db, { brainEnabled: false });
+    const slug = await slugOf(projectId);
+
+    await dbRef.execute(
+      sql`ALTER TABLE public.brain_items RENAME TO brain_items_hidden`,
+    );
+    resetBrainSchemaProbe();
+
+    try {
+      const res = await PATCH(patchReq(slug, { brainEnabled: true }), {
+        params: Promise.resolve({ slug }),
+      });
+
+      expect(res.status).toBe(409);
+      const body = await res.json();
+
+      expect(body.code).toBe("PRECONDITION");
+      expect(await brainEnabledOf(projectId)).toBe(false);
+    } finally {
+      await dbRef.execute(
+        sql`ALTER TABLE public.brain_items_hidden RENAME TO brain_items`,
+      );
+      resetBrainSchemaProbe();
+    }
   });
 
   it("disabling never hits the gate", async () => {

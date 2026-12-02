@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { AmbientMemoryBundle } from "@/lib/brain/ambient-context";
 import type {
   RunStatus,
   ScratchDialogStatus,
@@ -40,6 +41,12 @@ import {
   ScratchCreateHandoffPending,
 } from "./create-continuation";
 
+import {
+  resolveAmbientMemoryEnabled,
+  resolveLaunchBrainContext,
+} from "@/lib/brain/ambient-config";
+import { assembleAmbientMemoryContext } from "@/lib/brain/ambient-context";
+import { HYBRID_RANKER_VERSION } from "@/lib/brain/hybrid-search";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { readProductArtifactTarget } from "@/lib/product-workspace/artifact-target";
 import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
@@ -233,6 +240,187 @@ const log = pino({
   name: "scratch-service",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+async function resolveScratchCompanyId(
+  db: Db,
+  userId: string | null,
+): Promise<string | null> {
+  if (!userId) return null;
+  if (typeof (db as { execute?: unknown }).execute !== "function") return null;
+
+  const rows = await db.execute(sql`
+    SELECT company_id
+    FROM company_grants
+    WHERE principal_type = 'user'
+      AND principal_id = ${userId}
+      AND action = 'knowledge:read'
+      AND revoked_at IS NULL
+    LIMIT 1
+  `);
+
+  return rows &&
+    Array.isArray(rows.rows) &&
+    typeof rows.rows[0]?.company_id === "string"
+    ? rows.rows[0].company_id
+    : null;
+}
+
+async function assembleScratchAmbientContext(args: {
+  db: Db;
+  runId: string;
+  projectId: string | null;
+  projectSlug?: string | null;
+  brainContext: boolean | null;
+  userId: string | null;
+  queryText: string;
+  scratchMessageId: string;
+  scratchTurnSeq: number;
+  persistSnapshot: boolean;
+}): Promise<AmbientMemoryBundle | null> {
+  const trimmed = args.queryText.trim();
+
+  if (trimmed.length === 0) return null;
+  if (typeof (args.db as { execute?: unknown }).execute !== "function") {
+    return null;
+  }
+
+  const policy = await resolveAmbientMemoryEnabled(args.db, {
+    projectId: args.projectId,
+    runOverride: args.brainContext,
+  });
+
+  if (!policy.effective) {
+    log.debug(
+      {
+        runId: args.runId,
+        scratchMessageId: args.scratchMessageId,
+        projectId: args.projectId,
+        skippedReason: "ambient_disabled",
+      },
+      "[ScratchService.ambient] skipped scratch ambient context",
+    );
+
+    return null;
+  }
+
+  const companyId = await resolveScratchCompanyId(args.db, args.userId);
+
+  if (!args.projectId && !companyId) {
+    log.debug(
+      {
+        runId: args.runId,
+        scratchMessageId: args.scratchMessageId,
+        skippedReason: "no_authorized_scope",
+      },
+      "[ScratchService.ambient] skipped scratch ambient context",
+    );
+
+    return null;
+  }
+
+  const actorId = args.userId ?? args.runId;
+  const bundle = await assembleAmbientMemoryContext({
+    db: args.db,
+    anchor: {
+      surface: "scratch",
+      projectId: args.projectId,
+      runId: args.runId,
+      scratchMessageId: args.scratchMessageId,
+      scratchTurnSeq: args.scratchTurnSeq,
+    },
+    actor: args.userId
+      ? { type: "user", id: args.userId, userId: args.userId }
+      : { type: "system", id: actorId },
+    queryText: trimmed,
+    ...(args.projectId
+      ? {
+          projectScopes: [
+            {
+              projectId: args.projectId,
+              ...(args.projectSlug ? { slug: args.projectSlug } : {}),
+            },
+          ],
+        }
+      : {}),
+    ...(companyId ? { companyScope: { companyId } } : {}),
+    persistSnapshot: args.persistSnapshot,
+  });
+
+  log.info(
+    {
+      runId: args.runId,
+      scratchMessageId: args.scratchMessageId,
+      scratchTurnSeq: args.scratchTurnSeq,
+      projectId: args.projectId,
+      companyId,
+      snapshotId: bundle.snapshotId,
+      factCount: bundle.facts.length,
+      retrievalMode: bundle.retrievalMode,
+      skippedReason: bundle.skippedReason ?? null,
+    },
+    "[ScratchService.ambient] scratch ambient context prepared",
+  );
+
+  return bundle;
+}
+
+async function persistScratchAmbientSnapshotInTx(
+  tx: Db,
+  args: {
+    runId: string;
+    projectId: string | null;
+    userId: string | null;
+    scratchMessageId: string;
+    scratchTurnSeq: number;
+    bundle: AmbientMemoryBundle | null;
+  },
+): Promise<string | null> {
+  const { bundle } = args;
+
+  if (
+    !bundle ||
+    bundle.facts.length === 0 ||
+    typeof (tx as { execute?: unknown }).execute !== "function"
+  ) {
+    return null;
+  }
+
+  const effectiveEmbeddingModel =
+    bundle.retrievalMode === "hybrid" ? bundle.embeddingModel : null;
+  const effectiveRetrievalMode =
+    effectiveEmbeddingModel !== null ? "hybrid" : "lexical-only";
+  const snapshotId = randomUUID();
+  const actorType = args.userId ? "user" : "system";
+  const actorId = args.userId ?? args.runId;
+
+  const inserted = await tx.execute(sql`
+    INSERT INTO brain_snapshots (
+      id, project_id, company_id, run_id, node_attempt_id,
+      surface, librarian_turn_id, space_discussion_turn_id,
+      scratch_message_id, scratch_turn_seq,
+      actor_type, actor_id, trigger,
+      query, query_hash, retrieval_mode, embedding_model,
+      returned_items, rendered_chars, scope_counts, ranker_version
+    )
+    VALUES (
+      ${snapshotId}, ${args.projectId}, ${null}, ${args.runId}, ${null},
+      'scratch', ${null}, ${null},
+      ${args.scratchMessageId}, ${args.scratchTurnSeq},
+      ${actorType}, ${actorId}, 'ambient',
+      ${bundle.query}, ${bundle.queryHash}, ${effectiveRetrievalMode}, ${effectiveEmbeddingModel},
+      ${JSON.stringify(bundle.returnedItems)}::jsonb, ${bundle.renderedChars},
+      ${JSON.stringify(bundle.scopeCounts)}::jsonb, ${HYBRID_RANKER_VERSION}
+    )
+    ON CONFLICT DO NOTHING
+    RETURNING id
+  `);
+
+  return inserted &&
+    Array.isArray(inserted.rows) &&
+    typeof inserted.rows[0]?.id === "string"
+    ? String(inserted.rows[0].id)
+    : null;
+}
 
 export type ScratchRunResponse = {
   runId: string;
@@ -948,49 +1136,76 @@ export async function* launchScratchRunStaged(
   await requireProjectAction(project.id, "launchRun");
 
   const launchKey = args.body.launchKey;
+
   if (args.body.productSource && !launchKey)
     throw new MaisterError("CONFIG", "Product source requires a launch intent");
   const launchDigest = launchKey
-    ? createHash("sha256").update(canonicalCommandJson(JSON.parse(JSON.stringify({
-        body: args.body,
-        uploads: (args.uploadedFiles ?? []).map((file) => ({
-          name: file.fileName, type: file.mimeType,
-          digest: createHash("sha256").update(file.bytes).digest("hex"),
-        })),
-      })))).digest("hex")
+    ? createHash("sha256")
+        .update(
+          canonicalCommandJson(
+            JSON.parse(
+              JSON.stringify({
+                body: args.body,
+                uploads: (args.uploadedFiles ?? []).map((file) => ({
+                  name: file.fileName,
+                  type: file.mimeType,
+                  digest: createHash("sha256").update(file.bytes).digest("hex"),
+                })),
+              }),
+            ),
+          ),
+        )
+        .digest("hex")
     : null;
+
   async function replay(tx: Db): Promise<ScratchRunResponse | null> {
     if (!launchKey) return null;
-    const [receipt] = await tx.select({
-      runId: scratchRuns.runId,
-      name: scratchRuns.name,
-      dialogStatus: scratchRuns.dialogStatus,
-      runStatus: runs.status,
-      digest: scratchRuns.launchDigest,
-      branch: workspaces.branch,
-      baseBranch: scratchRuns.baseBranch,
-      baseCommit: scratchRuns.baseCommit,
-      targetBranch: scratchRuns.targetBranch,
-      workMode: scratchRuns.workMode,
-      reasoningEffort: scratchRuns.reasoningEffort,
-      planMode: scratchRuns.planMode,
-    }).from(scratchRuns)
+    const [receipt] = await tx
+      .select({
+        runId: scratchRuns.runId,
+        name: scratchRuns.name,
+        dialogStatus: scratchRuns.dialogStatus,
+        runStatus: runs.status,
+        digest: scratchRuns.launchDigest,
+        branch: workspaces.branch,
+        baseBranch: scratchRuns.baseBranch,
+        baseCommit: scratchRuns.baseCommit,
+        targetBranch: scratchRuns.targetBranch,
+        workMode: scratchRuns.workMode,
+        reasoningEffort: scratchRuns.reasoningEffort,
+        planMode: scratchRuns.planMode,
+      })
+      .from(scratchRuns)
       .innerJoin(runs, eq(runs.id, scratchRuns.runId))
       .leftJoin(workspaces, eq(workspaces.runId, scratchRuns.runId))
-      .where(and(
-        eq(scratchRuns.launchKey, launchKey),
-        eq(scratchRuns.projectId, project.id),
-        eq(scratchRuns.createdByUserId, args.userId),
-      ))
+      .where(
+        and(
+          eq(scratchRuns.launchKey, launchKey),
+          eq(scratchRuns.projectId, project.id),
+          eq(scratchRuns.createdByUserId, args.userId),
+        ),
+      )
       .orderBy(desc(workspaces.createdAt))
       .limit(1);
+
     if (!receipt) return null;
     if (receipt.digest !== launchDigest) {
-      throw new MaisterError("CONFLICT", "The launch key was already used for different input");
+      throw new MaisterError(
+        "CONFLICT",
+        "The launch key was already used for different input",
+      );
     }
     if (args.body.productSource)
-      await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: args.userId }, [receipt.runId]);
-    log.debug({ runId: receipt.runId, projectId: project.id, actorId: args.userId }, "scratch launch replay");
+      await authorizeRunsKnowledgeDisclosure(
+        tx,
+        { kind: "user", userId: args.userId },
+        [receipt.runId],
+      );
+    log.debug(
+      { runId: receipt.runId, projectId: project.id, actorId: args.userId },
+      "scratch launch replay",
+    );
+
     return launchResponse({
       ...receipt,
       projectId: project.id,
@@ -999,11 +1214,14 @@ export async function* launchScratchRunStaged(
   }
 
   const retained = await replay(db);
+
   if (retained) return retained;
 
   const productSource = args.body.productSource
     ? await readProductArtifactTarget({
-        ...args.body.productSource, actorId: args.userId, projectId: project.id,
+        ...args.body.productSource,
+        actorId: args.userId,
+        projectId: project.id,
       })
     : null;
 
@@ -1043,10 +1261,15 @@ export async function* launchScratchRunStaged(
   // unavailable host refuses the launch before any row or worktree exists.
   const hosts = opts.executionHosts ?? createExecutionHosts({ db });
   const placementHost = project.defaultExecutionHostId
-    ? await hostForSelection(db, project.defaultExecutionHostId, { transport: hosts.transport })
+    ? await hostForSelection(db, project.defaultExecutionHostId, {
+        transport: hosts.transport,
+      })
     : await localHost({
-        db, transport: hosts.transport, force: configuredSelectedExecutionEndpoint() !== null,
+        db,
+        transport: hosts.transport,
+        force: configuredSelectedExecutionEndpoint() !== null,
       });
+
   assertProjectExecutionHost(project, placementHost);
   const hostPreparesWorkspace = usesHostWorkspacePreparation(placementHost);
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
@@ -1056,10 +1279,20 @@ export async function* launchScratchRunStaged(
   const runId = randomUUID();
   const branch = resolveScratchBranch({ body: args.body, project, runId });
   const baseCommit = hostPreparesWorkspace
-    ? await observeSelectedWorkspaceRevision(project.id, args.body.baseBranch, transportForExecutionHost(placementHost, hosts.transport))
-    : await resolveBaseCommit({ projectRepoPath: project.repoPath, baseRef: args.body.baseBranch });
+    ? await observeSelectedWorkspaceRevision(
+        project.id,
+        args.body.baseBranch,
+        transportForExecutionHost(placementHost, hosts.transport),
+      )
+    : await resolveBaseCommit({
+        projectRepoPath: project.repoPath,
+        baseRef: args.body.baseBranch,
+      });
 
-  if (!hostPreparesWorkspace && await branchExists({ projectRepoPath: project.repoPath, branch })) {
+  if (
+    !hostPreparesWorkspace &&
+    (await branchExists({ projectRepoPath: project.repoPath, branch }))
+  ) {
     throw new MaisterError(
       "PRECONDITION",
       `scratch branch already exists: ${branch}`,
@@ -1110,165 +1343,189 @@ export async function* launchScratchRunStaged(
   // signal to start streaming (a throw above here is still a JSON error).
   yield launchProgress("precondition");
 
+  let resolvedBrainContext = true;
   const persistScratchRun = (
     localMaterialization: Pick<
       typeof scratchCapabilityProfiles.$inferInsert,
       "materializedPath" | "adapterLaunch"
     > | null,
-  ): Promise<string | ScratchRunResponse> => db.transaction(async (tx: Db) => {
-    if (launchKey) {
-      const key = JSON.stringify([project.id, args.userId, launchKey]);
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297311))`);
-      const existing = await replay(tx);
-      if (existing) return existing;
-    }
-    if (productSource) {
-      if (!(await lockProjectWriteGrant(tx, project.id, args.userId, ["launchRun", "readRepoFiles"])))
-        throw new MaisterError("UNAUTHORIZED", "Follow-up source access changed");
-    }
-    await assertScratchCapacityAvailableInTransaction(tx);
+  ): Promise<string | ScratchRunResponse> =>
+    db.transaction(async (tx: Db) => {
+      if (launchKey) {
+        const key = JSON.stringify([project.id, args.userId, launchKey]);
 
-    await tx.insert(runs).values({
-      id: runId,
-      runKind: "scratch",
-      executionDataPlaneMode,
-      taskId: null,
-      projectId: project.id,
-      flowId: null,
-      // M42 (ADR-114): runner identity lives on `run_sessions` (inserted below).
-      status: localMaterialization ? "Running" : "Pending",
-      currentStepId: scratchStepId(),
-      flowVersion: "scratch",
-      flowRevision: "manual",
-      flowRevisionId: null,
-      createdByUserId: args.userId,
-      startedAt: now,
-      resumeStartedAt: localMaterialization ? now : null,
-    });
-    // M42 (ADR-114): a scratch run is a single-`default`-session run.
-    await tx.insert(runSessions).values({
-      id: randomUUID(),
-      ...defaultRunSessionValues(runId, runnerResolution),
-    });
-    await tx.insert(scratchRuns).values({
-      runId,
-      projectId: project.id,
-      name,
-      initialPrompt: args.body.prompt,
-      launchKey: launchKey ?? null,
-      launchDigest,
-      productSource: productSource ? {
-        runId: productSource.revision.runId,
-        revisionId: productSource.revision.id,
-        digest: productSource.revision.contentDigest,
-        targetId: productSource.target.id,
-        targetLabel: productSource.target.label,
-      } : null,
-      workMode: policy.workMode,
-      reasoningEffort: policy.reasoningEffort,
-      planMode: policy.planMode,
-      linkedTaskId: args.body.linkedTaskId ?? null,
-      linkedIssueUrl: args.body.linkedIssueUrl ?? null,
-      baseBranch: args.body.baseBranch,
-      baseCommit,
-      targetBranch: args.body.baseBranch,
-      dialogStatus: "Starting",
-      createdByUserId: args.userId,
-      lastUserMessageAt: hasInitialPrompt ? now : null,
-      updatedAt: now,
-    });
-    if (productSource)
-      await authorizeRunsKnowledgeDisclosure(
-        tx,
-        { kind: "user", userId: args.userId },
-        [runId],
-      );
-    const placement = await mintPlacement(tx, {
-      runId,
-      reason: "launch",
-      host: placementHost,
-    });
-    if (localMaterialization) {
-      await tx.insert(workspaces).values({
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297311))`,
+        );
+        const existing = await replay(tx);
+
+        if (existing) return existing;
+      }
+      if (productSource) {
+        if (
+          !(await lockProjectWriteGrant(tx, project.id, args.userId, [
+            "launchRun",
+            "readRepoFiles",
+          ]))
+        )
+          throw new MaisterError(
+            "UNAUTHORIZED",
+            "Follow-up source access changed",
+          );
+      }
+      await assertScratchCapacityAvailableInTransaction(tx);
+      resolvedBrainContext = await resolveLaunchBrainContext(tx, {
+        projectId: project.id,
+      });
+
+      await tx.insert(runs).values({
+        id: runId,
+        runKind: "scratch",
+        executionDataPlaneMode,
+        taskId: null,
+        projectId: project.id,
+        brainContext: resolvedBrainContext,
+        flowId: null,
+        // M42 (ADR-114): runner identity lives on `run_sessions` (inserted below).
+        status: localMaterialization ? "Running" : "Pending",
+        currentStepId: scratchStepId(),
+        flowVersion: "scratch",
+        flowRevision: "manual",
+        flowRevisionId: null,
+        createdByUserId: args.userId,
+        startedAt: now,
+        resumeStartedAt: localMaterialization ? now : null,
+      });
+      // M42 (ADR-114): a scratch run is a single-`default`-session run.
+      await tx.insert(runSessions).values({
         id: randomUUID(),
+        ...defaultRunSessionValues(runId, runnerResolution),
+      });
+      await tx.insert(scratchRuns).values({
         runId,
         projectId: project.id,
-        branch,
-        worktreePath,
-        parentRepoPath: project.repoPath,
+        name,
+        initialPrompt: args.body.prompt,
+        launchKey: launchKey ?? null,
+        launchDigest,
+        productSource: productSource
+          ? {
+              runId: productSource.revision.runId,
+              revisionId: productSource.revision.id,
+              digest: productSource.revision.contentDigest,
+              targetId: productSource.target.id,
+              targetLabel: productSource.target.label,
+            }
+          : null,
+        workMode: policy.workMode,
+        reasoningEffort: policy.reasoningEffort,
+        planMode: policy.planMode,
+        linkedTaskId: args.body.linkedTaskId ?? null,
+        linkedIssueUrl: args.body.linkedIssueUrl ?? null,
+        baseBranch: args.body.baseBranch,
+        baseCommit,
+        targetBranch: args.body.baseBranch,
+        dialogStatus: "Starting",
+        createdByUserId: args.userId,
+        lastUserMessageAt: hasInitialPrompt ? now : null,
+        updatedAt: now,
       });
-    } else {
-      await reserveHostWorkspace(
-        tx,
-        { host: placementHost, assignment: placement },
-        {
+      if (productSource)
+        await authorizeRunsKnowledgeDisclosure(
+          tx,
+          { kind: "user", userId: args.userId },
+          [runId],
+        );
+      const placement = await mintPlacement(tx, {
+        runId,
+        reason: "launch",
+        host: placementHost,
+      });
+
+      if (localMaterialization) {
+        await tx.insert(workspaces).values({
+          id: randomUUID(),
+          runId,
           projectId: project.id,
           branch,
-          baseBranch: args.body.baseBranch,
-          baseCommit,
-          targetBranch: args.body.baseBranch,
-        },
-        {
-          mode: "ownWorktree",
-          repositoryId: project.id,
-          commit: baseCommit,
-          inputDigest: contentDigest({
-            runId,
+          worktreePath,
+          parentRepoPath: project.repoPath,
+        });
+      } else {
+        await reserveHostWorkspace(
+          tx,
+          { host: placementHost, assignment: placement },
+          {
+            projectId: project.id,
+            branch,
+            baseBranch: args.body.baseBranch,
             baseCommit,
-            profileDigest: profile.profileDigest,
-            prompt: rawPrompt,
-            runnerId: runnerResolution.runnerId,
-          }),
-        },
-      );
-    }
+            targetBranch: args.body.baseBranch,
+          },
+          {
+            mode: "ownWorktree",
+            repositoryId: project.id,
+            commit: baseCommit,
+            inputDigest: contentDigest({
+              runId,
+              baseCommit,
+              profileDigest: profile.profileDigest,
+              prompt: rawPrompt,
+              runnerId: runnerResolution.runnerId,
+            }),
+          },
+        );
+      }
 
-    if (initialMessage && messageId) {
-      await appendScratchMessage(tx, {
-        id: messageId,
+      if (initialMessage && messageId) {
+        await appendScratchMessage(tx, {
+          id: messageId,
+          runId,
+          role: "user",
+          content: initialMessage.content,
+        });
+      }
+      const metadataAttachments = validatedAttachments.map(
+        metadataAttachmentRow,
+      );
+      const storedAttachments = storedAttachmentValues({
+        metadataAttachments,
+        uploadedAttachments,
         runId,
-        role: "user",
-        content: initialMessage.content,
+        messageId,
       });
-    }
-    const metadataAttachments = validatedAttachments.map(
-      metadataAttachmentRow,
-    );
-    const storedAttachments = storedAttachmentValues({
-      metadataAttachments,
-      uploadedAttachments,
-      runId,
-      messageId,
-    });
 
-    if (storedAttachments.length > 0) {
-      await assertRuntimeObjectsReferenceable(
-        tx as Db,
-        uploadedObjectIds(storedAttachments),
-      );
-      await tx.insert(scratchAttachments).values(storedAttachments);
-    }
-    await tx.insert(scratchCapabilityProfiles).values({
-      id: randomUUID(),
-      runId,
-      profileDigest: profile.profileDigest,
-      materializedPath: localMaterialization?.materializedPath ?? null,
-      selectedMcpIds: profile.selectedMcpIds,
-      selectedSkillIds: profile.selectedSkillIds,
-      selectedRuleIds: profile.selectedRuleIds,
-      restrictions: {
-        selectedRestrictionIds: profile.selectedRestrictionIds,
-        selectedAgentDefinitionIds: profile.selectedAgentDefinitionIds,
-      },
-      adapterLaunch: localMaterialization?.adapterLaunch ?? {},
-      downgradeNotes: downgradeNotes(profile),
-    });
+      if (storedAttachments.length > 0) {
+        await assertRuntimeObjectsReferenceable(
+          tx as Db,
+          uploadedObjectIds(storedAttachments),
+        );
+        await tx.insert(scratchAttachments).values(storedAttachments);
+      }
+      await tx.insert(scratchCapabilityProfiles).values({
+        id: randomUUID(),
+        runId,
+        profileDigest: profile.profileDigest,
+        materializedPath: localMaterialization?.materializedPath ?? null,
+        selectedMcpIds: profile.selectedMcpIds,
+        selectedSkillIds: profile.selectedSkillIds,
+        selectedRuleIds: profile.selectedRuleIds,
+        restrictions: {
+          selectedRestrictionIds: profile.selectedRestrictionIds,
+          selectedAgentDefinitionIds: profile.selectedAgentDefinitionIds,
+        },
+        adapterLaunch: localMaterialization?.adapterLaunch ?? {},
+        downgradeNotes: downgradeNotes(profile),
+      });
 
-    return placement.id;
-  });
+      return placement.id;
+    });
 
   if (hostPreparesWorkspace) {
-    if (uploadedFiles.length > 0 || validatedAttachments.some(({ kind }) => kind === "file_path"))
+    if (
+      uploadedFiles.length > 0 ||
+      validatedAttachments.some(({ kind }) => kind === "file_path")
+    )
       throw new MaisterError(
         "PRECONDITION",
         "Selected supervisor preparation requires staged workspace attachments",
@@ -1276,6 +1533,7 @@ export async function* launchScratchRunStaged(
       );
     opts.signal?.throwIfAborted();
     const reservation = await persistScratchRun(null);
+
     if (typeof reservation !== "string") return reservation;
 
     return launchResponse({
@@ -1361,9 +1619,13 @@ export async function* launchScratchRunStaged(
       materializedPath: materialized.rootPath,
       adapterLaunch,
     });
+
     if (typeof reservation !== "string") {
       replayedAfterPreparation = reservation;
-      throw new MaisterError("CONFLICT", "Another request reserved this scratch launch");
+      throw new MaisterError(
+        "CONFLICT",
+        "Another request reserved this scratch launch",
+      );
     }
     launchAssignmentId = reservation;
   } catch (err) {
@@ -1476,10 +1738,29 @@ export async function* launchScratchRunStaged(
       instructionsLogicalName: "scratch-capability-instructions.md",
       instructionsPath: materialized.instructionsPath,
     });
-    const launchPrompt = appendPackageSkillsPrompt(
+    const initialAmbient =
+      hasInitialPrompt && messageId
+        ? await assembleScratchAmbientContext({
+            db,
+            runId,
+            projectId: project.id,
+            projectSlug: project.slug,
+            brainContext: resolvedBrainContext,
+            userId: args.userId,
+            queryText: rawPrompt,
+            scratchMessageId: messageId,
+            scratchTurnSeq: 1,
+            persistSnapshot: true,
+          })
+        : null;
+    const baseLaunchPrompt = appendPackageSkillsPrompt(
       normalizeScratchPrompt(prompt, executor.agent, { runId }),
       await workspacePackageSkillsPrompt(worktreePath, runId),
     );
+    const launchPrompt =
+      initialAmbient && initialAmbient.promptBlock.length > 0
+        ? `${baseLaunchPrompt}\n\n${initialAmbient.promptBlock}`
+        : baseLaunchPrompt;
     const launchBlocks = scratchPromptContentBlocks(launchPrompt, [
       ...validatedAttachments.map(metadataAttachmentRow),
       ...uploadedAttachments,
@@ -2057,6 +2338,7 @@ export async function* launchLocalPackageAssistantStaged(
   // ADR-166: the `launch` generation the run-insert tx mints; the session is
   // created through the client bound to it.
   let launchAssignmentId: string | null = null;
+  let resolvedBrainContext = true;
 
   try {
     materialized = await materializeCapabilityProfile({
@@ -2092,6 +2374,9 @@ export async function* launchLocalPackageAssistantStaged(
     // scratch_runs enforces local_package_id-set / project_id-null.
     launchAssignmentId = await db.transaction(async (tx: Db) => {
       await assertAssistantCapacityAvailableInTransaction(tx);
+      resolvedBrainContext = await resolveLaunchBrainContext(tx, {
+        projectId: null,
+      });
 
       await tx.insert(runs).values({
         id: runId,
@@ -2100,6 +2385,7 @@ export async function* launchLocalPackageAssistantStaged(
         taskId: null,
         projectId: null,
         localPackageId: pkg.id,
+        brainContext: resolvedBrainContext,
         flowId: null,
         // M42 (ADR-114): runner identity lives on `run_sessions` (inserted below).
         status: "Running",
@@ -2198,7 +2484,21 @@ export async function* launchLocalPackageAssistantStaged(
       instructionsLogicalName: "scratch-capability-instructions.md",
       instructionsPath: materialized.instructionsPath,
     });
-    const launchPrompt = appendPackageSkillsPrompt(
+    const initialAmbient =
+      hasInitialPrompt && messageId
+        ? await assembleScratchAmbientContext({
+            db,
+            runId,
+            projectId: null,
+            brainContext: resolvedBrainContext,
+            userId: args.userId,
+            queryText: rawPrompt,
+            scratchMessageId: messageId,
+            scratchTurnSeq: 1,
+            persistSnapshot: true,
+          })
+        : null;
+    const baseLaunchPrompt = appendPackageSkillsPrompt(
       normalizeScratchPrompt(
         groundedFlowAssistantPrompt({
           context: flowContext?.prompt ?? "",
@@ -2209,6 +2509,10 @@ export async function* launchLocalPackageAssistantStaged(
       ),
       await workspacePackageSkillsPrompt(workingDir, runId),
     );
+    const launchPrompt =
+      initialAmbient && initialAmbient.promptBlock.length > 0
+        ? `${baseLaunchPrompt}\n\n${initialAmbient.promptBlock}`
+        : baseLaunchPrompt;
     const postprocessActionId = randomUUID();
     const launchOwner = {
       variant: "package_initial" as const,
@@ -2801,6 +3105,35 @@ export async function dispatchQueuedScratchMessages(
     });
     throw err;
   }
+  const [queuedRunMeta] = await db
+    .select({
+      projectId: runs.projectId,
+      brainContext: runs.brainContext,
+      createdByUserId: runs.createdByUserId,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+  const queuedProjectSlug = queuedRunMeta?.projectId
+    ? ((
+        await db
+          .select({ slug: projects.slug })
+          .from(projects)
+          .where(eq(projects.id, queuedRunMeta.projectId))
+      )[0]?.slug ?? null)
+    : null;
+  const queuedAmbient = await assembleScratchAmbientContext({
+    db,
+    runId,
+    projectId: queuedRunMeta?.projectId ?? null,
+    projectSlug: queuedProjectSlug,
+    brainContext: queuedRunMeta?.brainContext ?? null,
+    userId: queuedRunMeta?.createdByUserId ?? null,
+    queryText: queued.content,
+    scratchMessageId: queued.id,
+    scratchTurnSeq: queued.sequence,
+    persistSnapshot: false,
+  });
+
   const claim = await db.transaction(async (tx: Db) => {
     await lockScratchRunRows(tx, runId);
     const [scratch] = await tx
@@ -2881,7 +3214,7 @@ export async function dispatchQueuedScratchMessages(
       .from(scratchAttachments)
       .where(eq(scratchAttachments.messageId, oldest.id));
 
-    const prompt = appendPackageSkillsPrompt(
+    const basePrompt = appendPackageSkillsPrompt(
       normalizeScratchPrompt(oldest.content, activeSession.capabilityAgent, {
         runId,
       }),
@@ -2889,6 +3222,21 @@ export async function dispatchQueuedScratchMessages(
         ? await workspacePackageSkillsPrompt(owner.worktreePath, runId)
         : "",
     );
+    const prompt =
+      queuedAmbient && queuedAmbient.promptBlock.length > 0
+        ? `${basePrompt}\n\n${queuedAmbient.promptBlock}`
+        : basePrompt;
+
+    if (queuedAmbient && queuedAmbient.facts.length > 0) {
+      await persistScratchAmbientSnapshotInTx(tx, {
+        runId,
+        projectId: owner?.projectId ?? null,
+        userId: queuedRunMeta?.createdByUserId ?? null,
+        scratchMessageId: oldest.id,
+        scratchTurnSeq: oldest.sequence,
+        bundle: queuedAmbient,
+      });
+    }
     const intent = await freezeScratchPromptIntent(tx, {
       client: execution.client,
       hostSessionId: activeSession.hostSessionId,
@@ -3065,9 +3413,14 @@ export async function failScratchMessageTurn(args: {
 async function appendScratchUserMessage(args: {
   db: Db;
   runId: string;
+  messageId?: string;
   body: ScratchMessageInput;
   uploadedFiles: readonly ScratchUploadedFileInput[];
   executionHosts?: ExecutionHosts;
+  ambientContext?: {
+    userId: string | null;
+    bundle: AmbientMemoryBundle | null;
+  };
   preparePrompt: (
     input: Readonly<{
       messageId: string;
@@ -3137,7 +3490,7 @@ async function appendScratchUserMessage(args: {
     args.runId,
     args.executionHosts,
   );
-  const messageId = randomUUID();
+  const messageId = args.messageId ?? randomUUID();
   const uploadedAttachments = await storeUploadedFiles({
     client: execution.client,
     runId: args.runId,
@@ -3295,6 +3648,20 @@ async function appendScratchUserMessage(args: {
           attachments: [...metadataAttachments, ...uploadedAttachments],
         });
 
+        if (
+          args.ambientContext?.bundle &&
+          args.ambientContext.bundle.facts.length > 0
+        ) {
+          await persistScratchAmbientSnapshotInTx(tx, {
+            runId: args.runId,
+            projectId: lockedRun.projectId ?? null,
+            userId: args.ambientContext.userId,
+            scratchMessageId: messageId,
+            scratchTurnSeq: sequence,
+            bundle: args.ambientContext.bundle,
+          });
+        }
+
         promptIntent = await freezeScratchPromptIntent(tx, {
           client: execution.client,
           hostSessionId,
@@ -3386,7 +3753,43 @@ export async function sendScratchUserMessage(args: {
   ) => Promise<void>;
 }): Promise<ScratchMessageResponse> {
   const db = getDb() as Db;
+  const messageId = randomUUID();
+  const [runMeta] = await db
+    .select({
+      projectId: runs.projectId,
+      brainContext: runs.brainContext,
+      createdByUserId: runs.createdByUserId,
+    })
+    .from(runs)
+    .where(eq(runs.id, args.runId));
+  const projectSlug = runMeta?.projectId
+    ? ((
+        await db
+          .select({ slug: projects.slug })
+          .from(projects)
+          .where(eq(projects.id, runMeta.projectId))
+      )[0]?.slug ?? null)
+    : null;
+  const sessionUser = args.operatorUserId
+    ? null
+    : await requireActiveSession().catch(() => null);
+  const ambientUserId =
+    args.operatorUserId ?? sessionUser?.id ?? runMeta?.createdByUserId ?? null;
+  const ambientBundle = await assembleScratchAmbientContext({
+    db,
+    runId: args.runId,
+    projectId: runMeta?.projectId ?? null,
+    projectSlug,
+    brainContext: runMeta?.brainContext ?? null,
+    userId: ambientUserId,
+    queryText: args.body.content,
+    scratchMessageId: messageId,
+    scratchTurnSeq: 0,
+    persistSnapshot: false,
+  });
   const appended = await appendScratchUserMessage({
+    messageId,
+    ambientContext: { userId: ambientUserId, bundle: ambientBundle },
     preparePrompt: ({
       messageId,
       sequence,
@@ -3394,12 +3797,16 @@ export async function sendScratchUserMessage(args: {
       attachments,
       skillsPrompt,
     }) => {
-      const prompt = appendPackageSkillsPrompt(
+      const basePrompt = appendPackageSkillsPrompt(
         normalizeScratchPrompt(args.body.content, capabilityAgent, {
           runId: args.runId,
         }),
         skillsPrompt,
       );
+      const prompt =
+        ambientBundle && ambientBundle.promptBlock.length > 0
+          ? `${basePrompt}\n\n${ambientBundle.promptBlock}`
+          : basePrompt;
 
       return {
         owner: { variant: "message", messageId, sequence },
@@ -3519,37 +3926,55 @@ export async function sendLocalPackageAssistantMessage(args: {
     focus: args.body.focus,
   });
   const postprocessActionId = randomUUID();
+  const messageId = randomUUID();
+  const ambientUserId = run.createdByUserId ?? null;
+  const ambientBundle = await assembleScratchAmbientContext({
+    db,
+    runId: args.runId,
+    projectId: null,
+    brainContext: run.brainContext ?? null,
+    userId: ambientUserId,
+    queryText: args.body.content,
+    scratchMessageId: messageId,
+    scratchTurnSeq: 0,
+    persistSnapshot: false,
+  });
   const appended = await appendScratchUserMessage({
+    messageId,
+    ambientContext: { userId: ambientUserId, bundle: ambientBundle },
     executionHosts: args.executionHosts,
-    preparePrompt: ({
-      messageId,
-      sequence,
-      capabilityAgent,
-      skillsPrompt,
-    }) => ({
-      owner: {
-        variant: "package_message",
-        messageId,
-        sequence,
-        localPackageId: pkg.id,
-        postprocessActionId,
-        lockGeneration: args.body.sessionId,
-      },
-      payload: {
-        stepId: scratchStepId(),
-        prompt: appendPackageSkillsPrompt(
-          normalizeScratchPrompt(
-            followUpFlowAssistantPrompt({
-              context: flowContext.prompt,
-              prompt: args.body.content,
-            }),
-            capabilityAgent,
-            { runId: args.runId },
-          ),
-          skillsPrompt,
+    preparePrompt: ({ messageId, sequence, capabilityAgent, skillsPrompt }) => {
+      const basePrompt = appendPackageSkillsPrompt(
+        normalizeScratchPrompt(
+          followUpFlowAssistantPrompt({
+            context: flowContext.prompt,
+            prompt: args.body.content,
+          }),
+          capabilityAgent,
+          { runId: args.runId },
         ),
-      },
-    }),
+        skillsPrompt,
+      );
+      const prompt =
+        ambientBundle && ambientBundle.promptBlock.length > 0
+          ? `${basePrompt}\n\n${ambientBundle.promptBlock}`
+          : basePrompt;
+
+      return {
+        owner: {
+          variant: "package_message",
+          messageId,
+          sequence,
+          localPackageId: pkg.id,
+          postprocessActionId,
+          lockGeneration: args.body.sessionId,
+        },
+        payload: {
+          stepId: scratchStepId(),
+          prompt,
+        },
+      };
+    },
     db,
     runId: args.runId,
     body: { content: args.body.content, attachments: [] },

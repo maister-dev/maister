@@ -42,6 +42,7 @@ import { knowledgeRevisionReadPolicyCte } from "./knowledge-query-policy";
 import { knowledgeConflictEdges } from "./knowledge-conflict-query";
 
 import {
+  isSpaceCompanyKnowledgeEnabled,
   lockSpaceKnowledgeRead,
   recordSpaceKnowledgeRead,
 } from "@/lib/spaces/knowledge-disclosure";
@@ -82,12 +83,24 @@ export async function getKnowledgeRecord(
       await resolveKnowledgePrincipal(tx, principal, "knowledge:read");
       if (selected) {
         const { rows } = await tx.execute(
-          sql`SELECT project_id FROM brain_items WHERE id=${selector.recordId}`,
+          sql`SELECT project_id, company_id FROM brain_items WHERE id=${selector.recordId}`,
         );
         const projectId = rows[0]?.project_id;
+        const companyId = rows[0]?.company_id;
 
-        if (typeof projectId !== "string" || !selected.includes(projectId))
+        if (typeof projectId === "string") {
+          if (!selected.includes(projectId))
+            throw unavailableKnowledgeReference();
+        } else if (
+          projectId === null &&
+          typeof companyId === "string" &&
+          spaceRead
+        ) {
+          if (!(await isSpaceCompanyKnowledgeEnabled(tx, spaceRead.turnId)))
+            throw unavailableKnowledgeReference();
+        } else {
           throw unavailableKnowledgeReference();
+        }
       }
       const result = await readKnowledgeRecord(tx, principal, selector);
 

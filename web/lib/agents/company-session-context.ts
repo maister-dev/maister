@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { AmbientMemoryBundle } from "@/lib/brain/ambient-context";
 import type { KnowledgeAccessWalk } from "@/lib/brain/knowledge-restrictions";
 import type { Db } from "@/lib/execution-host/db";
 import type { Run } from "@/lib/db/schema";
@@ -26,7 +27,13 @@ import { resolveAgentConfig } from "./config";
 import { scheduledRequestBlock } from "./scheduled-request";
 import { companyReplacementTriggerSource } from "./company-trigger-reservation";
 
-import { assertNativeRunKnowledgeInputsInTransaction } from "@/lib/brain/knowledge-execution-access";
+import { resolveAmbientMemoryEnabled } from "@/lib/brain/ambient-config";
+import { assembleAmbientMemoryContext } from "@/lib/brain/ambient-context";
+import { MAX_QUERY_CHARS } from "@/lib/brain/hybrid-search";
+import {
+  assertNativeRunKnowledgeInputsInTransaction,
+  recordNativeRunSourcesInTransaction,
+} from "@/lib/brain/knowledge-execution-access";
 import { inspectKnowledgeEvidenceReference } from "@/lib/brain/knowledge-reference";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { runs, runSessions, platformAcpRunners } from "@/lib/db/schema";
@@ -37,6 +44,7 @@ import {
   expandExecutionPolicy,
   executionPolicySchema,
 } from "@/lib/runs/execution-policy";
+import { truncateUtf16 } from "@/lib/utf8";
 
 const log = pino({
   name: "agents:company-session-context",
@@ -269,4 +277,155 @@ export function buildCompanyAgentPrompt(
   if (recurring) sections.push(recurring);
 
   return sections.join("\n\n");
+}
+
+export function buildCompanyAmbientQuery(args: {
+  objective?: string | null;
+  expectedOutcome?: string | null;
+  targetIds?: readonly string[] | null;
+  input?: unknown;
+}): string {
+  const parts: string[] = [];
+
+  if (typeof args.objective === "string" && args.objective.trim().length > 0) {
+    parts.push(args.objective.trim());
+  }
+  if (
+    typeof args.expectedOutcome === "string" &&
+    args.expectedOutcome.trim().length > 0
+  ) {
+    parts.push(args.expectedOutcome.trim());
+  }
+  if (Array.isArray(args.targetIds) && args.targetIds.length > 0) {
+    const joined = args.targetIds
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0)
+      .join(" ");
+
+    if (joined.length > 0) {
+      parts.push(joined);
+    }
+  }
+  if (typeof args.input === "string") {
+    const trimmed = args.input.trim();
+
+    if (trimmed.length > 0) {
+      parts.push(trimmed);
+    }
+  } else if (args.input !== null && args.input !== undefined) {
+    const serialized = JSON.stringify(args.input);
+
+    if (serialized && serialized !== "{}" && serialized !== "[]") {
+      parts.push(serialized);
+    }
+  }
+
+  return truncateUtf16(parts.join("\n"), MAX_QUERY_CHARS);
+}
+
+export async function assembleCompanySpecialistAmbientContext(args: {
+  db: Db;
+  companyId: string;
+  runId: string;
+  nodeAttemptId: string | null;
+  agentId: string;
+  userId: string | null;
+  brainContext: boolean | null;
+  objectiveInput: {
+    objective?: string | null;
+    expectedOutcome?: string | null;
+    targetIds?: readonly string[] | null;
+    input?: unknown;
+  };
+}): Promise<AmbientMemoryBundle | null> {
+  const policy = await resolveAmbientMemoryEnabled(args.db, {
+    projectId: null,
+    runOverride: args.brainContext,
+  });
+
+  if (!policy.effective) {
+    log.debug(
+      {
+        runId: args.runId,
+        nodeAttemptId: args.nodeAttemptId,
+        companyId: args.companyId,
+        skippedReason: "ambient_disabled",
+      },
+      "[CompanySessionContext.ambient] ambient memory skipped",
+    );
+
+    return null;
+  }
+
+  const queryText = buildCompanyAmbientQuery({
+    objective: args.objectiveInput.objective,
+    expectedOutcome: args.objectiveInput.expectedOutcome,
+    targetIds: args.objectiveInput.targetIds,
+    input: args.objectiveInput.input,
+  });
+
+  if (queryText.length === 0) {
+    log.debug(
+      {
+        runId: args.runId,
+        nodeAttemptId: args.nodeAttemptId,
+        companyId: args.companyId,
+        skippedReason: "empty_query",
+      },
+      "[CompanySessionContext.ambient] ambient memory skipped",
+    );
+
+    return null;
+  }
+
+  const bundle = await assembleAmbientMemoryContext({
+    db: args.db,
+    anchor: args.nodeAttemptId
+      ? {
+          surface: "company_flow",
+          companyId: args.companyId,
+          runId: args.runId,
+          nodeAttemptId: args.nodeAttemptId,
+        }
+      : {
+          surface: "company_agent",
+          companyId: args.companyId,
+          runId: args.runId,
+        },
+    actor: {
+      type: "agent",
+      id: args.agentId,
+      agentId: args.agentId,
+      userId: args.userId,
+    },
+    queryText,
+    companyScope: { companyId: args.companyId },
+    persistSnapshot: true,
+  });
+
+  if (bundle.facts.length > 0 && bundle.restrictions.length > 0) {
+    await args.db.transaction(async (tx) => {
+      await recordNativeRunSourcesInTransaction(
+        tx,
+        args.runId,
+        bundle.restrictions,
+        args.nodeAttemptId ?? undefined,
+      );
+    });
+  }
+
+  log.info(
+    {
+      runId: args.runId,
+      nodeAttemptId: args.nodeAttemptId,
+      companyId: args.companyId,
+      snapshotId: bundle.snapshotId,
+      factCount: bundle.facts.length,
+      retrievalMode: bundle.retrievalMode,
+      skippedReason: bundle.skippedReason ?? null,
+    },
+    "[CompanySessionContext.ambient] company specialist ambient context prepared",
+  );
+
+  return bundle;
 }

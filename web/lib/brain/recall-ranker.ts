@@ -13,6 +13,7 @@ import {
   buildTrigramRankSql,
   fuseRrfRankings,
   HYBRID_RANKER_VERSION,
+  MAX_VECTOR_COSINE_DISTANCE,
   normalizeSearchQuery,
   type HybridLegName,
   type RrfLegCandidate,
@@ -177,6 +178,7 @@ async function rankOwnedItems(
     const nRaw = sql.raw(String(q.dimensions));
     const modelLit = sql.raw(`'${q.model.replace(/'/g, "''")}'`);
     const queryVec = toVectorLiteral(q.queryEmbedding);
+    const maxDist = sql.raw(String(MAX_VECTOR_COSINE_DISTANCE));
     const vecRows = await db.execute(sql`
       WITH knn AS (
         SELECT item_id,
@@ -193,7 +195,10 @@ async function rankOwnedItems(
         LIMIT ${legLimit}
       ),
       vec AS (
-        SELECT item_id, MIN(dist) AS dist FROM knn GROUP BY item_id
+        SELECT item_id, MIN(dist) AS dist
+        FROM knn
+        GROUP BY item_id
+        HAVING MIN(dist) <= ${maxDist}
       )
       SELECT i.id, i.kind, i.title, i.content, i.tags,
              i.confidence::float8 AS confidence,
@@ -341,6 +346,7 @@ async function rankIndexedChunks(
     const nRaw = sql.raw(String(q.dimensions));
     const modelLit = sql.raw(`'${q.model.replace(/'/g, "''")}'`);
     const queryVec = toVectorLiteral(q.queryEmbedding);
+    const maxDist = sql.raw(String(MAX_VECTOR_COSINE_DISTANCE));
     const vecRows = await db.execute(sql`
       WITH knn AS (
         SELECT chunk_id,
@@ -359,7 +365,10 @@ async function rankIndexedChunks(
         LIMIT ${legLimit}
       ),
       vec AS (
-        SELECT chunk_id, MIN(dist) AS dist FROM knn GROUP BY chunk_id
+        SELECT chunk_id, MIN(dist) AS dist
+        FROM knn
+        GROUP BY chunk_id
+        HAVING MIN(dist) <= ${maxDist}
       )
       SELECT c.id, c.kind, c.title, c.content, c.path, c.stable_id,
              c.source_range, c.updated_at,

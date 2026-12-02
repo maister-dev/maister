@@ -20,12 +20,15 @@ import {
   buildSafeHighlightSnippet,
   buildTrigramPredicateSql,
   buildTrigramRankSql,
+  MAX_VECTOR_COSINE_DISTANCE,
+  normalizeRrfScore,
   normalizeSearchQuery,
   RRF_K,
   RRF_SCORE_SCALE,
   RRF_WEIGHTS,
   tryEmbedQueryWithFallback,
   type HighlightSnippetSegment,
+  type HybridLegName,
   type RetrievalMode,
 } from "./hybrid-search";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
@@ -129,6 +132,26 @@ export async function searchKnowledge(
   input: KnowledgeSearch,
   spaceRead?: SpaceKnowledgeRead,
 ): Promise<KnowledgePage> {
+  const { page } = await searchKnowledgeWithScores(
+    db,
+    principal,
+    input,
+    spaceRead,
+  );
+
+  return page;
+}
+
+/** Internal ambient helper returning normalized RRF scores alongside the public page without altering CBKnowledgeSummary. */
+export async function searchKnowledgeWithScores(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  input: KnowledgeSearch,
+  spaceRead?: SpaceKnowledgeRead,
+): Promise<{
+  page: KnowledgePage;
+  scoresById: ReadonlyMap<string, number>;
+}> {
   const startedAt = Date.now();
   const parsed = knowledgeSearchSchema.safeParse(input);
 
@@ -176,7 +199,12 @@ export async function searchKnowledge(
         )
           throw unavailableKnowledgeReference();
 
-        if (selected.length === 0) return { items: [], nextCursor: null };
+        if (selected.length === 0) {
+          return {
+            page: { items: [], nextCursor: null },
+            scoresById: new Map<string, number>(),
+          };
+        }
       }
       const consumer = await lockKnowledgeReadConsumer(tx, principal);
       const identity = await resolveKnowledgePrincipal(
@@ -205,6 +233,7 @@ export async function searchKnowledge(
 
       let rows: Array<Record<string, unknown>>;
       let upper: string;
+      const activeLegs: HybridLegName[] = [];
 
       if (!hasQuery) {
         const cursor =
@@ -261,6 +290,10 @@ export async function searchKnowledge(
           const policy = knowledgeReadPolicyCte(identity, selection);
           const vecLegLimit = Math.max(filters.limit * 10, 200);
 
+          if (embedResult?.mode === "hybrid") activeLegs.push("vector");
+          if (tsQuery !== null) activeLegs.push("fts");
+          if (!normalized.isEmpty) activeLegs.push("trigram");
+
           const vecLegSql =
             embedResult?.mode === "hybrid"
               ? (() => {
@@ -269,6 +302,7 @@ export async function searchKnowledge(
                     `'${embedResult.model.replace(/'/g, "''")}'`,
                   );
                   const queryVec = toVectorLiteral(embedResult.vector);
+                  const maxDist = sql.raw(String(MAX_VECTOR_COSINE_DISTANCE));
 
                   return sql`
                     SELECT e.item_id AS id,
@@ -278,6 +312,7 @@ export async function searchKnowledge(
                     WHERE e.embedding_model = ${modelLit}
                       AND e.embedding_dimensions = ${nRaw}
                     GROUP BY e.item_id
+                    HAVING MIN((e.vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})) <= ${maxDist}
                     ORDER BY rnk ASC
                     LIMIT ${vecLegLimit}
                   `;
@@ -356,6 +391,7 @@ export async function searchKnowledge(
       }
 
       const items: KnowledgeSearchSummaryDto[] = [];
+      const scoresById = new Map<string, number>();
       const disclosed: Parameters<
         typeof recordSpaceKnowledgeRead
       >[3][number][] = [];
@@ -421,6 +457,14 @@ export async function searchKnowledge(
           break;
         }
         items.push(summary);
+        if (hasQuery && row.score_scaled !== undefined) {
+          const rawRrf = Number(row.score_scaled) / RRF_SCORE_SCALE;
+
+          scoresById.set(
+            summary.id,
+            normalizeRrfScore(rawRrf, activeLegs, RRF_K, RRF_WEIGHTS),
+          );
+        }
         if (spaceRead)
           disclosed.push({
             ...baseSummary,
@@ -472,9 +516,12 @@ export async function searchKnowledge(
       );
 
       return {
-        items,
-        nextCursor,
-        ...(items.length > 0 ? { retrievalMode } : {}),
+        page: {
+          items,
+          nextCursor,
+          ...(items.length > 0 ? { retrievalMode } : {}),
+        },
+        scoresById,
       };
     });
   } catch (error) {

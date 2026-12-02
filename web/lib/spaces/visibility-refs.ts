@@ -4,7 +4,7 @@ import type { SessionUser } from "@/lib/authz";
 import type { SpaceDb } from "./access";
 import type { SpaceDiscussionVisibilityRef } from "./types";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { evaluateSpaceReferenceAccess, hasProjectActionInTx } from "./access";
 import { spaceUuidSchema } from "./schemas";
@@ -58,6 +58,58 @@ export async function evaluateVisibilityRefForViewer(
     });
 
     if (!canRead || !ref.knowledgeRestrictions) return canRead;
+
+    try {
+      await authorizeSourceRestrictions(
+        tx,
+        { kind: "user", userId: viewer.id },
+        ref.knowledgeRestrictions,
+        {
+          visited: [],
+          remaining: 256,
+        },
+      );
+
+      return true;
+    } catch (error) {
+      if (
+        isMaisterError(error) &&
+        (error.code === "PRECONDITION" || error.code === "UNAUTHORIZED")
+      )
+        return false;
+      throw error;
+    }
+  }
+
+  if (ref.sourceKind === "company_knowledge") {
+    if (ref.projectId !== null) return false;
+
+    const revision = parsePositiveIntRevision(ref.sourceRevision);
+
+    if (revision === null) return false;
+    if (!ref.knowledgeRestrictions || ref.knowledgeRestrictions.length === 0)
+      return false;
+
+    const ownerCheck = await tx.execute(
+      sql`SELECT project_id, company_id FROM brain_items WHERE id = ${ref.sourceId} LIMIT 1`,
+    );
+    const ownerRow = ownerCheck.rows[0];
+
+    if (
+      !ownerRow ||
+      ownerRow.project_id !== null ||
+      typeof ownerRow.company_id !== "string"
+    )
+      return false;
+
+    const canRead = await evaluateSpaceReferenceAccess(tx, viewer, {
+      refKind: "knowledge",
+      projectId: null,
+      targetId: ref.sourceId,
+      targetRevision: revision,
+    });
+
+    if (!canRead) return false;
 
     try {
       await authorizeSourceRestrictions(

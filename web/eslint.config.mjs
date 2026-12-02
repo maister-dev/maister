@@ -41,7 +41,8 @@ const librarianGovernedImports = {
     "brain/knowledge-write-types",
   ],
   "read-models.ts": ["brain/knowledge-restrictions"],
-  "runtime.ts": ["brain/knowledge-disclosure"],
+  "retrieval.ts": ["brain/ambient-context", "brain/hybrid-search"],
+  "runtime.ts": ["brain/ambient-context", "brain/knowledge-disclosure"],
   "vault-routes.ts": [
     "agent-memory-vault/commands",
     "agent-memory-vault/http",

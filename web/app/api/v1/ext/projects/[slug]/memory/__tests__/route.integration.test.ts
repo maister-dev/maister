@@ -41,10 +41,19 @@ vi.mock("@/lib/db/client", async (orig) => {
   return { ...actual, getDb: () => dbRef };
 });
 
+let getEmbeddingClientThrow: unknown = null;
+
 vi.mock("@/lib/brain/openai-compatible", async (orig) => {
   const actual = await orig<typeof import("@/lib/brain/openai-compatible")>();
 
-  return { ...actual, getBrainEmbeddingClient: async () => fakeClient };
+  return {
+    ...actual,
+    getBrainEmbeddingClient: async () => {
+      if (getEmbeddingClientThrow) throw getEmbeddingClientThrow;
+
+      return fakeClient;
+    },
+  };
 });
 
 let GET: typeof import("@/app/api/v1/ext/projects/[slug]/memory/route").GET;
@@ -206,6 +215,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  getEmbeddingClientThrow = null;
   fakeClient = makeClient();
 });
 
@@ -633,5 +643,48 @@ describe("ext memory routes (T4.2)", () => {
     });
 
     expect(res.status).toBe(422);
+  });
+
+  it("recall degrades cleanly to lexical-only when embeddings are unconfigured (CONFIG)", async () => {
+    const projectId = await seedBrainProject(dbRef);
+    const slug = String(
+      (
+        await dbRef.execute(
+          sql`SELECT slug FROM projects WHERE id = ${projectId}`,
+        )
+      ).rows[0]?.slug,
+    );
+
+    await retain(
+      projectId,
+      { kind: "lesson", content: "lexical fallback migration note" },
+      {},
+      { db: dbRef, client: fakeClient },
+    );
+
+    getEmbeddingClientThrow = new MaisterError(
+      "CONFIG",
+      "Embedding provider is not configured",
+    );
+
+    const token = await issueToken(
+      { projectId, name: "lex-reader", scopes: ["memory:read"] },
+      dbRef,
+    );
+
+    const res = await GET(getReq(slug, "q=migration", token.secret), {
+      params: Promise.resolve({ slug }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(body.items.length).toBeGreaterThanOrEqual(1);
+    const snap = await dbRef.execute(
+      sql`SELECT retrieval_mode, embedding_model FROM brain_snapshots WHERE project_id = ${projectId}`,
+    );
+
+    expect(snap.rows[0]?.retrieval_mode).toBe("lexical-only");
+    expect(snap.rows[0]?.embedding_model).toBeNull();
   });
 });

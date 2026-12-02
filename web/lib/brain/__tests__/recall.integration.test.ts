@@ -237,7 +237,9 @@ describe("recall — hybrid ranking (T4.1)", () => {
       limit: 10,
     });
 
-    expect(hits.map((h) => h.content)).toEqual([NEAR, MID, FAR]);
+    // NEAR (dist=0.0) and MID (dist=0.4) pass the cosine-distance cutoff,
+    // while orthogonal FAR (dist=1.0, zero lexical overlap) is excluded.
+    expect(hits.map((h) => h.content)).toEqual([NEAR, MID]);
     // exactly one embed (the query); NEVER a completion at read (E-6)
     expect(embedCalls).toBe(1);
     expect(completeCalls).toBe(0);

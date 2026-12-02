@@ -362,7 +362,7 @@ flowchart TD
 ### Phase 3: Invisible-by-Default Ambient Context Injection *(Wave 3 — Lanes C & D)*
 > Exit Gate: All 4 agent classes inject bounded, deduplicated, provenance-tracked ambient memory out of the box with zero manual switches, strict RBAC/source-disclosure preservation, persisted `brain_snapshots`, deployment wiring complete, and all migrated + new integration tests green.
 
-- [ ] **Task 12: Inheritance defaults, lexical-first Brain activation, shared `AmbientMemoryBundle` assembler & deployment wiring (TDD)** *(Wave 3 — Lane C, prerequisite for T13–T15)* (depends on 8)
+- [x] **Task 12: Inheritance defaults, lexical-first Brain activation, shared `AmbientMemoryBundle` assembler & deployment wiring (TDD)** *(Wave 3 — Lane C, prerequisite for T13–T15)* (depends on 8)
   - **Spec Ref**: ADR-232, SDD Deployment Touchpoints.
   - **RED** (Vitest `unit` + `integration` — `web/lib/brain/__tests__/ambient-context.integration.test.ts` & migrated `availability.test.ts` + `brain-enable-gate.integration.test.ts`):
     - Write failing tests for:
@@ -378,7 +378,7 @@ flowchart TD
   - **Logging**: `[AmbientContext.resolvePolicy]` DEBUG `{ projectId, runOverride, projectDefault, platformDefault, effective }`; `[AmbientContext.assemble]` INFO `{ surface, runId, turnId, factCount, renderedChars, retrievalMode, snapshotId }`, WARN on fail-open `{ surface, reason, durationMs }`.
   - **Files**: `web/lib/brain/ambient-config.ts`, `web/lib/brain/ambient-context.ts`, `web/lib/brain/ambient.ts`, `web/lib/brain/availability.ts`, `web/lib/brain/guard.ts`, `web/lib/brain/policy.ts`, `web/app/api/projects/[slug]/settings/route.ts`, `.env.example`, `compose.yml`, `compose.production.yml`, `web/lib/brain/__tests__/ambient-context.integration.test.ts`, `web/lib/brain/__tests__/availability.test.ts`, `web/app/api/projects/[slug]/settings/__tests__/brain-enable-gate.integration.test.ts`.
 
-- [ ] **Task 13: Ambient injection for Flow runs, Scratch runs, and Project standalone agents (TDD)** *(Wave 3 — Lane C)* (depends on 12)
+- [x] **Task 13: Ambient injection for Flow runs, Scratch runs, and Project standalone agents (TDD)** *(Wave 3 — Lane C)* (depends on 12)
   - **Spec Ref**: ADR-232, SDD Contract Table D.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/ambient-runs-and-scratch.integration.test.ts` + migrated `ambient.integration.test.ts`):
     - Write failing tests for:
@@ -393,7 +393,7 @@ flowchart TD
   - **Logging**: `[FlowRunnerAgent.ambient]`, `[ScratchService.ambient]`, `[AgentLaunch.ambient]` DEBUG `{ runId, nodeAttemptId, scratchMessageId, enabled, skippedReason }`, INFO `{ runId, snapshotId, factCount, retrievalMode }`.
   - **Files**: `web/lib/services/runs.ts`, `web/lib/flows/graph/runner-graph.ts`, `web/lib/flows/runner-agent.ts`, `web/lib/scratch-runs/service.ts`, `web/lib/scratch-runs/launch.ts`, `web/lib/agents/launch.ts`, `web/lib/brain/__tests__/ambient-runs-and-scratch.integration.test.ts`, `web/lib/brain/__tests__/ambient.integration.test.ts`.
 
-- [ ] **Task 14: Ambient injection for Platform & Company Specialists (agent + company flow) (TDD)** *(Wave 3 — Lane C)* (depends on 12)
+- [x] **Task 14: Ambient injection for Platform & Company Specialists (agent + company flow) (TDD)** *(Wave 3 — Lane C)* (depends on 12)
   - **Spec Ref**: ADR-232, SDD Contract Table D.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/ambient-company-specialists.integration.test.ts`):
     - Write failing tests for:
@@ -407,7 +407,7 @@ flowchart TD
   - **Logging**: `[CompanySessionContext.ambient]` DEBUG `{ runId, companyId, assignmentId, targetCount, retrievalMode }`, INFO `{ runId, companyId, snapshotId, factCount, disclosedRestrictions }`, WARN on revoked/skipped authority.
   - **Files**: `web/lib/agents/company-session-context.ts`, `web/lib/agents/company-agent-launch.ts`, `web/lib/agents/company-flow-session-context.ts`, `web/lib/agents/launch.ts`, `web/lib/flows/runner-agent.ts`, `web/lib/brain/__tests__/ambient-company-specialists.integration.test.ts`.
 
-- [ ] **Task 15: Proactive ambient blending for Personal Librarian & Space Librarian + ESLint fence update (TDD)** *(Wave 3 — Lane D, parallel with T13–T14)* (depends on 12)
+- [x] **Task 15: Proactive ambient blending for Personal Librarian & Space Librarian + ESLint fence update (TDD)** *(Wave 3 — Lane D, parallel with T13–T14)* (depends on 12)
   - **Spec Ref**: ADR-232, SDD Contract Tables D & E.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/ambient-librarians.integration.test.ts`):
     - Write failing tests covering critical **policy-axis interactions**:

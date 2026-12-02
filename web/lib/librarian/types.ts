@@ -4,6 +4,7 @@ export type LibrarianSubject = {
   projectSlug?: string;
   taskIds?: string[];
   runId?: string;
+  includeWorkspaceKnowledge?: boolean;
 };
 
 export const LIBRARIAN_TURN_FAILURE_REASONS = [

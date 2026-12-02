@@ -580,7 +580,7 @@ describe("canonical engine consumer contracts retained from the generic launcher
         .where(eq(schema.runs.id, launched.runId));
 
       expect(run.executionPolicy).toEqual({ preset: "supervised" });
-      expect(run.brainContext).toBe(brainContext ?? null);
+      expect(run.brainContext).toBe(brainContext ?? true);
     }
     const denied = await configuredEngineCase("policy-denied");
 

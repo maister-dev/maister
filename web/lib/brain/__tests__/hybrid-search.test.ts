@@ -8,6 +8,8 @@ import {
   buildSafeTsQueryInput,
   fuseRrfRankings,
   HYBRID_RANKER_VERSION,
+  MAX_VECTOR_COSINE_DISTANCE,
+  normalizeRrfScore,
   normalizeSearchQuery,
   resetHybridSearchCircuitBreaker,
   RRF_K,
@@ -256,6 +258,20 @@ describe("fuseRrfRankings", () => {
     ]);
 
     expect(selected.map((item) => item.id)).toEqual(["trigram-1"]);
+  });
+
+  it("normalizeRrfScore matches fuseRrfRankings normalization and defines a strict cosine cutoff below orthogonal 1.0", () => {
+    expect(MAX_VECTOR_COSINE_DISTANCE).toBeGreaterThan(0);
+    expect(MAX_VECTOR_COSINE_DISTANCE).toBeLessThan(1);
+
+    const activeLegs = ["vector", "fts", "trigram"] as const;
+    const rawRank1Vec = RRF_WEIGHTS.vector / (RRF_K + 1);
+    const score = normalizeRrfScore(rawRank1Vec, activeLegs);
+
+    expect(score).toBeGreaterThan(0.5);
+    expect(score).toBeLessThan(1);
+    expect(normalizeRrfScore(0, activeLegs)).toBe(0);
+    expect(normalizeRrfScore(-1, activeLegs)).toBe(0);
   });
 });
 

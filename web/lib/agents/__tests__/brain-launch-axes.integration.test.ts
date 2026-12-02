@@ -212,7 +212,7 @@ describe("ADR-122 run-launch brain_context persistence (T5.3)", () => {
     expect(await runBrainContext(result.runId)).toBe(true);
   });
 
-  it("persists NULL (inherit) when the launch omits the option", async () => {
+  it("snapshots the resolved ambient memory default (true) when the launch omits the option", async () => {
     const agentId = await seedAgent();
 
     const result = await launchAgentRun({
@@ -224,9 +224,7 @@ describe("ADR-122 run-launch brain_context persistence (T5.3)", () => {
 
     if ("deduped" in result) throw new Error("unexpected dedup");
 
-    // null = inherit the flow/agent default at ambient-inject time (defaults
-    // OFF in Sub-project A) — NOT false, so a later default flip is honored.
-    expect(await runBrainContext(result.runId)).toBeNull();
+    expect(await runBrainContext(result.runId)).toBe(true);
   });
 });
 

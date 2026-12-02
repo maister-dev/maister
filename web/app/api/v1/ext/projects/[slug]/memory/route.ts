@@ -15,7 +15,11 @@ import {
 import { recall, writeBrainSnapshot } from "@/lib/brain/recall";
 import { RANKER_VERSION } from "@/lib/brain/recall-ranker";
 import { retain } from "@/lib/brain/retain";
-import { getBrainEmbeddingClient } from "@/lib/brain/openai-compatible";
+import { tryEmbedQueryWithFallback } from "@/lib/brain/hybrid-search";
+import {
+  getBrainEmbeddingClient,
+  type OpenAiCompatibleClient,
+} from "@/lib/brain/openai-compatible";
 import { recallInstallationBrain } from "@/lib/agents/installation-brain";
 import { privateJson } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
@@ -195,10 +199,31 @@ export async function GET(
 
         const { q, limit, kinds, minConfidence } = recallQuery(req.nextUrl);
 
-        const client = await getBrainEmbeddingClient(db);
+        let client: OpenAiCompatibleClient | undefined;
+
+        try {
+          client = await getBrainEmbeddingClient(db);
+        } catch (err) {
+          if (!isMaisterError(err) || err.code !== "CONFIG") throw err;
+        }
+
+        const embedResult = client
+          ? await tryEmbedQueryWithFallback(q, {
+              circuitBreakerKey: `brain-recall:${client.version}`,
+              getClient: async () => client!,
+            })
+          : null;
+        const retrievalMode =
+          embedResult?.mode === "hybrid" ? "hybrid" : "lexical-only";
+        const embeddingModel =
+          embedResult?.mode === "hybrid" ? embedResult.model : null;
+
         const items = await recall(ctx.projectId, q, {
           db,
-          client,
+          ...(client ? { client } : {}),
+          ...(embedResult?.mode === "hybrid"
+            ? { queryEmbedding: embedResult.vector }
+            : {}),
           limit,
           kinds: kinds.length > 0 ? kinds : undefined,
           minConfidence,
@@ -215,7 +240,8 @@ export async function GET(
           actorId,
           trigger: "explicit",
           query: q,
-          embeddingModel: client.model,
+          retrievalMode,
+          embeddingModel,
           returnedItems: items.map((i) =>
             i.tier === "owned"
               ? { tier: "owned", itemId: i.itemId, score: i.score }

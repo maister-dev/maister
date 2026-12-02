@@ -201,6 +201,7 @@ export const SPACE_DISCUSSION_SOURCE_KINDS = [
   "board",
   "repo_file",
   "brain",
+  "company_knowledge",
   "artifact",
   "discussion",
   "reference",

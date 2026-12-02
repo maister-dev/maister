@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
@@ -8,7 +9,9 @@ import type { LibrarianPromptVariant } from "./prompt-owner";
 import type { ComposerMessage } from "./composer";
 import type { LibrarianSubject } from "./types";
 
-import { and, desc, eq, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -54,7 +57,12 @@ import {
   type LibrarianTurnEnd,
 } from "./turn-end";
 import { ensureLibrarianWorkspace } from "./workspace";
-import { retrieveLibrarianContext } from "./retrieval";
+import {
+  isAmbientMemoryEnabledForLibrarian,
+  isPurePersonalMemoryDirective,
+  prefetchLibrarianWorkspaceBrain,
+  retrieveLibrarianContext,
+} from "./retrieval";
 import { LIBRARIAN_SUMMARY_INSTRUCTIONS } from "./summary";
 
 import {
@@ -69,13 +77,22 @@ import {
   librarianConversations,
   librarianMessages,
   librarianTurns,
+  projects,
   runSessions,
   runs,
+  users,
 } from "@/lib/db/schema";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { isMaisterError } from "@/lib/errors";
+import {
+  formatAmbientPromptBlock,
+  type AmbientFact,
+  type AmbientMemoryBundle,
+  type AmbientScope,
+} from "@/lib/brain/ambient-context";
 import { canonicalKnowledgeRestrictions } from "@/lib/brain/knowledge-disclosure";
 import { knowledgeRestrictionsSchema } from "@/lib/company/types";
+import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 
 const log = pino({
   name: "librarian.runtime",
@@ -187,6 +204,7 @@ async function prepareStart(
   db: Db,
   turnId: string,
   now: Date,
+  prefetchedWorkspace: AmbientMemoryBundle | null,
 ): Promise<PreparedStart | StartRefusal> {
   return db.transaction(async (tx) => {
     const [ref] = await tx
@@ -301,6 +319,10 @@ async function prepareStart(
           ].join("\n\n")
         : message.body,
     };
+    const subject =
+      turn.variant === "summary"
+        ? null
+        : ((message.subject ?? null) as LibrarianSubject | null);
     const retrieved = await retrieveLibrarianContext(tx, {
       ownerId: ref.userId,
       segmentId: turn.segmentId,
@@ -308,11 +330,133 @@ async function prepareStart(
       forgetGeneration: locked.conversation.forgetGeneration,
       historyGeneration: locked.conversation.historyGeneration,
       useMemory: locked.conversation.memoryEnabledNextSegment,
+      queryText: message.body,
+      includeWorkspaceKnowledge: subject?.includeWorkspaceKnowledge ?? true,
     });
-    const subject =
-      turn.variant === "summary"
-        ? null
-        : ((message.subject ?? null) as LibrarianSubject | null);
+
+    let workspaceKnowledgeBlock: string | null = null;
+    let workspaceRestrictions: KnowledgeAccessRestriction[] = [];
+    let workspaceSnapshotPayload: {
+      query: string;
+      queryHash: string;
+      retrievalMode: "hybrid" | "lexical-only";
+      embeddingModel: string | null;
+      returnedItems: AmbientMemoryBundle["returnedItems"];
+      renderedChars: number;
+      scopeCounts: Record<AmbientScope, number>;
+    } | null = null;
+
+    if (
+      turn.variant === "owner_message" &&
+      prefetchedWorkspace &&
+      prefetchedWorkspace.facts.length > 0 &&
+      subject?.includeWorkspaceKnowledge !== false &&
+      !isPurePersonalMemoryDirective(message.body, subject)
+    ) {
+      const [ownerRow] = await tx
+        .select({ role: users.role })
+        .from(users)
+        .where(eq(users.id, ref.userId))
+        .limit(1);
+      const visibleIds = ownerRow
+        ? await getVisibleProjectIds(ref.userId, ownerRow.role, tx)
+        : [];
+      const visibleProjects =
+        visibleIds.length > 0
+          ? await tx
+              .select({
+                id: projects.id,
+                slug: projects.slug,
+                brainEnabled: projects.brainEnabled,
+                ambientMemoryEnabled: projects.ambientMemoryEnabled,
+              })
+              .from(projects)
+              .where(inArray(projects.id, visibleIds))
+          : [];
+      const subjectProjectId =
+        typeof subject?.projectSlug === "string" &&
+        subject.projectSlug.length > 0
+          ? (visibleProjects.find((p) => p.slug === subject.projectSlug)?.id ??
+            null)
+          : null;
+      const ambientEnabled = await isAmbientMemoryEnabledForLibrarian(
+        tx,
+        subjectProjectId,
+      );
+
+      if (ambientEnabled) {
+        const eligibleProjectIds = new Set(
+          visibleProjects
+            .filter((p) => p.brainEnabled && p.ambientMemoryEnabled !== false)
+            .map((p) => p.id),
+        );
+        const verifiedFacts: AmbientFact[] = [];
+
+        for (const fact of prefetchedWorkspace.facts) {
+          if (
+            fact.scope === "project" &&
+            (!fact.ownerId || !eligibleProjectIds.has(fact.ownerId))
+          ) {
+            continue;
+          }
+          if (fact.restrictions.length > 0) {
+            const checked = await visibleLibrarianCapture(tx, ref.userId, {
+              schemaVersion: 2,
+              state: "complete",
+              generation: 1,
+              restrictions: [...fact.restrictions],
+            });
+
+            if (checked === null) continue;
+          }
+          verifiedFacts.push(fact);
+        }
+
+        if (verifiedFacts.length > 0) {
+          const formatted = formatAmbientPromptBlock(verifiedFacts);
+
+          if (formatted.includedFacts.length > 0) {
+            const includedKeys = new Set(
+              formatted.includedFacts.map((f) => f.itemKey),
+            );
+            const scopeCounts: Record<AmbientScope, number> = {
+              personal: 0,
+              project: 0,
+              company: 0,
+              vault: 0,
+            };
+
+            for (const f of formatted.includedFacts) {
+              scopeCounts[f.scope] += 1;
+            }
+
+            workspaceKnowledgeBlock = formatted.promptBlock;
+            workspaceRestrictions = formatted.includedFacts.flatMap(
+              (f) => f.restrictions,
+            );
+            workspaceSnapshotPayload = {
+              query: prefetchedWorkspace.query,
+              queryHash: prefetchedWorkspace.queryHash,
+              retrievalMode:
+                prefetchedWorkspace.retrievalMode === "hybrid" &&
+                prefetchedWorkspace.embeddingModel !== null
+                  ? "hybrid"
+                  : "lexical-only",
+              embeddingModel:
+                prefetchedWorkspace.retrievalMode === "hybrid"
+                  ? prefetchedWorkspace.embeddingModel
+                  : null,
+              returnedItems: prefetchedWorkspace.returnedItems.filter((item) =>
+                includedKeys.has(item.itemKey),
+              ),
+              renderedChars: formatted.renderedChars,
+              scopeCounts,
+            };
+          }
+        }
+      }
+    }
+
     const composed = composeLibrarianContext({
       instructions:
         turn.variant === "summary"
@@ -327,6 +471,7 @@ async function prepareStart(
       current,
       summaries: turn.variant === "summary" ? [] : retrieved.summaries,
       memoryItems: turn.variant === "summary" ? [] : retrieved.memoryItems,
+      workspaceKnowledgeBlock,
       maxChars: librarianConfig().contextMaxChars,
     });
     const [session] = await tx
@@ -346,6 +491,7 @@ async function prepareStart(
     const restrictions = canonicalKnowledgeRestrictions([
       ...currentRestrictions,
       ...answeredQuestions.sources,
+      ...workspaceRestrictions,
       ...composed.messageIds.flatMap(
         (id) => retrieved.sourceMessages.get(id) ?? [],
       ),
@@ -394,6 +540,31 @@ async function prepareStart(
       authzFingerprint: fingerprint,
       contextEpoch: epoch,
     });
+    if (workspaceSnapshotPayload) {
+      await tx.execute(sql`
+        INSERT INTO brain_snapshots (
+          id, project_id, company_id, run_id, node_attempt_id,
+          surface, librarian_turn_id, space_discussion_turn_id,
+          scratch_message_id, scratch_turn_seq,
+          actor_type, actor_id, trigger,
+          query, query_hash, retrieval_mode, embedding_model,
+          returned_items, rendered_chars, scope_counts, ranker_version
+        )
+        VALUES (
+          ${randomUUID()}, NULL, NULL, NULL, NULL,
+          'librarian', ${turnId}, NULL,
+          NULL, NULL,
+          'user', ${ref.userId}, 'ambient',
+          ${workspaceSnapshotPayload.query}, ${workspaceSnapshotPayload.queryHash},
+          ${workspaceSnapshotPayload.retrievalMode}, ${workspaceSnapshotPayload.embeddingModel},
+          ${JSON.stringify(workspaceSnapshotPayload.returnedItems)}::jsonb,
+          ${workspaceSnapshotPayload.renderedChars},
+          ${JSON.stringify(workspaceSnapshotPayload.scopeCounts)}::jsonb,
+          'hybrid-rrf-v2'
+        )
+        ON CONFLICT DO NOTHING
+      `);
+    }
     const deadlineAt = new Date(
       now.getTime() + librarianConfig().turnMaxMinutes * 60_000,
     );
@@ -563,7 +734,18 @@ export async function startLibrarianTurn(
 ): Promise<void> {
   const db = deps.db ?? (getDb() as unknown as Db);
   const now = (deps.now ?? (() => new Date()))();
-  const prepared = await prepareStart(db, turnId, now);
+  const prefetchedWorkspace = await prefetchLibrarianWorkspaceBrain(
+    db,
+    turnId,
+  ).catch((err) => {
+    log.warn(
+      { turnId, err: err instanceof Error ? err.message : String(err) },
+      "[LibrarianRetrieval.ambient] workspace Brain prefetch failed open",
+    );
+
+    return null;
+  });
+  const prepared = await prepareStart(db, turnId, now, prefetchedWorkspace);
 
   if ("refused" in prepared) {
     log.warn({ turnId, reason: prepared.reason }, "librarian turn not started");
