@@ -517,3 +517,51 @@ jobs:
           MAISTER_MCP_QUALIFICATION_IMAGE: maister-ab:ci
           MAISTER_MCP_QUALIFICATION_PUBLIC_FILTER_IMAGE: ""
         run: pnpm --filter maister-web test:qualification lib/execution-host/__tests__/assigned-host-mcp.qualification.test.ts
+
+  execution-stage-d-artifacts:
+    name: Stage D signed supervisor artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Verify two builds and boot the Linux OCI entry point
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$fixture_dir"' EXIT
+          openssl genpkey -algorithm ED25519 -out "$fixture_dir/private.pem"
+          chmod 600 "$fixture_dir/private.pem"
+          openssl pkey -in "$fixture_dir/private.pem" -pubout -out "$fixture_dir/release-verification.pem"
+          for build in 1 2; do
+            pnpm --filter @maister/supervisor package:release \
+              --release 0.0.1 --revision "$GITHUB_SHA" \
+              --output-dir "$fixture_dir/releases" --signing-key-file "$fixture_dir/private.pem"
+          done
+          node scripts/verify-supervisor-release-pair.mjs \
+            "$fixture_dir/releases" "$fixture_dir/release-verification.pem" "$GITHUB_SHA"
+          candidates=("$fixture_dir/releases"/*)
+          candidate="${candidates[0]}"
+          archives=("$candidate"/*.tar.gz)
+          cp "$fixture_dir/release-verification.pem" "$candidate/release-verification.pem"
+          docker build --file deploy/maister-supervisor.release.Dockerfile \
+            --build-arg "ARCHIVE=${archives[0]##*/}" --tag maister-stage-d-artifact:ci "$candidate"
+          docker run --rm --network none maister-stage-d-artifact:ci --release-info \
+            | node --input-type=module -e '
+                import assert from "node:assert/strict";
+                import { readFileSync } from "node:fs";
+                const observed = JSON.parse(readFileSync(0, "utf8"));
+                assert.equal(observed.buildId, process.argv[1]);
+                assert.equal(observed.revision, process.env.GITHUB_SHA);
+                assert.equal(observed.target.split("-")[0], "linux");
+                console.log(JSON.stringify(observed));
+              ' "${candidate##*/}"
