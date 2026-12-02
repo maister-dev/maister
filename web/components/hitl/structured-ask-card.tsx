@@ -253,7 +253,7 @@ function AskContext({
   );
 }
 
-function AnsweredAsk({
+export function AnsweredAsk({
   title,
   schema,
   answer,
@@ -262,7 +262,13 @@ function AnsweredAsk({
 }: {
   title: string;
   schema: StructuredAsk;
-  answer: StructuredAskAnswer;
+  answer: Omit<StructuredAskAnswer, "attribution"> & {
+    attribution?: (
+      Pick<HumanAnswerAttribution, "answeredVia" | "ownerUserId"> & {
+        tokenLabel?: string;
+      }
+    ) | null;
+  };
   runId?: string;
   requestKey: string;
 }): ReactElement {

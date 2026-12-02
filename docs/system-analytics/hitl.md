@@ -1155,6 +1155,7 @@ type}`; the stage `type` MUST be resolved by compiling each distinct flow
 
 **R1-07.** An eligible personal review decision must satisfy all ordinary review guards. Plan-review parents/children, restart and dirty-worktree mutation remain on their existing session paths. A live gate chat, stale fingerprints or outstanding required dirty resolution refuses adoption.
 
+The project Run's decision history reads accepted Structured Ask answers and ordinary review decisions from their canonical HITL records. It requires current Run transcript and source disclosure on every page. Only answers with stored human provenance appear. Each entry identifies the responder by current display name or retained user ID, shows the recorded answer and optional note, and marks personal-token submissions. Dynamic selections use the current viewer's lookup authority. The history dates the request separately from the answer and uses the native acceptance timestamp where available. It retains an accepted answer even if delivery has yet to settle.
 
 ## Expectations
 
