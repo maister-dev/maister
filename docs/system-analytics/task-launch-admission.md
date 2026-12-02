@@ -1,5 +1,7 @@
 # Task launch admission
 
+The [Stage D extension](execution-host-placement.md) describes the designed outbound-host behavior.
+
 ## Purpose
 
 **Implemented — ADR-200.** Own explicit execution authority for a task revision, separately from its qualification assessment. Qualification remains the automatic root decision; a session-authenticated human Launch is a one-shot manual decision. [Persistence](../db/task-launch-domain.md) defines storage; qualification value/publication remains owned by [task qualification](task-qualification.md). Validation is local; the active implementation plan records outstanding combined qualification. This status does not imply a production upgrade.

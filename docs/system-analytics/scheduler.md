@@ -1,5 +1,7 @@
 # Scheduler service domain
 
+The [Stage D extension](execution-host-placement.md) describes the designed outbound-host behavior.
+
 ## Purpose
 
 This domain (**Implemented**) covers MAIster's unified background clock: a

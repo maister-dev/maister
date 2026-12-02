@@ -1,5 +1,7 @@
 # Execution hosts domain
 
+The [Stage D extension](execution-host-channel.md) describes the designed outbound-host behavior.
+
 **Current preparation boundary:** [agent workspace preparation](agent-preparation.md) owns the implemented durable preparation claim, baseline, first-command handoff and shared physical disposal fence. The execution/result contracts below continue after that boundary. Local validation does not establish deployed or live-provider qualification.
 
 > **Status: Implemented foundations; stabilization in progress** (AB-01–17 below).
@@ -1485,7 +1487,7 @@ poison index and snapshot. The scheduler head read omits the reverse seek.
 the boundary and snapshot. [C18 PostgreSQL coverage](../../web/lib/execution-host/events/__tests__/lag-read-model.integration.test.ts)
 exercises reverse navigation from a third page and an empty continuation.
 
-## Anonymized Active Slots telemetry and operational stop (Implemented — ADR-233)
+## Anonymized Active Slots telemetry and operational stop (Implemented — ADR-238)
 
 To preserve global concurrency governance and stuck-slot recovery without
 exposing private scratch contents to global administrators:
@@ -1559,7 +1561,7 @@ See [the governing contract](waits.md).
 
 - Decision: [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces);
   amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres);
-  anonymized private-scratch Active Slots & stop (Implemented): [ADR-233](../decisions/adr-233.md).
+  anonymized private-scratch Active Slots & stop (Implemented): [ADR-238](../decisions/adr-238.md).
 - ERD: [`../db/execution-hosts-domain.md`](../db/execution-hosts-domain.md);
   column reference: [`../database-schema.md`](../database-schema.md#execution-host-tables-implemented--adr-166-migration-0130).
 - Wire: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml)

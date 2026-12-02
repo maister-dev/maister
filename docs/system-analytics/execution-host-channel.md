@@ -1,0 +1,59 @@
+# Outbound execution-host delivery
+
+**Status:** Designed under [ADR-238](../decisions/adr-238.md).
+
+## Purpose
+
+Enrolled supervisors use an authenticated outbound channel to the Web instance. WSS and HTTPS long polling share an operation vocabulary and the durable recovery contract.
+
+## Domain entities
+
+PostgreSQL owns delivery session, generation, gateway, expiry, consumer claim and canonical ingest cursor. SQLite owns boot-independent host/store identity, command receipts, local event acknowledgement and runtime objects. Attempts, sessions and bounded transfer tickets are short-lived and scoped. [Consolidated ERD](../db/erd.dbml)
+
+## State machine
+
+A compatible offer can activate a reconciling lease. An activated lease publishes eligibility once continuity and readiness are proved. A handover fences the old generation in the same transaction that activates its successor. Authenticated incompatibility remains an observation without a delivery lease.
+
+## Process flows
+
+The live host prefers WSS and can switch to HTTPS after authenticated same-origin negotiation establishes an upgrade-only refusal. It keeps one receive outstanding during execution. Both modes prioritize cancellation, human input and receipts over bulk traffic. A reconnect first reconciles the committed command ID and payload digest, then resumes events and acknowledges contiguous progress. Byte ranges use a bounded data lane under the applicable authorization and integrity contract.
+
+### Wire and retry rules
+
+Use the [HTTPS contract](../api/execution-host-channel.openapi.yaml) and [WSS frames](../api/async/execution-host-channel.asyncapi.yaml) under the single HTTPS origin on port 443. The [operation inventory](../../runtime/execution-host-operations.json) names every direct transport method, its authority, owner, direction, effective profile, request deadline and allowed outcome on interruption. Reserve the stand operations for their existing direct authority. Use the existing operation-specific body and response validation before dispatch or durable ingestion, then apply the outer [channel schema](../../runtime/execution-host-channel.schema.json). The wire argument array carries only serializable operation arguments in transport order. Local call options, abort signals, streams, callbacks and byte bodies are excluded. The adapter supplies local cancellation and binds an independent, digest-checked byte range to a ticket. Unknown names, unexpected direction and unavailable operations fail before the effect handler.
+
+The connector proves machine identity with a short-lived Ed25519 proof bound to the instance, credential generation, request method and path, action, nonce and exact request-body digest. Web records nonce use before mutating. A retry uses fresh proof and the same durable attempt identifier. Activation and handover also bind the expected lease, chosen mode, ephemeral successor key and applicable socket attachment. The candidate key proves an idempotent recovery of the same activation after a lost response. Web increments the lease generation only for a new activation. Web uses database time for the 15-second lease, renewed every 5 seconds. A probe authenticates and negotiates while leaving the existing lease untouched.
+
+Limit a hello to 32 KiB, a control message to 1 MiB, a held receive response to 32 messages, and a host send batch to 64 messages with a 2 MiB cap per HTTP body or receive response. Admission uses the intersection of negotiated wire version, supported capabilities and active mode. The minimum project profile includes host and runner checks, workspace preparation and reads, the supported session lifecycle, HITL, cancellation, byte ranges, receipts and outbox replay/ACK. Recovery can issue reads, cancellation and HITL during reconciliation. On both modes a bounded transfer of at most 8 MiB per range uses independent buffering and request concurrency. The TLS proxy keeps the next receive deliverable while a range is in progress.
+
+| Observation | Response and retry |
+|---|---|
+| Invalid shape or exceeded size | `400 invalid_frame` or `413 message_too_large`. Fix the request. No effect is accepted. |
+| Invalid proof, wrong instance or withdrawn authority | `401 invalid_host_proof`, `403 instance_mismatch`, `403 host_revoked` or `403 resource_forbidden`. TLS validation fails at the connector. These do not activate a fallback lease. |
+| Stale fence, duplicate receive or different content | `409 stale_generation`, `409 receive_already_held`, `409 attempt_digest_conflict` or `409 command_digest_conflict`. Recover current lease ownership or reject the new content. |
+| Host refused authenticated negotiation | `426 incompatible_wire_version` or `426 required_profile_unsupported`. The authenticated response includes supported versions and produces an inventory observation. |
+| Flow control or shutdown | `429 channel_overloaded` or `503 gateway_draining` with Retry-After. Confirm ownership and preserve the original receipt or replay cursor on retry. |
+| Host reply was lost after delivery | Reconcile the original command and digest with its owner. A byte or HTTP acknowledgement alone cannot authorize another effect. |
+| Upgrade refused by proxy | Retry within the bounded negotiation budget. Use polling only after a fresh same-origin authenticated offer confirms a compatible profile. Record the observed status and return to WSS through two successful cooled probes. |
+
+## Expectations
+
+- **HCH-01:** WSS and authenticated HTTPS use the same command types, scopes, receipts and one generation-fenced delivery lease across Web replicas. D-C/E.
+- **HCH-02:** Require durable domain application and matching host evidence before retiring the receipt. After host acceptance, a lost reply leaves the command pending reconciliation. Recover the original owner, command ID, payload digest and receipt across sleep or Web restart. Stable replay yields one execution and result. D-C.
+- **HCH-03:** Commit the contiguous PG cursor, deliver its absolute ACK, commit it in SQLite, then advance PG lastAckConfirmedSequence only on a matching host confirmation. D-C/E.
+- **HCH-04:** On both modes, scoped Git/object ranges have byte, concurrency and time limits. Under throttled transfer, human input and a separate cancellation reach durable host acceptance within the §2a control budget. Observe the actual child responding or retiring and record the separate completion time. D-C/E.
+- **HCH-05:** Unsupported required operations exclude new Runs on that mode. A bound Run waiting for an optional operation retains its owner/debit and completes the operation on the next capable channel or follows its original deadline. D-E.
+
+## Edge cases
+
+- **EDGE-HCH-01:** An eligible connector switches modes after blocked Upgrade. Bad TLS, failed authentication and incompatible protocol produce distinct refusals. Late responses and duplicate connections cannot send commands. D-D/E.
+- **EDGE-HCH-03:** Lose a confirmed ACK reply and resend the same watermark on either mode. A stale consumer, ahead watermark, wrong stream or old generation cannot advance the confirmed cursor. D-C/E.
+- **EDGE-HCH-02:** Rotate a credential during accepted work, then revoke while a read is open. Fence the old generation, stop further disclosure and retain original receipts and slot ownership for authorized reconciliation. D-D.
+
+## Linked artifacts
+
+- [Host command ownership](execution-hosts.md)
+- [Event ledger](execution-event-plane.md)
+- [Object integrity](execution-runtime-objects.md)
+- [Existing direct supervisor API](../api/supervisor.openapi.yaml)
+- [Stage D traceability](execution-host-stage-d-traceability.md)

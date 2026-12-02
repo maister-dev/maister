@@ -1,0 +1,45 @@
+# Execution-host placement and capacity
+
+**Status:** Designed under [ADR-238](../decisions/adr-238.md).
+
+## Purpose
+
+Place newly admitted eligible project work on a pinned or available supervisor while retaining stable ownership across preparation, resume and recovery.
+
+## Domain entities
+
+A scoped request envelope shares its ID with the accepted task intent. A policy and witness freeze the request, and a concrete host becomes binding in the scheduler claim. The reservation transfers to the existing assignment slot record. Existing task-launch, Run, assignment and workspace owners remain authoritative. [Consolidated ERD](../db/erd.dbml)
+
+## State machine
+
+A source-pending request reserves the ordinary task, with no host or pool debit. Once source and current authority are verified, acceptance records the immutable intent. A feasible scheduler claim attaches the host and reserved Run ID, then the Run transaction transfers its provisional debit. Positive quiescence releases the debit. Ambiguous delivery retains it.
+
+## Process flows
+
+Board, external API, MCP and scheduled admissions converge on the same request identity. The scheduler ranks feasible requests under the existing lock and rechecks assignment, eligibility, readiness and limits. It rotates equal-ranked Flow and Agent pools for the same last slot and wakes after a committed release or readiness change. The claim pins shared-worktree children and re-entry to the retained owner. Company and Librarian admission use their existing authorities.
+
+### Wire compatibility
+
+An omitted placement inherits at submission. A legacy host ID explicitly pins. Stage D accepts an additional closed policy through the [v2 launch codec](../../runtime/task-launch-v2.schema.json). Select the v2 HTTP representation using its media type on create, preview, cancel, replace and read. The corresponding write sends that Content-Type. Web returns Vary on Accept. MCP projects the same v2 launch and receipt shapes while preserving the current tool grammar for legacy calls. The scoped request key persists the HTTP or MCP operation receipt separately from the mutable status representation. A replay reauthorizes disclosure and returns the saved response. A v1-only reader gets a typed 406 on a v2-only request. An unrepresentable v1 write fails before creating a reservation. Legacy settings preserve the existing ETag and null inheritance while their preference remains representable.
+
+## Expectations
+
+- **HPL-01:** Board, API, MCP and scheduled project acceptance preserve the resolved policy and verified immutable inputs. Accepted Auto exposes its intent and a nullable concrete owner until the slot transaction binds it. Explicit pins and shared-worktree affinity survive replay. D-A/B.
+- **HPL-04:** The common request ID and ordinary task reservation exist before source verification. Public revision increases on promotion and later intent transitions. A matching new grant advances the request automatically. Pre-acceptance receipts omit accepted fields. Versioned status, cancel and replace authorize the same Location.
+- **HPL-02:** Under the scheduler lock recheck grant, negotiated operations, runner, drain, pressure and host/global limits. Commit one unique debit and owner before preparation. Two workers use two one-slot hosts while excess work waits. D-B.
+- **HPL-03:** Release or a fresh eligible host wakes the queue past blocked pins. Both equal-ranked backlogged pools alternate when contending on a single host. Other hosts progress independently. Active/resumed owners retain affinity. Company and Librarian keep their existing separate authorities. D-A/B/C.
+
+## Edge cases
+
+- **EDGE-HPL-03:** Race immediate and source-pending requests with the same key or different actors on one task, legacy Run admission, concurrent lane, deadline, cancel and replacement. Assert one logical reservation and truthful V1/V2 replay, including lost promotion response and changed permissions.
+- **EDGE-HPL-04:** Kill a worker between debit and assignment, retry a proven no-effect refusal and park/resume. Under cap shrink, revocation or ambiguous acceptance, assert each pool charge and physical debit by state in the §3 table.
+- **EDGE-HPL-01:** An old writer’s first claim after cutover must fail before any host effect. Populate and restore retained assignments, uncertain commands, queued pins and workspaces, then verify identity, counts, cursor and artifact digest across migration.
+- **EDGE-HPL-02:** Verify predecessor startup refusal with the newer journal. Rehearse compatible rollback before new-format ownership and intake shutdown after it. The compatible reconciler still serves retained owners. A direct-to-outbound transfer preserves the same store and fences the old route.
+
+## Linked artifacts
+
+- [Task launch admission](task-launch-admission.md)
+- [Scheduler](scheduler.md)
+- [Workspaces](workspaces.md)
+- [Existing placement policy](../../web/lib/execution-host/project-preference.ts)
+- [Stage D traceability](execution-host-stage-d-traceability.md)

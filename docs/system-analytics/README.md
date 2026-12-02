@@ -134,6 +134,11 @@ One row per file — this table is the **canonical index** of the folder
 | Work stages | [`work-stages.md`](work-stages.md) | Derived work-stage vocabulary (ADR-170): the pure total `deriveWorkStage` classifier, `blocked` as an attribute, and the batched cross-project read model behind `/work`. |
 | Workspaces | [`workspaces.md`](workspaces.md) | Worktree lifecycle, promotion policy, reconciliation. |
 | Execution hosts        | [`execution-hosts.md`](execution-hosts.md)         | Local execution-host contract (ADR-166, Implemented): durable supervisor host identity + registration policy, per-run epoch-fenced execution assignments, the host-bound command envelope/ledger/receipts FSM, opaque adopted-workspace handles, web-crash and supervisor-restart recovery, legacy-run reporting.                                                                                                                                   |
+| Execution-host enrollment | [Enrollment and project access](execution-host-enrollment.md) | Designed. Machine invitation, credential lifecycle and project readiness. |
+| Outbound execution-host channel | [Outbound delivery](execution-host-channel.md) | Designed. WSS and authenticated HTTPS long polling under one lease. |
+| Execution-host placement | [Placement and capacity](execution-host-placement.md) | Designed. Admission policy, owner and atomic slot accounting. |
+| Execution-host inventory | [Inventory and compatibility](execution-host-inventory.md) | Designed. Host metadata, scope, connected state and readiness. |
+| Stage D execution-host evidence | [Traceability matrix](execution-host-stage-d-traceability.md) | Planned requirements, enforcing tasks and primary tests. |
 | Execution event plane | [`execution-event-plane.md`](execution-event-plane.md) | Durable manager-owned execution event ingestion, host outbox/replay/ACK, ordering, fencing, redaction, and browser projection cutover (ADR-167, Implemented). |
 | ACP context | [`acp-context.md`](acp-context.md) | Context measurement, compaction lifecycle and typed overflow (ADR-215, Implemented). |
 | Execution prompt lifecycle | [`execution-prompt-lifecycle.md`](execution-prompt-lifecycle.md) | Accepted-command async prompt lifecycle, receipt/event reconciliation, serializable prompt handles, typed owners, and restart safety (ADR-167, Implemented). |

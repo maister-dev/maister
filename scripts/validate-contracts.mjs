@@ -19,6 +19,7 @@ const OPENAPI_FILES = [
   "docs/api/external/operations.openapi.yaml",
   "docs/api/web.openapi.yaml",
   "docs/api/supervisor.openapi.yaml",
+  "docs/api/execution-host-channel.openapi.yaml",
   "docs/api/external/stand-connector.openapi.yaml",
   "docs/api/external/github-catalog.openapi.yaml",
   "docs/api/external/skills-sh-search.openapi.yaml",
@@ -34,6 +35,8 @@ const ASYNCAPI_FILES = [
   "docs/api/async/outbound-webhooks.asyncapi.yaml",
   "docs/api/async/supervisor-sse.asyncapi.yaml",
   "docs/api/async/execution-host-events.asyncapi.yaml",
+  "docs/api/async/execution-host-channel.asyncapi.yaml",
+  "docs/api/async/execution-host-inventory.asyncapi.yaml",
   "docs/api/async/web-evaluations.asyncapi.yaml",
   "docs/api/async/web-runs.asyncapi.yaml",
 ];

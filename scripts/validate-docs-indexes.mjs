@@ -83,10 +83,16 @@ export const SPACES_GROUP = {
   traceabilityFile: "multi-project-spaces-traceability.md",
 };
 
+const stageDGroup = COVERAGE_GROUPS["stage-d"];
+
 const ANALYTICS_GROUPS = [
   {
     ...COVERAGE_GROUPS["r3-files-media"],
     traceabilityFile: basename(COVERAGE_GROUPS["r3-files-media"].matrixPath),
+  },
+  {
+    ...stageDGroup,
+    traceabilityFile: basename(stageDGroup.matrixPath),
   },
   {
     ...COVERAGE_GROUPS["company-brain-specialists"],

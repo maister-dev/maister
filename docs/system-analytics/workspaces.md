@@ -1,5 +1,7 @@
 # Workspaces domain
 
+The [Stage D extension](execution-host-placement.md) describes the designed outbound-host behavior.
+
 ## Purpose
 
 A **workspace** is the git worktree where a run executes. Every run

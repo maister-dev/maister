@@ -1,0 +1,36 @@
+# Execution-host inventory and compatibility
+
+**Status:** Designed under [ADR-238](../decisions/adr-238.md).
+
+## Purpose
+
+Show administrators which machines are available and why. Project and owner surfaces see only the fields and counts authorized for their scope.
+
+## Domain entities
+
+The host identity owns a bounded descriptor and last-known observation time. Boot, delivery identity, software build, execution backend, daemon environment and workload environment are distinct fields. Current eligibility is a projection of live authority, negotiated operations, readiness and capacity. [Consolidated ERD](../db/erd.dbml)
+
+## State machine
+
+The inventory distinguishes offline, authenticated incompatible, reconciling and connected. Project-ready is derived for a particular workload. Revoked credentials close access and keep the last observation. A rebuilt or upgraded host preserving its store updates the descriptor under the same host key.
+
+## Process flows
+
+Read the release manifest from the installed artifact and negotiate wire and capabilities independently. Web timestamps each accepted observation. Page by stable key and use scoped SSE with replay authorization. EN and RU settings show mode, fallback reason, occupied and total slots, last contact and actionable readiness. Unknown legacy fields display as unknown, with the observation time that Web actually recorded.
+
+## Expectations
+
+- **HIN-01:** One row distinguishes host/store, boot/session, release/build, backend/version, daemon/workload environments, supported/negotiated protocol and observed time. Upgrade changes build under the original host. D-D.
+- **HIN-02:** EN/RU inventory shows occupied/total, mode, last contact and actionable workload reason. Offline and downlevel hosts retain dated known fields. Project and owner views expose only authorized rows, fields and counts. D-A/D.
+- **HIN-03:** Release qualification binds observed inventory and each result to its installed artifact, real executor and network path. Reject incomplete D-A–E CI or D-F physical receipts and preserve each gate’s actual status.
+
+## Edge cases
+
+- **EDGE-HIN-01:** Authenticated incompatible hosts appear with a reason and get no work. Reject forged observations. On live role demotion close the sensitive stream and clear stale details. D-D.
+
+## Linked artifacts
+
+- [Current inventory screen](../screens/admin/execution-host.md)
+- [Existing collector](../../web/lib/execution-host/admin-status.ts)
+- [Release qualification and acceptance](../../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix)
+- [Stage D traceability](execution-host-stage-d-traceability.md)

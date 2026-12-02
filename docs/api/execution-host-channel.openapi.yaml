@@ -1,0 +1,1944 @@
+openapi: 3.0.3
+info:
+  title: MAIster outbound execution-host channel
+  version: 1.0.0
+  description: Designed under ADR-233. All operations require same-instance TLS. MachineProof never accepts
+    a browser cookie. A command reply asserting acceptance carries the original durable receipt. A
+    generic HTTP response cannot establish execution or negotiation.
+paths:
+  /api/execution-host/v1/challenge:
+    post:
+      operationId: stageDHostChallenge
+      summary: Issue bounded nonce for action and attempt
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChallengeRequest"
+      responses:
+        "200":
+          description: Short-lived nonce
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChallengeResponse"
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+  /api/execution-host/v1/enroll:
+    post:
+      operationId: stageDHostEnroll
+      summary: Consume invitation or recover the same proven redemption
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollRequest"
+      responses:
+        "200":
+          description: Original stable host
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Credential"
+        "201":
+          description: New stable host
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Credential"
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+  /api/execution-host/v1/credentials/rotate:
+    post:
+      operationId: stageDHostRotate
+      summary: Issue, confirm or recover successor credential
+      security:
+        - MachineProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Rotate"
+      responses:
+        "200":
+          description: Rotation state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RotationReply"
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+  /api/execution-host/v1/sessions:
+    post:
+      operationId: stageDHostSession
+      summary: Create observational offer, activate or hand over
+      security:
+        - MachineProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/SessionOffer"
+                - $ref: "#/components/schemas/SessionActivate"
+                - $ref: "#/components/schemas/SessionHandover"
+      responses:
+        "200":
+          description: Offer or original/activated lease
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SessionPlan"
+                  - $ref: "#/components/schemas/ActiveSession"
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+  /api/execution-host/v1/sessions/current:
+    get:
+      operationId: stageDHostCurrentSession
+      summary: Read active lease using the bound ephemeral key
+      security:
+        - MachineProof: []
+      responses:
+        "200":
+          description: Current lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActiveSession"
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: No current delivery lease
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+  /api/execution-host/v1/channel:
+    get:
+      operationId: stageDHostUpgrade
+      summary: Authenticate and upgrade to WSS
+      security:
+        - MachineProof: []
+      responses:
+        "101":
+          description: Upgraded socket. Activation is separate.
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+  /api/execution-host/v1/receive:
+    post:
+      operationId: stageDHostReceive
+      summary: Hold one authenticated receive per generation
+      security:
+        - MachineProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReceiveRequest"
+      responses:
+        "200":
+          description: Command batch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiveResponse"
+        "204":
+          description: Empty receive after at most 25 seconds. Re-arm immediately.
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+  /api/execution-host/v1/send:
+    post:
+      operationId: stageDHostSend
+      summary: Submit current-generation replies, receipts, events and ACK confirmations
+      security:
+        - MachineProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendRequest"
+      responses:
+        "204":
+          description: Processed. Consult command and event receipts for durable authority.
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+  /api/execution-host/v1/transfers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    get:
+      operationId: stageDHostDownload
+      summary: Download bounded authenticated input range
+      security:
+        - MachineProof: []
+      responses:
+        "206":
+          description: Verified range, at most 8 MiB
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Content-Range:
+              required: true
+              schema:
+                type: string
+                minLength: 1
+                maxLength: 128
+            ETag:
+              required: true
+              schema:
+                type: string
+                minLength: 1
+                maxLength: 128
+            Content-Digest:
+              required: true
+              schema:
+                type: string
+                minLength: 1
+                maxLength: 128
+            Repr-Digest:
+              required: true
+              schema:
+                type: string
+                minLength: 1
+                maxLength: 128
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "416":
+          description: Requested range outside ticket or representation
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+      parameters:
+        - name: Range
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+    put:
+      operationId: stageDHostUpload
+      summary: Upload only the range and digest authorized by the transfer ticket
+      security:
+        - MachineProof: []
+      responses:
+        "204":
+          description: Verified range accepted
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Revoked, wrong instance or missing resource authority
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Stale generation, conflicting attempt or duplicate receive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "416":
+          description: Requested range outside ticket or representation
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+      parameters:
+        - name: Content-Range
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: Content-Digest
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: Repr-Digest
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+components:
+  securitySchemes:
+    MachineProof:
+      type: http
+      scheme: bearer
+      bearerFormat: MAIster proof-bound host/session credential
+  schemas:
+    EventAck:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum:
+            - eventAck
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - streamId
+            - throughSequence
+          properties:
+            streamId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            throughSequence:
+              type: string
+              pattern: ^(0|[1-9][0-9]{0,18})$
+    EventAckConfirmed:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum:
+            - eventAckConfirmed
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - streamId
+            - acknowledgedThrough
+          properties:
+            streamId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            acknowledgedThrough:
+              type: string
+              pattern: ^(0|[1-9][0-9]{0,18})$
+    HostCommand:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum:
+            - command
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - operation
+            - arguments
+          properties:
+            operation:
+              type: string
+              enum:
+                - health
+                - capabilities
+                - diagnostics
+                - checkEnvRefs
+                - platformStatus
+                - resolveModelSuggestions
+                - probeMcp
+                - listSessions
+                - listSessionsForRun
+                - acknowledgeRuntimeEvents
+                - readRuntimeEventSpan
+                - getCommandReceipt
+                - getWorkspaceCommandReceipt
+                - retireCommand
+                - prepareMcp
+                - createSession
+                - startPrompt
+                - steer
+                - checkpointSession
+                - deleteSession
+                - adoptWorkspace
+                - deliverInput
+                - cancelPrompt
+                - cancelWorkspaceWorkload
+                - sendWorkspacePreparation
+                - sendWorkspaceMaterialization
+                - sendWorkspaceWorkload
+                - sendWorkspaceGitCommand
+                - sendRetainedWorkspaceCommand
+                - releaseWorkspace
+                - observeWaitWorkspaceHead
+                - workspacePublication
+                - getWorkspace
+                - getWorkspaceStatus
+                - getWorkspaceDiff
+                - getWorkspaceReviewFingerprint
+                - getWorkspaceLog
+                - getWorkspaceRepositoryFiles
+                - getWorkspaceChangePreview
+                - getWorkspacePublicationTarget
+                - getWorkspacePullRequest
+                - observeWorkspaceRevision
+                - resolveWorkspaceRevision
+                - listWorkspaceSourceRefs
+                - getRuntimeObject
+                - reserveRuntimeObject
+                - deleteRuntimeObject
+            arguments:
+              type: array
+              maxItems: 8
+              items: {}
+    HostReply:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum:
+            - reply
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - operation
+            - result
+          properties:
+            operation:
+              type: string
+              enum:
+                - health
+                - capabilities
+                - diagnostics
+                - checkEnvRefs
+                - platformStatus
+                - resolveModelSuggestions
+                - probeMcp
+                - listSessions
+                - listSessionsForRun
+                - acknowledgeRuntimeEvents
+                - readRuntimeEventSpan
+                - getCommandReceipt
+                - getWorkspaceCommandReceipt
+                - retireCommand
+                - prepareMcp
+                - createSession
+                - startPrompt
+                - steer
+                - checkpointSession
+                - deleteSession
+                - adoptWorkspace
+                - deliverInput
+                - cancelPrompt
+                - cancelWorkspaceWorkload
+                - sendWorkspacePreparation
+                - sendWorkspaceMaterialization
+                - sendWorkspaceWorkload
+                - sendWorkspaceGitCommand
+                - sendRetainedWorkspaceCommand
+                - releaseWorkspace
+                - observeWaitWorkspaceHead
+                - workspacePublication
+                - getWorkspace
+                - getWorkspaceStatus
+                - getWorkspaceDiff
+                - getWorkspaceReviewFingerprint
+                - getWorkspaceLog
+                - getWorkspaceRepositoryFiles
+                - getWorkspaceChangePreview
+                - getWorkspacePublicationTarget
+                - getWorkspacePullRequest
+                - observeWorkspaceRevision
+                - resolveWorkspaceRevision
+                - listWorkspaceSourceRefs
+                - getRuntimeObject
+                - getRuntimeObjectContent
+                - openRuntimeObjectContent
+                - reserveRuntimeObject
+                - deleteRuntimeObject
+                - uploadRuntimeObject
+            result: {}
+    HostEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum:
+            - event
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - streamId
+            - sequence
+            - event
+          properties:
+            streamId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            sequence:
+              type: string
+              pattern: ^(0|[1-9][0-9]{0,18})$
+            event:
+              type: object
+              maxProperties: 128
+    HostHeartbeat:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum:
+            - heartbeat
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - observationId
+            - ownerSlots
+          properties:
+            observationId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            ownerSlots:
+              type: integer
+              minimum: 0
+              maximum: 1024
+    HostRefusal:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum:
+            - refusal
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - reason
+            - outcome
+          properties:
+            reason:
+              type: string
+              minLength: 1
+              maxLength: 128
+            outcome:
+              type: string
+              enum:
+                - noEffect
+                - unknown
+                - terminal
+            retryAfterMs:
+              type: integer
+              minimum: 0
+              maximum: 60000
+    HostTransferOffer:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        correlationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum:
+            - transfer
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - transferId
+            - operation
+            - direction
+            - length
+            - offset
+            - sha256
+            - expiresAt
+          properties:
+            transferId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            operation:
+              type: string
+              enum:
+                - getRuntimeObjectContent
+                - openRuntimeObjectContent
+                - uploadRuntimeObject
+            direction:
+              type: string
+              enum:
+                - toHost
+                - toWeb
+            length:
+              type: integer
+              minimum: 1
+              maximum: 8388608
+            offset:
+              type: string
+              pattern: ^(0|[1-9][0-9]{0,18})$
+            sha256:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+            expiresAt:
+              type: string
+              format: date-time
+    ToHostFrame:
+      oneOf:
+        - $ref: "#/components/schemas/EventAck"
+        - $ref: "#/components/schemas/HostCommand"
+        - $ref: "#/components/schemas/HostTransferOffer"
+    ToWebFrame:
+      oneOf:
+        - $ref: "#/components/schemas/EventAckConfirmed"
+        - $ref: "#/components/schemas/HostReply"
+        - $ref: "#/components/schemas/HostEvent"
+        - $ref: "#/components/schemas/HostHeartbeat"
+        - $ref: "#/components/schemas/HostRefusal"
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+        - message
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 128
+        message:
+          type: string
+          minLength: 1
+          maxLength: 512
+        retryAfterMs:
+          type: integer
+          minimum: 0
+          maximum: 60000
+        supportedWireVersions:
+          type: array
+          maxItems: 16
+          items:
+            type: integer
+            minimum: 1
+            maximum: 65535
+    HostHello:
+      type: object
+      additionalProperties: false
+      required:
+        - helloVersion
+        - instanceId
+        - hostKey
+        - bootId
+        - storeId
+        - supportedWireVersions
+        - capabilities
+        - ownerSlots
+        - observationId
+      properties:
+        helloVersion:
+          type: integer
+          minimum: 1
+          maximum: 1
+        instanceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        hostKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+        bootId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        storeId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        supervisor:
+          type: object
+          additionalProperties: false
+          required:
+            - release
+            - buildId
+            - revision
+          properties:
+            release:
+              type: string
+              minLength: 1
+              maxLength: 128
+            buildId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            revision:
+              type: string
+              minLength: 1
+              maxLength: 64
+        backend:
+          type: object
+          additionalProperties: false
+          required:
+            - id
+            - version
+          properties:
+            id:
+              type: string
+              minLength: 1
+              maxLength: 128
+            version:
+              type: string
+              minLength: 1
+              maxLength: 128
+        supportedWireVersions:
+          type: array
+          maxItems: 16
+          items:
+            type: integer
+            minimum: 1
+            maximum: 65535
+          minItems: 1
+          uniqueItems: true
+        capabilities:
+          type: array
+          maxItems: 128
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          uniqueItems: true
+        daemonEnvironment:
+          type: object
+          additionalProperties: false
+          required:
+            - os
+            - version
+            - arch
+          properties:
+            os:
+              type: string
+              minLength: 1
+              maxLength: 128
+            version:
+              type: string
+              minLength: 1
+              maxLength: 128
+            arch:
+              type: string
+              minLength: 1
+              maxLength: 128
+            substrate:
+              type: string
+              minLength: 1
+              maxLength: 128
+        executionEnvironment:
+          type: object
+          additionalProperties: false
+          required:
+            - os
+            - version
+            - arch
+          properties:
+            os:
+              type: string
+              minLength: 1
+              maxLength: 128
+            version:
+              type: string
+              minLength: 1
+              maxLength: 128
+            arch:
+              type: string
+              minLength: 1
+              maxLength: 128
+            substrate:
+              type: string
+              minLength: 1
+              maxLength: 128
+        ownerSlots:
+          type: integer
+          minimum: 0
+          maximum: 1024
+        observationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+    ChallengeRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - action
+        - attemptId
+      properties:
+        instanceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        action:
+          type: string
+          enum:
+            - enroll
+            - authenticate
+            - beginRotation
+            - confirmRotation
+            - recoverRotation
+        attemptId:
+          type: string
+          minLength: 1
+          maxLength: 128
+    ChallengeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - challengeId
+        - nonce
+        - expiresAt
+      properties:
+        instanceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        challengeId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        nonce:
+          type: string
+          minLength: 1
+          maxLength: 128
+        expiresAt:
+          type: string
+          format: date-time
+    EnrollRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - challengeId
+        - attemptId
+        - hostKey
+        - invitation
+        - publicKey
+        - signature
+      properties:
+        instanceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        challengeId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        attemptId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        hostKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+        invitation:
+          type: string
+          minLength: 1
+          maxLength: 512
+        publicKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        signature:
+          type: string
+          minLength: 1
+          maxLength: 256
+    Credential:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - hostId
+        - credentialId
+        - credentialGeneration
+      properties:
+        instanceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        hostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        credentialId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        credentialGeneration:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+    Rotate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - attemptId
+            - challengeId
+            - successorPublicKey
+            - signature
+          properties:
+            kind:
+              type: string
+              enum:
+                - begin
+            attemptId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            challengeId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            successorPublicKey:
+              type: string
+              minLength: 1
+              maxLength: 256
+            signature:
+              type: string
+              minLength: 1
+              maxLength: 256
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - attemptId
+            - challengeId
+            - signature
+          properties:
+            kind:
+              type: string
+              enum:
+                - confirm
+            attemptId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            challengeId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            signature:
+              type: string
+              minLength: 1
+              maxLength: 256
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - attemptId
+            - challengeId
+            - signature
+          properties:
+            kind:
+              type: string
+              enum:
+                - recover
+            attemptId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            challengeId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            signature:
+              type: string
+              minLength: 1
+              maxLength: 256
+    RotationReply:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - attemptId
+            - credentialId
+            - expiresAt
+          properties:
+            kind:
+              type: string
+              enum:
+                - pending
+            attemptId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            credentialId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            expiresAt:
+              type: string
+              format: date-time
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - credential
+          properties:
+            kind:
+              type: string
+              enum:
+                - active
+            credential:
+              $ref: "#/components/schemas/Credential"
+    SessionOffer:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - mode
+        - hello
+      properties:
+        kind:
+          type: string
+          enum:
+            - offer
+        mode:
+          type: string
+          enum:
+            - wss
+            - httpsPoll
+        hello:
+          $ref: "#/components/schemas/HostHello"
+    SessionActivate:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - offerId
+        - attemptId
+        - successorPublicKey
+        - signature
+      properties:
+        kind:
+          type: string
+          enum:
+            - activate
+        offerId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        attemptId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        successorPublicKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        signature:
+          type: string
+          minLength: 1
+          maxLength: 256
+        attachmentId:
+          type: string
+          minLength: 1
+          maxLength: 128
+    SessionHandover:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - offerId
+        - attemptId
+        - expectedGeneration
+        - successorPublicKey
+        - signature
+        - previousProof
+      properties:
+        kind:
+          type: string
+          enum:
+            - handover
+        offerId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        attemptId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        expectedGeneration:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        successorPublicKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        signature:
+          type: string
+          minLength: 1
+          maxLength: 256
+        previousProof:
+          type: string
+          minLength: 1
+          maxLength: 256
+        attachmentId:
+          type: string
+          minLength: 1
+          maxLength: 128
+    SessionPlan:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - offerId
+        - expiresAt
+        - negotiatedWireVersion
+        - effectiveOperations
+        - mode
+      properties:
+        kind:
+          type: string
+          enum:
+            - offer
+        offerId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        expiresAt:
+          type: string
+          format: date-time
+        negotiatedWireVersion:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        effectiveOperations:
+          type: array
+          maxItems: 128
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        mode:
+          type: string
+          enum:
+            - wss
+            - httpsPoll
+    ActiveSession:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - sessionId
+        - generation
+        - activeMode
+        - negotiatedWireVersion
+        - effectiveOperations
+        - heartbeatInterval
+        - serverTime
+      properties:
+        kind:
+          type: string
+          enum:
+            - active
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        activeMode:
+          type: string
+          enum:
+            - wss
+            - httpsPoll
+        negotiatedWireVersion:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        effectiveOperations:
+          type: array
+          maxItems: 128
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        heartbeatInterval:
+          type: integer
+          minimum: 1
+          maximum: 15000
+        serverTime:
+          type: string
+          format: date-time
+    ReceiveRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - pollNonce
+      properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        pollNonce:
+          type: string
+          minLength: 1
+          maxLength: 128
+    ReceiveResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - pollNonce
+        - frames
+      properties:
+        pollNonce:
+          type: string
+          minLength: 1
+          maxLength: 128
+        frames:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/ToHostFrame"
+          minItems: 1
+    SendRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - frames
+      properties:
+        frames:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/ToWebFrame"
+          minItems: 1

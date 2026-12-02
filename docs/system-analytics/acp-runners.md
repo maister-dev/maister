@@ -1,5 +1,7 @@
 # Platform ACP runner catalog domain
 
+The [Stage D extension](execution-host-enrollment.md) describes the designed outbound-host behavior.
+
 See [context window guidance](acp-context.md) for the non-blocking Claude-compatible provider advisory.
 
 ## Purpose
