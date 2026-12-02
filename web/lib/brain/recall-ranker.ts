@@ -5,25 +5,23 @@ import type { BrainItemKind, BrainSourceRef } from "./schema";
 import { sql, type SQL } from "drizzle-orm";
 
 import { toVectorLiteral } from "./codec";
+import {
+  buildFtsMatchPredicateSql,
+  buildFtsRankSql,
+  buildMultilingualTsQuerySql,
+  buildTrigramPredicateSql,
+  buildTrigramRankSql,
+  fuseRrfRankings,
+  HYBRID_RANKER_VERSION,
+  normalizeSearchQuery,
+  type HybridLegName,
+  type RrfLegCandidate,
+  type RrfLegInput,
+} from "./hybrid-search";
 
-// Project Brain (ADR-122, D9) — the RecallRanker seam. Keeps the one thing "buy"
-// does better (recall ranking) swappable behind an interface without moving the
-// system-of-record off Postgres. The default pgvector hybrid implementation
-// (`rank`) is below; this file owns the contract + injection so the rest of the
-// code depends on the seam.
+export const RANKER_VERSION = HYBRID_RANKER_VERSION;
 
-export const RANKER_VERSION = "hybrid-v1";
-
-// Hybrid score weights (tune-on-real-runs). vector similarity dominates; the
-// lexical leg breaks ties and covers items not yet re-embedded mid-reindex; a
-// small confidence term favours higher-confidence memories.
-const RANK_WEIGHTS = { vector: 1.0, lexical: 0.25, confidence: 0.1 } as const;
 const INDEXED_CONFIDENCE = 1;
-
-/** The private vault adapter uses the same semantic and lexical weights. */
-export function hybridRelevance(semantic: SQL, lexical: SQL): SQL {
-  return sql`(${semantic}) * ${RANK_WEIGHTS.vector}::float8 + (${lexical}) * ${RANK_WEIGHTS.lexical}::float8`;
-}
 
 export type RecallRankerDb = {
   execute(query: SQL): Promise<{ rows: Array<Record<string, unknown>> }>;
@@ -32,11 +30,9 @@ export type RecallRankerDb = {
 export interface RecallQuery {
   projectId: string;
   queryText: string;
-  // The query embedding is computed once by the caller (recall.ts) and injected,
-  // so the ranker performs NO LLM/embedding call itself (E-6).
-  queryEmbedding: number[];
-  model: string;
-  dimensions: number;
+  queryEmbedding: number[] | null;
+  model: string | null;
+  dimensions: number | null;
   limit: number;
   kinds?: BrainItemKind[];
   minConfidence?: number;
@@ -78,120 +74,6 @@ export interface RecallRanker {
   rank(db: RecallRankerDb, q: RecallQuery): Promise<RankedBrainItem[]>;
 }
 
-// The default pgvector hybrid ranker: a vector leg (cosine KNN over the ACTIVE
-// generation, cast `vector::vector(N)` to match the per-generation expression
-// HNSW index) + a lexical `tsvector` leg (also covers items not yet re-embedded
-// mid-reindex) + a confidence term. NO LLM at read (E-6). Project-scoped;
-// excludes expired/superseded and other-project rows; de-dupes a multi-split
-// item to its best-scoring segment. `model`/`dimensions` are LITERALS in the
-// vector leg so the planner matches the partial HNSW index at plan time; the
-// query vector is a bound param (a runtime value).
-export const pgVectorRecallRanker: RecallRanker = {
-  version: RANKER_VERSION,
-
-  async rank(db: RecallRankerDb, q: RecallQuery): Promise<RankedBrainItem[]> {
-    const nRaw = sql.raw(String(q.dimensions));
-    const modelLit = sql.raw(`'${q.model.replace(/'/g, "''")}'`);
-    const queryVec = toVectorLiteral(q.queryEmbedding);
-    // Clamp FIRST, then derive the candidate-pool size from the clamped value —
-    // a wild caller limit must never reach a raw SQL LIMIT.
-    const limit = Math.max(1, Math.min(Math.floor(q.limit) || 1, 50));
-    const knnLimit = Math.max(limit * 4, 20);
-    const vecW = sql.raw(String(RANK_WEIGHTS.vector));
-    const lexW = sql.raw(String(RANK_WEIGHTS.lexical));
-    const confW = sql.raw(String(RANK_WEIGHTS.confidence));
-
-    const kindClause =
-      q.kinds && q.kinds.length > 0
-        ? sql` AND i.kind IN (${sql.join(
-            q.kinds.map((k) => sql`${k}`),
-            sql`, `,
-          )})`
-        : sql``;
-    const confClause =
-      q.minConfidence != null
-        ? sql` AND i.confidence >= ${q.minConfidence}`
-        : sql``;
-
-    const res = await db.execute(sql`
-      WITH knn AS (
-        SELECT item_id,
-               (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw}) AS dist
-        FROM brain_embeddings
-        WHERE embedding_model = ${modelLit} AND embedding_dimensions = ${nRaw}
-          -- Scope the candidate pool INSIDE the KNN: without this, the global
-          -- top-K across ALL projects (and expired items) consumes the slots
-          -- and a project can be starved out of its own vector leg.
-          AND EXISTS (
-            SELECT 1 FROM brain_items bi
-            WHERE bi.id = brain_embeddings.item_id
-              AND bi.project_id = ${q.projectId}
-              AND bi.status = 'active' AND bi.visibility = 'owner_grants' AND (bi.source_restrictions IS NULL OR bi.source_restrictions='[]'::jsonb)
-              AND (bi.expires_at IS NULL OR bi.expires_at > now())
-          )
-        ORDER BY (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})
-        LIMIT ${knnLimit}
-      ),
-      vec AS (
-        SELECT item_id, MIN(dist) AS dist FROM knn GROUP BY item_id
-      )
-      SELECT i.id, i.kind, i.title, i.content, i.tags,
-             i.confidence::float8 AS confidence,
-             i.created_at, i.expires_at, i.source_run_id, i.source_gate_kind,
-             ( (1 - COALESCE(v.dist, 1)) * ${vecW}
-               + LEAST(COALESCE(ts_rank(i.tsv, plainto_tsquery('english', ${q.queryText})), 0), 1) * ${lexW}
-               + i.confidence::float8 * ${confW} )::float8 AS score
-      FROM brain_items i
-      LEFT JOIN vec v ON v.item_id = i.id
-      WHERE i.project_id = ${q.projectId}
-        AND i.status = 'active' AND i.visibility = 'owner_grants' AND (i.source_restrictions IS NULL OR i.source_restrictions='[]'::jsonb)
-        AND (i.expires_at IS NULL OR i.expires_at > now())
-        AND (v.item_id IS NOT NULL
-             OR i.tsv @@ plainto_tsquery('english', ${q.queryText}))
-        ${kindClause}
-        ${confClause}
-      ORDER BY score DESC, i.created_at DESC
-      LIMIT ${limit}
-    `);
-
-    const owned: RankedOwnedBrainItem[] = res.rows.map((r) => ({
-      tier: "owned",
-      id: String(r.id),
-      itemId: String(r.id),
-      kind: r.kind as BrainItemKind,
-      title: String(r.title),
-      content: String(r.content),
-      confidence: Number(r.confidence),
-      score: Number(r.score),
-      tags: (r.tags as string[] | null) ?? [],
-      createdAt: r.created_at as Date,
-      expiresAt: (r.expires_at as Date | null) ?? null,
-      provenance: {
-        runId: (r.source_run_id as string | null) ?? null,
-        gateKind: (r.source_gate_kind as string | null) ?? null,
-      },
-    }));
-    const indexed =
-      q.sourceClass === "owned" || (q.kinds && q.kinds.length > 0)
-        ? []
-        : await rankIndexedChunks(db, {
-            ...q,
-            limit,
-            knnLimit,
-            queryVec,
-            nRaw,
-            modelLit,
-            vecW,
-            lexW,
-            confW,
-          });
-
-    return [...owned, ...indexed]
-      .sort((a, b) => b.score - a.score || tierOrder(a) - tierOrder(b))
-      .slice(0, limit);
-  },
-};
-
 function tierOrder(hit: RankedBrainItem): number {
   return hit.tier === "owned" ? 0 : 1;
 }
@@ -200,70 +82,401 @@ function previewOf(content: string): string {
   return content.length <= 400 ? content : `${content.slice(0, 397)}...`;
 }
 
+function toDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+
+  return new Date(String(value));
+}
+
+export const pgVectorRecallRanker: RecallRanker = {
+  version: RANKER_VERSION,
+
+  async rank(db: RecallRankerDb, q: RecallQuery): Promise<RankedBrainItem[]> {
+    const limit = Math.max(1, Math.min(Math.floor(q.limit) || 1, 50));
+    const legLimit = Math.max(limit * 4, 24);
+    const normalized = normalizeSearchQuery(q.queryText);
+    const tsQuery = buildMultilingualTsQuerySql(normalized);
+    const hasVector =
+      q.queryEmbedding !== null &&
+      q.queryEmbedding.length > 0 &&
+      q.model !== null &&
+      q.dimensions !== null &&
+      q.dimensions > 0;
+
+    if (!hasVector && normalized.isEmpty) {
+      return [];
+    }
+
+    const owned = await rankOwnedItems(db, {
+      q,
+      limit,
+      legLimit,
+      normalized,
+      tsQuery,
+      hasVector,
+    });
+
+    const indexed =
+      q.sourceClass === "owned" || (q.kinds && q.kinds.length > 0)
+        ? []
+        : await rankIndexedChunks(db, {
+            q,
+            limit,
+            legLimit,
+            normalized,
+            tsQuery,
+            hasVector,
+          });
+
+    return [...owned, ...indexed]
+      .sort((a, b) => b.score - a.score || tierOrder(a) - tierOrder(b))
+      .slice(0, limit);
+  },
+};
+
+async function rankOwnedItems(
+  db: RecallRankerDb,
+  args: {
+    q: RecallQuery;
+    limit: number;
+    legLimit: number;
+    normalized: ReturnType<typeof normalizeSearchQuery>;
+    tsQuery: ReturnType<typeof buildMultilingualTsQuerySql>;
+    hasVector: boolean;
+  },
+): Promise<RankedOwnedBrainItem[]> {
+  const { q, limit, legLimit, normalized, tsQuery, hasVector } = args;
+  const kindClause =
+    q.kinds && q.kinds.length > 0
+      ? sql` AND i.kind IN (${sql.join(
+          q.kinds.map((k) => sql`${k}`),
+          sql`, `,
+        )})`
+      : sql``;
+  const confClause =
+    q.minConfidence != null
+      ? sql` AND i.confidence >= ${q.minConfidence}`
+      : sql``;
+
+  const baseFilter = sql`
+    i.project_id = ${q.projectId}
+    AND i.status = 'active'
+    AND i.visibility = 'owner_grants'
+    AND (i.source_restrictions IS NULL OR i.source_restrictions = '[]'::jsonb)
+    AND (i.expires_at IS NULL OR i.expires_at > now())
+    ${kindClause}
+    ${confClause}
+  `;
+
+  const rowMap = new Map<string, Record<string, unknown>>();
+  const legs: RrfLegInput[] = [];
+  const activeLegs: HybridLegName[] = [];
+
+  if (hasVector && q.queryEmbedding && q.model && q.dimensions) {
+    activeLegs.push("vector");
+    const nRaw = sql.raw(String(q.dimensions));
+    const modelLit = sql.raw(`'${q.model.replace(/'/g, "''")}'`);
+    const queryVec = toVectorLiteral(q.queryEmbedding);
+    const vecRows = await db.execute(sql`
+      WITH knn AS (
+        SELECT item_id,
+               (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw}) AS dist
+        FROM brain_embeddings
+        WHERE embedding_model = ${modelLit}
+          AND embedding_dimensions = ${nRaw}
+          AND EXISTS (
+            SELECT 1 FROM brain_items i
+            WHERE i.id = brain_embeddings.item_id
+              AND ${baseFilter}
+          )
+        ORDER BY (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})
+        LIMIT ${legLimit}
+      ),
+      vec AS (
+        SELECT item_id, MIN(dist) AS dist FROM knn GROUP BY item_id
+      )
+      SELECT i.id, i.kind, i.title, i.content, i.tags,
+             i.confidence::float8 AS confidence,
+             i.created_at, i.expires_at, i.source_run_id, i.source_gate_kind,
+             (1.0 - v.dist)::float8 AS leg_score
+      FROM vec v
+      JOIN brain_items i ON i.id = v.item_id
+      WHERE ${baseFilter}
+      ORDER BY v.dist ASC, i.created_at DESC, i.id DESC
+    `);
+
+    const items: RrfLegCandidate[] = vecRows.rows.map((r) => {
+      const id = String(r.id);
+
+      rowMap.set(id, r);
+
+      return {
+        id,
+        createdAt: toDate(r.created_at),
+        legScore: Number(r.leg_score),
+      };
+    });
+
+    legs.push({ leg: "vector", items });
+  }
+
+  if (tsQuery !== null) {
+    activeLegs.push("fts");
+    const ftsPred = buildFtsMatchPredicateSql(sql`i.tsv_multi`, tsQuery);
+    const ftsRank = buildFtsRankSql(sql`i.tsv_multi`, tsQuery);
+    const ftsRows = await db.execute(sql`
+      SELECT i.id, i.kind, i.title, i.content, i.tags,
+             i.confidence::float8 AS confidence,
+             i.created_at, i.expires_at, i.source_run_id, i.source_gate_kind,
+             (${ftsRank})::float8 AS leg_score
+      FROM brain_items i
+      WHERE ${baseFilter}
+        AND ${ftsPred}
+      ORDER BY leg_score DESC, i.created_at DESC, i.id DESC
+      LIMIT ${legLimit}
+    `);
+
+    const items: RrfLegCandidate[] = ftsRows.rows.map((r) => {
+      const id = String(r.id);
+
+      if (!rowMap.has(id)) rowMap.set(id, r);
+
+      return {
+        id,
+        createdAt: toDate(r.created_at),
+        legScore: Number(r.leg_score),
+      };
+    });
+
+    legs.push({ leg: "fts", items });
+  }
+
+  if (!normalized.isEmpty) {
+    activeLegs.push("trigram");
+    const trgmPred = buildTrigramPredicateSql(
+      [sql`i.trgm_title`, sql`i.trgm_body`],
+      normalized.trigramQuery,
+    );
+    const trgmRank = buildTrigramRankSql(
+      [sql`i.trgm_title`, sql`i.trgm_body`],
+      normalized.trigramQuery,
+    );
+    const trgmRows = await db.execute(sql`
+      SELECT i.id, i.kind, i.title, i.content, i.tags,
+             i.confidence::float8 AS confidence,
+             i.created_at, i.expires_at, i.source_run_id, i.source_gate_kind,
+             (${trgmRank})::float8 AS leg_score
+      FROM brain_items i
+      WHERE ${baseFilter}
+        AND ${trgmPred}
+      ORDER BY leg_score DESC, i.created_at DESC, i.id DESC
+      LIMIT ${legLimit}
+    `);
+
+    const items: RrfLegCandidate[] = trgmRows.rows.map((r) => {
+      const id = String(r.id);
+
+      if (!rowMap.has(id)) rowMap.set(id, r);
+
+      return {
+        id,
+        createdAt: toDate(r.created_at),
+        legScore: Number(r.leg_score),
+      };
+    });
+
+    legs.push({ leg: "trigram", items });
+  }
+
+  const fused = fuseRrfRankings(legs, { activeLegs }).slice(0, limit);
+
+  return fused.map((hit) => {
+    const r = rowMap.get(hit.id)!;
+
+    return {
+      tier: "owned",
+      id: hit.id,
+      itemId: hit.id,
+      kind: r.kind as BrainItemKind,
+      title: String(r.title),
+      content: String(r.content),
+      confidence: Number(r.confidence),
+      score: hit.score,
+      tags: (r.tags as string[] | null) ?? [],
+      createdAt: toDate(r.created_at),
+      expiresAt: r.expires_at ? toDate(r.expires_at) : null,
+      provenance: {
+        runId: (r.source_run_id as string | null) ?? null,
+        gateKind: (r.source_gate_kind as string | null) ?? null,
+      },
+    };
+  });
+}
+
 async function rankIndexedChunks(
   db: RecallRankerDb,
-  q: RecallQuery & {
+  args: {
+    q: RecallQuery;
     limit: number;
-    knnLimit: number;
-    queryVec: string;
-    nRaw: SQL;
-    modelLit: SQL;
-    vecW: SQL;
-    lexW: SQL;
-    confW: SQL;
+    legLimit: number;
+    normalized: ReturnType<typeof normalizeSearchQuery>;
+    tsQuery: ReturnType<typeof buildMultilingualTsQuerySql>;
+    hasVector: boolean;
   },
 ): Promise<RankedIndexedBrainChunk[]> {
-  const res = await db.execute(sql`
-    WITH knn AS (
-      SELECT chunk_id,
-             (vector::vector(${q.nRaw})) <=> ${q.queryVec}::vector(${q.nRaw}) AS dist
-      FROM brain_embeddings
-      WHERE chunk_id IS NOT NULL
-        AND embedding_model = ${q.modelLit}
-        AND embedding_dimensions = ${q.nRaw}
-        AND EXISTS (
-          SELECT 1 FROM brain_chunks bc
-          JOIN brain_sources bs ON bs.id = bc.source_id AND bs.enabled = true AND bs.chunker_id <> 'native_submission' AND (bs.source_restrictions IS NULL OR bs.source_restrictions='[]'::jsonb)
-          WHERE bc.id = brain_embeddings.chunk_id
-            AND bc.project_id = ${q.projectId}
-        )
-      ORDER BY (vector::vector(${q.nRaw})) <=> ${q.queryVec}::vector(${q.nRaw})
-      LIMIT ${q.knnLimit}
-    ),
-    vec AS (
-      SELECT chunk_id, MIN(dist) AS dist FROM knn GROUP BY chunk_id
-    )
-    SELECT c.id, c.kind, c.title, c.content, c.path, c.stable_id,
-           c.source_range,
-           ( (1 - COALESCE(v.dist, 1)) * ${q.vecW}
-             + LEAST(COALESCE(ts_rank(c.tsv, plainto_tsquery('english', ${q.queryText})), 0), 1) * ${q.lexW}
-             + ${INDEXED_CONFIDENCE} * ${q.confW} )::float8 AS score
-    FROM brain_chunks c
-    JOIN brain_sources s ON s.id = c.source_id AND s.enabled = true AND s.chunker_id <> 'native_submission' AND (s.source_restrictions IS NULL OR s.source_restrictions='[]'::jsonb)
-    LEFT JOIN vec v ON v.chunk_id = c.id
-    WHERE c.project_id = ${q.projectId}
-      AND (v.chunk_id IS NOT NULL
-           OR c.tsv @@ plainto_tsquery('english', ${q.queryText}))
-    ORDER BY score DESC, c.updated_at DESC
-    LIMIT ${q.limit}
-  `);
+  const { q, limit, legLimit, normalized, tsQuery, hasVector } = args;
+  const baseFilter = sql`
+    c.project_id = ${q.projectId}
+    AND s.enabled = true
+    AND s.chunker_id <> 'native_submission'
+    AND (s.source_restrictions IS NULL OR s.source_restrictions = '[]'::jsonb)
+  `;
 
-  return res.rows.map((r) => ({
-    tier: "indexed",
-    id: String(r.id),
-    chunkId: String(r.id),
-    kind: String(r.kind),
-    title: String(r.title),
-    content: String(r.content),
-    preview: previewOf(String(r.content)),
-    confidence: INDEXED_CONFIDENCE,
-    score: Number(r.score),
-    pointer: {
-      sourcePath: String(r.path),
-      stableId: String(r.stable_id),
-      sourceRange: (r.source_range as BrainSourceRef["sourceRange"]) ?? null,
-    },
-  }));
+  const rowMap = new Map<string, Record<string, unknown>>();
+  const legs: RrfLegInput[] = [];
+  const activeLegs: HybridLegName[] = [];
+
+  if (hasVector && q.queryEmbedding && q.model && q.dimensions) {
+    activeLegs.push("vector");
+    const nRaw = sql.raw(String(q.dimensions));
+    const modelLit = sql.raw(`'${q.model.replace(/'/g, "''")}'`);
+    const queryVec = toVectorLiteral(q.queryEmbedding);
+    const vecRows = await db.execute(sql`
+      WITH knn AS (
+        SELECT chunk_id,
+               (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw}) AS dist
+        FROM brain_embeddings
+        WHERE chunk_id IS NOT NULL
+          AND embedding_model = ${modelLit}
+          AND embedding_dimensions = ${nRaw}
+          AND EXISTS (
+            SELECT 1 FROM brain_chunks c
+            JOIN brain_sources s ON s.id = c.source_id
+            WHERE c.id = brain_embeddings.chunk_id
+              AND ${baseFilter}
+          )
+        ORDER BY (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})
+        LIMIT ${legLimit}
+      ),
+      vec AS (
+        SELECT chunk_id, MIN(dist) AS dist FROM knn GROUP BY chunk_id
+      )
+      SELECT c.id, c.kind, c.title, c.content, c.path, c.stable_id,
+             c.source_range, c.updated_at,
+             (1.0 - v.dist)::float8 AS leg_score
+      FROM vec v
+      JOIN brain_chunks c ON c.id = v.chunk_id
+      JOIN brain_sources s ON s.id = c.source_id
+      WHERE ${baseFilter}
+      ORDER BY v.dist ASC, c.updated_at DESC, c.id DESC
+    `);
+
+    const items: RrfLegCandidate[] = vecRows.rows.map((r) => {
+      const id = String(r.id);
+
+      rowMap.set(id, r);
+
+      return {
+        id,
+        createdAt: toDate(r.updated_at),
+        legScore: Number(r.leg_score),
+      };
+    });
+
+    legs.push({ leg: "vector", items });
+  }
+
+  if (tsQuery !== null) {
+    activeLegs.push("fts");
+    const ftsPred = buildFtsMatchPredicateSql(sql`c.tsv_multi`, tsQuery);
+    const ftsRank = buildFtsRankSql(sql`c.tsv_multi`, tsQuery);
+    const ftsRows = await db.execute(sql`
+      SELECT c.id, c.kind, c.title, c.content, c.path, c.stable_id,
+             c.source_range, c.updated_at,
+             (${ftsRank})::float8 AS leg_score
+      FROM brain_chunks c
+      JOIN brain_sources s ON s.id = c.source_id
+      WHERE ${baseFilter}
+        AND ${ftsPred}
+      ORDER BY leg_score DESC, c.updated_at DESC, c.id DESC
+      LIMIT ${legLimit}
+    `);
+
+    const items: RrfLegCandidate[] = ftsRows.rows.map((r) => {
+      const id = String(r.id);
+
+      if (!rowMap.has(id)) rowMap.set(id, r);
+
+      return {
+        id,
+        createdAt: toDate(r.updated_at),
+        legScore: Number(r.leg_score),
+      };
+    });
+
+    legs.push({ leg: "fts", items });
+  }
+
+  if (!normalized.isEmpty) {
+    activeLegs.push("trigram");
+    const trgmPred = buildTrigramPredicateSql(
+      [sql`c.trgm_title`, sql`c.trgm_body`],
+      normalized.trigramQuery,
+    );
+    const trgmRank = buildTrigramRankSql(
+      [sql`c.trgm_title`, sql`c.trgm_body`],
+      normalized.trigramQuery,
+    );
+    const trgmRows = await db.execute(sql`
+      SELECT c.id, c.kind, c.title, c.content, c.path, c.stable_id,
+             c.source_range, c.updated_at,
+             (${trgmRank})::float8 AS leg_score
+      FROM brain_chunks c
+      JOIN brain_sources s ON s.id = c.source_id
+      WHERE ${baseFilter}
+        AND ${trgmPred}
+      ORDER BY leg_score DESC, c.updated_at DESC, c.id DESC
+      LIMIT ${legLimit}
+    `);
+
+    const items: RrfLegCandidate[] = trgmRows.rows.map((r) => {
+      const id = String(r.id);
+
+      if (!rowMap.has(id)) rowMap.set(id, r);
+
+      return {
+        id,
+        createdAt: toDate(r.updated_at),
+        legScore: Number(r.leg_score),
+      };
+    });
+
+    legs.push({ leg: "trigram", items });
+  }
+
+  const fused = fuseRrfRankings(legs, { activeLegs }).slice(0, limit);
+
+  return fused.map((hit) => {
+    const r = rowMap.get(hit.id)!;
+    const content = String(r.content);
+
+    return {
+      tier: "indexed",
+      id: hit.id,
+      chunkId: hit.id,
+      kind: String(r.kind),
+      title: String(r.title),
+      content,
+      preview: previewOf(content),
+      confidence: INDEXED_CONFIDENCE,
+      score: hit.score,
+      pointer: {
+        sourcePath: String(r.path),
+        stableId: String(r.stable_id),
+        sourceRange: (r.source_range as BrainSourceRef["sourceRange"]) ?? null,
+      },
+    };
+  });
 }
 
 // Injection point (SOLID/DIP): callers pass an override for tests or an

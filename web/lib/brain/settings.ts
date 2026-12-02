@@ -104,14 +104,16 @@ async function insertReconcileJobs(
   projectId?: string,
 ): Promise<number> {
   const projectClause = projectId ? sql` AND p.id = ${projectId}` : sql``;
-  const r = await exec.execute(sql`
+  const projectResult = await exec.execute(sql`
     INSERT INTO brain_index_jobs (id, project_id, reason, status)
     SELECT gen_random_uuid()::text, p.id, ${reason}, 'queued'
     FROM projects p
     WHERE p.brain_enabled = true${projectClause}
       AND NOT EXISTS (
         SELECT 1 FROM brain_index_jobs j
-        WHERE j.project_id = p.id AND j.status IN ('queued', 'running')
+        WHERE j.project_id = p.id
+          AND j.source_id IS NULL
+          AND j.status IN ('queued', 'running')
       )
       AND EXISTS (
         SELECT 1 FROM brain_items i
@@ -121,12 +123,43 @@ async function insertReconcileJobs(
             WHERE e.item_id = i.id
               AND e.embedding_model = ${model}
               AND e.embedding_dimensions = ${dimensions}
+              AND e.content_hash = i.content_hash
           )
       )
     RETURNING id
   `);
 
-  return r.rows.length;
+  let companyCount = 0;
+
+  if (!projectId) {
+    const companyResult = await exec.execute(sql`
+      INSERT INTO brain_index_jobs (id, project_id, company_id, reason, status)
+      SELECT gen_random_uuid()::text, NULL, c.id, ${reason}, 'queued'
+      FROM companies c
+      WHERE NOT EXISTS (
+        SELECT 1 FROM brain_index_jobs j
+        WHERE j.company_id = c.id
+          AND j.source_id IS NULL
+          AND j.status IN ('queued', 'running')
+      )
+      AND EXISTS (
+        SELECT 1 FROM brain_items i
+        WHERE i.company_id = c.id AND i.status = 'active'
+          AND NOT EXISTS (
+            SELECT 1 FROM brain_embeddings e
+            WHERE e.item_id = i.id
+              AND e.embedding_model = ${model}
+              AND e.embedding_dimensions = ${dimensions}
+              AND e.content_hash = i.content_hash
+          )
+      )
+      RETURNING id
+    `);
+
+    companyCount = companyResult.rows.length;
+  }
+
+  return projectResult.rows.length + companyCount;
 }
 
 // Public reconcile entry (project brain-enable path): reads the live config and

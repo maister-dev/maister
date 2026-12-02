@@ -426,6 +426,22 @@ describe("recall — review-fix hardening (lexical fallback, KNN scoping, kill s
       recall(disabled, QUERY, { db: ctx.db, client }),
     ).rejects.toMatchObject({ code: "CONFIG" });
   });
+
+  it("degrades transparently to lexical-only when embeddings are unconfigured (no CONFIG throw)", async () => {
+    const itemId = randomUUID();
+
+    await ctx.db.execute(sql`
+      INSERT INTO brain_items (id, project_id, kind, title, content, status, confidence, content_hash)
+      VALUES (${itemId}, ${projectId}, 'lesson', 'Lexical fallback', 'the recall query zzqzz works without embeddings', 'active', 0.5, ${randomUUID()})
+    `);
+
+    const hits = await recall(projectId, QUERY, {
+      db: ctx.db,
+      limit: 10,
+    });
+
+    expect(hits.map((h) => h.id)).toContain(itemId);
+  });
 });
 
 it("legacy project recall does not disclose a record with narrower grants", async () => {

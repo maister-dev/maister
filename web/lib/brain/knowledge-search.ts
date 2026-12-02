@@ -13,10 +13,27 @@ import type { KnowledgeAccessWalk } from "./knowledge-restrictions";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  buildFtsMatchPredicateSql,
+  buildFtsRankSql,
+  buildMultilingualTsQuerySql,
+  buildSafeHighlightSnippet,
+  buildTrigramPredicateSql,
+  buildTrigramRankSql,
+  normalizeSearchQuery,
+  RRF_K,
+  RRF_SCORE_SCALE,
+  RRF_WEIGHTS,
+  tryEmbedQueryWithFallback,
+  type HighlightSnippetSegment,
+  type RetrievalMode,
+} from "./hybrid-search";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
 import {
   decodeKnowledgeCursor,
+  decodeRankedKnowledgeCursor,
   encodeKnowledgeCursor,
+  encodeRankedKnowledgeCursor,
   knowledgeCursorScope,
 } from "./knowledge-cursor";
 import {
@@ -33,6 +50,9 @@ import {
   restrictionsForKnowledgeAccess,
   unavailableKnowledgeReference,
 } from "./knowledge-restrictions";
+import { getBrainEmbeddingClient } from "./openai-compatible";
+import { getBrainSettings, isEmbeddingConfigured } from "./settings";
+import { toVectorLiteral } from "./codec";
 
 import {
   lockSpaceKnowledgeRead,
@@ -48,16 +68,24 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+export type KnowledgeSearchSummaryDto = KnowledgeSummaryDto & {
+  snippet?: readonly HighlightSnippetSegment[];
+};
+
 export type KnowledgePage = Readonly<{
-  items: readonly KnowledgeSummaryDto[];
+  items: readonly KnowledgeSearchSummaryDto[];
   nextCursor: string | null;
+  retrievalMode?: RetrievalMode;
 }>;
 
 function searchSelection(
   input: KnowledgeSearch,
   selected: readonly string[] | null,
 ): SQL {
-  const conditions: SQL[] = [sql`i.status='active'`];
+  const conditions: SQL[] = [
+    sql`i.status='active'`,
+    sql`(i.expires_at IS NULL OR i.expires_at > now())`,
+  ];
 
   if (selected?.length)
     conditions.push(
@@ -71,10 +99,6 @@ function searchSelection(
     conditions.push(sql`i.company_id=${input.owner.companyId}`);
   if (input.owner?.kind === "project")
     conditions.push(sql`i.project_id=${input.owner.projectId}`);
-  if (input.q !== "")
-    conditions.push(
-      sql`strpos(lower(i.title || E'\\n' || i.content),lower(${input.q}))>0`,
-    );
   if (input.kind !== undefined) conditions.push(sql`i.kind=${input.kind}`);
   if (input.confirmation !== undefined)
     conditions.push(
@@ -82,7 +106,11 @@ function searchSelection(
     );
   if (input.freshness !== undefined)
     conditions.push(
-      sql`coalesce((SELECT r.freshness->>'state' FROM brain_record_revisions r WHERE r.record_id=i.id AND r.revision=i.current_revision),'unknown')=${input.freshness}`,
+      sql`coalesce(
+        (SELECT o.state FROM brain_freshness_overrides o WHERE o.record_id=i.id AND o.record_revision=i.current_revision ORDER BY o.override_sequence DESC LIMIT 1),
+        (SELECT r.freshness->>'state' FROM brain_record_revisions r WHERE r.record_id=i.id AND r.revision=i.current_revision),
+        'unknown'
+      )=${input.freshness}`,
     );
   if (input.conflict !== undefined)
     conditions.push(
@@ -101,11 +129,24 @@ export async function searchKnowledge(
   input: KnowledgeSearch,
   spaceRead?: SpaceKnowledgeRead,
 ): Promise<KnowledgePage> {
+  const startedAt = Date.now();
   const parsed = knowledgeSearchSchema.safeParse(input);
 
   if (!parsed.success)
     throw new MaisterError("CONFIG", "Invalid structured knowledge search");
   const { cursor: rawCursor, ...filters } = parsed.data;
+  const hasQuery = filters.q.trim().length > 0;
+
+  // Run embedding HTTP call outside the DB transaction so locks are never held across network IO.
+  const embedResult = hasQuery
+    ? await tryEmbedQueryWithFallback(filters.q, {
+        circuitBreakerKey: "knowledge-search",
+        getClient: async () =>
+          getBrainEmbeddingClient(
+            db as unknown as Parameters<typeof getBrainEmbeddingClient>[0],
+          ),
+      })
+    : null;
 
   try {
     return await db.transaction(async (tx) => {
@@ -114,6 +155,18 @@ export async function searchKnowledge(
       const selected = spaceRead
         ? await lockSpaceKnowledgeRead(tx, spaceRead)
         : null;
+
+      let retrievalMode: RetrievalMode = embedResult?.mode ?? "lexical-only";
+
+      if (!hasQuery) {
+        const settings = await getBrainSettings(
+          tx as unknown as Parameters<typeof getBrainSettings>[0],
+        );
+
+        retrievalMode = isEmbeddingConfigured(settings)
+          ? "hybrid"
+          : "lexical-only";
+      }
 
       if (selected) {
         if (
@@ -131,60 +184,197 @@ export async function searchKnowledge(
         principal,
         "knowledge:read",
       );
+
+      const retrievalScope = hasQuery
+        ? {
+            retrievalMode,
+            embeddingModel: embedResult?.model ?? null,
+            embeddingDimensions: embedResult?.dimensions ?? null,
+          }
+        : undefined;
       const nativeScope = await knowledgeCursorScope(
         tx,
         principal,
         identity,
         filters,
+        retrievalScope,
       );
       const scope = spaceRead
         ? contentDigest({ nativeScope, turnId: spaceRead.turnId, selected })
         : nativeScope;
-      const cursor =
-        rawCursor === undefined
-          ? null
-          : decodeKnowledgeCursor(rawCursor, scope);
-      const upper =
-        cursor?.upper ??
-        String(
-          (
-            await tx.execute(
-              sql`SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
-            )
-          ).rows[0].at,
+
+      let rows: Array<Record<string, unknown>>;
+      let upper: string;
+
+      if (!hasQuery) {
+        const cursor =
+          rawCursor === undefined
+            ? null
+            : decodeKnowledgeCursor(rawCursor, scope);
+
+        upper =
+          cursor?.upper ??
+          String(
+            (
+              await tx.execute(
+                sql`SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
+              )
+            ).rows[0].at,
+          );
+        const policy = knowledgeReadPolicyCte(
+          identity,
+          searchSelection(parsed.data, selected),
         );
-      const policy = knowledgeReadPolicyCte(
-        identity,
-        searchSelection(parsed.data, selected),
-      );
-      const after =
-        cursor === null
-          ? sql`true`
-          : sql`(i.created_at,i.id)<(${cursor.at}::timestamptz,${cursor.id})`;
-      const rows = (
-        await tx.execute(
-          sql`${policy} SELECT i.id,to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at FROM knowledge_readable_records i WHERE i.created_at<=${upper}::timestamptz AND ${after} ORDER BY i.created_at DESC,i.id DESC LIMIT ${filters.limit + 1}`,
-        )
-      ).rows;
-      const items: KnowledgeSummaryDto[] = [];
+        const after =
+          cursor === null
+            ? sql`true`
+            : sql`(i.created_at,i.id)<(${cursor.at}::timestamptz,${cursor.id})`;
+
+        rows = (
+          await tx.execute(
+            sql`${policy} SELECT i.id,to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at FROM knowledge_readable_records i WHERE i.created_at<=${upper}::timestamptz AND ${after} ORDER BY i.created_at DESC,i.id DESC LIMIT ${filters.limit + 1}`,
+          )
+        ).rows;
+      } else {
+        const rankedCursor =
+          rawCursor === undefined
+            ? null
+            : decodeRankedKnowledgeCursor(rawCursor, scope);
+
+        upper =
+          rankedCursor?.upper ??
+          String(
+            (
+              await tx.execute(
+                sql`SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
+              )
+            ).rows[0].at,
+          );
+
+        const normalized = normalizeSearchQuery(filters.q);
+        const tsQuery = buildMultilingualTsQuerySql(normalized);
+
+        if (embedResult?.mode === "lexical-only" && normalized.isEmpty) {
+          rows = [];
+        } else {
+          const selection = sql`${searchSelection(parsed.data, selected)} AND i.created_at<=${upper}::timestamptz`;
+          const policy = knowledgeReadPolicyCte(identity, selection);
+          const vecLegLimit = Math.max(filters.limit * 10, 200);
+
+          const vecLegSql =
+            embedResult?.mode === "hybrid"
+              ? (() => {
+                  const nRaw = sql.raw(String(embedResult.dimensions));
+                  const modelLit = sql.raw(
+                    `'${embedResult.model.replace(/'/g, "''")}'`,
+                  );
+                  const queryVec = toVectorLiteral(embedResult.vector);
+
+                  return sql`
+                    SELECT e.item_id AS id,
+                           DENSE_RANK() OVER (ORDER BY MIN((e.vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})) ASC) AS rnk
+                    FROM brain_embeddings e
+                    JOIN eligible i ON i.id = e.item_id
+                    WHERE e.embedding_model = ${modelLit}
+                      AND e.embedding_dimensions = ${nRaw}
+                    GROUP BY e.item_id
+                    ORDER BY rnk ASC
+                    LIMIT ${vecLegLimit}
+                  `;
+                })()
+              : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
+
+          const ftsLegSql =
+            tsQuery !== null
+              ? sql`
+                  SELECT i.id,
+                         DENSE_RANK() OVER (ORDER BY (${buildFtsRankSql(sql`i.tsv_multi`, tsQuery)}) DESC) AS rnk
+                  FROM eligible i
+                  WHERE ${buildFtsMatchPredicateSql(sql`i.tsv_multi`, tsQuery)}
+                `
+              : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
+
+          const trgmLegSql = !normalized.isEmpty
+            ? sql`
+                SELECT i.id,
+                       DENSE_RANK() OVER (ORDER BY (${buildTrigramRankSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}) DESC) AS rnk
+                FROM eligible i
+                WHERE ${buildTrigramPredicateSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}
+              `
+            : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
+
+          const afterRanked =
+            rankedCursor === null
+              ? sql`true`
+              : sql`(s.score_scaled, s.created_at, s.id) < (${rankedCursor.scoreScaled}::bigint, ${rankedCursor.at}::timestamptz, ${rankedCursor.id})`;
+
+          const vecW = sql.raw(String(RRF_WEIGHTS.vector));
+          const ftsW = sql.raw(String(RRF_WEIGHTS.fts));
+          const trgmW = sql.raw(String(RRF_WEIGHTS.trigram));
+          const rrfK = sql.raw(String(RRF_K));
+          const rrfScale = sql.raw(String(RRF_SCORE_SCALE));
+
+          rows = (
+            await tx.execute(sql`
+              ${policy},
+              eligible AS MATERIALIZED (
+                SELECT i.id, i.created_at, i.tsv_multi, i.trgm_title, i.trgm_body,
+                       to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+                FROM knowledge_readable_records i
+              ),
+              vec_leg AS (${vecLegSql}),
+              fts_leg AS (${ftsLegSql}),
+              trgm_leg AS (${trgmLegSql}),
+              fused_ids AS (
+                SELECT id FROM vec_leg
+                UNION
+                SELECT id FROM fts_leg
+                UNION
+                SELECT id FROM trgm_leg
+              ),
+              scored AS (
+                SELECT i.id, i.created_at, i.at,
+                       round((
+                         COALESCE(${vecW}::numeric / (${rrfK} + v.rnk), 0)
+                         + COALESCE(${ftsW}::numeric / (${rrfK} + f.rnk), 0)
+                         + COALESCE(${trgmW}::numeric / (${rrfK} + t.rnk), 0)
+                       ) * ${rrfScale})::bigint AS score_scaled
+                FROM fused_ids u
+                JOIN eligible i ON i.id = u.id
+                LEFT JOIN vec_leg v ON v.id = u.id
+                LEFT JOIN fts_leg f ON f.id = u.id
+                LEFT JOIN trgm_leg t ON t.id = u.id
+              )
+              SELECT s.id, s.at, s.score_scaled::text AS score_scaled
+              FROM scored s
+              WHERE ${afterRanked}
+              ORDER BY s.score_scaled DESC, s.created_at DESC, s.id DESC
+              LIMIT ${filters.limit + 1}
+            `)
+          ).rows;
+        }
+      }
+
+      const items: KnowledgeSearchSummaryDto[] = [];
       const disclosed: Parameters<
         typeof recordSpaceKnowledgeRead
       >[3][number][] = [];
       let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
-      let nextCursor: string | null = null;
+      let lastRow: Record<string, unknown> | null = null;
+      let hasMore = false;
 
       for (
         let index = 0;
         index < rows.length && index < filters.limit;
         index++
       ) {
-        const row = rows[index];
+        const row = rows[index]!;
         const result = await readKnowledgeRecord(tx, principal, {
           recordId: String(row.id),
         });
         const { record } = result;
         const assertionPreview = truncateUtf16(record.assertion, 1000);
-        const summary = knowledgeSummarySchema.parse({
+        const baseSummary = knowledgeSummarySchema.parse({
           id: record.id,
           owner: record.owner,
           revision: record.revision,
@@ -202,22 +392,21 @@ export async function searchKnowledge(
           conflict: record.conflict,
           updatedAt: record.updatedAt,
         });
+        const snippet = hasQuery
+          ? buildSafeHighlightSnippet(record.assertion, filters.q, 240)
+          : [];
+        const summary: KnowledgeSearchSummaryDto = {
+          ...baseSummary,
+          ...(snippet.length > 0 ? { snippet } : {}),
+        };
         const visited = [
           ...new Set([...access.visited, ...result.access.visited]),
         ];
-        const continuation =
-          index + 1 < rows.length
-            ? encodeKnowledgeCursor({
-                version: 1,
-                scope,
-                upper,
-                at: String(row.at),
-                id: String(row.id),
-              })
-            : null;
+        const wouldContinue = index + 1 < rows.length;
         const candidate = {
           items: [...items, summary],
-          nextCursor: continuation,
+          nextCursor: wouldContinue ? "c".repeat(512) : null,
+          retrievalMode,
         };
 
         if (
@@ -234,12 +423,34 @@ export async function searchKnowledge(
         items.push(summary);
         if (spaceRead)
           disclosed.push({
-            ...summary,
+            ...baseSummary,
             restrictions: restrictionsForKnowledgeAccess(result.access),
           });
         access = { visited, remaining: 256 - visited.length };
-        nextCursor = continuation;
+        lastRow = row;
+        hasMore = wouldContinue;
       }
+
+      const nextCursor =
+        hasMore && lastRow !== null
+          ? hasQuery
+            ? encodeRankedKnowledgeCursor({
+                version: 2,
+                scope,
+                upper,
+                scoreScaled: String(lastRow.score_scaled),
+                at: String(lastRow.at),
+                id: String(lastRow.id),
+              })
+            : encodeKnowledgeCursor({
+                version: 1,
+                scope,
+                upper,
+                at: String(lastRow.at),
+                id: String(lastRow.id),
+              })
+          : null;
+
       await recordKnowledgeDisclosure(
         tx,
         consumer,
@@ -249,14 +460,22 @@ export async function searchKnowledge(
         await recordSpaceKnowledgeRead(tx, spaceRead, selected, disclosed);
       log.debug(
         {
-          queryHash: contentDigest(filters),
+          ownerKind: filters.owner?.kind ?? "all",
+          hasQuery,
+          limit: filters.limit,
+          retrievalMode,
           count: items.length,
           hasContinuation: nextCursor !== null,
+          durationMs: Date.now() - startedAt,
         },
-        "structured knowledge searched",
+        "[KnowledgeSearch.search] structured knowledge searched",
       );
 
-      return { items, nextCursor };
+      return {
+        items,
+        nextCursor,
+        ...(items.length > 0 ? { retrievalMode } : {}),
+      };
     });
   } catch (error) {
     throw redactQueryError(error);

@@ -254,7 +254,7 @@ flowchart TD
 ### Phase 2: Universal Multilingual Hybrid Retrieval & Dual-Owner Indexing *(Wave 2 — Lane A)*
 > Parallelism: Runs concurrently with Phase 4 (Lane B). Exit Gate: Shared hybrid engine live across all 4 substrates; 28-case multilingual `recall@5` & security negative benchmark green in hybrid + lexical-only modes; scheduler wiring-seam test green.
 
-- [ ] **Task 6: Dual-owner background indexing, stale-hash re-embed & Agent Vault vector parity (TDD)** (depends on 5)
+- [x] **Task 6: Dual-owner background indexing, stale-hash re-embed & Agent Vault vector parity (TDD)** (depends on 5)
   - **Spec Ref**: ADR-231, SDD Contract Table E.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/dual-owner-indexing.integration.test.ts`):
     - Write failing tests driving real `runSchedulerTick({ jobKind: "system_sweep" })`:
@@ -270,7 +270,7 @@ flowchart TD
   - **Logging**: `[BrainReindex.runSweep]` DEBUG `{ projectJobs, companyJobs, mode }`, INFO `{ jobId, ownerKind, embeddedCount, skippedCount, durationMs }`, WARN backoff `{ jobId, attempts, nextAttemptAt }`, ERROR poison `{ jobId, itemId, code }`; `[AgentMemoryEmbeddingSweep]` INFO HNSW creation & batch settled. Never log API keys or raw content.
   - **Files**: `web/lib/brain/reindex.ts`, `web/lib/brain/indexer.ts`, `web/lib/brain/embedding-index.ts`, `web/lib/brain/settings.ts`, `web/lib/agent-memory-vault/embedding-profile.ts`, `web/lib/agent-memory-vault/embedding-sweep.ts`, `web/lib/brain/__tests__/dual-owner-indexing.integration.test.ts`.
 
-- [ ] **Task 7: Shared multilingual hybrid retrieval core (`web/lib/brain/hybrid-search.ts`) (TDD)** (depends on 5)
+- [x] **Task 7: Shared multilingual hybrid retrieval core (`web/lib/brain/hybrid-search.ts`) (TDD)** (depends on 5)
   - **Spec Ref**: ADR-231.
   - **RED** (Vitest `unit` — `web/lib/brain/__tests__/hybrid-search.test.ts`):
     - Write failing unit tests for:
@@ -285,7 +285,7 @@ flowchart TD
   - **Logging**: `[HybridSearch.normalize]` DEBUG `{ len, scripts, tokenCount }`; `[HybridSearch.embedFallback]` INFO on entering `lexical-only` degraded mode `{ reason }`, WARN on transient error `{ code, durationMs }`; `[HybridSearch.fuse]` DEBUG `{ vectorCount, ftsCount, trigramCount, fusedCount, mode, durationMs }`.
   - **Files**: `web/lib/brain/hybrid-search.ts`, `web/lib/brain/__tests__/hybrid-search.test.ts`.
 
-- [ ] **Task 8: Wire shared hybrid retrieval & Cursor v2 across Project Brain, Company Brain, UI & Agent Vault (TDD)** (depends on 6, 7)
+- [x] **Task 8: Wire shared hybrid retrieval & Cursor v2 across Project Brain, Company Brain, UI & Agent Vault (TDD)** (depends on 6, 7)
   - **Spec Ref**: ADR-231, SDD Contract Table B.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/hybrid-wiring.integration.test.ts`):
     - Write failing integration tests verifying:
@@ -301,7 +301,7 @@ flowchart TD
   - **Logging**: `[BrainRecall.recall]`, `[KnowledgeSearch.search]`, `[AgentVaultSearch.search]` DEBUG `{ ownerKind, hasQuery, limit, retrievalMode, durationMs }`, WARN on fallback, ERROR on SQL failures. Never log content or secrets.
   - **Files**: `web/lib/brain/recall.ts`, `web/lib/brain/recall-ranker.ts`, `web/lib/brain/knowledge-cursor.ts`, `web/lib/brain/knowledge-search.ts`, `web/lib/brain/ui-queries.ts`, `web/lib/agent-memory-vault/search.ts`, `web/lib/brain/__tests__/hybrid-wiring.integration.test.ts`, `web/lib/brain/__tests__/recall.integration.test.ts`.
 
-- [ ] **Task 9: Deterministic 28-case multilingual retrieval quality & security benchmark** (depends on 8)
+- [x] **Task 9: Deterministic 28-case multilingual retrieval quality & security benchmark** (depends on 8)
   - **Spec Ref**: ADR-231.
   - **RED → GREEN** (Vitest `integration` — `web/lib/brain/__tests__/multilingual-hybrid-eval.integration.test.ts`):
     - Deterministic topic-clustered fixture corpus + synthetic embedding provider (zero network, 100% CI-reproducible) spanning Project Brain items, indexed chunks, Company Brain records, and Agent Vault notes.
