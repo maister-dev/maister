@@ -542,9 +542,11 @@ jobs:
           openssl genpkey -algorithm ED25519 -out "$fixture_dir/private.pem"
           chmod 600 "$fixture_dir/private.pem"
           openssl pkey -in "$fixture_dir/private.pem" -pubout -out "$fixture_dir/release-verification.pem"
+          candidate_tag="supervisor-v0.0.1-ci.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          git tag "$candidate_tag" "$GITHUB_SHA"
           for build in 1 2; do
             pnpm --filter @maister/supervisor package:release \
-              --release 0.0.1 --revision "$GITHUB_SHA" \
+              --tag "$candidate_tag" \
               --output-dir "$fixture_dir/releases" --signing-key-file "$fixture_dir/private.pem"
           done
           node scripts/verify-supervisor-release-pair.mjs \

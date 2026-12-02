@@ -16,10 +16,12 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { readSupervisorRelease } from "../src/release-manifest";
+import { resolveSupervisorReleaseTag } from "./release-tag";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const { values } = parseArgs({
   options: {
+    tag: { type: "string" },
     release: { type: "string" },
     revision: { type: "string" },
     "output-dir": { type: "string" },
@@ -28,13 +30,24 @@ const { values } = parseArgs({
   },
 });
 
-const release = values.release;
-const revision = values.revision;
 const output = values["output-dir"];
 const signingKeyFile = values["signing-key-file"];
-if (!release || !revision || !output || !signingKeyFile) {
+if (!output || !signingKeyFile) {
+  throw new Error("Pass --output-dir and --signing-key-file");
+}
+if (
+  values.tag !== undefined &&
+  (values.release !== undefined || values.revision !== undefined)
+) {
+  throw new Error("Use --tag or pair --release with --revision");
+}
+const { release, revision } =
+  values.tag !== undefined
+    ? resolveSupervisorReleaseTag(repo, values.tag)
+    : { release: values.release, revision: values.revision };
+if (!release || !revision) {
   throw new Error(
-    "Pass --release, --revision, --output-dir and --signing-key-file",
+    "Pass a reviewed --tag for a release or --release and --revision for a qualification build",
   );
 }
 

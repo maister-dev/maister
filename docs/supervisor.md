@@ -66,17 +66,25 @@ root `CLAUDE.md` §ACP Spike Findings (historical doc removed).
 
 ## Versioned supervisor artifacts
 
-Build on the target OS and architecture with the workspace's supported Node runtime and locked dependencies.
+Build on the target OS and architecture with the workspace's supported Node runtime and locked dependencies. Check out the reviewed `supervisor-v<semver>` tag. The packaging command derives the release and full commit from that tag and requires a clean checkout at the same commit.
 
 ```sh
 pnpm --filter @maister/supervisor package:release \
-  --release "$SUPERVISOR_RELEASE" --revision "$SUPERVISOR_SOURCE_SHA" \
+  --tag "$SUPERVISOR_RELEASE_TAG" \
   --output-dir "$SUPERVISOR_RELEASE_DIR" --signing-key-file "$SUPERVISOR_SIGNING_KEY_FILE"
 ```
 
-The packaging command writes the archive, SHA-256 checksum and Ed25519 signature into a directory named for the build ID. Verify the signature of the checksum with the separately trusted release key, then compare the checksum with the downloaded archive before extraction. The tree contains the Node entry point, its MCP stdio façade and their runtime dependencies. From any working directory, run `node /path/to/install/supervisor/dist/main.js --release-info` to read the embedded release, build ID, source revision, target and execution backend. During a normal installed launch, the supervisor uses the embedded release as its existing HTTP API version.
+The packaging command writes the archive, SHA-256 checksum and Ed25519 signature into a directory named for the build ID. CI qualification builds can supply `--release` and `--revision` explicitly. Publication remains an operator step. Verify the signature of the checksum with the separately trusted release key, then compare the checksum with the downloaded archive before extraction. The tree contains the Node entry point, its MCP stdio façade and their runtime dependencies. From any working directory, run `node /path/to/install/supervisor/dist/main.js --release-info` to read the embedded release, build ID, source revision, target and execution backend. During a normal installed launch, the supervisor uses the embedded release as its existing HTTP API version.
 
-Build a supervisor-only OCI image using the [release Dockerfile](../deploy/maister-supervisor.release.Dockerfile) and the signed Linux archive for that platform. Keep the archive, checksum and signature in the build context with the trusted public key named `release-verification.pem`. Pass the archive basename as the `ARCHIVE` build argument. The image build validates the signature, digest and platform before copying the installed tree. Its runtime root is `/var/lib/maister`.
+Package a supervisor-only OCI image from the signed Linux archive. Select a Buildx builder that supports the OCI exporter with `BUILDX_BUILDER`.
+
+```sh
+pnpm --filter @maister/supervisor package:release-oci \
+  --archive "$SUPERVISOR_ARCHIVE" --verification-key "$SUPERVISOR_VERIFICATION_KEY_FILE" \
+  --signing-key-file "$SUPERVISOR_SIGNING_KEY_FILE" --output-dir "$SUPERVISOR_OCI_RELEASE_DIR"
+```
+
+The [release Dockerfile](../deploy/maister-supervisor.release.Dockerfile) verifies the archive signature, digest and platform before installing it. The command produces an OCI tar and a signed `oci-release.json` with its image digest, tar checksum, originating archive checksum and embedded build. Verify the receipt with the trusted release key and compare the tar checksum before importing. Confirm the registry digest against the receipt before offering it for installation. The supervisor runtime root is `/var/lib/maister`.
 
 ## HTTP API
 

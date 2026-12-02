@@ -5,7 +5,7 @@ import { z } from "zod";
 const RELEASE_VERSION =
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
-function isReleaseVersion(value: string): boolean {
+export function isReleaseVersion(value: string): boolean {
   const match = RELEASE_VERSION.exec(value);
   return (
     match !== null &&
