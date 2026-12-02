@@ -252,6 +252,7 @@ table agent_memory_note_index {
   headings jsonb [not null]
   state text [not null]
   document tsvector [not null]
+  body_snippet text
 
   indexes {
     (vault_id, note_id) [pk]
@@ -2769,6 +2770,7 @@ table platform_runtime_settings {
   distill_api_key_ref text
   librarian_enabled boolean [not null, default: false]
   librarian_runner_id text
+  ambient_memory_enabled boolean [not null, default: true]
   workspace_integrity_max_size_mib integer
   workspace_integrity_max_duration_seconds integer
   workspace_integrity_max_entries integer
@@ -3192,6 +3194,7 @@ table projects {
   autonomous_completion jsonb
   autonomous_completion_revision integer [not null, default: 0]
   brain_enabled boolean [not null, default: false]
+  ambient_memory_enabled boolean
   task_key text [not null, unique]
   next_task_number integer [not null, default: 1]
   created_at "timestamp with time zone" [not null, default: `now()`]
@@ -4740,6 +4743,7 @@ table spaces {
   retired_at "timestamp with time zone"
   retired_by_user_id text
   owner_frozen_at "timestamp with time zone"
+  ambient_company_knowledge_enabled boolean [not null, default: true]
   created_by_user_id text [not null]
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
@@ -5945,6 +5949,18 @@ table brain_confirmations {
   recorded_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table brain_direct_write_deliveries {
+  id text [pk, not null, default: `gen_random_uuid()::text`]
+  project_id text
+  company_id text
+  principal_key text [not null]
+  delivery_key text [not null]
+  request_digest text [not null]
+  record_id text [not null]
+  revision integer [not null]
+  received_at "timestamp with time zone" [not null, default: `now()`]
+}
+
 table brain_edges {
   id text [pk, not null]
   project_id text
@@ -6004,6 +6020,19 @@ table brain_evidence_witnesses {
   captured_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table brain_freshness_overrides {
+  id text [pk, not null, default: `gen_random_uuid()::text`]
+  override_sequence bigint [not null]
+  record_id text [not null]
+  record_revision integer [not null]
+  state text [not null]
+  reason text [not null]
+  actor jsonb [not null]
+  idempotency_key text [not null]
+  request_digest text [not null]
+  recorded_at "timestamp with time zone" [not null, default: `now()`]
+}
+
 table brain_harvested_events {
   project_id text [not null]
   domain_event_id bigint [not null]
@@ -6016,11 +6045,15 @@ table brain_harvested_events {
 
 table brain_index_jobs {
   id text [pk, not null]
-  project_id text [not null]
+  project_id text
+  company_id text
   source_id text
   reason text [not null]
   status text [not null, default: 'queued']
   progress integer [not null, default: 0]
+  attempts integer [not null, default: 0]
+  next_attempt_at "timestamp with time zone"
+  last_error jsonb
   resumable_cursor jsonb
   created_at "timestamp with time zone" [not null, default: `now()`]
 }
@@ -6188,13 +6221,22 @@ table brain_snapshots {
   company_id text
   run_id text
   node_attempt_id text
+  surface text [not null, default: 'explicit']
+  librarian_turn_id text
+  space_discussion_turn_id text
+  scratch_message_id text
+  scratch_turn_seq integer
   actor_type text [not null]
   actor_id text [not null]
   trigger text [not null]
   query text [not null]
   query_hash text [not null]
-  embedding_model text [not null]
+  retrieval_mode text [not null, default: 'hybrid']
+  embedding_model text
   returned_items jsonb [not null]
+  rendered_chars integer [not null, default: 0]
+  scope_counts jsonb [not null, default: `{}`]
+  dismissed_refs jsonb [not null, default: `[]`]
   ranker_version text [not null]
   created_at "timestamp with time zone" [not null, default: `now()`]
 }

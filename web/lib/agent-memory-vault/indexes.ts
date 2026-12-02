@@ -59,6 +59,7 @@ export async function indexMemoryRevision(
     state = "repair";
   }
   const aliases = structure.aliases.map(memoryLookupKey);
+  const bodySnippet = content.slice(0, 4000);
   const indexText = [
     revision.path,
     ...structure.tags,
@@ -68,11 +69,11 @@ export async function indexMemoryRevision(
 
   await tx.execute(sql`
     INSERT INTO agent_memory_note_index
-      (vault_id,note_id,revision_id,path,basename_key,tags,aliases,alias_keys,headings,state,document)
+      (vault_id,note_id,revision_id,path,basename_key,tags,aliases,alias_keys,headings,state,document,body_snippet)
     VALUES (${revision.vaultId},${revision.noteId},${revision.id},${revision.path},${noteBasename(revision.path)},
       ${JSON.stringify(structure.tags)}::jsonb,${JSON.stringify(structure.aliases)}::jsonb,
       ${JSON.stringify(aliases)}::jsonb,${JSON.stringify(structure.headings)}::jsonb,${state},
-      to_tsvector('english',${indexText}) || to_tsvector('russian',${indexText}))
+      to_tsvector('english',${indexText}) || to_tsvector('russian',${indexText}),${bodySnippet})
   `);
   if (structure.links.length) {
     const links = structure.links.map((link) => ({
@@ -97,13 +98,15 @@ export async function indexMemoryRevision(
   log.debug(
     {
       vaultId: revision.vaultId,
+      noteId: revision.noteId,
       revisionId: revision.id,
+      snippetChars: bodySnippet.length,
       tags: structure.tags.length,
       aliases: structure.aliases.length,
       links: structure.links.length,
       state,
     },
-    "memory note indexed",
+    "[AgentMemoryIndexes.upsert] memory note indexed",
   );
 }
 

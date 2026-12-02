@@ -7,8 +7,9 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
 import pino from "pino";
 
-import { maskDbUrl, resolvePostgresDbUrl } from "./postgres-url";
+import { findPendingBrainMigrations } from "./check-migrations";
 import { configureMigrationSession } from "./migration-session";
+import { maskDbUrl, resolvePostgresDbUrl } from "./postgres-url";
 
 // Project Brain migration lineage (ADR-122). Runs the HAND-AUTHORED `brain_*` +
 // `CREATE EXTENSION vector` migrations from a SEPARATE folder into a SEPARATE
@@ -33,12 +34,16 @@ async function main(): Promise<void> {
     client = await pool.connect();
     await configureMigrationSession(client);
     const db = drizzle(client);
+    const pending = await findPendingBrainMigrations(db);
 
     await migrate(db, {
       migrationsFolder: "./lib/db/brain-migrations",
       migrationsTable: "__drizzle_brain_migrations",
     });
-    log.info("brain migrations done");
+    log.info(
+      { appliedCount: pending.length, appliedTags: pending },
+      "[BrainMigrate] brain migrations applied",
+    );
   } finally {
     client?.release();
     await pool.end();
@@ -46,6 +51,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  log.error({ err }, "brain migration failed");
+  log.error({ err }, "[BrainMigrate] brain migration failed");
   process.exit(1);
 });

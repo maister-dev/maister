@@ -127,8 +127,9 @@ export const brainItems = pgTable("brain_items", {
   sourceDomainEventId: bigint("source_domain_event_id", { mode: "number" }),
   sourceGateKind: text("source_gate_kind"),
   sourceRef: jsonb("source_ref").$type<BrainSourceRef | null>(),
-  // `tsv` (GENERATED tsvector) is DB-owned and queried via raw SQL — omitted
-  // here on purpose (a generated column must never appear in an INSERT).
+  // `tsv`, `tsv_multi`, `trgm_title`, and `trgm_body` (GENERATED columns) are
+  // DB-owned and queried via raw SQL — omitted here on purpose (a generated
+  // column must never appear in an INSERT).
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .notNull()
     .defaultNow(),
@@ -194,6 +195,8 @@ export const brainChunks = pgTable("brain_chunks", {
   metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull(),
   sourceRange: jsonb("source_range").$type<BrainSourceRange | null>(),
   contentHash: text("content_hash").notNull(),
+  // `tsv`, `tsv_multi`, `trgm_title`, and `trgm_body` (GENERATED columns) are
+  // DB-owned and queried via raw SQL — omitted here on purpose.
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .notNull()
     .defaultNow(),
@@ -227,6 +230,24 @@ export const brainSnapshots = pgTable("brain_snapshots", {
   companyId: text("company_id"),
   runId: text("run_id"),
   nodeAttemptId: text("node_attempt_id"),
+  surface: text("surface", {
+    enum: [
+      "flow",
+      "scratch",
+      "agent",
+      "company_agent",
+      "company_flow",
+      "librarian",
+      "space_discussion",
+      "explicit",
+    ],
+  })
+    .notNull()
+    .default("explicit"),
+  librarianTurnId: text("librarian_turn_id"),
+  spaceDiscussionTurnId: text("space_discussion_turn_id"),
+  scratchMessageId: text("scratch_message_id"),
+  scratchTurnSeq: integer("scratch_turn_seq"),
   actorType: text("actor_type", {
     enum: ["user", "agent", "system"],
   }).notNull(),
@@ -234,10 +255,24 @@ export const brainSnapshots = pgTable("brain_snapshots", {
   trigger: text("trigger", { enum: ["ambient", "explicit"] }).notNull(),
   query: text("query").notNull(),
   queryHash: text("query_hash").notNull(),
-  embeddingModel: text("embedding_model").notNull(),
+  retrievalMode: text("retrieval_mode", {
+    enum: ["hybrid", "lexical-only"],
+  })
+    .notNull()
+    .default("hybrid"),
+  embeddingModel: text("embedding_model"),
   returnedItems: jsonb("returned_items")
     .$type<BrainSnapshotReturnedItem[]>()
     .notNull(),
+  renderedChars: integer("rendered_chars").notNull().default(0),
+  scopeCounts: jsonb("scope_counts")
+    .$type<Record<string, number>>()
+    .notNull()
+    .default({}),
+  dismissedRefs: jsonb("dismissed_refs")
+    .$type<string[]>()
+    .notNull()
+    .default([]),
   rankerVersion: text("ranker_version").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .notNull()
@@ -246,7 +281,8 @@ export const brainSnapshots = pgTable("brain_snapshots", {
 
 export const brainIndexJobs = pgTable("brain_index_jobs", {
   id: text("id").primaryKey(),
-  projectId: text("project_id").notNull(),
+  projectId: text("project_id"),
+  companyId: text("company_id"),
   sourceId: text("source_id"),
   reason: text("reason", {
     enum: ["model_switch", "manual", "event", "chunker_upgrade"],
@@ -257,6 +293,12 @@ export const brainIndexJobs = pgTable("brain_index_jobs", {
     .notNull()
     .default("queued"),
   progress: integer("progress").notNull().default(0),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: timestamp("next_attempt_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
+  lastError: jsonb("last_error").$type<Record<string, unknown> | null>(),
   resumableCursor: jsonb("resumable_cursor").$type<Record<string, unknown>>(),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .notNull()
@@ -458,7 +500,7 @@ export const brainRecordRevisions = pgTable(
     limitations: jsonb("limitations").$type<string[]>().notNull().default([]),
     proposalId: text("proposal_id"),
     provenance: text("provenance", {
-      enum: ["submitted", "legacy_migration", "legacy_writer"],
+      enum: ["submitted", "human_direct", "legacy_migration", "legacy_writer"],
     }).notNull(),
     recordedAt: timestamp("recorded_at", { withTimezone: true, mode: "date" })
       .notNull()
@@ -653,6 +695,44 @@ export const brainConfirmations = pgTable("brain_confirmations", {
     .defaultNow(),
 });
 
+export const brainDirectWriteDeliveries = pgTable(
+  "brain_direct_write_deliveries",
+  {
+    id: text("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()::text`),
+    projectId: text("project_id"),
+    companyId: text("company_id"),
+    principalKey: text("principal_key").notNull(),
+    deliveryKey: text("delivery_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    recordId: text("record_id").notNull(),
+    revision: integer("revision").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+);
+
+export const brainFreshnessOverrides = pgTable("brain_freshness_overrides", {
+  id: text("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()::text`),
+  overrideSequence: bigint("override_sequence", { mode: "bigint" })
+    .notNull()
+    .generatedAlwaysAsIdentity(),
+  recordId: text("record_id").notNull(),
+  recordRevision: integer("record_revision").notNull(),
+  state: text("state", { enum: ["stale", "current"] }).notNull(),
+  reason: text("reason").notNull(),
+  actor: jsonb("actor").$type<KnowledgeAttribution>().notNull(),
+  idempotencyKey: text("idempotency_key").notNull(),
+  requestDigest: text("request_digest").notNull(),
+  recordedAt: timestamp("recorded_at", { withTimezone: true, mode: "date" })
+    .notNull()
+    .defaultNow(),
+});
+
 export type BrainItemRow = typeof brainItems.$inferSelect;
 export type BrainItemInsert = typeof brainItems.$inferInsert;
 export type BrainSourceRow = typeof brainSources.$inferSelect;
@@ -667,10 +747,23 @@ export type BrainIndexJobRow = typeof brainIndexJobs.$inferSelect;
 export type BrainIndexJobInsert = typeof brainIndexJobs.$inferInsert;
 export type BrainProposalRow = typeof brainProposals.$inferSelect;
 export type BrainProposalInsert = typeof brainProposals.$inferInsert;
+export type BrainRecordRevisionRow = typeof brainRecordRevisions.$inferSelect;
+export type BrainRecordRevisionInsert =
+  typeof brainRecordRevisions.$inferInsert;
+export type BrainDirectWriteDeliveryRow =
+  typeof brainDirectWriteDeliveries.$inferSelect;
+export type BrainDirectWriteDeliveryInsert =
+  typeof brainDirectWriteDeliveries.$inferInsert;
+export type BrainFreshnessOverrideRow =
+  typeof brainFreshnessOverrides.$inferSelect;
+export type BrainFreshnessOverrideInsert =
+  typeof brainFreshnessOverrides.$inferInsert;
 
 export type BrainItemKind = BrainItemRow["kind"];
 export type BrainItemStatus = BrainItemRow["status"];
 export type BrainSourceKind = BrainSourceRow["kind"];
+export type BrainSnapshotSurface = BrainSnapshotRow["surface"];
+export type BrainRetrievalMode = BrainSnapshotRow["retrievalMode"];
 export type BrainIndexJobReason = BrainIndexJobRow["reason"];
 export type BrainProposalKind = BrainProposalRow["kind"];
 export type BrainProposalStatus = BrainProposalRow["status"];

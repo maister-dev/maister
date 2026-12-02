@@ -221,7 +221,7 @@ flowchart TD
 ### Phase 1: Dual-Lineage Schema, Indexes & Canonical SQL Spine *(Wave 1 — Serial)*
 > Exit Gate: Empty + populated upgrade migrations pass; `drizzle-kit generate` reports `"No schema changes"`; `db:erd --check` and `canonical-sql.integration.test.ts` pass; unit + Phase 1 integration green.
 
-- [ ] **Task 4: Main Drizzle migration `0430` + `agent_memory_note_index` snippet writer (TDD)** (depends on 2, 3)
+- [x] **Task 4: Main Drizzle migration `0430` + `agent_memory_note_index` snippet writer (TDD)** (depends on 2, 3)
   - **Spec Ref**: ADR-231, ADR-232, SDD Contract Table A.
   - **RED** (Vitest `integration` — `web/lib/db/__tests__/ambient-memory-defaults-migration.integration.test.ts`):
     - Write failing populated-upgrade test seeding `platform_runtime_settings`, `projects`, `spaces`, `agent_memory_note_index` + `agent_memory_revision_payloads`, `librarian_memory_item_revisions`, and `space_discussion_turn_sources`, then applying `0430` and asserting: defaults (`ambient_memory_enabled = true`, `projects.ambient_memory_enabled IS NULL`, `spaces.ambient_company_knowledge_enabled = true`), `agent_memory_note_index.body_snippet` backfilled from `agent_memory_revision_payloads`, `maister_build_multilingual_tsv` works standalone WITHOUT Brain migrations, GIN FTS/trigram indexes exist, and `'company_knowledge'` is admitted by `space_discussion_turn_sources_kind_check`.
@@ -232,7 +232,7 @@ flowchart TD
   - **Logging**: Migration runner logs `0430_ambient_memory_defaults` at INFO; `[AgentMemoryIndexes.upsert]` logs DEBUG `{ vaultId, noteId, snippetChars }`.
   - **Files**: `web/lib/db/schema.ts`, `web/lib/db/migrations/0430_ambient_memory_defaults.sql`, `web/lib/db/migrations/meta/_journal.json`, `web/lib/db/migrations/meta/0430_snapshot.json`, `web/lib/agent-memory-vault/indexes.ts`, `web/lib/db/canonical/*`, `docs/db/erd.dbml`, `web/lib/db/__tests__/ambient-memory-defaults-migration.integration.test.ts`.
 
-- [ ] **Task 5: Brain migrations `0013` & `0014` + `web/lib/brain/schema.ts` + canonical SQL sync (TDD)** (depends on 4)
+- [x] **Task 5: Brain migrations `0013` & `0014` + `web/lib/brain/schema.ts` + canonical SQL sync (TDD)** (depends on 4)
   - **Spec Ref**: ADR-231, ADR-232, ADR-233, SDD Contract Table A.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/multilingual-migrations.integration.test.ts`):
     - Write failing populated-upgrade test seeding pre-`0013` RU/EN/mixed/code `brain_items` (project + company), `brain_chunks`, `brain_record_revisions`, `brain_confirmations`, `brain_snapshots`, then applying `0013` + `0014` and asserting:

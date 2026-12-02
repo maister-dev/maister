@@ -337,7 +337,22 @@ async function main(): Promise<void> {
       );
     }
 
+    const pendingToApply =
+      preM43MigrationRoot || preStageBMigrationRoot
+        ? await findPendingMigrations(db)
+        : pending;
+
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+
+    if (pendingToApply.length > 0) {
+      log.info(
+        {
+          appliedCount: pendingToApply.length,
+          appliedTags: pendingToApply,
+        },
+        "[DbMigrate] applied pending main migrations",
+      );
+    }
 
     while (
       !(await backfillAgentActivityPage(db as unknown as ExecutionDb, 100))

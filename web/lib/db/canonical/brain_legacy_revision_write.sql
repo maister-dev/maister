@@ -12,7 +12,7 @@ BEGIN
     END IF;
     IF NEW.title IS NOT DISTINCT FROM OLD.title AND NEW.content IS NOT DISTINCT FROM OLD.content AND NEW.kind IS NOT DISTINCT FROM OLD.kind THEN RETURN NEW; END IF;
     SELECT provenance INTO old_provenance FROM brain_record_revisions WHERE record_id=OLD.id AND revision=OLD.current_revision;
-    IF old_provenance='submitted' THEN
+    IF old_provenance IN ('submitted', 'human_direct') THEN
       RAISE EXCEPTION 'Structured assertions require an attributed correction' USING ERRCODE='23514', CONSTRAINT='brain_record_native_writer_required';
     END IF;
     NEW.current_revision := OLD.current_revision + 1;

@@ -29,8 +29,10 @@ CREATE TRIGGER assignment_events_owner_guard BEFORE INSERT OR UPDATE ON public.a
 CREATE TRIGGER assignments_owner_guard BEFORE INSERT OR UPDATE ON public.assignments FOR EACH ROW EXECUTE FUNCTION guard_human_work_owner();
 CREATE TRIGGER brain_chunks_owner_check BEFORE INSERT OR UPDATE ON public.brain_chunks FOR EACH ROW EXECUTE FUNCTION brain_check_source_owner();
 CREATE TRIGGER brain_confirmations_immutable BEFORE DELETE OR UPDATE ON public.brain_confirmations FOR EACH ROW EXECUTE FUNCTION brain_reject_history_mutation();
+CREATE TRIGGER brain_direct_write_deliveries_immutable BEFORE DELETE OR UPDATE ON public.brain_direct_write_deliveries FOR EACH ROW EXECUTE FUNCTION brain_guard_submission_history();
 CREATE TRIGGER brain_observation_immutable BEFORE DELETE OR UPDATE ON public.brain_evidence_observations FOR EACH ROW EXECUTE FUNCTION brain_guard_evidence_history();
 CREATE TRIGGER brain_witness_immutable BEFORE DELETE OR UPDATE ON public.brain_evidence_witnesses FOR EACH ROW EXECUTE FUNCTION brain_guard_evidence_history();
+CREATE TRIGGER brain_freshness_overrides_immutable BEFORE DELETE OR UPDATE ON public.brain_freshness_overrides FOR EACH ROW EXECUTE FUNCTION brain_reject_history_mutation();
 CREATE TRIGGER brain_index_jobs_owner_check BEFORE INSERT OR UPDATE ON public.brain_index_jobs FOR EACH ROW EXECUTE FUNCTION brain_check_source_owner();
 CREATE TRIGGER brain_items_delete_guard BEFORE DELETE ON public.brain_items FOR EACH ROW EXECUTE FUNCTION brain_guard_record_deletion();
 CREATE TRIGGER brain_items_legacy_head BEFORE INSERT OR UPDATE ON public.brain_items FOR EACH ROW EXECUTE FUNCTION brain_legacy_revision_write();
