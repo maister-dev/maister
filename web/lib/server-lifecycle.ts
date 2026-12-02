@@ -1,6 +1,16 @@
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+
+export const EXECUTION_HOST_WSS_PATH = "/api/execution-host/v1/channel";
+
 export type ApplicationLifecycle = Readonly<{
   quiesce: () => void;
   drain: () => Promise<void>;
+  upgradeExecutionHost?: (
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ) => Promise<void>;
 }>;
 
 // Next bundles instrumentation separately from the production server entrypoint.

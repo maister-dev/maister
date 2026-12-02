@@ -475,12 +475,22 @@ paths:
   /api/execution-host/v1/channel:
     get:
       operationId: stageDHostUpgrade
-      summary: Authenticate and upgrade to WSS
+      summary: Attach a WSS socket to an authenticated session offer
+      description: >
+        Supply the unexpired offer identifier as Authorization Bearer eho1.<offerId>.
+        The gateway returns an attachment identifier. The connector signs activation
+        of that attachment before this socket can carry execution commands.
       security:
-        - MachineProof: []
+        - OfferTicket: []
       responses:
         "101":
           description: Upgraded socket. Activation is separate.
+          headers:
+            X-Maister-Attachment-Id:
+              schema:
+                type: string
+                minLength: 1
+                maxLength: 128
         "400":
           description: Invalid authenticated request
           content:
@@ -926,6 +936,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: MAIster proof-bound host/session credential
+    OfferTicket:
+      type: http
+      scheme: bearer
+      bearerFormat: One short-lived MAIster session offer for socket attachment
   schemas:
     EventAck:
       type: object
@@ -1838,10 +1852,15 @@ components:
     SessionActivate:
       type: object
       additionalProperties: false
+      description: >
+        Sign a fresh authenticate challenge with the active host key. The
+        payload witness is SHA-256 (hex) over canonical JSON containing
+        kind, offerId, successorPublicKey, and attachmentId when attached.
       required:
         - kind
         - offerId
         - attemptId
+        - challengeId
         - successorPublicKey
         - signature
       properties:
@@ -1854,6 +1873,10 @@ components:
           minLength: 1
           maxLength: 128
         attemptId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        challengeId:
           type: string
           minLength: 1
           maxLength: 128

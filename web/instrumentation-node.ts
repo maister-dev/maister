@@ -275,10 +275,18 @@ export async function registerNodeRuntime(): Promise<void> {
   const { stopDurableWorkers } = await import("@/lib/workers/runtime");
   const { stopPromptOwnerApplications } =
     await import("@/lib/execution-host/prompt-owner-application");
-  const { beginDbShutdown, closeDb } = await import("@/lib/db/client");
+  const {
+    beginDbShutdown,
+    closeDb,
+    getDb: getGatewayDb,
+  } = await import("@/lib/db/client");
+  const { createExecutionHostWssGateway } =
+    await import("@/lib/execution-host/transports/wss-gateway");
+  const executionHostGateway = createExecutionHostWssGateway(getGatewayDb());
   let draining: Promise<PromiseSettledResult<void>[]> | undefined;
 
   registerApplicationLifecycle({
+    upgradeExecutionHost: executionHostGateway.upgrade,
     quiesce: () => {
       // Stop and join workers and direct HTTP applications concurrently. Keep
       // their results while HTTP drains: an unconfirmed release must fail
@@ -291,6 +299,7 @@ export async function registerNodeRuntime(): Promise<void> {
         stopDurableWorkers(),
         stopPromptOwnerApplications(),
         stopStandAuthority(),
+        executionHostGateway.shutdown(),
       ]);
     },
     drain: async () => {

@@ -1,4 +1,5 @@
 import { CommandJsonError } from "../../../../../../runtime/command-json";
+import { z } from "zod";
 import { getDb } from "@/lib/db/client";
 import {
   enrollmentError,
@@ -7,22 +8,34 @@ import {
 import { credentialScope } from "@/lib/execution-host/enrollment/proof";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import {
+  activateWssSession,
+  sessionActivateInput,
+} from "@/lib/execution-host/enrollment/session-lease";
+import {
   prepareSessionOffer,
   sessionOfferInput,
 } from "@/lib/execution-host/enrollment/session-offer";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 
+const sessionInput = z.discriminatedUnion("kind", [
+  sessionOfferInput,
+  sessionActivateInput,
+]);
+
 export async function POST(request: Request): Promise<Response> {
   try {
     const scope = credentialScope(request.headers.get("authorization"));
-    const input = sessionOfferInput.safeParse(
-      await readBoundedJson(request, 32768),
-    );
+    const input = sessionInput.safeParse(await readBoundedJson(request, 32768));
     if (!input.success)
       throw new EnrollmentProblem(
         400,
         "invalid_session_offer",
         "Provide a signed versioned session offer",
+      );
+    if (input.data.kind === "activate")
+      return enrollmentJson(
+        await activateWssSession(getDb(), scope, input.data),
+        200,
       );
     const result = await prepareSessionOffer(getDb(), scope, input.data);
     return enrollmentJson(result.body, result.status);

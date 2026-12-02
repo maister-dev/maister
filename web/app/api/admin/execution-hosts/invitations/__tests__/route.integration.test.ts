@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
 import {
@@ -54,6 +55,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await import("@/app/api/execution-host/v1/credentials/rotate/route");
   const { POST: unpair } =
     await import("@/app/api/execution-host/v1/credentials/unpair/route");
+  const { POST: sessions } =
+    await import("@/app/api/execution-host/v1/sessions/route");
+  const { createExecutionHostWssGateway } =
+    await import("@/lib/execution-host/transports/wss-gateway");
   const origin = "https://maister.example.test";
   vi.stubEnv("AUTH_URL", origin);
   actorId = randomUUID();
@@ -74,8 +79,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
   expect(result.status).toBe(201);
   const { invitation, inviteId } = await result.json();
   const root = await mkdtemp(join(tmpdir(), "enroll-"));
+  const gateway = createExecutionHostWssGateway(database.db);
   const servers: Server[] = [];
   const sockets = new Set<Socket>();
+  let service: ReturnType<typeof exec> | undefined;
   try {
     const keyFile = join(root, "test-ca.key");
     const certFile = join(root, "test-ca.pem");
@@ -112,13 +119,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             request.url === "/api/execution-host/v1/credentials/rotate";
           const isUnpair =
             request.url === "/api/execution-host/v1/credentials/unpair";
+          const isSession = request.url === "/api/execution-host/v1/sessions";
           const handler = isEnrollment
             ? enroll
             : isRotation
               ? rotate
               : isUnpair
                 ? unpair
-                : challenge;
+                : isSession
+                  ? sessions
+                  : challenge;
           const reply = await handler(
             new Request(origin + request.url, {
               method: "POST",
@@ -158,6 +168,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           response.end(await reply.text());
         })().catch((error: Error) => response.destroy(error));
       },
+    );
+    tls.on(
+      "upgrade",
+      (request, socket, head) => void gateway.upgrade(request, socket, head),
     );
     servers.push(tls);
     const tlsPort = await listenLoopback(tls);
@@ -202,9 +216,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         [
           "--import",
           import.meta.resolve("tsx"),
+          "--use-env-proxy",
           resolve("../supervisor/src/main.ts"),
-          "--connector-cli",
-          ...args,
+          ...(args[0] === "start-connector"
+            ? ["--connector"]
+            : ["--connector-cli", ...args]),
         ],
         {
           cwd: root,
@@ -263,6 +279,35 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(active.enrollment.publicKey).toBe(
       JSON.parse(pending).enrollment.publicKey,
     );
+    service = run(["start-connector"], certFile);
+    // Capture process errors if startup fails before reaching the first poll.
+    void service.catch(() => {});
+    const activeLease = async () =>
+      (
+        await database.pool.query(
+          "SELECT generation, credential_generation, mode FROM execution_host_delivery WHERE host_id=$1 AND closed_at IS NULL",
+          [receipt.hostId],
+        )
+      ).rows;
+    try {
+      await vi.waitFor(
+        async () => {
+          expect(await activeLease()).toEqual([
+            { generation: "1", credential_generation: "1", mode: "wss" },
+          ]);
+        },
+        { timeout: 10000, interval: 100 },
+      );
+    } catch (error) {
+      service.child.kill("SIGTERM");
+      const diagnostic = await service.catch(
+        (failure: { stderr?: string; stdout?: string }) => failure,
+      );
+      throw new Error(
+        `Connector did not activate the WSS lease\n${diagnostic.stdout ?? ""}${diagnostic.stderr ?? ""}`,
+        { cause: error },
+      );
+    }
     await expect(run(["rotate"], certFile)).rejects.toMatchObject({
       stderr: expect.stringContaining(
         "Enrollment HTTPS credentials/rotate failed",
@@ -281,6 +326,14 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const rotatedState = await readFile(file, "utf8");
     expect(rotatedState).not.toContain(active.enrollment.privateKey);
     expect(JSON.parse(rotatedState).enrollment.credential).toEqual(rotated);
+    await vi.waitFor(
+      async () => {
+        expect(await activeLease()).toEqual([
+          { generation: "2", credential_generation: "2", mode: "wss" },
+        ]);
+      },
+      { timeout: 10000, interval: 100 },
+    );
     await run(["pause"]);
     const status = (await run(["status"])).stdout;
     expect(status).not.toContain(active.enrollment.privateKey);
@@ -307,7 +360,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         )
       ).rows,
     ).toEqual([{ revoked: true }]);
+    const serviceOutput = await service;
+    expect(serviceOutput.stdout).toContain("execution host connected");
+    expect(await activeLease()).toEqual([]);
   } finally {
+    service?.child.kill("SIGKILL");
+    await service?.catch(() => {});
+    await gateway.shutdown();
     for (const socket of sockets) socket.destroy();
     await Promise.all(
       servers.map(
@@ -729,42 +788,194 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       )
     ).rows,
   ).toEqual([{ hello: offerHello }]);
-  const revokeNow = () =>
-    revoke(
-      new Request(
-        `${origin}/api/admin/execution-hosts/${credential.hostId}/revoke`,
-        {
-          method: "POST",
-          headers: { origin, "if-match": '"2"' },
-        },
-      ),
-      { params: Promise.resolve({ id: credential.hostId }) },
+  const { createExecutionHostWssGateway } =
+    await import("@/lib/execution-host/transports/wss-gateway");
+  const gateways = [
+    createExecutionHostWssGateway(database.db),
+    createExecutionHostWssGateway(database.db),
+  ];
+  const listeners = gateways.map((gateway) => {
+    const server = httpServer();
+    server.on(
+      "upgrade",
+      (request, socket, head) => void gateway.upgrade(request, socket, head),
     );
-  const revoked = await revokeNow();
-  expect(revoked.status).toBe(200);
-  expect(await revoked.json()).toEqual({ revision: "3" });
-  expect(await (await revokeNow()).json()).toEqual({ revision: "3" });
-  expect(
-    (await rotateWith("recover", pending.credentialId, "2", renewal.privateKey))
-      .status,
-  ).toBe(403);
-  const forbidden = await send(
-    enroll,
-    enrollPath,
-    await prove(contenders[winnerIndex]),
-  );
-  expect(forbidden.status).toBe(403);
-  expect(await forbidden.json()).toMatchObject({
-    reason: "credential_revoked",
+    return server;
   });
-  expect(
-    (
-      await database.pool.query(
-        "SELECT generation, closed_at IS NOT NULL AS closed FROM execution_host_delivery WHERE host_id=$1",
-        [credential.hostId],
-      )
-    ).rows,
-  ).toEqual([{ generation: "1", closed: true }]);
+  try {
+    const ports = await Promise.all(listeners.map(listenLoopback));
+    const attach = async (port: number, offerId: string) => {
+      const wire = new WebSocket(
+        `ws://127.0.0.1:${port}/api/execution-host/v1/channel`,
+        "maister.execution-host.v1",
+        {
+          headers: { authorization: `Bearer eho1.${offerId}` },
+        },
+      );
+      const [[response]] = await Promise.all([
+        once(wire, "upgrade"),
+        once(wire, "open"),
+      ]);
+      const attachmentId: unknown = response.headers["x-maister-attachment-id"];
+      if (typeof attachmentId !== "string")
+        throw new Error("WSS did not return an attachment identifier");
+      return { wire, attachmentId };
+    };
+    const activeSocket = await attach(ports[0], plan.offerId);
+    const successorPublicKey = generateKeyPairSync("ed25519")
+      .publicKey.export({ type: "spki", format: "der" })
+      .toString("base64url");
+    const activate = async (
+      offerId: string,
+      attachmentId: string,
+      attemptId: string,
+    ) => {
+      const offered = await send(challenge, challengePath, {
+        instanceId,
+        action: "authenticate",
+        attemptId,
+      });
+      expect(offered.status).toBe(200);
+      const { challengeId, nonce } = await offered.json();
+      const body = {
+        kind: "activate",
+        offerId,
+        attachmentId,
+        successorPublicKey,
+      };
+      const witness = createHash("sha256")
+        .update(canonicalCommandJson(body))
+        .digest("hex");
+      const bytes = Buffer.from(
+        JSON.stringify([
+          "maister-execution-host-proof-v1",
+          "authenticate",
+          "POST",
+          "/api/execution-host/v1/sessions",
+          instanceId,
+          origin,
+          challengeId,
+          nonce,
+          attemptId,
+          credential.hostId,
+          pending.credentialId,
+          "2",
+          witness,
+        ]),
+      );
+      return offerSession(
+        new Request(origin + "/api/execution-host/v1/sessions", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ehp1.${instanceId}.${credential.hostId}.${pending.credentialId}.2`,
+          },
+          body: JSON.stringify({
+            ...body,
+            attemptId,
+            challengeId,
+            signature: sign(null, bytes, renewal.privateKey).toString(
+              "base64url",
+            ),
+          }),
+        }),
+      );
+    };
+    const attempt = randomUUID();
+    const activated = await activate(
+      plan.offerId,
+      activeSocket.attachmentId,
+      attempt,
+    );
+    expect(activated.status).toBe(200);
+    const active = await activated.json();
+    expect(active).toMatchObject({
+      kind: "active",
+      generation: "2",
+      activeMode: "wss",
+      negotiatedWireVersion: 1,
+    });
+    const otherOffer = await (
+      await (
+        await makeOffer({ ...offerHello, bootId: "duplicate-boot" })
+      )()
+    ).json();
+    const otherSocket = await attach(ports[1], otherOffer.offerId);
+    const rejected = await activate(
+      otherOffer.offerId,
+      otherSocket.attachmentId,
+      randomUUID(),
+    );
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({
+      reason: "duplicate_host_connection",
+    });
+    const replay = await activate(
+      plan.offerId,
+      activeSocket.attachmentId,
+      attempt,
+    );
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({
+      sessionId: active.sessionId,
+      generation: "2",
+    });
+    const closed = once(activeSocket.wire, "close", {
+      signal: AbortSignal.timeout(4000),
+    });
+    const revokeNow = () =>
+      revoke(
+        new Request(
+          `${origin}/api/admin/execution-hosts/${credential.hostId}/revoke`,
+          {
+            method: "POST",
+            headers: { origin, "if-match": '"2"' },
+          },
+        ),
+        { params: Promise.resolve({ id: credential.hostId }) },
+      );
+    const revoked = await revokeNow();
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toEqual({ revision: "3" });
+    const revokedAt = performance.now();
+    expect((await closed)[0]).toBe(1008);
+    expect(performance.now() - revokedAt).toBeLessThan(2000);
+    expect(await (await revokeNow()).json()).toEqual({ revision: "3" });
+    expect(
+      (
+        await rotateWith(
+          "recover",
+          pending.credentialId,
+          "2",
+          renewal.privateKey,
+        )
+      ).status,
+    ).toBe(403);
+    const forbidden = await send(
+      enroll,
+      enrollPath,
+      await prove(contenders[winnerIndex]),
+    );
+    expect(forbidden.status).toBe(403);
+    expect(await forbidden.json()).toMatchObject({
+      reason: "credential_revoked",
+    });
+    expect(
+      (
+        await database.pool.query(
+          "SELECT generation, closed_at IS NOT NULL AS closed FROM execution_host_delivery WHERE host_id=$1",
+          [credential.hostId],
+        )
+      ).rows,
+    ).toEqual([{ generation: "2", closed: true }]);
+  } finally {
+    await Promise.all(gateways.map((gateway) => gateway.shutdown()));
+    await Promise.all(
+      listeners.map(
+        (listener) => new Promise<void>((done) => listener.close(() => done())),
+      ),
+    );
+  }
 });
 
 it("IT-HEN-01 issues private instance-bound invitations and fences cancellation through the admin routes", async () => {

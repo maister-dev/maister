@@ -556,8 +556,8 @@ jobs:
           sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
           sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \
             --release-dir "$candidate" --verification-key "$fixture_dir/release-verification.pem"
-          sudo systemd-analyze verify maister-supervisor-workload.socket maister-supervisor-workload.service
-          sudo maister-supervisor service start
+          sudo systemd-analyze verify maister-supervisor-workload.socket maister-supervisor-workload.service maister-supervisor-connector.service
+          sudo systemctl start maister-supervisor-workload.socket maister-supervisor-workload.service
           sudo -u maister-connector timeout 15 sh -ec '
             until curl -fsS --max-time 2 --unix-socket /run/maister-supervisor/workload.sock http://localhost/health; do
               sleep 0.25
@@ -582,7 +582,7 @@ jobs:
                 assert.ok(!lines.some(line => line.includes("supervisor-listening")));
               ' "${candidate##*/}"
           sudo maister-supervisor status
-          sudo maister-supervisor service stop
+          sudo systemctl stop maister-supervisor-workload.service maister-supervisor-workload.socket
           cp "$fixture_dir/release-verification.pem" "$candidate/release-verification.pem"
           docker build --file deploy/maister-supervisor.release.Dockerfile \
             --build-arg "ARCHIVE=${archives[0]##*/}" --tag maister-stage-d-artifact:ci "$candidate"

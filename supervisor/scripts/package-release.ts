@@ -129,6 +129,7 @@ try {
     "maister-supervisor.mjs",
     "maister-supervisor-workload.service",
     "maister-supervisor-workload.socket",
+    "maister-supervisor-connector.service",
   ]) {
     await copyFile(join(repo, "deploy", file), join(root, "deploy", file));
   }

@@ -16,6 +16,8 @@ A compatible offer can activate a reconciling lease. An activated lease publishe
 
 Migration [0441](../../web/lib/db/migrations/0441_stage_d_session_offers.sql) persists a 30-second offer per host and mode. The offer binds the enrolled store, proof scope, hello digest and negotiated wire version. Fresh proof for the original attempt recovers the same offer while it remains valid. The latest authenticated observation is retained while the host has no live lease. Active delivery keeps its authoritative observation.
 
+Migration [0443](../../web/lib/db/migrations/0443_stage_d_wss_attachment_fence.sql) binds a WSS offer to the gateway that accepted the socket. Signed activation claims the host's delivery row and records the negotiated version with its generation. A competing socket receives a duplicate-host refusal. A signed retry recovers the original live lease even if another gateway has since attached a candidate.
+
 ## Process flows
 
 The live host prefers WSS and can switch to HTTPS after authenticated same-origin negotiation establishes an upgrade-only refusal. It keeps one receive outstanding during execution. Both modes prioritize cancellation, human input and receipts over bulk traffic. A reconnect first reconciles the committed command ID and payload digest, then resumes events and acknowledges contiguous progress. Byte ranges use a bounded data lane under the applicable authorization and integrity contract.

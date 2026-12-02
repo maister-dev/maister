@@ -1,0 +1,368 @@
+import "server-only";
+
+import type { MachineCredentialScope } from "../../../../runtime/execution-host-enrollment";
+import type { Db } from "@/lib/execution-host/db";
+
+import { createHash, randomUUID } from "node:crypto";
+
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { canonicalCommandJson } from "../../../../runtime/command-json";
+import { decodeMachinePublicKey } from "../../../../runtime/execution-host-enrollment";
+import {
+  executionHostCredentials,
+  executionHostDelivery,
+  executionHostEnrollments,
+  executionHostObservations,
+  executionHostSessionOffers,
+  executionHosts,
+} from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+
+import { databaseNow } from "./invitations";
+import { machineChallengeProofFields, proveMachineCredential } from "./proof";
+import { EnrollmentProblem } from "./redemption";
+
+export const HOST_CHANNEL_LEASE_MS = 15_000;
+const heartbeatInterval = 5000;
+export const sessionActivateInput = z.strictObject({
+  kind: z.literal("activate"),
+  offerId: z.uuid(),
+  attachmentId: z.uuid(),
+  successorPublicKey: z.string().regex(/^[A-Za-z0-9_-]{59}$/u),
+  ...machineChallengeProofFields,
+});
+type Activation = z.infer<typeof sessionActivateInput>;
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+type Delivery = typeof executionHostDelivery.$inferSelect;
+
+export type WssAttachment = Readonly<{
+  attachmentId: string;
+  offerId: string;
+  hostId: string;
+  gatewayId: string;
+}>;
+
+function leaseConflict(reason: string, message: string): EnrollmentProblem {
+  return new EnrollmentProblem(409, reason, message);
+}
+
+async function lockHost(tx: Transaction, hostId: string) {
+  const [host] = await tx
+    .select({
+      hostId: executionHostEnrollments.hostId,
+      revokedAt: executionHostEnrollments.credentialRevokedAt,
+    })
+    .from(executionHostEnrollments)
+    .where(eq(executionHostEnrollments.hostId, hostId))
+    .for("update");
+  return host;
+}
+
+export async function attachWssOffer(
+  db: Db,
+  offerId: string,
+  gatewayId: string,
+): Promise<WssAttachment> {
+  return db.transaction(async (tx) => {
+    const [scope] = await tx
+      .select({ hostId: executionHostSessionOffers.hostId })
+      .from(executionHostSessionOffers)
+      .where(eq(executionHostSessionOffers.id, offerId));
+    if (!scope)
+      throw new EnrollmentProblem(
+        401,
+        "missing_session_offer",
+        "Obtain a fresh session offer",
+      );
+    const host = await lockHost(tx, scope.hostId);
+    if (!host || host.revokedAt)
+      throw new EnrollmentProblem(
+        403,
+        "credential_revoked",
+        "This host has been revoked",
+      );
+    const now = await databaseNow(tx);
+    const [offer] = await tx
+      .select()
+      .from(executionHostSessionOffers)
+      .where(
+        and(
+          eq(executionHostSessionOffers.id, offerId),
+          eq(executionHostSessionOffers.mode, "wss"),
+          gt(executionHostSessionOffers.expiresAt, now),
+        ),
+      );
+    if (!offer)
+      throw new EnrollmentProblem(
+        401,
+        "missing_session_offer",
+        "Obtain a fresh WSS session offer",
+      );
+    const [activeKey] = await tx
+      .select({ id: executionHostCredentials.id })
+      .from(executionHostCredentials)
+      .where(
+        and(
+          eq(executionHostCredentials.hostId, offer.hostId),
+          eq(executionHostCredentials.generation, offer.credentialGeneration),
+          eq(executionHostCredentials.state, "active"),
+        ),
+      );
+    if (!activeKey)
+      throw new EnrollmentProblem(
+        403,
+        "credential_revoked",
+        "The offer's credential is no longer active",
+      );
+    if (offer.attachmentId)
+      throw leaseConflict(
+        "duplicate_socket_attachment",
+        "A socket is already attached to this offer",
+      );
+    const attachmentId = randomUUID();
+    await tx
+      .update(executionHostSessionOffers)
+      .set({ attachmentId, gatewayId })
+      .where(eq(executionHostSessionOffers.id, offerId));
+    return { offerId, attachmentId, gatewayId, hostId: offer.hostId };
+  });
+}
+
+function activeReply(lease: Delivery, now: Date) {
+  return {
+    kind: "active",
+    sessionId: lease.sessionId,
+    generation: lease.generation.toString(),
+    activeMode: "wss",
+    negotiatedWireVersion: lease.wireVersion,
+    effectiveOperations: lease.effectiveOperations,
+    heartbeatInterval,
+    serverTime: now,
+  };
+}
+
+export async function activateWssSession(
+  db: Db,
+  scope: MachineCredentialScope,
+  input: Activation,
+) {
+  const { kind, offerId, successorPublicKey, attachmentId } = input;
+  if (!decodeMachinePublicKey(successorPublicKey))
+    throw new EnrollmentProblem(
+      400,
+      "invalid_session_key",
+      "Provide a valid Ed25519 session public key",
+    );
+  const witness = createHash("sha256")
+    .update(
+      canonicalCommandJson({
+        kind,
+        offerId,
+        successorPublicKey,
+        attachmentId,
+      }),
+    )
+    .digest("hex");
+  return db.transaction(async (tx) => {
+    const { credential, now } = await proveMachineCredential(tx, scope, {
+      ...input,
+      action: "authenticate",
+      payloadWitness: witness,
+    });
+    if (credential.state !== "active")
+      throw new EnrollmentProblem(
+        403,
+        "credential_not_active",
+        "Complete rotation before activating the session",
+      );
+    const [current] = await tx
+      .select()
+      .from(executionHostDelivery)
+      .where(eq(executionHostDelivery.hostId, scope.hostId));
+    if (current && !current.closedAt && current.expiresAt > now) {
+      if (
+        current.attemptId === input.attemptId &&
+        current.attemptDigest === witness &&
+        current.attachmentId === attachmentId &&
+        current.credentialGeneration === credential.generation
+      )
+        return activeReply(current, now);
+      throw leaseConflict(
+        "duplicate_host_connection",
+        "This host already has an active delivery channel",
+      );
+    }
+    const [offer] = await tx
+      .select()
+      .from(executionHostSessionOffers)
+      .where(
+        and(
+          eq(executionHostSessionOffers.id, offerId),
+          eq(executionHostSessionOffers.hostId, scope.hostId),
+          eq(executionHostSessionOffers.attachmentId, attachmentId),
+          eq(
+            executionHostSessionOffers.credentialGeneration,
+            credential.generation,
+          ),
+          eq(executionHostSessionOffers.mode, "wss"),
+        ),
+      );
+    if (!offer?.gatewayId)
+      throw leaseConflict(
+        "stale_socket_attachment",
+        "Attach a fresh socket before activating the session",
+      );
+    if (offer.expiresAt <= now)
+      throw leaseConflict(
+        "session_offer_expired",
+        "Obtain a fresh session offer and socket",
+      );
+
+    const delivery = {
+      generation: (current?.generation ?? 0n) + 1n,
+      credentialGeneration: credential.generation,
+      sessionId: randomUUID(),
+      bootId: offer.hello.bootId,
+      gatewayId: offer.gatewayId,
+      mode: "wss" as const,
+      wireVersion: offer.wireVersion,
+      effectiveOperations: offer.effectiveOperations,
+      attemptId: input.attemptId,
+      attemptDigest: witness,
+      successorPublicKey,
+      attachmentId,
+      pollNonce: null,
+      closedAt: null,
+      lastContactAt: now,
+      expiresAt: new Date(now.getTime() + HOST_CHANNEL_LEASE_MS),
+    };
+    const [lease] = await tx
+      .insert(executionHostDelivery)
+      .values({ hostId: scope.hostId, ...delivery })
+      .onConflictDoUpdate({
+        target: executionHostDelivery.hostId,
+        set: delivery,
+      })
+      .returning();
+    if (!lease)
+      throw new Error(
+        "Postgres did not return the active execution-host delivery",
+      );
+    const hello = offer.hello;
+    const observation = {
+      observationId: hello.observationId,
+      observedAt: now,
+      bootId: hello.bootId,
+      descriptor: {
+        source: "enrolled" as const,
+        supervisor: hello.supervisor,
+        backend: hello.backend,
+        daemonEnvironment: hello.daemonEnvironment,
+        executionEnvironment: hello.executionEnvironment,
+        supportedWireVersions: hello.supportedWireVersions,
+        negotiatedWireVersion: offer.wireVersion,
+        capabilities: hello.capabilities,
+      },
+      ownerSlots: hello.ownerSlots,
+    };
+    await tx
+      .insert(executionHostObservations)
+      .values({ hostId: scope.hostId, ...observation })
+      .onConflictDoUpdate({
+        target: executionHostObservations.hostId,
+        set: observation,
+      });
+    await declareStageDHostRegistryWriter(tx);
+    await tx
+      .update(executionHosts)
+      .set({
+        lastBootId: hello.bootId,
+        lastSeenAt: now,
+        updatedAt: now,
+        readiness: "unknown",
+        readinessReason: "reconciling",
+      })
+      .where(eq(executionHosts.id, scope.hostId));
+    return activeReply(lease, now);
+  });
+}
+
+export async function closeWssAttachment(
+  db: Db,
+  attachment: WssAttachment,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await lockHost(tx, attachment.hostId);
+    const now = await databaseNow(tx);
+    await tx
+      .update(executionHostSessionOffers)
+      .set({ attachmentId: null, gatewayId: null })
+      .where(
+        and(
+          eq(executionHostSessionOffers.id, attachment.offerId),
+          eq(executionHostSessionOffers.attachmentId, attachment.attachmentId),
+        ),
+      );
+    await tx
+      .update(executionHostDelivery)
+      .set({ closedAt: now })
+      .where(
+        and(
+          eq(executionHostDelivery.hostId, attachment.hostId),
+          eq(executionHostDelivery.gatewayId, attachment.gatewayId),
+          eq(executionHostDelivery.attachmentId, attachment.attachmentId),
+          isNull(executionHostDelivery.closedAt),
+        ),
+      );
+  });
+}
+
+export async function wssAttachmentStatus(
+  db: Db,
+  attachment: WssAttachment,
+): Promise<"active" | "pending" | "closed"> {
+  const {
+    rows: [result],
+  } = await db.execute<{ status: "active" | "pending" | "closed" }>(sql`
+    SELECT CASE
+      WHEN h.credential_revoked_at IS NOT NULL THEN 'closed'
+      WHEN lease.session_id IS NOT NULL THEN
+        CASE WHEN lease.closed_at IS NULL AND lease.expires_at > statement_timestamp()
+             AND active_key.state = 'active' THEN 'active' ELSE 'closed' END
+      WHEN offer.id IS NOT NULL AND offer.expires_at > statement_timestamp()
+           AND offered_key.state = 'active' THEN 'pending'
+      ELSE 'closed' END AS status
+    FROM execution_host_enrollments h
+    LEFT JOIN execution_host_delivery lease ON lease.host_id = h.host_id
+      AND lease.gateway_id = ${attachment.gatewayId} AND lease.attachment_id = ${attachment.attachmentId}
+    LEFT JOIN execution_host_credentials active_key ON active_key.host_id = lease.host_id
+      AND active_key.generation = lease.credential_generation
+    LEFT JOIN execution_host_session_offers offer ON offer.host_id = h.host_id
+      AND offer.id = ${attachment.offerId} AND offer.attachment_id = ${attachment.attachmentId}
+    LEFT JOIN execution_host_credentials offered_key ON offered_key.host_id = offer.host_id
+      AND offered_key.generation = offer.credential_generation
+    WHERE h.host_id = ${attachment.hostId}
+  `);
+  return result?.status ?? "closed";
+}
+
+export async function renewWssAttachment(
+  db: Db,
+  attachment: WssAttachment,
+): Promise<void> {
+  await db.execute(sql`
+    UPDATE execution_host_delivery lease
+    SET last_contact_at = statement_timestamp(),
+        expires_at = statement_timestamp() + interval '15 seconds'
+    FROM execution_host_enrollments host, execution_host_credentials credential
+    WHERE lease.host_id = ${attachment.hostId}
+      AND lease.gateway_id = ${attachment.gatewayId}
+      AND lease.attachment_id = ${attachment.attachmentId}
+      AND lease.closed_at IS NULL AND lease.expires_at > statement_timestamp()
+      AND host.host_id = lease.host_id AND host.credential_revoked_at IS NULL
+      AND credential.host_id = lease.host_id AND credential.generation = lease.credential_generation
+      AND credential.state = 'active'
+  `);
+}

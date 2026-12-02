@@ -35,6 +35,14 @@ const workloadIdentityShape = z.strictObject({
   hostKey: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u),
   storeId: z.string().min(1).max(128),
   bootId: z.string().min(1).max(128),
+  executionEnvironment: z
+    .strictObject({
+      os: z.string().min(1).max(128),
+      version: z.string().min(1).max(128),
+      arch: z.string().min(1).max(128),
+      substrate: z.string().min(1).max(128).optional(),
+    })
+    .optional(),
 });
 const problemShape = z.object({
   reason: z.string().regex(/^[a-z0-9_]{1,128}$/u),
@@ -50,6 +58,17 @@ const tlsFailures = new Set([
 ]);
 
 class RetryableEnrollmentError extends Error {}
+export class ConnectorTlsError extends Error {}
+
+export function isConnectorCertificateError(error: unknown): boolean {
+  const failure = error as NodeJS.ErrnoException | undefined;
+  const code =
+    failure?.code ??
+    (failure?.cause as NodeJS.ErrnoException | undefined)?.code;
+  return Boolean(
+    code && (code.startsWith("ERR_TLS_") || tlsFailures.has(code)),
+  );
+}
 
 export class ConnectorRequestError extends Error {
   constructor(
@@ -146,7 +165,12 @@ async function readReply(response: Response): Promise<unknown> {
 
 export async function post(
   origin: string,
-  path: "challenge" | "enroll" | "credentials/rotate" | "credentials/unpair",
+  path:
+    | "challenge"
+    | "enroll"
+    | "credentials/rotate"
+    | "credentials/unpair"
+    | "sessions",
   payload: unknown,
   authorization?: string,
 ): Promise<unknown> {
@@ -165,8 +189,8 @@ export async function post(
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     const code = (error.cause as NodeJS.ErrnoException | undefined)?.code;
-    if (code && (code.startsWith("ERR_TLS_") || tlsFailures.has(code)))
-      throw new Error(
+    if (isConnectorCertificateError(error))
+      throw new ConnectorTlsError(
         `Enrollment TLS certificate validation failed for ${origin} (${code})`,
       );
     throw new RetryableEnrollmentError(

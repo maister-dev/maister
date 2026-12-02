@@ -1962,6 +1962,8 @@ table execution_host_delivery {
   boot_id text [not null]
   gateway_id text [not null]
   mode text [not null]
+  wire_version integer [not null, default: 1]
+  effective_operations jsonb [not null, default: `[]`]
   attempt_id text [not null]
   attempt_digest text [not null]
   successor_public_key text [not null]
@@ -2119,6 +2121,8 @@ table execution_host_session_offers {
   hello_digest text [not null]
   wire_version integer [not null]
   effective_operations jsonb [not null]
+  attachment_id text
+  gateway_id text
   expires_at "timestamp with time zone" [not null]
 
   indexes {

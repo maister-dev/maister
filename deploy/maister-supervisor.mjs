@@ -30,6 +30,7 @@ const current = join(installation, "current");
 const unitDir = "/etc/systemd/system";
 const workloadService = "maister-supervisor-workload.service";
 const workloadSocket = "maister-supervisor-workload.socket";
+const connectorService = "maister-supervisor-connector.service";
 const serviceAccounts = ["maister-connector", "maister-workload"];
 const connectorState = "/var/lib/maister-supervisor-connector";
 const workloadState = "/var/lib/maister-supervisor-workload";
@@ -232,7 +233,7 @@ async function installService(releaseDir, verificationKey) {
       await chmod(join(contents, "deploy/maister-supervisor.mjs"), 0o755);
       await rename(contents, version);
     }
-    for (const unit of [workloadService, workloadSocket]) {
+    for (const unit of [workloadService, workloadSocket, connectorService]) {
       await copyFile(join(version, "deploy", unit), join(unitDir, unit));
     }
     if (!installed) await symlink(version, current);
@@ -286,10 +287,11 @@ async function main() {
     requireLinuxAdministrator();
     if (args.length === 1 && args[0] === "start") {
       systemctl("enable", "--now", workloadSocket);
-      systemctl("start", workloadService);
+      systemctl("enable", "--now", connectorService);
       return;
     }
     if (args.length === 1 && args[0] === "stop") {
+      systemctl("disable", "--now", connectorService);
       systemctl("disable", "--now", workloadSocket);
       systemctl("stop", workloadService);
       return;
@@ -302,6 +304,7 @@ async function main() {
       "--property=Id,ActiveState,SubState",
       workloadSocket,
       workloadService,
+      connectorService,
     );
     connectorCommand(["status"]);
     return;

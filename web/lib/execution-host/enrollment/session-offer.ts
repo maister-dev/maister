@@ -210,6 +210,8 @@ export async function prepareSessionOffer(
       helloDigest,
       wireVersion,
       effectiveOperations: [],
+      attachmentId: null,
+      gatewayId: null,
       expiresAt: new Date(now.getTime() + offerLifetimeMs),
     };
     const [stored] = await tx

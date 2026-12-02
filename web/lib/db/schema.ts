@@ -3395,6 +3395,8 @@ export const executionHostDelivery = pgTable(
     bootId: text("boot_id").notNull(),
     gatewayId: text("gateway_id").notNull(),
     mode: text("mode", { enum: ["wss", "httpsPoll"] }).notNull(),
+    wireVersion: integer("wire_version").notNull().default(1),
+    effectiveOperations: jsonb("effective_operations").$type<string[]>().notNull().default([]),
     attemptId: text("attempt_id").notNull(),
     attemptDigest: text("attempt_digest").notNull(),
     successorPublicKey: text("successor_public_key").notNull(),
@@ -3414,6 +3416,8 @@ export const executionHostDelivery = pgTable(
     }).onDelete("restrict"),
     shape: check("execution_host_delivery_shape_ck", sql`(
       ${t.generation} > 0 AND ${t.attemptDigest} ~ '^[a-f0-9]{64}$'
+      AND ${t.wireVersion} BETWEEN 1 AND 65535
+      AND jsonb_typeof(${t.effectiveOperations}) = 'array' AND octet_length(${t.effectiveOperations}::text) <= 32768
       AND ${t.expiresAt} > ${t.lastContactAt}
       AND ((${t.mode} = 'wss' AND ${t.attachmentId} IS NOT NULL AND ${t.pollNonce} IS NULL)
         OR (${t.mode} = 'httpsPoll' AND ${t.attachmentId} IS NULL))
@@ -3433,6 +3437,8 @@ export const executionHostSessionOffers = pgTable(
     helloDigest: text("hello_digest").notNull(),
     wireVersion: integer("wire_version").notNull(),
     effectiveOperations: jsonb("effective_operations").$type<string[]>().notNull(),
+    attachmentId: text("attachment_id"),
+    gatewayId: text("gateway_id"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
   (t) => ({
@@ -3447,6 +3453,8 @@ export const executionHostSessionOffers = pgTable(
       AND ${t.helloDigest} ~ '^[a-f0-9]{64}$'
       AND jsonb_typeof(${t.hello}) = 'object' AND octet_length(${t.hello}::text) <= 32768
       AND jsonb_typeof(${t.effectiveOperations}) = 'array' AND octet_length(${t.effectiveOperations}::text) <= 32768
+      AND ((${t.gatewayId} IS NULL AND ${t.attachmentId} IS NULL)
+        OR (${t.gatewayId} IS NOT NULL AND ${t.attachmentId} IS NOT NULL AND ${t.mode} = 'wss'))
     ) IS TRUE`),
   }),
 );

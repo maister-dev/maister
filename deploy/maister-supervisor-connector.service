@@ -1,0 +1,30 @@
+[Unit]
+Description=MAIster enrolled supervisor outbound connector
+Requires=maister-supervisor-workload.service
+After=maister-supervisor-workload.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=maister-connector
+Group=maister-connector
+StateDirectory=maister-supervisor-connector
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/maister-supervisor-connector
+Environment=NODE_ENV=production
+Environment=HOME=/var/lib/maister-supervisor-connector
+Environment=MAISTER_CONNECTOR_STATE_DIRECTORY=/var/lib/maister-supervisor-connector
+Environment=MAISTER_WORKLOAD_SOCKET=/run/maister-supervisor/workload.sock
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/maister-supervisor/connector.env
+ExecStart=/usr/bin/env node --use-system-ca --use-env-proxy /opt/maister-supervisor/current/supervisor/dist/main.js --connector
+Restart=on-abnormal
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+TimeoutStopSec=25
+
+[Install]
+WantedBy=multi-user.target
