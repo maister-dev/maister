@@ -5,7 +5,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createInvocation, fixtureProcessEnvironment, FIXTURE_WATCHDOG, logInvocation, invocationFromEnvironment, invocationRecords, fixtureLogTail, registerProcess, releaseInvocation, signalInvocationGroup } from "../web/test-support/process-invocation.ts";
+import { createInvocation, fixtureProcessEnvironment, FIXTURE_WATCHDOG, logInvocation, invocationFromEnvironment, invocationRecords, fixtureLogTail, registerProcess, registerSpawnedProcess, releaseInvocation, signalInvocationGroup } from "../web/test-support/process-invocation.ts";
 import { retainLaneReaper } from "../web/test-support/lane-reaper.ts";
 
 import { assertSupportedNode } from "../runtime/node-version.ts";
@@ -381,7 +381,7 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
 
     // Registration failure must not leave a concurrently rejected exit promise unobserved.
     void exited.catch(() => {});
-    await registerProcess(invocation, { role, caseName: slice, rootRole: "invocation", root: null, bootId: invocation.id, logFile: null }, processChild.pid);
+    await registerSpawnedProcess(invocation, { role, caseName: slice, rootRole: "invocation", root: null, bootId: invocation.id, logFile: null }, processChild);
     return await exited;
   };
   const onInterrupt = () => onSignal("SIGINT");
