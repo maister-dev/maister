@@ -581,13 +581,13 @@ export default async function RunDetailLayout({
   const structuredAskIds = detail.pendingHitls
     .filter(({ schema }) => structuredAskDeclaration(schema) !== undefined)
     .map(({ hitlRequestId }) => hitlRequestId);
-  const structuredAsks = new Map<string, unknown>();
+  const structuredAsks = new Map<string, NonNullable<Awaited<ReturnType<typeof projectSessionRunStructuredAsk>>>>();
   if (structuredAskIds.length) {
     const db = getDb();
-    const rows = await db.select({ id: hitlRequests.id, schema: hitlRequests.schema })
+    const rows = await db.select({ id: hitlRequests.id, schema: hitlRequests.schema, response: hitlRequests.response })
       .from(hitlRequests).where(and(eq(hitlRequests.runId, runId), inArray(hitlRequests.id, structuredAskIds)));
-    await Promise.all(rows.map(async ({ id, schema }) => {
-      const definition = await projectSessionRunStructuredAsk(db, user.id, { runId, projectId: detail.projectId }, schema);
+    await Promise.all(rows.map(async ({ id, schema, response }) => {
+      const definition = await projectSessionRunStructuredAsk(db, user.id, { runId, projectId: detail.projectId }, schema, response);
 
       if (definition) structuredAsks.set(id, definition);
     }));
@@ -2540,6 +2540,11 @@ export default async function RunDetailLayout({
                           budgetProgress={detail.pendingHitl.budgetProgress}
                           canAct={canAct}
                           canReadRepoFiles={canReadRepoFiles}
+                          canRetryDelivery={detail.pendingHitl.canRetryDelivery}
+                          lookupLabels={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.lookupLabels}
+                          displayedAskResponse={
+                            structuredAsks.get(detail.pendingHitl.hitlRequestId)?.displayedAskResponse ?? detail.pendingHitl.displayedAskResponse
+                          }
                           claimStage={detail.pendingHitl.claimStage}
                           criticality={detail.pendingHitl.criticality}
                           currentUserId={user.id}
@@ -2550,7 +2555,7 @@ export default async function RunDetailLayout({
                           prompt={detail.pendingHitl.prompt}
                           reviewCounts={reviewGateCounts}
                           runId={detail.runId}
-                          schema={structuredAsks.get(detail.pendingHitl.hitlRequestId) ?? detail.pendingHitl.schema}
+                          schema={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.schema ?? detail.pendingHitl.schema}
                           storedResponse={detail.pendingHitl.storedResponse}
                         />
                       }
@@ -2575,6 +2580,11 @@ export default async function RunDetailLayout({
                       budgetProgress={detail.pendingHitl.budgetProgress}
                       canAct={canAct}
                       canReadRepoFiles={canReadRepoFiles}
+                      canRetryDelivery={detail.pendingHitl.canRetryDelivery}
+                          lookupLabels={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.lookupLabels}
+                      displayedAskResponse={
+                        structuredAsks.get(detail.pendingHitl.hitlRequestId)?.displayedAskResponse ?? detail.pendingHitl.displayedAskResponse
+                      }
                       claimStage={detail.pendingHitl.claimStage}
                       criticality={detail.pendingHitl.criticality}
                       currentUserId={user.id}
@@ -2585,7 +2595,7 @@ export default async function RunDetailLayout({
                       prompt={detail.pendingHitl.prompt}
                       reviewCounts={reviewGateCounts}
                       runId={detail.runId}
-                      schema={structuredAsks.get(detail.pendingHitl.hitlRequestId) ?? detail.pendingHitl.schema}
+                      schema={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.schema ?? detail.pendingHitl.schema}
                       storedResponse={detail.pendingHitl.storedResponse}
                     />
                   )}
@@ -2648,6 +2658,9 @@ export default async function RunDetailLayout({
                 budgetProgress={pendingHitl.budgetProgress}
                 canAct={canAct}
                 canReadRepoFiles={canReadRepoFiles}
+                canRetryDelivery={pendingHitl.canRetryDelivery}
+                displayedAskResponse={structuredAsks.get(pendingHitl.hitlRequestId)?.displayedAskResponse ?? pendingHitl.displayedAskResponse}
+                lookupLabels={structuredAsks.get(pendingHitl.hitlRequestId)?.lookupLabels}
                 claimStage={pendingHitl.claimStage}
                 criticality={pendingHitl.criticality}
                 currentUserId={user.id}
@@ -2660,7 +2673,7 @@ export default async function RunDetailLayout({
                   pendingHitl.kind === "human" ? reviewGateCounts : null
                 }
                 runId={detail.runId}
-                schema={structuredAsks.get(pendingHitl.hitlRequestId) ?? pendingHitl.schema}
+                schema={structuredAsks.get(pendingHitl.hitlRequestId)?.schema ?? pendingHitl.schema}
                 storedResponse={pendingHitl.storedResponse}
               />
             </section>

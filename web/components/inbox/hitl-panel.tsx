@@ -188,6 +188,9 @@ export function HitlPanel({
             availableOptions={item.availableOptions}
             canAct={canAct}
             canReadRepoFiles={canReadRepoFiles}
+            canRetryDelivery={item.canRetryDelivery}
+            displayedAskResponse={item.displayedAskResponse}
+            lookupLabels={item.lookupLabels}
             claimStage={item.claimStage}
             criticality={item.criticality}
             currentUserId={currentUserId}
@@ -290,6 +293,9 @@ export function HitlPanel({
                 budgetProgress={context?.budgetProgress ?? null}
                 canAct={canAct}
                 canReadRepoFiles={canReadRepoFiles}
+                canRetryDelivery={item.canRetryDelivery}
+                displayedAskResponse={item.displayedAskResponse}
+            lookupLabels={item.lookupLabels}
                 claimStage={context?.claimStage ?? item.claimStage}
                 criticality={item.criticality}
                 currentUserId={currentUserId}

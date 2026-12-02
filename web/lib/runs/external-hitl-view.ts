@@ -7,8 +7,13 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  admitCompanyHitlRun,
+  personalHitlReader,
+} from "./personal-hitl-reader";
+
 import { artifactInstances, runs } from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
+import { MaisterError } from "@/lib/errors";
 import {
   assertRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
@@ -27,17 +32,16 @@ import {
   structuredAskDeclaration,
   structuredAskSchema,
 } from "@/lib/structured-ask";
-import {
-  admitCompanyHitlRun,
-  personalHitlReader,
-} from "./personal-hitl-reader";
 import { tokenHasScope } from "@/lib/tokens/scopes";
 
 const pageSize = 256 * 1024;
+const schemaChunkBytes = 64 * 1024;
 const queryShape = z.strictObject({
   limit: z.coerce.number().int().min(1).max(50).optional(),
   cursor: z.string().min(1).max(2048).optional(),
   includeCompany: z.enum(["true", "false"]).optional(),
+  schemaRequestId: z.string().min(1).max(192).optional(),
+  schemaCursor: z.string().min(1).max(2048).optional(),
 });
 const cursorShape = z.tuple([
   z.string().length(64),
@@ -61,7 +65,13 @@ export function readExternalHitlQuery(request: Request, company: boolean) {
 
   if (
     !query.success ||
-    (!company && query.success && query.data.includeCompany !== undefined) ||
+    (company &&
+      Boolean(query.data.schemaRequestId || query.data.schemaCursor)) ||
+    (!company && query.data.includeCompany !== undefined) ||
+    (query.data.schemaCursor !== undefined &&
+      query.data.schemaRequestId === undefined) ||
+    (query.data.schemaRequestId !== undefined &&
+      (query.data.limit !== undefined || query.data.cursor !== undefined)) ||
     new Set(values.keys()).size !== [...values.keys()].length
   )
     throw new MaisterError("CONFIG", "Invalid HITL page parameters");
@@ -88,9 +98,10 @@ export async function pageExternalHitl<
   query: ReturnType<typeof readExternalHitlQuery>;
   tokenId: string;
   scope: string;
+  allowSchemaDetail: boolean;
   project: (item: Source) => Promise<Item>;
 }): Promise<{ items: Item[]; count: number; nextCursor: string | null }> {
-  const { items, query, tokenId, scope, project } = input;
+  const { items, query, tokenId, scope, allowSchemaDetail, project } = input;
   const witness = contentDigest({
     scope,
     tokenId,
@@ -135,19 +146,21 @@ export async function pageExternalHitl<
 
   for (const { candidate, key } of ordered) {
     if (page.length === (query.limit ?? 20)) break;
-    let projected = await project(candidate);
+    let projected: Item = await project(candidate);
     let size = Buffer.byteLength(JSON.stringify(projected), "utf8") + 1;
 
     if (size + used > pageSize) {
       if (last) break;
-      const legacy = projected as Record<string, unknown>;
-      if (legacy.structuredAsk !== undefined)
-        throw new MaisterError(
-          "PRECONDITION",
-          "Structured Ask exceeds the bounded page limit",
-        );
+      const {
+        structuredAsk,
+        workspaces: _selectors,
+        ...summary
+      } = projected as Record<string, unknown>;
+      const detailPath =
+        "/api/v1/ext/runs/" + encodeURIComponent(candidate.runId) + "/hitl";
+
       projected = {
-        ...projected,
+        ...summary,
         ...("schema" in projected ? { schema: null } : {}),
         ...("storedResponse" in projected ? { storedResponse: null } : {}),
         ...("options" in projected ? { options: [] } : {}),
@@ -157,15 +170,28 @@ export async function pageExternalHitl<
         ...("title" in projected && typeof projected.title === "string"
           ? { title: projected.title.slice(0, 4_096) }
           : {}),
-        schemaTruncated: "legacy_schema_too_large",
+        schemaTruncated:
+          structuredAsk === undefined
+            ? "legacy_schema_too_large"
+            : "structured_ask_schema_too_large",
         links: {
-          ...(legacy.links && typeof legacy.links === "object"
-            ? legacy.links
+          ...(summary.links && typeof summary.links === "object"
+            ? summary.links
             : {}),
+          ...(structuredAsk === undefined || !allowSchemaDetail
+            ? {}
+            : {
+                schema:
+                  detailPath +
+                  "?" +
+                  new URLSearchParams({
+                    schemaRequestId: candidate.hitlRequestId,
+                  }),
+              }),
           detail:
             "/runs/" + encodeURIComponent(candidate.runId) + "?inspector=open",
         },
-      };
+      } as Item;
       size = Buffer.byteLength(JSON.stringify(projected), "utf8") + 1;
       if (size + used > pageSize)
         throw new MaisterError(
@@ -185,6 +211,57 @@ export async function pageExternalHitl<
       last && ordered.length > page.length
         ? Buffer.from(JSON.stringify([witness, ...last])).toString("base64url")
         : null,
+  };
+}
+
+export function readExternalStructuredAskChunk(
+  actor: TokenActor,
+  runId: string,
+  hitlRequestId: string,
+  declaration: unknown,
+  cursor: string | undefined,
+) {
+  const bytes = Buffer.from(JSON.stringify(declaration), "utf8");
+  const witness = contentDigest({
+    tokenId: actor.tokenId,
+    runId,
+    hitlRequestId,
+    declaration,
+  });
+  let start = 0;
+
+  if (cursor) {
+    const decoded = Buffer.from(cursor, "base64url").toString("ascii");
+    const value = /^([a-f0-9]{64}):([0-9]{1,9})$/.exec(decoded);
+
+    if (!value)
+      throw new MaisterError("CONFIG", "Invalid Structured Ask detail cursor");
+    if (value[1] !== witness)
+      throw new MaisterError(
+        "CONFLICT",
+        "Structured Ask disclosure has changed",
+        {
+          details: { reason: "stale_source" },
+        },
+      );
+    start = Number(value[2]);
+    if (!start || start % schemaChunkBytes || start >= bytes.length)
+      throw new MaisterError(
+        "CONFIG",
+        "Invalid Structured Ask detail position",
+      );
+  }
+
+  const end = start + schemaChunkBytes;
+
+  return {
+    hitlRequestId,
+    encoding: "base64" as const,
+    chunk: bytes.subarray(start, end).toString("base64"),
+    nextCursor:
+      end >= bytes.length
+        ? null
+        : Buffer.from(witness + ":" + end).toString("base64url"),
   };
 }
 
@@ -330,6 +407,7 @@ export async function externalHitlDetails(
           definition,
         )
       : null;
+
   return {
     ...(disclosed ? { structuredAsk: disclosed } : {}),
     ...(row.attribution ? { attribution: row.attribution } : {}),

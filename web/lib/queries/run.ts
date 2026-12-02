@@ -47,14 +47,17 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { cache } from "react";
 import pino from "pino";
-
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { publicCapabilitySet } from "@/lib/capabilities/package-delivery";
 import {
   flowPermissionEnvelopeSchema,
   gatePermissionSourceSchema,
 } from "@/lib/execution-host/flow-permission-source";
 import { loadRunTerminalCause } from "@/lib/runs/terminal-cause";
-import { projectHitlAnswer } from "@/lib/hitl-answer-view";
+import {
+  projectHitlAnswer,
+  projectStoredStructuredAskDisplay,
+} from "@/lib/hitl-answer-view";
 import { isMaisterErrorCode } from "@/lib/errors-core";
 import { getDb } from "@/lib/db/client";
 import {
@@ -175,6 +178,8 @@ export interface RunPendingHitl {
   hitlRequestId: string;
   kind: HitlRequest["kind"];
   answerState: HitlAnswerState;
+  canRetryDelivery?: boolean;
+  displayedAskResponse?: { answers: Record<string, unknown> };
   storedResponse: HitlStoredResponse | null;
   answerAttribution?: HitlRequest["answerAttribution"];
   additionalNote?: string;
@@ -998,6 +1003,8 @@ export const getRunDetail = cache(async function getRunDetail(
       stepId: hitlRequests.stepId,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      flowNodeAttemptId: hitlRequests.flowNodeAttemptId,
+      scratchQuestionSource: hitlRequests.scratchQuestionSource,
       answerAttribution: hitlRequests.answerAttribution,
       additionalNote: hitlRequests.additionalNote,
       response: hitlRequests.response,
@@ -1088,6 +1095,11 @@ export const getRunDetail = cache(async function getRunDetail(
       hitlRequestId: pending.id,
       verificationGateRowId: verifiedGateRows.get(pending.id),
       kind: pending.kind,
+      canRetryDelivery: ownsStructuredAskFileDelivery(pending),
+      displayedAskResponse: projectStoredStructuredAskDisplay(
+        pending.rawSchema,
+        pending.response,
+      ),
       ...projectHitlAnswer({
         kind: pending.kind,
         schema: pending.rawSchema,

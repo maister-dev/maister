@@ -1,7 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
 import type { HostState, CommandReceiptRow } from "./host-state";
-import { isUnconfirmedWorkspaceReceipt } from "./host-state";
 import type { CommandFence } from "./types";
 import type { WorkspaceRegistry } from "./workspace-registry";
 import type {
@@ -56,12 +55,17 @@ import {
   workspaceCommandRequestDigest,
 } from "../../runtime/workspace-prepare";
 
-import { REPLAYED_HEADER } from "./command-receipts";
-import { applyFence } from "./execution-fence";
-import { prepareOwnedWorkspace } from "./prepare-owned-workspace";
-import { isSupervisorError, SupervisorError } from "./types";
-import { readOwnedWorkspaceChangePreview } from "./workspace-change-preview";
+
 import { isLiteralRepositoryPath } from "../../runtime/workspace-change-preview";
+import {
+  readOwnedWorkspaceChangePreview,
+  readOwnedWorkspaceRepositoryFiles,
+} from "./workspace-change-preview";
+import { isSupervisorError, SupervisorError } from "./types";
+import { prepareOwnedWorkspace } from "./prepare-owned-workspace";
+import { applyFence } from "./execution-fence";
+import { REPLAYED_HEADER } from "./command-receipts";
+import { isUnconfirmedWorkspaceReceipt } from "./host-state";
 import { materializeWorkspaceInputs } from "./workspace-input-materialization";
 import { inspectWorkspace, loadPreparedWorkspace } from "./workspace-status";
 import { readWorkspaceReviewFingerprint, sealWorkspaceDiff } from "./workspace-diff";
@@ -782,6 +786,32 @@ export function registerWorkspacePreparation(args: {
 
     return result ?? reply.status(404).send(missingWorkspace);
   });
+  app.get<StatusRequest>(
+    "/v1/workspaces/:id/repository-files",
+    async (req, reply) => {
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = reviewFingerprintQuery.safeParse(req.query);
+
+      if (!handle.success || !parsed.success)
+        return reply
+          .status(400)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "invalid_request",
+              "Invalid workspace repository selector",
+            ),
+          );
+
+      const result = await readOwnedWorkspaceRepositoryFiles(
+        state,
+        handle.data,
+        parsed.data,
+      );
+
+      return result ?? reply.status(404).send(missingWorkspace);
+    },
+  );
   app.get<StatusRequest>(
     "/v1/workspaces/:id/change-preview",
     async (req, reply) => {

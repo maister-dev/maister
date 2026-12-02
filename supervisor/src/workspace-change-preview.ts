@@ -14,6 +14,9 @@ import {
 import {
   boundedGitPreviewOutput,
   readGitChangePreview,
+  publicRepositoryTreePaths,
+  repositoryTreeArgs,
+  REPOSITORY_TREE_MAX_BYTES,
 } from "../../runtime/workspace-change-preview";
 
 import { isSupervisorError, SupervisorError } from "./types";
@@ -160,5 +163,81 @@ export async function readOwnedWorkspaceChangePreview(
       return fail("workspace_released");
 
     return fail("stale_source");
+  }
+}
+
+export async function readOwnedWorkspaceRepositoryFiles(
+  state: HostState,
+  handle: string,
+  query: { generation: number; base: string },
+): Promise<{ generation: number; baseCommit: string; paths: string[] } | null> {
+  const { generation, base } = query;
+  const owned = loadPreparedWorkspace(state, handle, generation);
+
+  if (!owned || owned.workspace.kind !== "git_worktree") return null;
+  const { workspace } = owned;
+  const fence = state.getFence(workspace.runId);
+
+  if (!fence) return null;
+  const stale = () =>
+    new SupervisorError("FENCED", "Workspace file catalog changed", {
+      details: { reason: "stale_source" },
+    });
+
+  try {
+    if ((await realpath(workspace.realPath)) !== workspace.realPath)
+      throw stale();
+    const head = await observePreparedGitHead(workspace);
+    const git = [
+      "--no-optional-locks",
+      "--no-replace-objects",
+      "-C",
+      workspace.realPath,
+    ];
+
+    await executeWorkspaceGit([
+      ...git,
+      "merge-base",
+      "--is-ancestor",
+      base,
+      head.commit,
+    ]);
+    const listing = await boundedGitPreviewOutput(
+      () =>
+        executeWorkspaceGitBytes([...git, ...repositoryTreeArgs(base)], {
+          timeout: 4000,
+          maxBuffer: REPOSITORY_TREE_MAX_BYTES + 1,
+        }),
+      REPOSITORY_TREE_MAX_BYTES,
+    );
+
+    if (listing.truncated)
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Workspace repository inventory exceeds its read limit",
+        {
+          details: { reason: "change_inventory_too_large" },
+        },
+      );
+    const verified = await observePreparedGitHead(workspace);
+    const current = state.getFence(workspace.runId);
+
+    if (
+      !loadPreparedWorkspace(state, handle, generation) ||
+      current?.assignmentId !== fence.assignmentId ||
+      current.epoch !== fence.epoch ||
+      verified.commit !== head.commit ||
+      verified.ref !== head.ref
+    )
+      throw stale();
+
+    return {
+      generation,
+      baseCommit: base,
+      paths: publicRepositoryTreePaths(listing.bytes),
+    };
+  } catch (error) {
+    if (isSupervisorError(error)) throw error;
+    throw stale();
   }
 }

@@ -38,6 +38,7 @@ export function SpaceStructuredAsk({
           ? {
               response: ask.answer.response,
               note: ask.answer.additionalNote,
+              lookupLabels: ask.answer.lookupLabels,
               attribution: {
                 version: 1,
                 answeredVia: "session",

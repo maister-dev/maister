@@ -344,6 +344,26 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
       .update(workspaces)
       .set({ baseCommit })
       .where(eq(workspaces.id, workspaceId));
+    const allocator = await seedRun(database.db, {
+      projectId,
+      runKind: "agent",
+      agentWorkspace: "worktree",
+      workspaceMode: "shared",
+      rootRunId: runId,
+    });
+    const receiver = await seedRun(database.db, {
+      projectId,
+      runKind: "agent",
+      agentWorkspace: "worktree",
+      workspaceMode: "shared",
+      rootRunId: runId,
+      status: "NeedsInput",
+    });
+
+    await db
+      .update(workspaces)
+      .set({ runId: allocator })
+      .where(eq(workspaces.id, workspaceId));
     const runnerId = randomUUID();
     await db
       .insert(platformAcpRunners)
@@ -454,7 +474,7 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
     const hitlRequestId = randomUUID();
     await db.insert(hitlRequests).values({
       id: hitlRequestId,
-      runId,
+      runId: receiver,
       stepId: "review",
       kind: "form",
       prompt: "Select release evidence",
@@ -506,14 +526,32 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
       },
       db,
     );
-    const read = (secret: string, questionId: string) =>
+    const read = (secret: string, questionId: string, query = "") =>
       GET_LOOKUP(
         new NextRequest(
-          `http://localhost/api/v1/ext/runs/${runId}/hitl/${hitlRequestId}/lookup/${questionId}`,
+          `http://localhost/api/v1/ext/runs/${receiver}/hitl/${hitlRequestId}/lookup/${questionId}${query}`,
           { headers: { authorization: "Bearer " + secret } },
         ),
-        { params: Promise.resolve({ runId, hitlRequestId, questionId }) },
+        {
+          params: Promise.resolve({
+            runId: receiver,
+            hitlRequestId,
+            questionId,
+          }),
+        },
       );
+
+    const selected = new URLSearchParams([
+      ["selectedId", String(catalogIds.tasks)],
+      ["selectedId", randomUUID()],
+    ]);
+    expect(await (await read(full.secret, "tasks", "?" + selected)).json()).toEqual({
+      items: [{ id: catalogIds.tasks, label: expect.any(String) }],
+      nextCursor: null,
+    });
+    expect((await read(weak.secret, "tasks", "?" + selected)).status).toBe(403);
+
+    expect((await read(full.secret, "tasks", "?" + selected + "&q=other")).status).toBe(400);
 
     for (const [catalog, id] of Object.entries(catalogIds)) {
       expect((await read(weak.secret, catalog)).status, catalog).toBe(403);
@@ -630,6 +668,13 @@ it("R1-03 never retargets a pinned worktree hunk after the same lines change", a
       ).structuredAsk;
     };
 
+    const { readPinnedStructuredAskContext } = await import("@/lib/services/structured-ask-references");
+    const openContext = () => readPinnedStructuredAskContext(db, userId, runId, hitlRequestId, {
+      path, startLine: "1", endLine: "1",
+    });
+    expect(await openContext()).toEqual({
+      ref: reference, patch: expect.stringContaining("+Original question context"),
+    });
     const pinned = await readRun();
     expect(pinned).toMatchObject({ contextRefs: [reference] });
     expect(await readInbox()).toEqual(pinned);
@@ -637,6 +682,7 @@ it("R1-03 never retargets a pinned worktree hunk after the same lines change", a
       join(worktreePath, path),
       "Different content on the same line\n",
     );
+    expect(await openContext()).toBeNull();
     expect(await readRun()).not.toHaveProperty("contextRefs");
     expect(await readInbox()).not.toHaveProperty("contextRefs");
   } finally {

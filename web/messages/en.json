@@ -1,5 +1,7 @@
 {
   "structuredAsk": {
+    "backToRun": "Back to Run",
+    "contextUnavailable": "The pinned change is no longer available.",
     "context": "Question context",
     "brainReference": "Brain record {id}, revision {revision}",
     "changeReference": "{path}, lines {start}–{end}",
@@ -3608,6 +3610,7 @@
       "session_ended_scratch": "The agent session ended before your answer arrived, so it was not delivered. The dialog is being reconciled; if it can be recovered, Recover will ask again.",
       "permission_not_pending": "This request is no longer pending; the run has moved on.",
       "edit_lock_not_held": "Your edit lock on this package expired or passed to someone else. Reopen the package editor, then answer again to resume.",
+      "json_body_too_large": "This Structured Ask answer exceeds 32 KiB.",
       "delivery_unavailable": "Your answer is saved; delivery is pending. Retry delivery to send it.",
       "permission_delivery_rejected": "The checkpointed permission could not accept your answer. Relaunch the run.",
       "permission_delivery_rejected_scratch": "The checkpointed permission could not accept your answer. Recover the run or relaunch it.",
@@ -4316,6 +4319,9 @@
         "runsMessage": "Message running agents",
         "decisionsReview": "Settle authorized knowledge and vault reviews",
         "agentMemoryRead": "Read accessible agent memory",
+        "runsChangesRead": "Read originating run worktree changes",
+        "runsArtifactsRead": "Read shared run artifacts",
+        "hitlLookupRepo": "Search repository branches and files for Human requests",
         "assignmentsRead": "Read specialist assignments",
         "assignmentsSubmit": "Submit specialist assignments",
         "assignmentsUpdate": "Update assignments",

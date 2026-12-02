@@ -1,6 +1,6 @@
 # Structured Ask
 
-**Status:** Implemented. [ADR-231](../decisions.md#adr-231-structured-ask-and-personal-human-answers).
+**Status:** Implemented. [ADR-232](../decisions.md#adr-232-structured-ask-and-personal-human-answers).
 
 ## Purpose
 
@@ -12,7 +12,7 @@ A Human request presents a flat, ordered form in the conversation where it was a
 - **Question** — a stable ID, ordered position, type, label and explicit required flag.
 - **Catalog** — declared options or a server-selected source resolved against the responder's current access.
 - **Context reference** — an authorized link to a file or hunk in the originating workspace, a task, or an exact Brain revision.
-- **Draft** — browser-local values and touched fields, keyed by authenticated user, native request identity and declaration fingerprint.
+- **Draft** — browser-local values and touched fields, keyed by authenticated user, native request identity and a declaration fingerprint that excludes live references and dynamic suggestions.
 - **Accepted answer** — canonical values, optional note and server-derived responder provenance.
 - **Delivery receipt** — evidence recorded by the native owner after handing the answer to its consumer.
 
@@ -54,7 +54,7 @@ sequenceDiagram
 
 ### Version 1 declaration and answer
 
-The declaration is a strict object with `kind: "structured_ask"`, `version: 1`, one to eight ordered `sections`, and optional `contextRefs`. A section has `title`, optional `description` and one or more ordered `questions`. A declaration has at most 32 questions and 16 references. Question IDs are ASCII identifiers matching `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`, unique across the declaration. Labels are nonblank with at most 256 Unicode code points. Descriptions and consequences allow 1,000 code points. Option and lookup IDs are nonblank with at most 256 code points. A question has `id`, `type`, `label`, `required`, optional `description`, and optional type-specific `defaultValue` and `recommended`.
+The declaration is a strict object with `kind: "structured_ask"`, `version: 1`, one to eight ordered `sections`, and optional `contextRefs`. Newly published declarations have a 64 KiB serialized UTF-8 ceiling in addition to the native owner envelope limit. A section has `title`, optional `description` and one or more ordered `questions`. A declaration has at most 32 questions and 16 references. Question IDs are ASCII identifiers matching `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`, unique across the declaration. Labels are nonblank with at most 256 Unicode code points. Descriptions and consequences allow 1,000 code points. Option and lookup IDs are nonblank with at most 256 code points. A question has `id`, `type`, `label`, `required`, optional `description`, and optional type-specific `defaultValue` and `recommended`.
 
 | Type | Declaration and answer |
 | --- | --- |
@@ -66,9 +66,9 @@ The declaration is a strict object with `kind: "structured_ask"`, `version: 1`, 
 | `ranking` | Two to 32 unique items with ID and label. Answer is the full ordered permutation of their IDs. |
 | `lookup` | `mode: "single"` or `"multiple"`. Source is either `{kind:"static",options:[{id,label}]}` (up to 256 unique IDs) or `{kind:"server",catalog}`. The answer is one ID or a unique array of up to 32 IDs. Resolve dynamic choices against current access at submit. |
 
-The answer is `{answers:{[questionId]:value}}` inside the native response field. Missing optional values are omitted. Required text and required selections cannot be empty. Unknown keys, invalid defaults, and conflicting bounds are errors. Set-valued arrays compare as sets, object keys by canonical serialization and ranking by order. A top-level `additionalNote` is bounded to 2,000 code points, with a whitespace-only note normalized to absent. Store nonblank notes verbatim. Preserve legacy payload shapes for their downstream consumers and carry the note alongside their response. Structured answer transports cap the entire UTF-8 body at 32 KiB. Scoped Flow/Librarian ask bodies cap at 64 KiB and specialist ask bodies cap at 32 KiB.
+The answer is `{answers:{[questionId]:value}}` inside the native response field. Missing optional values are omitted. Required text and required selections cannot be empty. Unknown keys, invalid defaults, and conflicting bounds are errors. Set-valued arrays compare as sets, object keys by canonical serialization and ranking by order. A top-level `additionalNote` is bounded to 2,000 code points, with a whitespace-only note normalized to absent. Store nonblank notes verbatim. Preserve legacy payload shapes for their downstream consumers and carry the note alongside their response. Structured answer transports cap the entire UTF-8 body at 32 KiB. Scoped Flow/Librarian ask bodies cap at 64 KiB and specialist ask bodies cap at 32 KiB. The private Librarian applies 32 KiB to tagged answers and keeps its 64 KiB legacy answer budget.
 
-A draft can show defaults immediately. Accept recommendations fills untouched fields using the question recommendation, then option recommendations, then defaults. It preserves intentional clears and requires a later submit. An accepted card renders one compact summary with an expandable full answer. An answer awaiting native delivery stays immutable.
+A draft can show defaults immediately. Accept recommendations fills untouched fields using the question recommendation, then option recommendations, then defaults. It preserves intentional clears and requires a later submit. An accepted card renders one compact summary with an expandable full answer. An answer awaiting native delivery stays immutable. A browser retry for an ordinary run form reuses the stored response and note without retrieving withheld catalog IDs. Native queued owners recover their existing continuation.
 
 ### Catalogs and references
 
@@ -76,11 +76,11 @@ A draft can show defaults immediately. Accept recommendations fills untouched fi
 | --- | --- |
 | `projects`, `users` | Visible projects and eligible visible project membership. External access additionally needs `projects:read`. |
 | `tasks` | Visible task search inside the owner-authorized scope. External access additionally needs `tasks:read`. |
-| `branches`, `repo_files` | Readable names in the bound project repository and server-selected revision. External access additionally needs exact `hitl:lookup:repo` and current `readRepoFiles`. |
+| `branches`, `repo_files` | Branches use the bound project repository. Repository files require a Run with one retained, authorized workspace allocation and its exact pinned Git base, including shared and addressed workspaces. Private Librarian and Space discussions cannot publish a repository-file question without that run context. External access additionally needs exact `hitl:lookup:repo` and current `readRepoFiles`. |
 | `runners`, `flows` | Enabled or launchable catalog within the owner's scope. External access additionally needs `runners:read` or `flows:read`. |
 | `brain_records` | Current record/revision and source authority. External access additionally needs `knowledge:read`. |
 
-Search at most 128 code points per query, return at most 50 options, and bind continuation to question, reader, source and search. The server resolves `{kind:"file",path}`, `{kind:"hunk",path,startLine,endLine}`, `{kind:"task",key}`, and `{kind:"brain_record",recordId,revisionId}` within the request's scope. Before publishing a run question, the server pins the single eligible workspace and its Git source witness. Hunk lines are ordered positive integers on the new side. Readers with current repository access see a reference while the same witness and target are still available. The projection omits stale or hidden references and labels. Resolve task keys within their project or an explicitly selected authorized source. A declaration cannot point at an arbitrary URL or nominate a host path.
+Search at most 128 code points per query, return at most 50 options, and bind continuation to question, reader, source and search. An exact lookup accepts up to 32 repeated `selectedId` values in place of search and paging. It resolves current labels under the same authority and omits unavailable IDs. Draft storage keeps selection IDs. Each accepted card restores readable labels from the current source. The server resolves `{kind:"file",path}`, `{kind:"hunk",path,startLine,endLine}`, `{kind:"task",key}`, and `{kind:"brain_record",recordId,revisionId}` within the request's scope. Before publishing a run question, the server pins the single eligible workspace and its Git source witness. Hunk lines are ordered positive integers on the new side. Readers with current repository access see a reference while the same witness and target are still available. The projection omits stale or hidden references and labels. A browser reference opens the exact request-owned workspace witness and hunk range. Navigation rechecks the witness and current source permission and reports unavailable context if either has changed. Resolve task keys within their project or an explicitly selected authorized source. A declaration cannot point at an arbitrary URL or nominate a host path.
 
 ## Expectations
 

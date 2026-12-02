@@ -12,8 +12,14 @@ const optionsPage = z.strictObject({
 
 export function useStructuredAskLookup(base: string): StructuredAskLookup {
   return useCallback(
-    async (questionId, q, cursor, signal) => {
-      const query = new URLSearchParams({ q });
+    async (questionId, q, cursor, signal, selectedIds) => {
+      const query = new URLSearchParams();
+
+      if (selectedIds) {
+        for (const id of selectedIds) query.append("selectedId", id);
+      } else {
+        query.set("q", q);
+      }
 
       if (cursor) query.set("cursor", cursor);
       const response = await fetch(

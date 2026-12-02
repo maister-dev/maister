@@ -1,4 +1,5 @@
 const required = { label: "Example", required: true };
+
 export const rolloutAsk = {
   kind: "structured_ask",
   version: 1,
@@ -89,4 +90,28 @@ export const rolloutAnswers = {
   priority: ["cost", "speed"],
   locale: "ru",
   tasks: ["TASK-1"],
+};
+
+export const historicalLargeAsk = {
+  kind: "structured_ask",
+  version: 1,
+  sections: [
+    {
+      title: "Retained catalogs",
+      questions: Array.from({ length: 4 }, (_, index) => ({
+        id: "catalog" + index,
+        type: "lookup",
+        mode: "single",
+        label: "Catalog " + index,
+        required: false,
+        source: {
+          kind: "static",
+          options: Array.from({ length: 256 }, (_, option) => ({
+            id: "option" + option,
+            label: "x".repeat(256),
+          })),
+        },
+      })),
+    },
+  ],
 };

@@ -752,7 +752,9 @@ An external client opts in to company inbox items with `includeCompany=true`. De
 
 **R1-08.** Exact `runs:changes:read` and live run/repository access must hold for changed paths and patches. Resolve the workspace from the run and require a selected authorized workspace if ambiguous. Compare exact source witnesses across list, patch and file reads. Build the dirty tree in a disposable index and object store with clean filters disabled.
 
-**R1-09.** Exact `runs:artifacts:read` and current source disclosure must hold before returning allowlisted metadata or bounded text. Preserve every validity state and the actual revision bytes. Private conversation runtime payloads are excluded.
+A tagged declaration that exceeds the list budget yields a summary with `schemaTruncated: structured_ask_schema_too_large` and a `links.schema` detail URL for clients with `hitl:read`. Pagination advances past the item. The detail query requires current personal `hitl:read` and source authority and returns chunks of the authorized JSON declaration encoded as base64. Each chunk has at most 64 KiB before encoding. The continuation is valid only for the same token, request, and projected declaration. Clients decode and concatenate the bytes before parsing JSON. New declarations are capped at 64 KiB before publication.
+
+**R1-09.** Exact `runs:artifacts:read` and current source disclosure must hold before returning allowlisted metadata or bounded text. Preserve every validity state and the actual revision bytes. Private conversation runtime payloads are excluded. A shared regular file can expose the bounded text preview captured when its attempt records the artifact. A retained file locator without that capture is metadata-only and returns `409 artifact_revision_unsealed` for text. Execution-object tombstones return `410 runtime_object_deleted`.
 
 Worktree and artifact disclosure uses private/no-store caching and a 64 KiB text limit. Deny materialized agent settings, control directories (`.git`, `.maister`), dotenv secrets, key files and credential configuration, including both sides of renames. Reject symlink/submodule targets and binary previews. Apply protected-content screening before serializing excerpts or computing visible totals. When a preview cannot be safely screened within producer limits, refuse the content and retain only independently authorized metadata. Use the same policy for local and addressed hosts.
 
@@ -789,7 +791,9 @@ Worktree and artifact disclosure uses private/no-store caching and a 64 KiB text
   `prefix` match or hash mismatch) returns 401 with NO audit row because
   `token_audit_log.token_id` is `NOT NULL`; those rows MUST cascade-delete with
   their `project_tokens` row and MAY carry `project_id IS NULL` for global personal
-  calls. (Implemented)
+  calls. A durable personal answer whose delivery is pending records the acceptance as
+  `202` in the owning transaction. A downstream `503` from that call does not add
+  a second audit. A later delivery retry has its own call audit. (Implemented)
 - The gate-report success path (gate UPDATE + `test_report` artifact INSERT +
   success `token_audit_log` INSERT) MUST execute in a single `db.transaction` that
   rolls back all three on any failure, MUST serialize concurrent reports for the

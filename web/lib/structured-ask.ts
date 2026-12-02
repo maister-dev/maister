@@ -509,6 +509,24 @@ export const structuredAskSchema = z
   });
 
 export type StructuredAsk = z.infer<typeof structuredAskSchema>;
+export const STRUCTURED_ASK_DECLARATION_MAX_BYTES = 64 * 1024;
+export const structuredAskPublicationSchema = structuredAskSchema.refine(
+  (value) => new TextEncoder().encode(JSON.stringify(value)).byteLength <=
+    STRUCTURED_ASK_DECLARATION_MAX_BYTES,
+  "Structured Ask declaration exceeds 64 KiB of UTF-8 JSON",
+);
+
+export function structuredAskUsesRepositoryFiles(form: StructuredAsk): boolean {
+  return form.sections.some(({ questions }) =>
+    questions.some(
+      (question) =>
+        question.type === "lookup" &&
+        question.source.kind === "server" &&
+        question.source.catalog === "repo_files",
+    ),
+  );
+}
+
 export const structuredAskResponseSchema = z.strictObject({
   answers: z.record(fieldId, z.unknown()),
 });

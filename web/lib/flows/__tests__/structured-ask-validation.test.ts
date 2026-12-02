@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import { validateHitlResponse } from "@/lib/flows/hitl-validate";
 import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
-
-import { rolloutAsk as declaration, rolloutAnswers as answers } from "@/test-support/structured-ask-fixture";
+import {
+  rolloutAsk as declaration,
+  rolloutAnswers as answers,
+} from "@/test-support/structured-ask-fixture";
 
 describe("R1-01 Structured Ask HITL validation", () => {
   it("accepts the composite form with false, zero, literal Other, and an ordered ranking", () => {
@@ -15,10 +17,20 @@ describe("R1-01 Structured Ask HITL validation", () => {
   it("R1-01 compares lookup and select sets and ISO instants without changing the ranking", () => {
     const first = canonicalStructuredAskResponse(declaration, { answers });
     const replay = canonicalStructuredAskResponse(declaration, {
-      answers: { ...answers, deadline: "2028-02-29T12:00:00Z", checks: [...answers.checks].reverse() },
+      answers: {
+        ...answers,
+        deadline: "2028-02-29T12:00:00Z",
+        checks: [...answers.checks].reverse(),
+      },
     });
+
     expect(first).toEqual(replay);
-    expect(first).toMatchObject({ answers: { deadline: "2028-02-29T12:00:00Z", priority: ["cost", "speed"] } });
+    expect(first).toMatchObject({
+      answers: {
+        deadline: "2028-02-29T12:00:00Z",
+        priority: ["cost", "speed"],
+      },
+    });
     expect(validateHitlResponse(first, declaration)).toEqual({ ok: true });
   });
 
@@ -87,4 +99,45 @@ it("R1-02 validates a scoped ask with the same Structured Ask declaration used a
       schema: declaration,
     }).schema,
   ).toEqual(declaration);
+});
+
+it("refuses an oversized multibyte Space declaration while retaining its ordinary reply", async () => {
+  const { parseSpaceAskReply } =
+    await import("@/lib/spaces/structured-ask-contract");
+  const schema = {
+    kind: "structured_ask",
+    version: 1,
+    sections: [
+      {
+        title: "Languages",
+        questions: [
+          {
+            id: "locale",
+            type: "lookup",
+            mode: "single",
+            label: "Choose a locale",
+            required: false,
+            source: {
+              kind: "static",
+              options: Array.from({ length: 140 }, (_, i) => ({
+                id: "locale" + i,
+                label: "é".repeat(250),
+              })),
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const boundedReply =
+    "Here are the options.\n```space-ask\n" +
+    JSON.stringify({ question: "Choose a language", schema }) +
+    "\n```";
+
+  expect(boundedReply.length).toBeLessThan(60000);
+  expect(Buffer.byteLength(boundedReply, "utf8")).toBeGreaterThan(65536);
+  expect(parseSpaceAskReply(boundedReply, 60000)).toEqual({
+    text: "Here are the options.",
+    question: null,
+  });
 });

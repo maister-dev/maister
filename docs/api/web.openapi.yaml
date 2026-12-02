@@ -987,7 +987,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/MaisterErrorBody"
         "413":
-          description: The request exceeds 64 KiB of UTF-8 JSON.
+          description: The UTF-8 JSON body exceeds 32 KiB for a tagged answer or 64 KiB for a legacy answer.
         "422":
           description: Invalid UTF-8 JSON or an answer that fails the saved form
           content:
@@ -10963,6 +10963,13 @@ paths:
         pending request; supervisor session id, ACP request id, allowed options,
         and scratch dialog state are read from server state.
 
+        A version 1 Structured Ask accepts a strict response envelope with optional
+        additionalNote and a 32 KiB UTF-8 limit. An authorized browser can retry
+        delivery of an accepted ordinary tagged form or Human answer with the
+        exact body `{retryDelivery:true}`. The server replays the stored values
+        and note and preserves the original provenance. Native queued questions
+        continue through their existing owners. Legacy body limits are unchanged.
+
         Single user-facing HITL endpoint. The handler dispatches on the
         stored `hitl_requests.kind`:
 
@@ -11211,6 +11218,9 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/HitlResponseBody" }
             examples:
+              retry-accepted-structured-answer:
+                summary: Retry the stored answer through the authorized browser session.
+                value: { retryDelivery: true }
               permission-select:
                 summary: Approve a pending permission
                 value:
@@ -11564,6 +11574,15 @@ paths:
                     message: The checkpointed permission could not accept your answer. Relaunch the run.
                     details: { reason: permission_delivery_rejected }
                     terminal: true
+        "413":
+          description: The version 1 Structured Ask request exceeds 32 KiB of UTF-8 JSON.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HitlRespondErrorBody" }
+              example:
+                code: CONFIG
+                message: JSON body exceeds its byte limit
+                details: { reason: json_body_too_large }
         "422":
           description: |
             Response payload did not validate against the stored HITL
@@ -27923,6 +27942,16 @@ paths:
             type: integer
             minimum: 1
             maximum: 50
+        - &r1SelectedIds
+          name: selectedId
+          in: query
+          description: Resolve current labels for selected IDs. Exclusive with q, cursor and limit.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 32
+            items: { type: string, minLength: 1, maxLength: 256 }
       responses:
         "200":
           description: Authorized result.
@@ -28014,6 +28043,7 @@ paths:
         - *a1
         - *a2
         - *a3
+        - *r1SelectedIds
       responses:
         "200":
           description: Authorized result.
@@ -28107,6 +28137,7 @@ paths:
         - *a1
         - *a2
         - *a3
+        - *r1SelectedIds
       responses:
         "200":
           description: Authorized result.
@@ -38942,6 +38973,12 @@ components:
         createdAt: { type: string, format: date-time }
         structuredAsk:
           $ref: "#/components/schemas/TranscriptStructuredAsk"
+    StructuredAskLookupLabels:
+      type: object
+      description: Authorized selection labels keyed first by question ID, then by selected option ID.
+      additionalProperties:
+        type: object
+        additionalProperties: { type: string, maxLength: 256 }
     TranscriptStructuredAsk:
       type: object
       additionalProperties: false
@@ -38960,12 +38997,7 @@ components:
           properties:
             response: { $ref: "#/components/schemas/StructuredAskResponse" }
             note: { type: string, nullable: true, maxLength: 2000 }
-            lookupLabels:
-              type: object
-              description: Authorized selection labels keyed first by question ID, then by selected option ID.
-              additionalProperties:
-                type: object
-                additionalProperties: { type: string, maxLength: 256 }
+            lookupLabels: { $ref: "#/components/schemas/StructuredAskLookupLabels" }
             attribution:
               allOf:
                 - { $ref: "#/components/schemas/R1AnswerAttribution" }
@@ -39715,6 +39747,10 @@ components:
         `form` | `human` | `agent_question` and may carry option-specific payload for
         `budget_breach`. Exactly ONE shape MUST match the row's `kind`.
       properties:
+        retryDelivery:
+          type: boolean
+          enum: [true]
+          description: Sole body key for a browser retry of an accepted ordinary Structured Ask delivery.
         restartLaunch:
           $ref: "#/components/schemas/TaskLaunchBody"
         reviewSourceFingerprint:
@@ -40785,6 +40821,7 @@ components:
         - not_awaiting_input
         - agent_session_ended
         - delivery_unavailable
+        - json_body_too_large
         - permission_delivery_rejected
         - session_ended
         - permission_not_pending
@@ -44260,8 +44297,10 @@ components:
             id: {type: string}
             state: {type: string, enum: [open, accepted, delivered, closed]}
             question: {type: string}
-            schema: {type: object, description: Version-one MAIster form grammar.}
+            schema: {type: object, description: Version-one MAIster form or Structured Ask declaration.}
             answer: {type: object, nullable: true, additionalProperties: true}
+            additionalNote: { type: string, nullable: true, maxLength: 2000 }
+            lookupLabels: { $ref: "#/components/schemas/StructuredAskLookupLabels" }
         update:
           allOf:
             - $ref: "#/components/schemas/LibrarianUpdateCard"
@@ -52654,6 +52693,25 @@ components:
           maxItems: 40
           items: { $ref: "#/components/schemas/SpaceDiscussionCitation" }
         createdAt: { type: string, format: date-time }
+        askResponseToId: { type: string, format: uuid }
+        structuredAsk:
+          type: object
+          additionalProperties: false
+          required: [question, schema, canAnswer, answer]
+          properties:
+            question: { type: string }
+            schema: { $ref: "#/components/schemas/StructuredAsk" }
+            canAnswer: { type: boolean }
+            answer:
+              type: object
+              nullable: true
+              additionalProperties: false
+              required: [response, additionalNote, userId]
+              properties:
+                response: { $ref: "#/components/schemas/StructuredAskResponse" }
+                additionalNote: { type: string, nullable: true, maxLength: 2000 }
+                userId: { type: string, format: uuid }
+                lookupLabels: { $ref: "#/components/schemas/StructuredAskLookupLabels" }
     SpaceDiscussionMessagePage:
       type: object
       additionalProperties: false

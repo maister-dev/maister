@@ -3,13 +3,20 @@ import "server-only";
 import type { ArtifactInstance, ArtifactLocator } from "@/lib/db/schema";
 import type { Db } from "./runner-core";
 
+import type { TextPreview } from "../../../../runtime/workspace-change-preview";
+
 import { constants } from "node:fs";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
-import { isPublicChangePath } from "../../../../runtime/workspace-change-preview";
+
+import {
+  isPublicChangePath,
+  screenedTextPreview,
+  TEXT_PREVIEW_LOOKAHEAD_BYTES,
+} from "../../../../runtime/workspace-change-preview";
 
 import { truncateUtf8 } from "@/lib/utf8";
 import * as schemaModule from "@/lib/db/schema";
@@ -146,6 +153,80 @@ export async function readRetainedArtifactFile(
     if (code === "ELOOP" || code === "ENOTDIR") return { kind: "notfound" };
     throw error;
   }
+}
+
+export function retainedArtifactTextType(
+  filename: string | null,
+): string | null {
+  if (!filename || !isPublicChangePath(filename)) return null;
+  if (/\.json$/i.test(filename)) return "application/json";
+
+  return /\.(?:md|markdown|txt|log|csv|tsv|diff|patch|yaml|yml)$/i.test(
+    filename,
+  )
+    ? "text/plain"
+    : null;
+}
+
+export async function captureExternalArtifactText(input: {
+  locatorPath: string;
+  projectSlug: string;
+  runId: string;
+  runtimeRoot: string;
+}): Promise<TextPreview | undefined> {
+  if (!retainedArtifactTextType(input.locatorPath)) return undefined;
+  try {
+    const source = await readRetainedArtifactFile({
+      ...input,
+      maxBytes: TEXT_PREVIEW_LOOKAHEAD_BYTES,
+    });
+
+    if (source.kind === "bytes") {
+      const preview = screenedTextPreview(
+        source.bytes,
+        source.truncated,
+        (reason) => {
+          throw new MaisterError(
+            "PRECONDITION",
+            "Artifact text is not eligible for disclosure",
+            {
+              details: { reason },
+            },
+          );
+        },
+      );
+
+      log.debug(
+        {
+          runId: input.runId,
+          bytes: preview.bytesReturned,
+          truncated: preview.truncated,
+        },
+        "[FIX:R1] sealed file artifact preview",
+      );
+
+      return preview;
+    }
+    log.debug(
+      { runId: input.runId, outcome: source.kind },
+      "[FIX:R1] file artifact preview unavailable",
+    );
+  } catch (error) {
+    // The preview is optional. A read or screening refusal is independent of
+    // whether the native producer recorded its file result successfully.
+    const code =
+      error instanceof MaisterError
+        ? error.details?.reason
+        : (error as NodeJS.ErrnoException).code;
+
+    if (typeof code !== "string") throw error;
+    log.warn(
+      { runId: input.runId, code },
+      "[FIX:R1] file artifact preview refused",
+    );
+  }
+
+  return undefined;
 }
 
 // Port of the payload route's `serveFile` confinement — IDENTICAL semantics so

@@ -17,6 +17,9 @@ it("R1-10 keeps intentional edits across mounts, fills untouched recommendations
   const schema = structuredAskSchema.parse({
     kind: "structured_ask",
     version: 1,
+    contextRefs: [
+      { kind: "hunk", path: "src/deploy.ts", startLine: 4, endLine: 5 },
+    ],
     sections: [
       {
         title: "Rollout",
@@ -44,6 +47,7 @@ it("R1-10 keeps intentional edits across mounts, fills untouched recommendations
     schema,
     title: "Release decision",
     requestKey: "fixture",
+    runId: "fixture-run",
     userId: "owner",
     submit,
   };
@@ -62,10 +66,24 @@ it("R1-10 keeps intentional edits across mounts, fills untouched recommendations
 
   try {
     await act(async () => root.render(createElement(StructuredAskCard, props)));
+    const diff = host.querySelector<HTMLAnchorElement>("a[href*='context']");
+
+    expect(diff?.pathname).toBe("/work/runs/fixture-run/asks/fixture/context");
+    expect(Object.fromEntries(new URL(diff!.href).searchParams)).toEqual({
+      path: "src/deploy.ts",
+      startLine: "4",
+      endLine: "5",
+    });
     await act(async () => toggle("notify-no"));
     await act(async () => root.unmount());
     root = createRoot(host);
-    await act(async () => root.render(createElement(StructuredAskCard, props)));
+    const { contextRefs: _stale, ...refreshedSchema } = schema;
+
+    await act(async () =>
+      root.render(
+        createElement(StructuredAskCard, { ...props, schema: refreshedSchema }),
+      ),
+    );
     expect(
       host
         .querySelector('[data-testid="structured-ask-notify-no"]')

@@ -57,6 +57,17 @@ export function projectHitlAnswer(input: {
   };
 }
 
+export function projectStoredStructuredAskDisplay(
+  schema: unknown,
+  response: unknown,
+): { answers: Record<string, unknown> } | undefined {
+  const form = structuredAskSchema.safeParse(structuredAskDeclaration(schema));
+
+  return form.success
+    ? publicStructuredAskAnswers(form.data, response)?.response
+    : undefined;
+}
+
 function replayableHitlAnswer(input: {
   kind: string;
   response: unknown;

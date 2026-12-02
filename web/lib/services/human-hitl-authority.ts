@@ -3,6 +3,7 @@ import "server-only";
 import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
+import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { lockCurrentNativeKnowledgeToken } from "@/lib/brain/knowledge-token-lock";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -18,7 +19,26 @@ export type PersonalHumanAnswerAttribution = Extract<
   { answeredVia: "personal_token" }
 >;
 
-export function assertPersonalHumanAnswerAllowed(attribution: HumanAnswerAttribution | null): void {
+/** Both new decisions and replays require current access to the source. */
+export async function authorizePersonalHumanAnswerSource(
+  tx: SqlTransaction,
+  attribution: HumanAnswerAttribution | null,
+  runId: string,
+): Promise<void> {
+  if (attribution?.answeredVia === "personal_token")
+    await authorizeRunKnowledgeDisclosure(
+      tx,
+      {
+        kind: "token",
+        tokenId: attribution.tokenId,
+      },
+      runId,
+    );
+}
+
+export function assertPersonalHumanAnswerAllowed(
+  attribution: HumanAnswerAttribution | null,
+): void {
   if (attribution?.answeredVia === "personal_token" && humanHitlSessionOnly())
     throw new MaisterError(
       "UNAUTHORIZED",

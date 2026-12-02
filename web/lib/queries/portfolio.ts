@@ -1386,6 +1386,8 @@ export async function getCrossProjectHitlInbox(
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      flowNodeAttemptId: hitlRequests.flowNodeAttemptId,
+      scratchQuestionSource: hitlRequests.scratchQuestionSource,
       answerAttribution: hitlRequests.answerAttribution,
       additionalNote: hitlRequests.additionalNote,
       storedResponse: hitlRequests.response,
@@ -1514,10 +1516,10 @@ export async function getCrossProjectHitlInbox(
 
   const items: CrossProjectHitlItem[] = await Promise.all(baseItems.map(async (base, idx) => {
     const row = visibleRows[idx];
-    const rich = recipient.kind === "user"
-      ? await projectSessionRunStructuredAsk(client, userId, row, row.rawSchema)
+    const projection = recipient.kind === "user"
+      ? await projectSessionRunStructuredAsk(client, userId, row, row.rawSchema, row.storedResponse)
       : undefined;
-    const item = rich ? { ...base, schema: rich } : base;
+    const item = { ...base, ...projection };
 
     if (row.projectId === null) {
       if (row.companyId === null)

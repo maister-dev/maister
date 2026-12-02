@@ -58,9 +58,8 @@ import { contentDigest } from "@/lib/evaluations/digest";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
-import { assertPersonalHumanAnswerAllowed, lockPersonalHumanAnswer } from "@/lib/services/human-hitl-authority";
+import { authorizePersonalHumanAnswerSource, assertPersonalHumanAnswerAllowed, lockPersonalHumanAnswer } from "@/lib/services/human-hitl-authority";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
-import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
 const log = pino({
@@ -271,6 +270,7 @@ async function persistAssignmentQuestionAnswer(
       const principalKey = contentDigest(authoritySnapshot.actor);
       const receipt = { assignmentId, questionId, runId: question.runId };
 
+      await authorizePersonalHumanAnswerSource(tx, answerAttribution, question.runId);
       if (question.respondedAt !== null) {
         const previous = assignmentQuestionAnswerSchema.safeParse(
           question.specialistAnswer,
@@ -324,12 +324,6 @@ async function persistAssignmentQuestionAnswer(
       assertPersonalHumanAnswerAllowed(answerAttribution);
       if (run.run_kind === "flow")
         await assertParkedAssignmentQuestionNode(tx, question);
-      if (answerAttribution.answeredVia === "personal_token")
-        await authorizeRunKnowledgeDisclosure(
-          tx,
-          { kind: "token", tokenId: answerAttribution.tokenId },
-          question.runId,
-        );
       await authorizeRunStructuredAskSelections(
         tx,
         answerAttribution,

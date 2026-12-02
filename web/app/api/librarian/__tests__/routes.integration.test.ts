@@ -141,77 +141,89 @@ afterAll(async () => {
   }
 });
 
-it("acknowledges a durable private answer when post-commit host admission fails", async () => {
-  const owner = await seedActiveUser(db);
-  const sent = await sendAs(owner, "Prototype a customer journey");
-  const card = randomUUID();
-  const turnId = sent.turn!.id;
-  const answer = { page: "checkout" };
+it.each([false, true])(
+  "saves the private answer at its tagged=%s UTF-8 transport limit before host admission",
+  async (tagged) => {
+    const owner = await seedActiveUser(db);
+    const sent = await sendAs(owner, "Prototype a customer journey");
+    const card = randomUUID();
+    const turnId = sent.turn!.id;
+    const answer = tagged ? { answers: { page: "café" } } : { page: "café" };
 
-  await database.pool.query(
-    "UPDATE librarian_turns SET status='awaiting_answer' WHERE id=$1",
-    [turnId],
-  );
-  await database.pool.query(
-    `INSERT INTO librarian_cards
-       (id, conversation_id, segment_id, kind, status, target, payload,
-        payload_digest, requires_owner, expires_at, question_turn_id,
-        question_key, question_checkpoint_at)
-     VALUES ($1, $2, $3, 'question', 'pending', '{}', $4,
-             'test', true, now() + interval '1 day', $5, 'page', now())`,
-    [
-      card,
-      sent.message.conversationId,
-      sent.message.segmentId,
-      {
-        requestKey: "page",
-        question: "Which page?",
-        schema: {
-          schemaVersion: 1,
-          fields: [{ name: "page", type: "string", required: true }],
-        },
-      },
-      turnId,
-    ],
-  );
-  session = { id: owner, role: "member" };
-  const { POST } =
-    await import("@/app/api/librarian/cards/[cardId]/answer/route");
-  const admission = vi
-    .spyOn(librarianAdmission, "admitNextLibrarianTurn")
-    .mockRejectedValue(
-      new MaisterError("EXECUTOR_UNAVAILABLE", "Host offline"),
+    await database.pool.query(
+      "UPDATE librarian_turns SET status='awaiting_answer' WHERE id=$1",
+      [turnId],
     );
-  const submit = () =>
-    POST(json(`/api/librarian/cards/${card}/answer`, "POST", { answer }), {
-      params: Promise.resolve({ cardId: card }),
-    });
+    await database.pool.query(
+      `INSERT INTO librarian_cards
+         (id, conversation_id, segment_id, kind, status, target, payload,
+          payload_digest, requires_owner, expires_at, question_turn_id,
+          question_key, question_checkpoint_at)
+       VALUES ($1, $2, $3, 'question', 'pending', '{}', $4,
+               'test', true, now() + interval '1 day', $5, 'page', now())`,
+      [
+        card,
+        sent.message.conversationId,
+        sent.message.segmentId,
+        {
+          requestKey: "page",
+          question: "Which page?",
+          schema: tagged ? { kind: "structured_ask", version: 1, sections: [{
+            title: "Page", questions: [{ id: "page", type: "text", label: "Page", required: true }],
+          }] } : {
+            schemaVersion: 1,
+            fields: [{ name: "page", type: "string", required: true }],
+          },
+        },
+        turnId,
+      ],
+    );
+    session = { id: owner, role: "member" };
+    const { POST } =
+      await import("@/app/api/librarian/cards/[cardId]/answer/route");
+    const admission = vi
+      .spyOn(librarianAdmission, "admitNextLibrarianTurn")
+      .mockRejectedValue(
+        new MaisterError("EXECUTOR_UNAVAILABLE", "Host offline"),
+      );
+    const maxBytes = tagged ? 32768 : 65536;
+    const data = JSON.stringify({ answer });
+    const atLimit = data + " ".repeat(maxBytes - Buffer.byteLength(data));
+    const submit = (body = atLimit) =>
+      POST(new NextRequest(`http://localhost/api/librarian/cards/${card}/answer`, {
+        method: "POST", headers: { "content-type": "application/json" }, body,
+      }), { params: Promise.resolve({ cardId: card }) });
 
-  try {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const response = await submit();
+    try {
+      const overflow = await submit(atLimit + " ");
+      expect(overflow.status).toBe(413);
+      expect(await overflow.json()).toMatchObject({ details: { reason: "json_body_too_large" } });
+      expect(admission).not.toHaveBeenCalled();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await submit();
 
-      expect(response.status).toBe(202);
-      expect(await response.json()).toEqual({
-        questionId: card,
-        state: "accepted",
-      });
+        expect(response.status).toBe(202);
+        expect(await response.json()).toEqual({
+          questionId: card,
+          state: "accepted",
+        });
+      }
+      expect(
+        (
+          await database.pool.query(
+            `SELECT c.question_answer, t.status, count(m.id)::int AS receipts
+           FROM librarian_cards c JOIN librarian_turns t ON t.id = c.question_turn_id
+           JOIN librarian_messages m ON m.card_id = c.id AND m.body = 'private_answer_queued'
+           WHERE c.id = $1 GROUP BY c.id, t.id`,
+            [card],
+          )
+        ).rows,
+      ).toEqual([{ question_answer: answer, status: "queued", receipts: 1 }]);
+    } finally {
+      admission.mockRestore();
     }
-    expect(
-      (
-        await database.pool.query(
-          `SELECT c.question_answer, t.status, count(m.id)::int AS receipts
-         FROM librarian_cards c JOIN librarian_turns t ON t.id = c.question_turn_id
-         JOIN librarian_messages m ON m.card_id = c.id AND m.body = 'private_answer_queued'
-         WHERE c.id = $1 GROUP BY c.id, t.id`,
-          [card],
-        )
-      ).rows,
-    ).toEqual([{ question_answer: answer, status: "queued", receipts: 1 }]);
-  } finally {
-    admission.mockRestore();
-  }
-});
+  },
+);
 
 it("B1 scopes earlier actions by owner and generation and preserves tied timestamp order", async () => {
   const owner = await seedActiveUser(db);

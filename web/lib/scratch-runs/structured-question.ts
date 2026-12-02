@@ -16,7 +16,6 @@ import {
 } from "./structured-ask-contract";
 import { lockScratchRunRows } from "./turn-completion";
 
-import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { lockCurrentNativeKnowledgeToken } from "@/lib/brain/knowledge-token-lock";
 import {
   executionCommands,
@@ -38,6 +37,7 @@ import {
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
 import {
   assertPersonalHumanAnswerAllowed,
+  authorizePersonalHumanAnswerSource,
   lockPersonalHumanAnswer,
   parseHumanAnswerNote,
 } from "@/lib/services/human-hitl-authority";
@@ -398,6 +398,7 @@ export async function answerScratchQuestion(
       input.response,
     );
 
+    await authorizePersonalHumanAnswerSource(tx, attribution, runId);
     if (question.response !== null) {
       if (
         contentDigest(question.response) !== contentDigest(response) ||
@@ -422,12 +423,6 @@ export async function answerScratchQuestion(
       throw new MaisterError(
         "CONFLICT",
         "Scratch is no longer waiting for this answer",
-      );
-    if (attribution.answeredVia === "personal_token")
-      await authorizeRunKnowledgeDisclosure(
-        tx,
-        { kind: "token", tokenId: attribution.tokenId },
-        runId,
       );
     await authorizeRunStructuredAskSelections(
       tx,

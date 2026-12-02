@@ -175,11 +175,82 @@ it("R1-09 serves only authorized bounded artifact text and preserves stale histo
       locator: { kind: "file", path: "artifacts/plan.md" },
     });
     const file = await readArtifact(runId, fileArtifactId);
-    expect(file.status).toBe(200);
-    expect(await file.json()).toMatchObject({ preview: { text: "Deploy gradually.\n" } });
-    await db.update(artifactInstances).set({ locator: { kind: "file", path: "artifacts/alias.md" } })
-      .where(eq(artifactInstances.id, fileArtifactId));
-    expect((await readArtifact(runId, fileArtifactId)).status).toBe(404);
+
+    expect(file.status).toBe(409);
+    expect(await file.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "artifact_revision_unsealed" },
+    });
+    const { captureExternalArtifactText } =
+      await import("@/lib/flows/graph/artifact-content");
+    const { recordCurrentArtifact } =
+      await import("@/lib/flows/graph/artifact-store");
+    const source = { projectSlug: slug, runId, runtimeRoot: root };
+    const artifact = {
+      runId,
+      nodeId: "rollout",
+      artifactDefId: "plan",
+      kind: "plan",
+      producer: "runner",
+      visibility: "shared",
+    } as const;
+    const locatorPath = "artifacts/plan.md";
+    const first = await captureExternalArtifactText({ ...source, locatorPath });
+
+    expect(first?.text).toBe("Deploy gradually.\n");
+    await recordCurrentArtifact(
+      {
+        ...artifact,
+        id: "plan-first",
+        locator: {
+          kind: "file",
+          path: locatorPath,
+          externalTextPreview: first,
+        },
+      },
+      db,
+    );
+    await writeFile(
+      join(directory, "plan.md"),
+      "Different output from a later attempt.\n",
+    );
+    const second = await captureExternalArtifactText({
+      ...source,
+      locatorPath,
+    });
+
+    expect(second?.text).toBe("Different output from a later attempt.\n");
+    for (const id of ["plan-first", "plan-second"])
+      await recordCurrentArtifact(
+        {
+          ...artifact,
+          id,
+          locator: {
+            kind: "file",
+            path: locatorPath,
+            externalTextPreview: second,
+          },
+        },
+        db,
+      );
+    expect(
+      await (await readArtifact(runId, "plan-first")).json(),
+    ).toMatchObject({
+      artifact: { validity: "superseded" },
+      preview: { text: "Deploy gradually.\n" },
+    });
+    expect(
+      await (await readArtifact(runId, "plan-second")).json(),
+    ).toMatchObject({
+      artifact: { validity: "current" },
+      preview: { text: "Different output from a later attempt.\n" },
+    });
+    expect(
+      await captureExternalArtifactText({
+        ...source,
+        locatorPath: "artifacts/alias.md",
+      }),
+    ).toBeUndefined();
   } finally {
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });

@@ -35,7 +35,7 @@ import {
 import {
   STRUCTURED_ASK_ENGINE_MIN,
   structuredAskDeclaration,
-  structuredAskSchema,
+  structuredAskPublicationSchema,
   type StructuredAsk,
 } from "@/lib/structured-ask";
 import { MaisterError } from "@/lib/errors";
@@ -2363,7 +2363,7 @@ export async function readHitlFormSchemaDoc(
       "CONFIG",
       `Structured Ask requires compat.engine_min >= ${STRUCTURED_ASK_ENGINE_MIN}`,
     );
-  const parsed = structuredAskSchema.safeParse(data);
+  const parsed = structuredAskPublicationSchema.safeParse(data);
 
   if (!parsed.success)
     throw new MaisterError("CONFIG", "Invalid Structured Ask form document");

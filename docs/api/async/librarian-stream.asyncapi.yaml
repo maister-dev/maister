@@ -36,7 +36,7 @@ info:
     advance a message replay cursor. Settings notifications contain no runner
     configuration, credentials or runner identity.
 
-    Structured Ask (Designed, ADR-231) uses the existing librarian.work invalidation for private question updates. The authorized private card read supplies the answer and checkpoint state.
+    Structured Ask (Implemented, ADR-232) uses the existing librarian.work invalidation for private question updates. The authorized private card read supplies the answer and checkpoint state.
 
   contact:
     name: MAIster maintainers

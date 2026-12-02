@@ -1138,7 +1138,7 @@ type}`; the stage `type` MUST be resolved by compiling each distinct flow
 
 ### Structured Ask and personal acceptance (Implemented)
 
-[Structured Ask](structured-ask.md) adds a strict declaration and canonical values to the native question owners. First acceptance includes the note and immutable responder channel. The owning transaction commits the claim, answer, and required audit. Delivery completion records the native receipt. A replay compares the canonical answer including its note and native retry witnesses. An authorized same-content replay retains the original channel. A different answer conflicts.
+[Structured Ask](structured-ask.md) adds a strict declaration and canonical values to the native question owners. First acceptance includes the note and immutable responder channel. The owning transaction commits the claim, answer, and required audit. Delivery completion records the native receipt. A replay compares the canonical answer including its note and native retry witnesses. A same-content replay checks the responder’s current domain and source authority before returning a receipt or retrying delivery. It retains the original channel and note. A different answer conflicts. A legacy browser retry sends the saved note alongside the stored replay envelope.
 
 | Owner | Pending and open | Accepted and delivery | Terminal or stale |
 | --- | --- | --- | --- |

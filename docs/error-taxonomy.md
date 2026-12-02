@@ -1095,3 +1095,13 @@ OIDC/OAuth2 federation introduces **no new `MaisterError` code** (ADR-008 closed
 | `project_member_idp_managed` | `PRECONDITION` / 409 | `PATCH` or `DELETE /api/projects/{slug}/members/{memberId}` targets a membership whose `managed_by_provider` names an active `sync_on_login` provider. | Update the user's group/role mapping in the identity provider; manual edit/remove controls are locked. |
 
 Full login-error vocabulary (`pending`, `disabled`, `domain_not_allowed`, `group_required`, `role_required`, `account_not_provisioned`, `link_conflict`, `email_unverified`, `email_conflict`, `email_missing`, `session_revoked`, `oidc_error`) and Back-Channel Logout `400`/`404` responses are defined in [OIDC federation analytics](system-analytics/oidc-federation.md#refusal-and-precondition-allow-list-implemented).
+
+## Structured Ask and run evidence (ADR-232)
+
+| Reason or boundary | Result | Recovery |
+| --- | --- | --- |
+| `json_body_too_large` | HTTP 413 when a tagged answer envelope exceeds 32 KiB of UTF-8 JSON. | Shorten the answer or its note. |
+| `structured_ask_option_unavailable` | A dynamic choice became unavailable under current catalog authority. | Search again and select a current result. |
+| `human_hitl_session_only` | HTTP 403 for a new personal-token Human answer when the instance requires a browser session. | Answer with an authorized browser session. |
+| `stale_source` | A pinned run reference or a schema continuation can no longer resolve its original authorized data. | Reopen the question and use the current context. |
+| `artifact_revision_unsealed` | HTTP 409 because retained file artifact text has no captured revision. | Inspect the available artifact metadata. |

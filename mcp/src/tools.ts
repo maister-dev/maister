@@ -1421,11 +1421,14 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     },
   },
   hitl_list: {
-    description: "List pending human-in-the-loop requests for a run",
+    description:
+      "List pending Human requests for a run. For an oversized retained Structured Ask, pass schemaRequestId and follow schemaCursor to read base64 JSON chunks.",
     inputSchema: {
       type: "object",
       properties: {
         runId: { type: "string" },
+        schemaRequestId: { type: "string", minLength: 1, maxLength: 192 },
+        schemaCursor: { type: "string", minLength: 1, maxLength: 2048 },
         cursor: { type: "string", minLength: 1, maxLength: 2048 },
         limit: { type: "integer", minimum: 1, maximum: 50 },
       },
@@ -1434,7 +1437,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   hitl_lookup_options: {
     description:
-      "Search a declared Structured Ask catalog under current personal-token authority. Pass nextCursor to continue the same search.",
+      "Search a declared Structured Ask catalog under current personal-token authority. Pass nextCursor to continue a search, or pass selectedId to resolve current labels.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1442,6 +1445,10 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
         hitlRequestId: { type: "string", minLength: 1, maxLength: 192 },
         questionId: { type: "string", minLength: 1, maxLength: 192 },
         q: { type: "string", maxLength: 128 },
+        selectedId: {
+          type: "array", maxItems: 32,
+          items: { type: "string", minLength: 1, maxLength: 256 },
+        },
         cursor: { type: "string", minLength: 1, maxLength: 2048 },
         limit: { type: "integer", minimum: 1, maximum: 50 },
       },
@@ -2933,7 +2940,7 @@ function resolveRouting(
     case "hitl_list": {
       const query = new URLSearchParams();
 
-      for (const key of ["cursor", "limit"]) {
+      for (const key of ["cursor", "limit", "schemaRequestId", "schemaCursor"]) {
         if (args[key] !== undefined) query.set(key, String(args[key]));
       }
       const path = `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/hitl`;
@@ -2950,6 +2957,8 @@ function resolveRouting(
       for (const key of ["q", "limit", "cursor"]) {
         if (args[key] !== undefined) query.set(key, String(args[key]));
       }
+      if (Array.isArray(args.selectedId))
+        for (const id of args.selectedId) query.append("selectedId", String(id));
       const pathname = `/api/v1/ext/runs/${runId}/hitl/${hitlRequestId}/lookup/${questionId}`;
 
       return {

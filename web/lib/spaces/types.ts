@@ -315,7 +315,9 @@ export interface SpaceDiscussionMessageDTO {
   createdAt: string;
   structuredAsk?: import("./structured-ask-contract").SpaceQuestion & {
     canAnswer: boolean;
-    answer: import("./structured-ask-contract").SpaceQuestionAnswer | null;
+    answer: (import("./structured-ask-contract").SpaceQuestionAnswer & {
+      lookupLabels?: Record<string, Record<string, string>>;
+    }) | null;
   };
   askResponseToId?: string;
 }

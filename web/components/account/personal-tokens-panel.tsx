@@ -63,6 +63,9 @@ function scopeLabelKey(scope: TokenScope): string {
 const PERSONAL_EXACT_SCOPES = [
   "agent_memory:read",
   "decisions:review",
+  "runs:changes:read",
+  "runs:artifacts:read",
+  "hitl:lookup:repo",
 ] as const;
 const SCOPE_OPTIONS: ScopeOption[] = (
   [

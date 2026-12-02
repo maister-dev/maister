@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
-import { readBoundedJson } from "@/lib/http/bounded-json";
+import { readBoundedJsonEnvelope } from "@/lib/http/bounded-json";
 import { requireActiveSession } from "@/lib/authz";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
@@ -29,9 +29,8 @@ export async function POST(
   try {
     const owner = await requireActiveSession();
     const { cardId } = await params;
-    const input = bodySchema.safeParse(
-      await readBoundedJson(request, SCOPED_HUMAN_ASK_MAX_BYTES),
-    );
+    const envelope = await readBoundedJsonEnvelope(request, SCOPED_HUMAN_ASK_MAX_BYTES);
+    const input = bodySchema.safeParse(envelope.value);
 
     if (!input.success) return invalidBody("Invalid answer");
     const result = await answerPrivateQuestion(
@@ -40,6 +39,7 @@ export async function POST(
       input.data.answer,
       undefined,
       input.data.additionalNote,
+      envelope.bytesRead,
     );
 
     if (result.state === "accepted") {

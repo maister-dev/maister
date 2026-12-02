@@ -1277,6 +1277,33 @@ it("C-06 observes an approved Git ref and replays pinned workspace preparation a
   expect(bytes.toString()).toContain("+new untracked work\n");
   expect(git(workspace.realPath, "ls-files", "--", "new-file.txt")).toBe("");
   expect(bytes.toString()).not.toContain(root);
+  const files = await addressedRequest(
+    rebooted,
+    `${workspaceQuery}/repository-files?generation=1&base=${commit}`,
+  );
+
+  expect(files.status).toBe(200);
+  const repositoryCatalog = (await files.json()) as {
+    generation: number;
+    baseCommit: string;
+    paths: string[];
+  };
+
+  expect(repositoryCatalog).toMatchObject({
+    generation: 1,
+    baseCommit: commit,
+  });
+  expect(repositoryCatalog.paths.length).toBeGreaterThan(0);
+  expect(repositoryCatalog.paths).not.toContain("new-file.txt");
+  const staleFiles = await addressedRequest(
+    rebooted,
+    `${workspaceQuery}/repository-files?generation=2&base=${commit}`,
+  );
+
+  expect(staleFiles.status).toBe(409);
+  expect(await staleFiles.json()).toMatchObject({
+    details: { reason: "stale_workspace_generation" },
+  });
   const previewPath = `${workspaceQuery}/change-preview?generation=1&base=${commit}`;
   const changePage = await addressedRequest(
     rebooted,

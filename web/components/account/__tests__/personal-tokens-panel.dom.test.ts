@@ -140,6 +140,58 @@ describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () 
       labels.filter((l) => l.includes("scopeLabels.hitlRespondHuman")),
     ).toHaveLength(0);
   });
+
+  it("submits explicit R1 evidence grants independently of wildcard on creation and edit", async () => {
+    const fetcher = vi
+      .fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockImplementation(async () => new Response(null, { status: 409 }));
+
+    vi.stubGlobal("fetch", fetcher);
+    const host = render([{ ...activeToken(), scopes: ["*"] }]);
+    const create = [...host.querySelectorAll("button")].find(
+      (button) => button.textContent === "account.personalTokens.actions.new",
+    )!;
+    const edit = byLabel(host, "account.personalTokens.actions.edit")!;
+    const grants = [
+      ["all", "*"],
+      ["runsChangesRead", "runs:changes:read"],
+      ["runsArtifactsRead", "runs:artifacts:read"],
+      ["hitlLookupRepo", "hitl:lookup:repo"],
+    ] as const;
+
+    for (const trigger of [create, edit]) {
+      await act(async () => trigger.click());
+      const dialog = document.querySelector('[role="dialog"]')!;
+      const checkbox = (key: string) =>
+        [...dialog.querySelectorAll("label")]
+          .find((label) => label.textContent?.includes(`scopeLabels.${key}`))
+          ?.querySelector("input");
+
+      for (const [key] of grants) {
+        const input = checkbox(key);
+
+        expect(input, key).toBeDefined();
+        if (!input?.checked) await act(async () => input?.click());
+      }
+      await act(async () => dialog.querySelector("form")?.requestSubmit());
+      const [url, options] = fetcher.mock.lastCall!;
+
+      expect(url).toBe(
+        trigger === create
+          ? "/api/account/tokens"
+          : "/api/account/tokens/tok-1",
+      );
+      expect(JSON.parse(String(options.body))).toMatchObject({
+        scopes: grants.map(([, scope]) => scope),
+        humanHitl: false,
+      });
+      await act(async () => {
+        dialog.dispatchEvent(
+          new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
+        );
+      });
+    }
+  });
 });
 
 it("UT-UIB-10 returns focus to each trigger when Escape originates in the expiry field", async () => {

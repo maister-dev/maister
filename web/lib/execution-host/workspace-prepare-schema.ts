@@ -506,3 +506,9 @@ export const WorkspaceCommandReceiptSchema = z.union([
     workspaceOperationOwner,
   ),
 ]);
+
+export const WorkspaceRepositoryFilesSchema = z.strictObject({
+  generation: z.number().int().positive(),
+  baseCommit: z.string().regex(GIT_OBJECT_ID),
+  paths: z.array(z.string().refine(isPublicChangePath)).max(100_000),
+});

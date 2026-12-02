@@ -15,15 +15,20 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 
 import { StructuredAskField } from "./structured-ask-fields";
-import { STRUCTURED_ASK_DRAFT_EVENT as DRAFT_EVENT, STRUCTURED_ASK_DRAFT_PREFIX as DRAFT_PREFIX } from "@/lib/structured-ask-draft";
 
+import {
+  STRUCTURED_ASK_DRAFT_EVENT as DRAFT_EVENT,
+  STRUCTURED_ASK_DRAFT_PREFIX as DRAFT_PREFIX,
+} from "@/lib/structured-ask-draft";
 import { Button } from "@/components/ui/button";
 import { TextareaField } from "@/components/ui/text-field";
 import {
+  projectUnresolvedStructuredAsk,
   structuredAskNoteSchema,
   validateStructuredAskResponse,
 } from "@/lib/structured-ask";
@@ -41,7 +46,10 @@ export type StructuredAskAnswer = {
 };
 
 export class StructuredAskSubmissionError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
     super(message);
   }
 }
@@ -51,6 +59,7 @@ type Props = Readonly<{
   title?: string;
   userId: string;
   requestKey: string;
+  runId?: string;
   answer?: StructuredAskAnswer | null;
   closed?: boolean;
   submit?: (payload: StructuredAnswerPayload) => Promise<void>;
@@ -82,6 +91,10 @@ function readDraft(value: string, form: string): Draft {
       const parsed = draftShape.safeParse(JSON.parse(value));
 
       if (parsed.success && parsed.data.form === form) return parsed.data;
+      // Earlier drafts used a hash of the live projection. The native request
+      // key already binds the immutable declaration across visibility changes.
+      if (parsed.success && /^[a-f0-9]{1,8}$/.test(parsed.data.form))
+        return { ...parsed.data, form };
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
@@ -138,7 +151,9 @@ function answerText(
     return String(value);
   }
   if (Array.isArray(value))
-    return value.map((entry) => answerText(field, entry, labels, resolved)).join(", ");
+    return value
+      .map((entry) => answerText(field, entry, labels, resolved))
+      .join(", ");
   if (field.type === "lookup" && typeof value === "string")
     return field.source.kind === "static"
       ? (field.source.options.find(({ id }) => id === value)?.label ??
@@ -167,27 +182,89 @@ function answerText(
     : labels.unavailable;
 }
 
-function AskContext({ refs }: { refs: StructuredAsk["contextRefs"] }): ReactElement | null {
+function AskContext({
+  refs,
+  runId,
+  requestKey,
+}: {
+  refs: StructuredAsk["contextRefs"];
+  runId?: string;
+  requestKey: string;
+}): ReactElement | null {
   const t = useTranslations("structuredAsk");
+
   if (!refs?.length) return null;
-  return <ul aria-label={t("context")} className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-mute">
-    {refs.map((ref, index) => <li key={index}>{
-      ref.kind === "task" ? ref.key : ref.kind === "brain_record"
-        ? t("brainReference", { id: ref.recordId, revision: ref.revisionId })
-        : ref.kind === "hunk" ? t("changeReference", { path: ref.path, start: ref.startLine, end: ref.endLine })
-        : ref.path
-    }</li>)}
-  </ul>;
+
+  return (
+    <ul
+      aria-label={t("context")}
+      className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-mute"
+    >
+      {refs.map((ref, index) => {
+        const label =
+          ref.kind === "task"
+            ? ref.key
+            : ref.kind === "brain_record"
+              ? t("brainReference", {
+                  id: ref.recordId,
+                  revision: ref.revisionId,
+                })
+              : ref.kind === "hunk"
+                ? t("changeReference", {
+                    path: ref.path,
+                    start: ref.startLine,
+                    end: ref.endLine,
+                  })
+                : ref.path;
+        const href =
+          ref.kind === "task"
+            ? `/work/tasks/by-key/${encodeURIComponent(ref.key)}`
+            : ref.kind === "brain_record"
+              ? `/knowledge/${encodeURIComponent(ref.recordId)}?revision=${encodeURIComponent(ref.revisionId)}`
+              : runId
+                ? `/work/runs/${encodeURIComponent(runId)}/asks/${encodeURIComponent(requestKey)}/context?` +
+                  new URLSearchParams({
+                    path: ref.path,
+                    ...(ref.kind === "hunk"
+                      ? {
+                          startLine: String(ref.startLine),
+                          endLine: String(ref.endLine),
+                        }
+                      : {}),
+                  })
+                : null;
+
+        return (
+          <li key={index} className="min-w-0 break-all">
+            {href ? (
+              <Link
+                className="text-accent underline underline-offset-2"
+                href={href}
+              >
+                {label}
+              </Link>
+            ) : (
+              label
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 function AnsweredAsk({
   title,
   schema,
   answer,
+  runId,
+  requestKey,
 }: {
   title: string;
   schema: StructuredAsk;
   answer: StructuredAskAnswer;
+  runId?: string;
+  requestKey: string;
 }): ReactElement {
   const t = useTranslations("structuredAsk");
   const values =
@@ -203,7 +280,14 @@ function AnsweredAsk({
     .flatMap(({ questions }) => questions)
     .filter(({ id }) => Object.hasOwn(values, id))
     .slice(0, 2)
-    .map((field) => answerText(field, values[field.id], labels, answer.lookupLabels?.[field.id]))
+    .map((field) =>
+      answerText(
+        field,
+        values[field.id],
+        labels,
+        answer.lookupLabels?.[field.id],
+      ),
+    )
     .join(" · ");
   const responder = answer.responderLabel ?? answer.attribution?.ownerUserId;
 
@@ -238,7 +322,11 @@ function AnsweredAsk({
         ) : null}
       </summary>
       <div className="mt-3 grid gap-2">
-        <AskContext refs={schema.contextRefs} />
+        <AskContext
+          refs={schema.contextRefs}
+          requestKey={requestKey}
+          runId={runId}
+        />
         {schema.sections.map((section, index) => (
           <dl key={index} className="grid gap-2 text-sm">
             {section.questions
@@ -247,7 +335,12 @@ function AnsweredAsk({
                 <div key={field.id}>
                   <dt className="font-medium text-ink">{field.label}</dt>
                   <dd className="whitespace-pre-wrap text-ink-2">
-                    {answerText(field, values[field.id], labels, answer.lookupLabels?.[field.id])}
+                    {answerText(
+                      field,
+                      values[field.id],
+                      labels,
+                      answer.lookupLabels?.[field.id],
+                    )}
                   </dd>
                 </div>
               ))}
@@ -268,6 +361,7 @@ export function StructuredAskCard({
   title,
   userId,
   requestKey,
+  runId,
   answer,
   closed,
   submit,
@@ -280,7 +374,7 @@ export function StructuredAskCard({
     encodeURIComponent(userId) +
     "." +
     encodeURIComponent(requestKey);
-  const fingerprint = formKey(schema);
+  const fingerprint = `v2:${formKey(projectUnresolvedStructuredAsk(schema))}`;
   const snapshot = useSyncExternalStore(
     listenDrafts,
     useCallback(() => readStorage(storageKey), [storageKey]),
@@ -381,7 +475,10 @@ export function StructuredAskCard({
       setLocal(null);
       setReceipt({ key: storageKey, answer: { response, note: note.data } });
     } catch (failure) {
-      if (failure instanceof StructuredAskSubmissionError && [401, 403, 404, 410].includes(failure.status)) {
+      if (
+        failure instanceof StructuredAskSubmissionError &&
+        [401, 403, 404, 410].includes(failure.status)
+      ) {
         discardDraft();
         setLocal(null);
         setUnavailableKey(storageKey);
@@ -397,7 +494,15 @@ export function StructuredAskCard({
   };
 
   if (accepted)
-    return <AnsweredAsk answer={accepted} schema={schema} title={cardTitle} />;
+    return (
+      <AnsweredAsk
+        answer={accepted}
+        requestKey={requestKey}
+        runId={runId}
+        schema={schema}
+        title={cardTitle}
+      />
+    );
 
   return (
     <form
@@ -410,7 +515,11 @@ export function StructuredAskCard({
       <h3 className="font-medium text-ink" id={heading}>
         {cardTitle}
       </h3>
-      <AskContext refs={schema.contextRefs} />
+      <AskContext
+        refs={schema.contextRefs}
+        requestKey={requestKey}
+        runId={runId}
+      />
       <fieldset className="grid gap-4" disabled={busy || isClosed || !submit}>
         {schema.sections.map((section, index) => (
           <section key={index} className="grid gap-3">
@@ -420,7 +529,7 @@ export function StructuredAskCard({
             ) : null}
             {section.questions.map((question) => (
               <StructuredAskField
-                key={question.id}
+                key={storageKey + ":" + question.id}
                 disabled={busy || isClosed || !submit}
                 lookup={lookup}
                 question={question}

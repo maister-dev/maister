@@ -8194,7 +8194,11 @@ export const runContextCompactions = pgTable(
 export type ArtifactLocator =
   | { kind: "git-range"; baseCommit: string; headRef: string }
   | { kind: "git-log"; baseRef: string; headRef: string }
-  | { kind: "file"; path: string }
+  | {
+      kind: "file";
+      path: string;
+      externalTextPreview?: import("../../../runtime/workspace-change-preview").TextPreview;
+    }
   | { kind: "execution-object"; objectId: string }
   | { kind: "gate-verdict"; gateResultId: string }
   | { kind: "hitl-response"; hitlRequestId: string }

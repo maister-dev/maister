@@ -8,10 +8,15 @@ import type { StructuredAsk } from "@/lib/structured-ask";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
+import { requireProjectActionForUser } from "@/lib/authz";
+import {
+  assertRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { readKnowledgeRecord } from "@/lib/brain/knowledge-records";
+import { parseDiffLineIndex } from "@/lib/diff/line-index";
 import { knowledgeRevisionSchema } from "@/lib/brain/knowledge-types";
-import { projects, runs, tasks } from "@/lib/db/schema";
+import { hitlRequests, projects, runs, tasks } from "@/lib/db/schema";
 import {
   lockProjectReadGrant,
   lockProjectRepositoryReadGrant,
@@ -20,7 +25,10 @@ import {
   isUnavailableReferenceSource,
   readExternalWorktree,
 } from "@/lib/runs/external-worktree";
-import { projectStructuredAskDefaults } from "@/lib/services/structured-ask-options";
+import {
+  projectStructuredAskAnswer,
+  projectStructuredAskDefaults,
+} from "@/lib/services/structured-ask-options";
 import {
   projectUnresolvedStructuredAsk,
   structuredAskDeclaration,
@@ -35,7 +43,7 @@ const pinnedSource = z.strictObject({
   sourceWitness: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
-export async function authorizePinnedWorktreeReferences(
+async function pinnedWorktreeReader(
   db: Db,
   input: {
     runId: string;
@@ -44,7 +52,7 @@ export async function authorizePinnedWorktreeReferences(
     principal: KnowledgeRecipient;
     storedSchema: unknown;
   },
-): Promise<((ref: WorktreeReference) => Promise<boolean>) | undefined> {
+): Promise<((ref: WorktreeReference) => Promise<string | null>) | undefined> {
   const { runId, projectId, userId, principal, storedSchema } = input;
   const parsed = pinnedSource.safeParse(
     storedSchema &&
@@ -53,16 +61,19 @@ export async function authorizePinnedWorktreeReferences(
       ? storedSchema.referenceWorktree
       : null,
   );
+
   if (!projectId || !parsed.success) return undefined;
   const canRead = () =>
     db.transaction((tx) =>
       lockProjectRepositoryReadGrant(tx, projectId, userId),
     );
+
   if (!(await canRead())) return undefined;
   const [run] = await db
     .select()
     .from(runs)
     .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)));
+
   if (!run) return undefined;
   const patches = new Map<string, string | null>();
 
@@ -77,6 +88,7 @@ export async function authorizePinnedWorktreeReferences(
           params: new URLSearchParams({ ...parsed.data, path: ref.path }),
           signal: AbortSignal.timeout(5_000),
         });
+
         patches.set(
           ref.path,
           "preview" in result && (await canRead()) ? result.preview.text : null,
@@ -87,18 +99,90 @@ export async function authorizePinnedWorktreeReferences(
       }
     }
     const patch = patches.get(ref.path);
-    if (!patch) return false;
-    if (ref.kind === "file") return true;
 
-    return [...patch.matchAll(/^@@ [^\n]+ \+(\d+)(?:,(\d+))? @@/gm)].some(
-      (match) => {
-        const start = Number(match[1]);
-        const size = Number(match[2] ?? 1);
+    if (!patch) return null;
+    if (ref.kind === "file") return patch;
 
-        return size > 0 && ref.startLine >= start && ref.endLine < start + size;
-      },
-    );
+    const headerEnd = patch.indexOf("\n@@ ");
+
+    if (headerEnd === -1) return null;
+    const header = patch.slice(0, headerEnd + 1);
+    const hunks = patch.slice(headerEnd + 1).split(/(?<=\n)(?=@@ )/u);
+
+    for (const hunk of hunks) {
+      const lines = parseDiffLineIndex(header + hunk).files.get(
+        ref.path,
+      )?.newLines;
+
+      if (!lines?.has(ref.startLine) || !lines.has(ref.endLine)) continue;
+
+      return header + hunk;
+    }
+
+    return null;
   };
+}
+
+export async function authorizePinnedWorktreeReferences(
+  db: Db,
+  input: Parameters<typeof pinnedWorktreeReader>[1],
+): Promise<((ref: WorktreeReference) => Promise<boolean>) | undefined> {
+  const read = await pinnedWorktreeReader(db, input);
+
+  return read && (async (ref) => Boolean(await read(ref)));
+}
+
+/** Session navigation resolves the original declaration and pin before reading any bytes. */
+export async function readPinnedStructuredAskContext(
+  db: Db,
+  userId: string,
+  runId: string,
+  requestId: string,
+  input: { path?: string; startLine?: string; endLine?: string },
+): Promise<{ ref: WorktreeReference; patch: string } | null> {
+  const [row] = await db
+    .select({
+      schema: hitlRequests.schema,
+      projectId: runs.projectId,
+    })
+    .from(hitlRequests)
+    .innerJoin(runs, eq(runs.id, hitlRequests.runId))
+    .where(and(eq(hitlRequests.id, requestId), eq(runs.id, runId)));
+
+  if (!row?.projectId) return null;
+  await requireProjectActionForUser(userId, row.projectId, "readRepoFiles");
+  const principal = { kind: "user" as const, userId };
+
+  await assertRunKnowledgeDisclosure(db, principal, runId);
+  const form = structuredAskSchema.safeParse(
+    structuredAskDeclaration(row.schema),
+  );
+
+  if (!form.success) return null;
+  const ref = form.data.contextRefs?.find(
+    (value): value is WorktreeReference =>
+      (value.kind === "file" || value.kind === "hunk") &&
+      value.path === input.path &&
+      (value.kind === "file"
+        ? input.startLine === undefined && input.endLine === undefined
+        : String(value.startLine) === input.startLine &&
+          String(value.endLine) === input.endLine),
+  );
+
+  if (!ref) return null;
+  const read = await pinnedWorktreeReader(db, {
+    runId,
+    projectId: row.projectId,
+    storedSchema: row.schema,
+    userId,
+    principal,
+  });
+  const patch = await read?.(ref);
+
+  if (!patch) return null;
+  await assertRunKnowledgeDisclosure(db, principal, runId);
+
+  return { ref, patch };
 }
 
 export async function projectStructuredAskReferences(
@@ -186,10 +270,12 @@ export async function projectSessionRunStructuredAsk(
   userId: string,
   scope: { runId: string; projectId: string | null; companyId?: string | null },
   storedSchema: unknown,
-): Promise<StructuredAsk | undefined> {
+  response?: unknown,
+) {
   const form = structuredAskSchema.safeParse(
     structuredAskDeclaration(storedSchema),
   );
+
   if (!form.success) return undefined;
   const principal = { kind: "user" as const, userId };
   const definition = await projectStructuredAskReferences(db, form.data, {
@@ -207,11 +293,26 @@ export async function projectSessionRunStructuredAsk(
     }),
   });
 
-  return projectStructuredAskDefaults(
-    db,
-    { version: 1, answeredVia: "session", ownerUserId: userId },
-    { id: scope.runId, projectId: scope.projectId, companyId: scope.companyId },
-    form.data,
-    definition,
-  );
+  const reader = {
+    version: 1 as const,
+    answeredVia: "session" as const,
+    ownerUserId: userId,
+  };
+  const owner = {
+    id: scope.runId,
+    projectId: scope.projectId,
+    companyId: scope.companyId,
+  };
+  const [schema, answer] = await Promise.all([
+    projectStructuredAskDefaults(db, reader, owner, form.data, definition),
+    projectStructuredAskAnswer(db, reader, owner, form.data, response),
+  ]);
+
+  return {
+    schema,
+    ...(answer && {
+      displayedAskResponse: answer.response,
+      lookupLabels: answer.lookupLabels,
+    }),
+  };
 }

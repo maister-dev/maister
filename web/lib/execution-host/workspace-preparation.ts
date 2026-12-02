@@ -231,6 +231,26 @@ export async function readAddressedWorkspaceReviewFingerprint(
   return transport.getWorkspaceReviewFingerprint(handle, { generation, base });
 }
 
+export async function readAddressedWorkspaceRepositoryFiles(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  base: string,
+): Promise<readonly string[]> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultTransport(),
+  );
+
+  if (!transport.getWorkspaceRepositoryFiles)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot read the workspace repository catalog",
+    );
+
+  return transport.getWorkspaceRepositoryFiles(handle, { generation, base });
+}
+
 export async function readAddressedWorkspaceChangePreview(
   db: Db,
   workspace: RetainedWorkspaceRead,

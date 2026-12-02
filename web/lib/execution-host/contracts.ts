@@ -326,6 +326,10 @@ export interface ExecutionHostTransport {
   getWorkspaceLog?(handle: string, query: WorkspaceLogQuery): Promise<WorkspaceEvidenceObject>;
   sendWorkspaceGitCommand?(handle: string, request: WorkspaceCheckpointRequest | WorkspaceRestoreRequest): Promise<void>;
   sendRetainedWorkspaceCommand?(request: WorkspaceRetainedRequest): Promise<void>;
+  getWorkspaceRepositoryFiles?(
+    handle: string,
+    input: { generation: number; base: string },
+  ): Promise<readonly string[]>;
   getWorkspaceChangePreview?(
     handle: string,
     query: WorkspaceChangeQuery,

@@ -487,6 +487,12 @@ never `console.log`; secrets never logged):
 All logs use the module-local pino logger per the existing pattern
 (`import pino from "pino"`, e.g. `web/lib/flows/graph/gates-exec.ts`).
 
+## External text previews
+
+A shared regular file with an eligible text type is screened and captured with its artifact instance when the producing attempt records it. A replay of the same instance preserves the first stored preview. A later attempt can write the same declared path and has its own artifact identity. The browser artifact inventory omits the stored preview. External metadata exposes the representation and availability, and a content read requires live run and source authority.
+
+Legacy file locators keep their native file behavior. Their external metadata remains visible under the same permissions, and an unsealed text revision returns `409 artifact_revision_unsealed`. An execution-object locator still uses verified retained content and its native tombstone and integrity refusals. [External evidence contract](external-operations.md).
+
 ## Plan-review snapshots (Implemented — ADR-137)
 
 `plan-document` and `plan-review` are copied from runner-confined staging paths

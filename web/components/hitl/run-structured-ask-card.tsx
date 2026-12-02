@@ -57,16 +57,13 @@ export function RunStructuredAskCard({
   const lookup = useStructuredAskLookup(base + "/lookup");
 
   const send = async (
-    response: unknown,
-    additionalNote?: string | null,
+    body:
+      { response: unknown; additionalNote?: string } | { retryDelivery: true },
   ): Promise<boolean> => {
     const result = await fetch(base + "/respond", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        response,
-        ...(additionalNote ? { additionalNote } : {}),
-      }),
+      body: JSON.stringify(body),
     });
 
     if (result.ok) return true;
@@ -90,7 +87,7 @@ export function RunStructuredAskCard({
     additionalNote,
     ...response
   }: StructuredAnswerPayload): Promise<void> => {
-    if (!(await send(response, additionalNote)))
+    if (!(await send({ response, additionalNote })))
       setSaved({ response, note: additionalNote });
     refresh();
   };
@@ -100,7 +97,7 @@ export function RunStructuredAskCard({
     setRetrying(true);
     setRetryError(false);
     try {
-      if (await send(current.response, current.note)) setSaved(null);
+      if (await send({ retryDelivery: true })) setSaved(null);
       else setRetryError(true);
       refresh();
     } catch {
@@ -116,6 +113,7 @@ export function RunStructuredAskCard({
         answer={current}
         lookup={lookup}
         requestKey={requestId}
+        runId={runId}
         schema={schema}
         submit={canAct ? submit : undefined}
         title={title}

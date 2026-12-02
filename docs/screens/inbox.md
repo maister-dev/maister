@@ -236,7 +236,7 @@ Expand an open Structured Ask in Inbox or answer it where it appears in the
 conversation or Run. The same signed-in user's draft follows the question
 between these views. Accept recommendations to fill untouched fields, search
 lookup options, or reorder a ranking with the up and down buttons. The optional
-note travels with the answer.
+note travels with the answer. Selected lookup labels stay visible during search and are resolved again under current access when a draft reopens. A hunk link opens the saved lines at the question’s pinned diff.
 
 After acceptance, the conversation keeps a compact summary. Expand it to
 inspect the recorded answers and note. The **via API token** badge identifies

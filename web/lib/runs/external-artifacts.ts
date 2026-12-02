@@ -5,24 +5,30 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { isPublicChangePath, TEXT_PREVIEW_LOOKAHEAD_BYTES } from "../../../runtime/workspace-change-preview";
+import {
+  TEXT_PREVIEW_LOOKAHEAD_BYTES,
+  TEXT_PREVIEW_MAX_BYTES,
+} from "../../../runtime/workspace-change-preview";
 
 import {
   artifactInstances as artifacts,
   executionRuntimeObjects as objects,
-  projects,
-  runs,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
-import { readRetainedArtifactFile } from "@/lib/flows/graph/artifact-content";
-import { runtimeRoot } from "@/lib/instance-config";
+import { retainedArtifactTextType } from "@/lib/flows/graph/artifact-content";
 import {
   evidenceBody,
   evidenceUnavailable,
 } from "@/lib/runs/external-evidence";
 
+const retainedTextPreview = z.strictObject({
+  text: z.string().max(TEXT_PREVIEW_MAX_BYTES),
+  truncated: z.boolean(),
+  byteLimit: z.literal(TEXT_PREVIEW_MAX_BYTES),
+  bytesReturned: z.number().int().min(0).max(TEXT_PREVIEW_MAX_BYTES),
+});
 const selector = z.string().min(1).max(192);
 const pageInput = z.object({
   limit: z.coerce.number().int().min(1).max(50),
@@ -46,6 +52,7 @@ function artifactMetadata(db: Db) {
       size: artifacts.sizeBytes,
       locator: sql<string>`${artifacts.locator}->>'kind'`,
       localPath: sql<string | null>`CASE WHEN ${artifacts.locator}->>'kind' = 'file' THEN ${artifacts.locator}->>'path' END`,
+      hasFilePreview: sql<boolean>`coalesce(jsonb_typeof(${artifacts.locator}->'externalTextPreview') = 'object', false)`,
       contentType: objects.mimeType,
       objectId: objects.id,
       objectSize: objects.sizeBytes,
@@ -65,19 +72,13 @@ function artifactMetadata(db: Db) {
 
 type Metadata = Awaited<ReturnType<typeof artifactMetadata>>[number];
 
-function retainedFileType(filename: string | null): string | null {
-  if (!filename || !isPublicChangePath(filename)) return null;
-  if (/\.json$/i.test(filename)) return "application/json";
-  return /\.(?:md|markdown|txt|log|csv|tsv|diff|patch|yaml|yml)$/i.test(filename) ? "text/plain" : null;
-}
-
 function artifactDto(row: Metadata) {
   const rawType = row.contentType?.split(";")[0].trim().toLowerCase() ?? null;
   const contentType =
     row.locator === "inline"
       ? "text/plain"
       : row.locator === "file"
-        ? retainedFileType(row.localPath)
+        ? retainedArtifactTextType(row.localPath)
       : rawType &&
           (safeContentType.test(rawType) ||
             assetContentType.test(rawType) ||
@@ -89,7 +90,9 @@ function artifactDto(row: Metadata) {
       ? row.size
       : Number(row.objectSize);
   const availability =
-    row.locator === "inline" || row.state === "available" || (row.locator === "file" && contentType)
+    row.locator === "inline" ||
+    row.state === "available" ||
+    (row.locator === "file" && row.hasFilePreview && contentType)
       ? "available"
       : row.state === "deleting" || row.state === "deleted"
         ? "gone"
@@ -191,6 +194,13 @@ export async function readExternalArtifact(
     evidenceUnavailable("runtime_object_deleted");
   if (row.state === "corrupt")
     evidenceUnavailable("runtime_object_integrity_mismatch");
+  if (
+    row.locator === "execution-object" &&
+    artifact.availability === "unavailable"
+  )
+    evidenceUnavailable("runtime_object_missing");
+  if (row.locator === "file" && artifact.contentType && !row.hasFilePreview)
+    evidenceUnavailable("artifact_revision_unsealed");
   if (!artifact.representations.length)
     evidenceUnavailable("unsupported_representation");
 
@@ -214,20 +224,25 @@ export async function readExternalArtifact(
     };
   }
 
-  if (row.locator === "file" && row.localPath) {
-    const [owner] = await db.select({ slug: projects.slug }).from(runs)
-      .innerJoin(projects, eq(projects.id, runs.projectId))
-      .where(eq(runs.id, runId));
-    if (!owner) evidenceUnavailable("resource_unavailable");
-    const source = await readRetainedArtifactFile({
-      locatorPath: row.localPath, projectSlug: owner.slug, runId, runtimeRoot: runtimeRoot(),
-      maxBytes: TEXT_PREVIEW_LOOKAHEAD_BYTES,
-    });
-    if (source.kind !== "bytes") evidenceUnavailable(source.kind === "gone" ? "runtime_object_deleted" : "resource_unavailable");
-    const [current] = await artifactMetadata(db).where(filter).limit(1);
-    if (current?.locator !== "file" || current.localPath !== row.localPath)
-      evidenceUnavailable("stale_source");
-    return { artifact: artifactDto(current), preview: evidenceBody(source.bytes, source.truncated) };
+  if (row.locator === "file") {
+    const [source] = await db
+      .select({
+        preview: sql<unknown>`${artifacts.locator}->'externalTextPreview'`,
+      })
+      .from(artifacts)
+      .where(and(filter, sql`${artifacts.locator}->>'kind' = 'file'`))
+      .limit(1);
+    const parsed = retainedTextPreview.safeParse(source?.preview);
+
+    if (!parsed.success)
+      evidenceUnavailable("runtime_object_integrity_mismatch");
+    const { text, truncated, bytesReturned } = parsed.data;
+    const bytes = Buffer.from(text, "utf8");
+
+    if (bytesReturned !== bytes.length)
+      evidenceUnavailable("runtime_object_integrity_mismatch");
+
+    return { artifact, preview: evidenceBody(bytes, truncated) };
   }
 
   if (!row.objectId || row.objectSize === null)

@@ -3409,6 +3409,48 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SupervisorErrorBody" }
 
+  /v1/workspaces/{id}/repository-files:
+    get:
+      operationId: stageCGetWorkspaceRepositoryFiles
+      x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/ReviewFingerprintQuery
+      summary: List regular public paths in an addressed workspace's pinned Git base
+      description: Resolve the retained generation, check that the exact base is an ancestor of its current head, and recheck the assignment fence and head before returning. Paths exclude protected files, symlinks, submodules and dirty changes. The raw Git inventory is bounded to 2 MiB.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^ws_[a-f0-9]{32}$' }
+        - name: X-Maister-Execution-Host-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 192 }
+        - name: generation
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: base
+          in: query
+          required: true
+          schema: { type: string, pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }
+      responses:
+        "200":
+          description: Pinned regular repository files.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [generation, baseCommit, paths]
+                properties:
+                  generation: { type: integer, minimum: 1 }
+                  baseCommit: { type: string, pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }
+                  paths:
+                    type: array
+                    maxItems: 100000
+                    items: { type: string, minLength: 1, maxLength: 4096 }
+        "400": { description: Invalid workspace selector. }
+        "404": { description: Workspace generation is unavailable. }
+        "409": { description: The retained source changed or exceeded the inventory limit. }
   /v1/workspaces/{id}/change-preview:
     get:
       operationId: stageCGetWorkspaceChangePreview

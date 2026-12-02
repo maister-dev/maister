@@ -17,14 +17,20 @@ import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { runs, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { readAddressedWorkspaceChangePreview } from "@/lib/execution-host/workspace-preparation";
+import {
+  readAddressedWorkspaceChangePreview,
+  readAddressedWorkspaceRepositoryFiles,
+} from "@/lib/execution-host/workspace-preparation";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { evidenceUnavailable } from "@/lib/runs/external-evidence";
 import {
   readSharedRunWorktrees,
   usesSharedRunWorktree,
 } from "@/lib/runs/shared-run-workspace";
-import { readLocalWorktreeChangePreview } from "@/lib/worktree";
+import {
+  listRegularRepositoryFiles,
+  readLocalWorktreeChangePreview,
+} from "@/lib/worktree";
 
 const log = pino({
   name: "external-worktree",
@@ -119,6 +125,49 @@ async function selectWorkspace(
     evidenceUnavailable("resource_unavailable");
 
   return { workspace, base: workspace.baseCommit };
+}
+
+export async function readRunRepositoryFiles(
+  db: Db,
+  run: typeof runs.$inferSelect,
+  recipient: KnowledgeRecipient,
+): Promise<readonly string[]> {
+  const { workspace, base } = await selectWorkspace(db, run, undefined);
+  const authorizeInheritedOwner = async (): Promise<void> => {
+    if (workspace.runId !== run.id)
+      await assertRunKnowledgeDisclosure(db, recipient, workspace.runId);
+  };
+
+  await authorizeInheritedOwner();
+  const paths =
+    workspace.ownershipKind === "host_owned"
+      ? await readAddressedWorkspaceRepositoryFiles(db, workspace, base)
+      : await listRegularRepositoryFiles(workspace.parentRepoPath ?? "", base);
+  const current = await selectWorkspace(db, run, workspace.id);
+
+  if (workspaceWitness(current.workspace) !== workspaceWitness(workspace))
+    evidenceUnavailable("stale_source");
+  await authorizeInheritedOwner();
+  log.debug(
+    { runId: run.id, workspaceId: workspace.id, count: paths.length },
+    "[FIX:R1] read the pinned run repository catalog",
+  );
+
+  return paths;
+}
+
+export async function assertRunRepositoryCatalogSource(
+  db: Db,
+  runId: string,
+): Promise<void> {
+  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+
+  if (!run?.projectId)
+    throw new MaisterError(
+      "CONFIG",
+      "Repository file questions require an originating project workspace",
+    );
+  await selectWorkspace(db, run, undefined);
 }
 
 async function readWorkspaceChange(

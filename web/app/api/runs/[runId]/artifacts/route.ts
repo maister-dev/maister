@@ -32,7 +32,10 @@ function toArtifactDto(row: ArtifactInstance) {
     artifactDefId: row.artifactDefId,
     kind: row.kind,
     producer: row.producer,
-    locator: row.locator,
+    locator:
+      row.locator.kind === "file"
+        ? { kind: "file" as const, path: row.locator.path }
+        : row.locator,
     uri: row.uri,
     hash: row.hash,
     sizeBytes: row.sizeBytes,

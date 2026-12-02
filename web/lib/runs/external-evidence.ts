@@ -40,6 +40,7 @@ const evidenceStatus: Record<string, number> = {
   workspace_released: 410,
   changed_file_deleted: 410,
   stale_source: 409,
+  artifact_revision_unsealed: 409,
   stale_workspace_generation: 409,
   invalid_request: 400,
   change_inventory_too_large: 409,
@@ -48,12 +49,13 @@ const evidenceStatus: Record<string, number> = {
 export function evidenceUnavailable(
   reason:
     | WorkspacePreviewReason
+    | "artifact_revision_unsealed"
     | "runtime_object_deleted"
     | "runtime_object_missing"
     | "runtime_object_integrity_mismatch",
 ): never {
   throw new MaisterError(
-    reason === "stale_source"
+    reason === "stale_source" || reason === "artifact_revision_unsealed"
       ? "CONFLICT"
       : reason === "invalid_request"
         ? "CONFIG"

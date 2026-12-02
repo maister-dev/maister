@@ -9,7 +9,6 @@ import type {
   HitlStoredResponse,
 } from "@/lib/hitl-response-contract";
 
-import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
 import {
   and,
   asc,
@@ -21,7 +20,8 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import {
   projectUnresolvedStructuredAsk,
   structuredAskDeclaration,
@@ -33,7 +33,10 @@ import {
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
-import { projectHitlAnswer } from "@/lib/hitl-answer-view";
+import {
+  projectHitlAnswer,
+  projectStoredStructuredAskDisplay,
+} from "@/lib/hitl-answer-view";
 import {
   activeSessionCapabilityAgent,
   activeSessionRunnerSnapshot,
@@ -89,7 +92,7 @@ function db(): NodePgDatabase<typeof schema> {
 export async function getHitlRequestsForRun(
   runId: string,
   projectId: string | null,
-  deps?: { db?: NodePgDatabase<typeof schema> },
+  deps?: { db?: NodePgDatabase<typeof schema>; hitlRequestId?: string },
 ): Promise<(HitlRequest & { responseIsNotNull: boolean })[]> {
   const client = deps?.db ?? db();
 
@@ -125,6 +128,7 @@ export async function getHitlRequestsForRun(
       .where(
         and(
           eq(hitlRequests.runId, runId),
+          deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
           isNull(hitlRequests.respondedAt),
           visibleFlowNodeQuestion(),
         ),
@@ -141,6 +145,7 @@ export async function getHitlRequestsForRun(
     .where(
       and(
         eq(hitlRequests.runId, runId),
+          deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
         or(
@@ -175,6 +180,9 @@ export interface HitlItem {
   runKind: BudgetBreachAvailabilityContext["runKind"];
   kind: HitlRequest["kind"];
   answerState: HitlAnswerState;
+  canRetryDelivery?: boolean;
+  displayedAskResponse?: { answers: Record<string, unknown> };
+  lookupLabels?: Record<string, Record<string, string>>;
   storedResponse: HitlStoredResponse | null;
   answerAttribution?: HitlRequest["answerAttribution"];
   additionalNote?: string;
@@ -294,6 +302,8 @@ export type HitlRowBase = {
   kind: HitlRequest["kind"];
   prompt: string;
   rawSchema: unknown;
+  flowNodeAttemptId?: string | null;
+  scratchQuestionSource?: unknown;
   answerAttribution?: HitlRequest["answerAttribution"];
   additionalNote?: string | null;
   storedResponse: unknown;
@@ -391,6 +401,15 @@ export function mapRowsToHitlItems(
       runId: row.runId,
       kind: row.kind,
       ...answer,
+      displayedAskResponse: projectStoredStructuredAskDisplay(
+        row.rawSchema,
+        row.storedResponse,
+      ),
+      canRetryDelivery: ownsStructuredAskFileDelivery({
+        kind: row.kind,
+        flowNodeAttemptId: row.flowNodeAttemptId,
+        scratchQuestionSource: row.scratchQuestionSource,
+      }),
       assignmentId: assignment?.id ?? null,
       assignmentStatus: assignment?.status ?? null,
       assignmentActionKind: assignment?.actionKind ?? null,
@@ -510,6 +529,8 @@ export async function getHitlInbox(
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      flowNodeAttemptId: hitlRequests.flowNodeAttemptId,
+      scratchQuestionSource: hitlRequests.scratchQuestionSource,
       answerAttribution: hitlRequests.answerAttribution,
       additionalNote: hitlRequests.additionalNote,
       storedResponse: hitlRequests.response,
@@ -621,9 +642,9 @@ export async function getHitlInbox(
   const userId = deps?.recipient?.kind === "user" ? deps.recipient.userId : undefined;
   const items = userId ? await Promise.all(baseItems.map(async (item, index) => {
     const row = visibleRows[index];
-    const definition = await projectSessionRunStructuredAsk(client, userId, { runId: row.runId, projectId }, row.rawSchema);
+    const projection = await projectSessionRunStructuredAsk(client, userId, { runId: row.runId, projectId }, row.rawSchema, row.storedResponse);
 
-    return definition ? { ...item, schema: definition } : item;
+    return { ...item, ...projection };
   })) : baseItems;
 
   if (deps?.recipient)

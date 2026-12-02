@@ -18,6 +18,9 @@ import { z } from "zod";
 
 import { disableGitPreviewFilters, isolatedGitPreviewObjects } from "../../runtime/git-preview-objects";
 import {
+  publicRepositoryTreePaths,
+  repositoryTreeArgs,
+  REPOSITORY_TREE_MAX_BYTES,
   boundedGitPreviewOutput,
   readGitChangePreview,
   type WorkspaceChangePreview,
@@ -4007,27 +4010,18 @@ export async function listRegularRepositoryFiles(
   commit: string,
 ): Promise<readonly string[]> {
   const repo = validate(absolutePathSchema, repoPath, "repo");
-  const ref = validate(gitRefSchema, commit, "commit");
-  const { stdout } = await runGit(repo, [
-    "ls-tree",
-    "-r",
-    "-z",
-    "--full-tree",
-    "--end-of-options",
-    ref,
-  ]);
+  const ref = validate(gitCommitSchema, commit, "commit");
+  const { stdout } = await executeRepositoryGitBytes(
+    repo,
+    ["--no-optional-locks", "--no-replace-objects", ...repositoryTreeArgs(ref)],
+    {
+      env: cLocaleGitEnv(),
+      timeout: 4000,
+      maxBuffer: REPOSITORY_TREE_MAX_BYTES,
+    },
+  );
 
-  return stdout.split("\0").flatMap((row) => {
-    const separator = row.indexOf("\t");
-    const metadata = row.slice(0, separator);
-
-    if (separator < 0 || !/^100(?:644|755) blob /.test(metadata)) return [];
-    const name = row.slice(separator + 1);
-
-    return repoRelPathSchema.safeParse(name).success && !name.includes("\uFFFD")
-      ? [name]
-      : [];
-  });
+  return publicRepositoryTreePaths(stdout);
 }
 
 export async function listTree(

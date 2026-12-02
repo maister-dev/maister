@@ -34,8 +34,15 @@ import { hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { appendRunMessage } from "@/lib/execution-host/events/run-message-store";
-import { captureRunWorktreeReference } from "@/lib/runs/external-worktree";
-import { structuredAskDeclaration, structuredAskSchema } from "@/lib/structured-ask";
+import {
+  assertRunRepositoryCatalogSource,
+  captureRunWorktreeReference,
+} from "@/lib/runs/external-worktree";
+import {
+  structuredAskDeclaration,
+  structuredAskPublicationSchema,
+  structuredAskUsesRepositoryFiles,
+} from "@/lib/structured-ask";
 
 // FIXME(any): dual drizzle-orm peer-dep variants, as elsewhere in lib/runs.
 type Db = any;
@@ -96,7 +103,13 @@ async function bindQuestionWorktree(tx: Db, values: HitlInsertValues): Promise<H
   const input = structuredAskDeclaration(values.schema);
 
   if (input === undefined) return values;
-  const form = structuredAskSchema.parse(input);
+  const parsed = structuredAskPublicationSchema.safeParse(input);
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", parsed.error.issues[0]?.message ?? "Invalid Structured Ask declaration");
+  const form = parsed.data;
+
+  if (structuredAskUsesRepositoryFiles(form))
+    await assertRunRepositoryCatalogSource(tx, values.runId);
 
   if (!form.contextRefs?.some(({ kind }) => kind === "file" || kind === "hunk"))
     return values;

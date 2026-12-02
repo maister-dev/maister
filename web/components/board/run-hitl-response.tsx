@@ -132,6 +132,9 @@ export interface RunHitlResponseProps {
     | "decision_request";
   options: HitlOption[];
   answerState: HitlAnswerState;
+  canRetryDelivery?: boolean;
+  displayedAskResponse?: { answers: Record<string, unknown> };
+  lookupLabels?: Record<string, Record<string, string>>;
   storedResponse: HitlStoredResponse | null;
   availableOptions?: BudgetBreachAvailableOption[];
   // ADR-161: the server-owned interrupt matrix, passed straight through.
@@ -170,16 +173,22 @@ export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
     <RunStructuredAskCard
       key={props.hitlRequestId}
       answer={
-        stored && "response" in stored
+        props.answerState === "answer_stored"
           ? {
-              response: stored.response,
+              response:
+                stored && "response" in stored
+                  ? stored.response
+                  : (props.displayedAskResponse ?? { answers: {} }),
               note: props.additionalNote,
+              lookupLabels: props.lookupLabels,
               attribution: props.answerAttribution,
             }
           : undefined
       }
       canAct={props.canAct && Boolean(props.currentUserId)}
-      pendingDelivery={props.answerState === "answer_stored"}
+      pendingDelivery={
+        props.answerState === "answer_stored" && props.canRetryDelivery === true
+      }
       requestId={props.hitlRequestId}
       runId={props.runId}
       schema={definition.data}
@@ -291,7 +300,9 @@ function LegacyRunHitlResponse({
   const canReplaySubmittedAnswer = canReplayHitlAnswer(kind, schema);
   const retryPayload =
     answerState === "answer_stored"
-      ? storedResponse
+      ? storedResponse && "response" in storedResponse && additionalNote
+        ? { ...storedResponse, additionalNote }
+        : storedResponse
       : (currentAnswer?.payload ?? null);
 
   useEffect(() => {

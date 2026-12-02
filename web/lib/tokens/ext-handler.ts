@@ -519,6 +519,8 @@ export async function handleExt(
     // SKIPS its success after-audit on a <400 response, but STILL writes the
     // failure audit on >=400 (work never reaches its in-tx audit on failure).
     successAuditInWork?: boolean;
+    /** True after work committed an acceptance audit even if delivery later fails. */
+    hasCommittedWorkAudit?: () => boolean;
     // Scope enforcement is default-on. A route can explicitly pass
     // requireScope:false only while preserving an older compatibility contract.
     // The 403 body never reveals which scopes the token holds.
@@ -1138,7 +1140,8 @@ export async function handleExt(
 
   // 5. Audit the result AFTER work resolves. When `successAuditInWork` is set,
   // `work` already wrote the success audit inside its own transaction — skip the
-  // duplicate here on <400, but still write the failure audit on >=400.
+  // duplicate here on <400. An acceptance recorded before an attempted delivery
+  // also suppresses fallback auditing once the acceptance transaction commits.
   const statusCode = response.status;
 
   if (operationId && statusCode >= 400) {
@@ -1159,7 +1162,10 @@ export async function handleExt(
     }
   }
 
-  if (!(opts.successAuditInWork && statusCode < 400)) {
+  if (
+    !(opts.successAuditInWork && statusCode < 400) &&
+    !opts.hasCommittedWorkAudit?.()
+  ) {
     await recordRequiredTokenAudit(
       {
         ...tokenAuditIdentity(actor),

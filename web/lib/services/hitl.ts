@@ -1,5 +1,6 @@
 import "server-only";
 
+
 import type { Db } from "@/lib/execution-host/db";
 import type {
   BudgetAxis,
@@ -34,6 +35,7 @@ import {
 } from "./assignment-question-response";
 import {
   assertPersonalHumanAnswerAllowed,
+  authorizePersonalHumanAnswerSource,
   lockPersonalHumanAnswer,
   parseHumanAnswerNote,
   requiresPersonalHumanGrant,
@@ -42,6 +44,7 @@ import {
   assertPersonalReviewWorkspaceReady,
   isSpecialPlanReview,
 } from "./personal-hitl-review";
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
@@ -803,6 +806,8 @@ type HandlerArgs = {
   startedAt: number;
   actor: HitlActor;
   recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  onAcceptanceAuditCommitted?: () => void;
+  retryStoredStructuredAnswer?: true;
   // ADR-166: every host-bound command of the run goes through a client bound
   // to its execution assignment.
   executionHosts: ExecutionHosts;
@@ -3729,6 +3734,29 @@ async function handleFormHumanResponse(
       lockedRun.projectId,
       lockedRun.companyId,
     );
+    await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
+
+
+    if (args.retryStoredStructuredAnswer && args.actor.kind === "user") {
+      if (
+        lockedRun.projectId &&
+        !(await lockProjectWriteGrant(
+          tx,
+          lockedRun.projectId,
+          args.actor.userId,
+          ["answerHitl"],
+        ))
+      )
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Current Human answer authority is required",
+        );
+      await authorizeRunKnowledgeDisclosure(
+        tx,
+        { kind: "user", userId: args.actor.userId },
+        runId,
+      );
+    }
     const sameAnswer =
       payloadsEqual(lockedHitl.response, responseToStore) &&
       (lockedHitl.additionalNote ?? null) === additionalNote;
@@ -3784,6 +3812,11 @@ async function handleFormHumanResponse(
       } as const;
     }
 
+    if (args.retryStoredStructuredAnswer)
+      throw new MaisterError(
+        "CONFLICT",
+        "No accepted Structured Ask answer is available",
+      );
     assertPersonalHumanAnswerAllowed(answerAttribution);
 
     // Fresh response: accept ONLY when the run is genuinely awaiting it
@@ -3803,12 +3836,6 @@ async function handleFormHumanResponse(
     // expire) before the review packet can be frozen; an already-claimed
     // canonical retry above stays intentionally independent of live chat.
     await requireNoLiveGateChatTurn(tx, hitlRequestId);
-    if (answerAttribution?.answeredVia === "personal_token")
-      await authorizeRunKnowledgeDisclosure(
-        tx,
-        { kind: "token", tokenId: answerAttribution.tokenId },
-        runId,
-      );
     if (answerAttribution)
       await authorizeRunStructuredAskSelections(
         tx,
@@ -3923,12 +3950,16 @@ async function handleFormHumanResponse(
     return {
       kind: "claimed",
       storedResponse: responseToStore,
-      auditedAtAcceptance: answerAttribution?.answeredVia === "personal_token",
+      auditedAtAcceptance:
+        answerAttribution?.answeredVia === "personal_token" &&
+        Boolean(args.recordSuccessAudit),
       runStatus: lockedRun.status as string,
       assignmentClaim,
     } as const;
   });
 
+  if (claim.kind === "claimed" && claim.auditedAtAcceptance)
+    args.onAcceptanceAuditCommitted?.();
   if (claim.kind === "claimed" && structuredAskDeclaration(hitlRow.schema) !== undefined)
     runEventWakeBus.wake(runId);
 
@@ -6839,6 +6870,8 @@ async function handleAgentQuestionResponse(
         humanActor,
         task.projectId,
       );
+      await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
+
       const reTriggerMode = lockedHitl.reTriggerMode;
 
       if (reTriggerMode !== "agent" && reTriggerMode !== "triage") {
@@ -6939,12 +6972,6 @@ async function handleAgentQuestionResponse(
       }
 
       assertPersonalHumanAnswerAllowed(answerAttribution);
-      if (answerAttribution?.answeredVia === "personal_token")
-        await authorizeRunKnowledgeDisclosure(
-          tx,
-          { kind: "token", tokenId: answerAttribution.tokenId },
-          runId,
-        );
       if (answerAttribution)
         await authorizeRunStructuredAskSelections(
           tx,
@@ -7211,6 +7238,7 @@ export async function respondToHitl(
   deps: {
     db: any;
     recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+    onAcceptanceAuditCommitted?: () => void;
     executionHosts?: ExecutionHosts;
     wakeFlowQueue?: () => void;
     restartPrincipal?: InteractiveTaskLaunchPrincipal;
@@ -7245,8 +7273,30 @@ export async function respondToHitl(
       `hitl request ${hitlRequestId} does not belong to run ${runId}`,
     );
   }
+  const structured = structuredAskDeclaration(hitlRow.schema) !== undefined;
+  const retryStoredStructuredAnswer = body.retryDelivery === true;
+
   if (
-    structuredAskDeclaration(hitlRow.schema) !== undefined &&
+    retryStoredStructuredAnswer &&
+    (!structured ||
+      bodyKeys.length !== 1 ||
+      bodyKeys[0] !== "retryDelivery" ||
+      !ownsStructuredAskFileDelivery({
+        kind: hitlRow.kind,
+        flowNodeAttemptId: hitlRow.flowNodeAttemptId,
+        scratchQuestionSource: hitlRow.scratchQuestionSource,
+      }) ||
+      actor.kind !== "user" ||
+      actor.personalTokenId)
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "This request does not accept a stored delivery retry",
+    );
+
+  if (
+    structured &&
+    !retryStoredStructuredAnswer &&
     (!bodyKeys.includes("response") ||
       bodyKeys.some((key) => key !== "response" && key !== "additionalNote"))
   )
@@ -7606,17 +7656,32 @@ export async function respondToHitl(
 
   log.debug({ runId, hitlRequestId, branch: "form/human" }, "dispatch");
 
+  if (retryStoredStructuredAnswer && hitlRow.response == null)
+    throw new MaisterError(
+      "CONFLICT",
+      "No accepted Structured Ask answer is available",
+    );
+
   return await handleFormHumanResponse({
     db,
     hitlRow,
     runRow,
     bodyKeys,
-    body,
+    body: retryStoredStructuredAnswer
+      ? {
+          response: hitlRow.response,
+          additionalNote: hitlRow.additionalNote ?? undefined,
+        }
+      : body,
     runId,
     hitlRequestId,
     startedAt,
     actor,
     recordSuccessAudit,
+    onAcceptanceAuditCommitted: deps.onAcceptanceAuditCommitted,
+    ...(retryStoredStructuredAnswer
+      ? { retryStoredStructuredAnswer: true }
+      : {}),
     executionHosts,
   });
 }

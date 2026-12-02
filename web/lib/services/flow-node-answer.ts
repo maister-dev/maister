@@ -14,6 +14,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { assertAgentQuestionResponse } from "./agent-question-response";
 import {
   assertPersonalHumanAnswerAllowed,
+  authorizePersonalHumanAnswerSource,
   lockPersonalHumanAnswer,
   parseHumanAnswerNote,
 } from "./human-hitl-authority";
@@ -38,7 +39,6 @@ import { MaisterError } from "@/lib/errors";
 import { notifyNodeQuestionChanged } from "@/lib/runs/peek-wake";
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
-import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
 const log = pino({
@@ -194,6 +194,7 @@ export async function answerFlowNodeQuestion(
       throw new MaisterError("CONFLICT", "The question has closed", {
         details: { reason: "node_question_closed" },
       });
+    await authorizePersonalHumanAnswerSource(tx, attribution, runId);
     if (question.flowAnswerAcceptedAt) {
       if (
         question.flowAnswerUserId !== userId ||
@@ -219,12 +220,6 @@ export async function answerFlowNodeQuestion(
       throw new MaisterError(
         "CONFLICT",
         "The attempt is not waiting for this answer",
-      );
-    if (attribution.answeredVia === "personal_token")
-      await authorizeRunKnowledgeDisclosure(
-        tx,
-        { kind: "token", tokenId: attribution.tokenId },
-        runId,
       );
     await authorizeRunStructuredAskSelections(
       tx,

@@ -4,14 +4,18 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { pgErrorOf } from "@/lib/db/pg-error";
-import { seedProject, seedRun } from "@/test-support/execution-host-seed";
+import {
+  seedLocalHost,
+  seedProject,
+  seedRun,
+} from "@/test-support/execution-host-seed";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
   startMainPostgresTestDbUpTo,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-const predecessor = "0429_space_release_qualification_generation";
+const predecessor = "0431_oidc_logout_hints";
 let database: StartedPostgresTestDb;
 const requestIds = {
   unanswered: randomUUID(),
@@ -107,3 +111,128 @@ it("R1-04 preserves historic answers and rejects a partial personal token snapsh
     additional_note: "Inspect the canary.",
   });
 });
+
+it("R1-04 upgrades populated 0432 discussions and rejects an answer linked across discussions", async () => {
+  const cutoff = "0432_r1_human_answer_attribution";
+  const staged = await startMainPostgresTestDbUpTo(
+    { databaseName: "r1_conversation_upgrade" },
+    cutoff,
+  );
+
+  try {
+    const { db, pool } = staged;
+    const projectId = await seedProject(db);
+    const discussionId = randomUUID();
+    const otherDiscussionId = randomUUID();
+    const oldMessage = randomUUID();
+
+    await pool.query(
+      "INSERT INTO space_discussions(id,scope_kind,project_id,title) VALUES($1,'project',$3,'Previous discussion'),($2,'project',$3,'Another discussion')",
+      [discussionId, otherDiscussionId, projectId],
+    );
+    await pool.query(
+      "INSERT INTO space_discussion_messages(id,discussion_id,seq,role,scope_generation,context_epoch,body) VALUES($1,$2,1,'assistant',1,1,'Original reply')",
+      [oldMessage, discussionId],
+    );
+    await upgradeMainTestDb(staged, cutoff);
+    expect(
+      (
+        await pool.query(
+          "SELECT body, structured_ask, structured_ask_answer, ask_response_to_id FROM space_discussion_messages WHERE id=$1",
+          [oldMessage],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        body: "Original reply",
+        structured_ask: null,
+        structured_ask_answer: null,
+        ask_response_to_id: null,
+      },
+    ]);
+    await expect(
+      pool.query(
+        "INSERT INTO space_discussion_messages(id,discussion_id,seq,role,scope_generation,context_epoch,body,ask_response_to_id) VALUES($1,$2,1,'user',1,1,'Unrelated answer',$3)",
+        [randomUUID(), otherDiscussionId, oldMessage],
+      ),
+    ).rejects.toMatchObject({
+      constraint: "space_discussion_messages_ask_response_fk",
+    });
+  } finally {
+    await staged.stop();
+  }
+}, 180_000);
+
+it("R1-04 upgrades populated 0433 Scratch history and rejects a foreign incarnation", async () => {
+  const cutoff = "0433_r1_conversation_question_owners";
+  const staged = await startMainPostgresTestDbUpTo(
+    { databaseName: "r1_scratch_upgrade" },
+    cutoff,
+  );
+
+  try {
+    const { db, pool } = staged;
+    const projectId = await seedProject(db);
+
+    await pool.query(
+      "SET maister.task_launch_writer='v3'; SET maister.agent_preparation_writer='v2'",
+    );
+    const runId = await seedRun(db, { projectId, status: "Done" });
+    const foreignRunId = await seedRun(db, { projectId });
+    const host = await seedLocalHost(db);
+    const sessionId = randomUUID();
+    const incarnation = randomUUID();
+    const oldRequest = randomUUID();
+
+    await pool.query(
+      "INSERT INTO run_sessions(id,run_id,session_name) VALUES($1,$2,'scratch')",
+      [sessionId, foreignRunId],
+    );
+    await pool.query(
+      "INSERT INTO run_session_incarnations(id,run_session_id,run_id,execution_host_id,host_session_id,state,origin) VALUES($1,$2,$3,$4,$5,'exited','native')",
+      [incarnation, sessionId, foreignRunId, host.id, randomUUID()],
+    );
+    await pool.query(
+      "INSERT INTO hitl_requests(id,run_id,step_id,kind,prompt,response,responded_at) VALUES($1,$2,'scratch','permission','Old permission',$3,now())",
+      [oldRequest, runId, JSON.stringify({ optionId: "allow" })],
+    );
+    await upgradeMainTestDb(staged, cutoff);
+    expect(
+      (
+        await pool.query(
+          "SELECT response, scratch_question_source, scratch_question_incarnation_id FROM hitl_requests WHERE id=$1",
+          [oldRequest],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        response: { optionId: "allow" },
+        scratch_question_source: null,
+        scratch_question_incarnation_id: null,
+      },
+    ]);
+    await expect(
+      pool.query(
+        `INSERT INTO hitl_requests(id,run_id,step_id,kind,prompt,schema,scratch_question_source,scratch_question_incarnation_id)
+       VALUES($1,$2,'scratch','form','Misbound question','{"structuredAsk":{"kind":"structured_ask"}}',$3,$4)`,
+        [
+          randomUUID(),
+          runId,
+          JSON.stringify({
+            version: 1,
+            incarnationId: incarnation,
+            commandId: "command",
+            assignmentId: "assignment",
+            assignmentEpoch: 1,
+            promptOrdinal: 1,
+            requestKey: "question",
+            requestDigest: "a".repeat(64),
+          }),
+          incarnation,
+        ],
+      ),
+    ).rejects.toMatchObject({ constraint: "hitl_scratch_question_owner_fk" });
+  } finally {
+    await staged.stop();
+  }
+}, 180_000);

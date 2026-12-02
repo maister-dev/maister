@@ -96,6 +96,22 @@ export function isPublicChangePath(path: string): boolean {
   return !/^\.claude\/(?:agents\/|skills\/|settings\.local\.json(?:\.maister-owned)?$)/i.test(path);
 }
 
+export const REPOSITORY_TREE_MAX_BYTES = 2 * 1024 * 1024;
+
+export const repositoryTreeArgs = (base: string): readonly string[] =>
+  ["ls-tree", "-r", "-z", "--full-tree", "--end-of-options", base];
+
+export function publicRepositoryTreePaths(raw: Buffer): string[] {
+  return raw.toString("utf8").split("\0").flatMap((row) => {
+    const separator = row.indexOf("\t");
+    if (separator < 0 || !/^100(?:644|755) blob [a-f0-9]+$/.test(row.slice(0, separator)))
+      return [];
+    const name = row.slice(separator + 1);
+
+    return isPublicChangePath(name) ? [name] : [];
+  });
+}
+
 function decodeText(
   bytes: Uint8Array,
   cut: boolean,

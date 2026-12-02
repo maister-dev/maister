@@ -4,7 +4,7 @@ import type { StructuredAsk } from "@/lib/structured-ask";
 import { formSchemaSchema } from "@/lib/config.schema";
 import {
   structuredAskDeclaration,
-  structuredAskSchema,
+  structuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
 // A single field of `formSchemaSchema.fields` (recursive `object` fields). The
@@ -61,7 +61,7 @@ export function parseHitlSchemaJson(
   return parseSchemaJson<FormSchema | StructuredAsk>(text, (raw) =>
     structuredAskDeclaration(raw) === undefined
       ? formSchemaSchema.safeParse(raw)
-      : structuredAskSchema.safeParse(raw),
+      : structuredAskPublicationSchema.safeParse(raw),
   );
 }
 

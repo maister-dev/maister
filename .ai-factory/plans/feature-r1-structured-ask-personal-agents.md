@@ -1,9 +1,9 @@
 # Implementation plan for R1 — Structured Ask and personal external agents
 
-Branch: `feature/r1-structured-ask-personal-agents`  
-Created: 2026-12-01  
-Baseline: `b010cea8d` on local `master`  
-Status: Complete and locally qualified on 2026-12-02. Specification-driven design (SDD), test-driven implementation (TDD).
+- Branch: `feature/r1-structured-ask-personal-agents`
+- Created: 2026-12-01
+- Initial baseline: `b010cea8d`. Rebased onto `104138bd1` on `master`.
+- Status: Implemented. Review remediation and post-rebase qualification are recorded below. Specification-driven design (SDD), test-driven implementation (TDD).
 
 ## Settings
 
@@ -13,7 +13,7 @@ Status: Complete and locally qualified on 2026-12-02. Specification-driven desig
 
 ## Roadmap Linkage
 
-Milestone: "R1. Human-Task Completion via API & Personal External Agents"  
+Milestone: "R1. Human-Task Completion via API & Personal External Agents"
 Rationale: The owner can inspect what an agent changed and answer the same Human request from a conversation, Inbox, or personal tool. This plan brings the inline Structured Ask portion of R8 into R1. The other R8 items retain their roadmap placement. [Planned roadmap](../ROADMAP.md#planned-roadmap-r1r8)
 
 **Acceptance journey.** An agent asks for a decision with two options and a referenced change. The owner starts a draft in the conversation, reloads it in Inbox, and inspects the originating change. Their explicitly authorized personal MCP client can find the same request, inspect the diff and a text artifact, look up an allowed task, and submit an answer with a note. Every authorized reader sees one immutable answer and its actual channel. The originating execution receives that answer once. With browser-only policy enabled, the token can still inspect permitted context and only an authorized session can make a new decision.
@@ -125,7 +125,7 @@ Keep pure parsing/normalization, live authority checks, storage/continuation and
 
 - [x] **01. Specify domain behavior and authority.** Create `docs/system-analytics/structured-ask.md` for the public grammar, recommendations, drafts, lookup/reference disclosure and sequential rounds. Follow `docs/CLAUDE.md` R5/R5a (Purpose, Domain entities, State machine, Process flows, Expectations, Edge cases, Linked artifacts). Give new expectations their R1 IDs, at most 12 per owning domain, and mark pending behavior Designed. Amend `hitl.md` for first acceptance, retry, delivery and review, `external-operations.md` for token/scopes/policy, and link owner-specific changes from `librarian-conversation.md`, `space-discussions.md`, `scratch-runs.md`, `specialist-assignments.md`, `workspaces.md` and `artifacts.md`. Include an owner × state × action table with the exact live/idle/terminal, replay, wake and recovery rules. List normative labels, units, maxima, safe pattern grammar, decimal step origin, ISO precision and canonicalization rules alongside positive and boundary examples. Add the ADR **record plus index row and stub** in `docs/decisions/adr-NNN.md` and `docs/decisions.md`; candidate 231 at the baseline. Only unmerged candidates may change on rebase. Specify permitted log fields per transition.
 - [x] **02. Freeze wire contracts and executable examples** (after 01). Edit `docs/api/web.openapi.yaml`, `docs/api/external/operations.openapi.yaml` and, for the bounded host read, `docs/api/supervisor.openapi.yaml`, `docs/api/stage-c-workspace.schema.yaml` and its examples. Extend the existing external components `ExtHitlInboxItem`, `ExtHitlRequestDTO`, `ExtHitlRespondBody` and receipt/error types. Enumerate every new/changed operation in the surface table below with operation ID, credential, exact grants, input/body limits, response schema, examples, redaction, null/omission semantics and status/reason. Include one success and one refusal for each distinct operation family and a legacy request. Specify additive SSE fields only on the channels that change; run, Librarian, Space and outbound webhook contracts live under `docs/api/async/`. Pin stable MCP tool names, argument/result/error shapes, including pagination and both review witnesses. Use the same examples for generated MCP schema parity; Zod's draft-07 export uses `unrepresentable: "any"`, so runtime-only rules also need behavioral examples. Run the OpenAPI/AsyncAPI meta-schema and relevant example validators. Log validation failures by operation or example ID.
-- [x] **03. Freeze DB upgrade and deployment contracts** (after 01–02). Document the expand-first migration sequence, history semantics, constraints and query indexes in `docs/database-schema.md` and owning `docs/db/` references; use the persistence table below. Start from journal tag `0429_space_release_qualification_generation`; reserve candidate 0430 for answer/audit metadata and follow-on increments for native Space/Scratch ownership where new relations are required. Verify numbers against master before generating SQL. Specify rollout order (compatible additive schema → capable readers/writers on every serving process → enable new producers/credentials), rollback limits for persisted v1 questions, and recovery for already accepted decisions. Document the instance switch in `docs/configuration.md` and the web deployment paths; task 08 wires and tests it. Phase 0 is complete when each R1 ID has a spec owner, payload/DB invariant where applicable, refusal and primary executable example, and the API/schema/ERD/analytics agree. Resolve any remaining wire, DDL or authority choice here. Log migration identity and effective configuration only.
+- [x] **03. Freeze DB upgrade and deployment contracts** (after 01–02). Document the expand-first migration sequence, history semantics, constraints and query indexes in `docs/database-schema.md` and owning `docs/db/` references; use the persistence table below. Start from journal tag `0431_oidc_logout_hints`. Use 0432 for answer/audit metadata, 0433 for native Space and Librarian ownership, and 0434 for Scratch ownership. Verify numbers against master before generating SQL. Specify rollout order (compatible additive schema → capable readers/writers on every serving process → enable new producers/credentials), rollback limits for persisted v1 questions, and recovery for already accepted decisions. Document the instance switch in `docs/configuration.md` and the web deployment paths; task 08 wires and tests it. Phase 0 is complete when each R1 ID has a spec owner, payload/DB invariant where applicable, refusal and primary executable example, and the API/schema/ERD/analytics agree. Resolve any remaining wire, DDL or authority choice here. Log migration identity and effective configuration only.
 
 Phase 0 evidence: `pnpm validate:docs:all` and `pnpm validate:contracts` passed. R1-02 HTTP grammar examples and the addressed preview example execute in the contract suite. The existing specialist qualification document retains its original digest. R1-specific specialist changes are recorded in the new HITL design.
 
@@ -165,7 +165,7 @@ Task 04 evidence: `structured-ask-validation.test.ts` reproduced two RED failure
 - [x] **08. Apply channel-aware authority at all answer paths** (after 06–07). In `tokens/{ext-handler,owned-ext-handler}.ts`, `services/{hitl,agent-question-response,assignment-question-response,flow-node-answer}.ts`, task clarification and private question owners, carry server-authenticated principal and channel separately. Implement the instance switch, wire the web service and verify effective values per task 03. Classify authority using the persisted row and its schema before checking scope; the current external selector loads only kind. All v1 Structured Ask form nodes are human-directed. Recheck token validity, exact grants, native assignment/claim and source access at the mutation boundary. Distinguish user-origin primitive clarifications from HITL-backed requests. A refusal leaves the answer, assignments, artifacts and continuation untouched. Apply the exact opt-in to sensitive form subtypes; keep the two account controls independent of wildcard. Parse bounded bodies once, reject unknown keys per kind, pass actual keys, forward note separately and wake the Flow queue exactly as the session route does. The generic assignment branch must take the token-aware transaction path. Use the account picker’s shared exact-scope logic for the run-evidence grants and the repository lookup grant and verify create, edit and revocation. Keep private conversation submission on its native session route. Test revoked/expired token, inactive user, changed membership, stale assignment/input, company authority, native alias bypass, and session vs token policy. Audit refusals with sanitized structured reasons.
 - [x] **09. Support ordinary human review with its existing witnesses** (after 08). Extend external respond and `hitl_respond`; add the specified side-effect-free `hitl_review_preview` over the same domain owner as `review-feedback-preview/route.ts`. Use `review-comments/feedback-packet.ts` and the existing review transaction. Recheck allowed transition, feedback requirements, open gate chat, rework target/policy, source and feedback fingerprints and required dirty-worktree resolution. Expose outstanding browser-only remediation explicitly. No token worktree mutation. Exercise eligible approve and rework, stale preview, missing evidence, disallowed special review and policy denial. Race a session and token on the same row in real PostgreSQL; prove one winning decision, correct actor/note, atomic audit rollback and exactly one delivery after restart/replay. Log preview/refusal/acceptance separately.
 
-Verification for phases 1 and 2: the Flow install integration failed on the legacy-only form reader and passed after tagged form installation was wired. A populated 0429 database retained its open, accepted and delivered history and rejects partial token attribution. The primitive clarification attribution check failed with SQL NULL and passed after attribution moved into its acceptance transaction. The focused Postgres run passed 57 tests spanning migrations, Human opt-in, policy and replay, lookup scope, and native Scratch delivery.
+Verification for phases 1 and 2: the Flow install integration failed on the legacy-only form reader and passed after tagged form installation was wired. In the original qualification, a populated 0429 database retained its open, accepted and delivered history and rejects partial token attribution. The primitive clarification attribution check failed with SQL NULL and passed after attribution moved into its acceptance transaction. The focused Postgres run passed 57 tests spanning migrations, Human opt-in, policy and replay, lookup scope, and native Scratch delivery.
 
 ### Phase 3 — Authorized read-only context
 
@@ -209,8 +209,9 @@ built stdio inventory check, and its generated ask-human schema check.
 Typecheck and ESLint reported zero errors for the three affected packages.
 The contract and docs validators passed, the ERD is current, and a second
 Drizzle generation produced no migration. Mintlify validation and link
-checks passed. Local master `104138bd1` still ends at migration 0429 and
-ADR-230, leaving this plan's IDs unoccupied.
+checks passed. That qualification used master `104138bd1`, which ended at migration 0429 and
+ADR-230. The OIDC merge now occupies ADR-231 and migrations 0430–0431.
+R1 uses ADR-232 and migrations 0432–0434.
 
 The frozen Web integration run on `6c42d13f1` passed 6,934 tests in 772 files
 with 11 configured skips and zero failures. The complete default Chromium
@@ -219,6 +220,46 @@ same production source and browser fixtures. The earlier aggregate Docker
 port-binding refusal had a clean standalone rerun and the final aggregate
 finished without it. Qualification used macOS arm64, Node 24.22.3 and a real
 PostgreSQL 16 test database.
+
+### Post-rebase review verification
+
+The review fixes passed 40 focused PostgreSQL integration tests, including
+populated upgrades at their original R1 migration numbers (0430–0432). Five isolated Chromium checks
+passed, including auth setup and the EN/RU Structured Ask journeys. The
+English scenario used compiled MCP and the real REST routes, then verified
+that Inbox could retry delivery of the accepted token answer. The complete
+Supervisor and MCP suites, typechecks, docs and contract validation passed.
+Drizzle reported no schema drift.
+
+The Web unit rerun passed 9,896 tests. Two interrupt-control styling tests
+and one shared button contrast-token test failed. The same three tests also
+failed on untouched `master` at `104138bd1`.
+
+The complete Web integration run passed 6,920 tests with 11 configured
+skips and 18 failures. Sixteen failed after a concurrent browser build
+removed the shared Next.js build marker. The other two reported an unsettled
+host cancellation and a PostgreSQL deadlock. A separate rerun passed all
+47 tests in the four affected files without a competing browser build.
+
+### Latest R1 review remediation
+
+| Review finding | Acceptance evidence |
+| --- | --- |
+| Current source authority on replay | The competing session and personal answer case interrupts delivery, injects a current source refusal, and verifies that the locked answer and its delivery state stay intact. The native Flow, Scratch, task and assignment owners use the same check before returning a personal replay receipt. |
+| Oversized declaration discovery | The external Inbox test pages past a retained oversized form, reconstructs its authorized 64 KiB chunks through the Run endpoint, and refuses a new publication of the same form. A Space test covers a multibyte declaration under its character limit. |
+| Legacy note on recovery | The pending browser card test asserts that the replay POST includes the stored note. |
+| Dynamic lookup labels | The Run catalog integration checks exact selection, authority and exclusive query mode. EN/RU browser journeys verify a selected label after reload. The compiled MCP journey reads that selection and verifies its accepted Inbox label after a delivery failure. |
+| Pinned hunk | The card link carries the request, path and line range. A real Git test reopens it before and after changing the worktree and verifies that the changed source is unavailable through the old link. |
+| Private answer limit | The Librarian route test accepts exact 32 KiB tagged and 64 KiB legacy UTF-8 bodies and refuses one byte over before admission. |
+| Keyboard ranking | Both browser locales assert the reordered draft immediately after keyboard activation and again after reload, before the token submits a separate answer. |
+| Published contracts and statuses | The REST, MCP, AsyncAPI, workspace analytics, ADR, error taxonomy and Inbox guide describe the verified behavior. Both `validate:docs:all` and `validate:contracts` passed. |
+
+The focused Web checks passed 29 unit and DOM tests, 105 PostgreSQL tests and
+five Playwright checks including authentication setup. Five additional native
+assignment cases passed with a real Supervisor. They include refusal for an
+answer-only token and successful exact replay for a token with current source
+access. MCP passed 608 unit tests, 22 stdio integration tests and the compiled
+tool inventory check. All three affected package typechecks passed.
 
 ## Acceptance evidence
 
@@ -230,14 +271,14 @@ integration tests own authorization, write ordering and durable results.
 | --- | --- |
 | R1-01 | `R1-01 persists and delivers the same canonical answer through an actual Human form`, with the invalid declaration and answer vectors in `structured-ask-validation.test.ts`. |
 | R1-02 | `R1-02 installs a Structured Ask as a pinned form node schema`, with the existing producer and runtime-schema parity checks. |
-| R1-03 | `R1-03 applies each catalog grant to live scoped results in one project`, the cross-project selection refusal, the pinned-hunk REST parity case, and the compiled stdio discovery journey. |
-| R1-04 | `R1-04 preserves historic answers and rejects a partial personal token snapshot`. |
+| R1-03 | `R1-03 applies each catalog grant to live scoped results in one project`, the cross-project selection refusal, the pinned-hunk REST parity case, and the compiled MCP journey against the production-mode browser fixture. |
+| R1-04 | `R1-04 preserves historic answers and rejects a partial personal token snapshot`, plus populated predecessor checks for the Space and Scratch constraints in the same suite. |
 | R1-05 | `R1-05/R1-06 exact personal token answer retains first channel, owner and note`. |
-| R1-06 | The same acceptance/replay witness plus the real Scratch host hold and the private Librarian restart. |
+| R1-06 | The concurrent session/token response test verifies one claim, required-audit rollback, and replay of the stored lookup after a filesystem delivery failure. The Scratch host hold and private Librarian restart cover the native owners. |
 | R1-07 | `R1-07 requires both fresh preview witnesses before a personal rework claim`. |
 | R1-08 | `R1-08 preserves the exact dirty source, confines literal file reads, and bounds patches`, plus the addressed workspace integration. |
-| R1-09 | `R1-09 serves only authorized bounded artifact text and preserves stale history`. |
-| R1-10 | `R1-10 R1-11 shares a Structured Ask draft and shows the token answer` in both locales. |
+| R1-09 | `R1-09 serves only authorized bounded artifact text and preserves stale history`. The same-path overwrite fixture checks a file-backed superseded revision and an unsealed legacy refusal. |
+| R1-10 | `R1-10 R1-11 shares a Structured Ask draft and shows the token answer` in both locales. The English case reads diff and artifact text through compiled MCP and recovers a saved token answer in Inbox without access to the replay envelope. |
 | R1-11 | The EN/RU journeys, Space answer and Agent/Scratch history, `E2E-ASK-02` for private restart, and the real-host Scratch test for sequential delivery. |
 
 ## Existing tests to extend

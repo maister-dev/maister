@@ -17,6 +17,7 @@ import {
 } from "@/lib/runs/external-hitl-view";
 import { assertRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { personalHitlReader } from "@/lib/runs/personal-hitl-reader";
+import { tokenHasScope } from "@/lib/tokens/scopes";
 import { privateJson } from "@/lib/api/private-json";
 import { structuredAskDeclaration } from "@/lib/structured-ask";
 
@@ -77,6 +78,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           query,
           tokenId: ctx.actor.tokenId,
           scope: "inbox",
+          allowSchemaDetail: tokenHasScope(ctx.actor.scopes, "hitl:read"),
           project: async (item) => {
             const [stored] = personalHitlReader(ctx.actor) && structuredAskDeclaration(item.schema) !== undefined
               ? await db.select({ schema: hitlRequests.schema }).from(hitlRequests).where(and(

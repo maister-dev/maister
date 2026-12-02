@@ -7,10 +7,11 @@ import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { hitlRequests, runs } from "@/lib/db/schema";
 import {
   projectStructuredAskDefaults,
-  readVisibleStructuredAskChoices,
+  projectStructuredAskAnswer,
 } from "@/lib/services/structured-ask-options";
 import {
   authorizePinnedWorktreeReferences,
@@ -112,43 +113,14 @@ export async function resolveTranscriptAskReferences<
         form.data,
         references,
       );
-      const rawAnswer =
-        row.response &&
-        typeof row.response === "object" &&
-        "answers" in row.response
-          ? structuredAskResponseSchema.safeParse({
-              answers: row.response.answers,
-            })
-          : null;
-      if (!ask.answer || !rawAnswer?.success)
-        return { ...message, structuredAsk: { ...ask, schema } };
-
-      const selections = await readVisibleStructuredAskChoices(
-        db,
-        reader,
-        scope,
-        form.data,
-        rawAnswer.data.answers,
+      const answer = ask.answer && await projectStructuredAskAnswer(
+        db, reader, scope, form.data, row.response,
       );
-      const lookupLabels = Object.fromEntries(
-        [...selections].map(([key, items]) => [
-          key,
-          Object.fromEntries(
-            items.map(({ id, label }) => [id, label.slice(0, 256)]),
-          ),
-        ]),
-      );
-      const answers = { ...ask.answer.response.answers };
-      for (const id of selections.keys())
-        answers[id] = rawAnswer.data.answers[id];
-      const complete =
-        Object.keys(answers).length ===
-        Object.keys(rawAnswer.data.answers).length;
       const enriched = {
         ...ask,
         schema,
-        pendingDelivery: row.deliveredAt === null && complete,
-        answer: { ...ask.answer, response: { answers }, lookupLabels },
+        pendingDelivery: row.deliveredAt === null && ask.pendingDelivery,
+        ...(answer && { answer: { ...ask.answer, ...answer } }),
       };
       return { ...message, structuredAsk: enriched };
     }),
@@ -177,7 +149,7 @@ export async function readTranscriptStructuredAsks(
   if (!messageIds.length) return new Map();
   const { rows } = await db.execute(sql`
     SELECT m.id AS message_id, h.id, h.prompt, h.schema, h.response, h.responded_at, h.activation_state,
-      h.superseded_at, h.kind, h.additional_note, h.answer_attribution, r.status
+      h.superseded_at, h.kind, h.additional_note, h.answer_attribution, h.flow_node_attempt_id, h.scratch_question_source, r.status
     FROM run_messages m
     JOIN hitl_requests h ON h.run_id=m.run_id AND m.projection_tool_key = ${HITL_MARKER} || h.id
     JOIN runs r ON r.id=h.run_id
@@ -250,7 +222,11 @@ export async function readTranscriptStructuredAsks(
       pendingDelivery:
         answer.success &&
         row.responded_at === null &&
-        !Object.keys(answer.data.answers).some((id) => withheld.has(id)),
+        ownsStructuredAskFileDelivery({
+          kind: String(row.kind),
+          flowNodeAttemptId: row.flow_node_attempt_id,
+          scratchQuestionSource: row.scratch_question_source,
+        }),
       closed: !answer.success && !active,
       ...(resolvedAnswer ? { answer: resolvedAnswer } : {}),
     });

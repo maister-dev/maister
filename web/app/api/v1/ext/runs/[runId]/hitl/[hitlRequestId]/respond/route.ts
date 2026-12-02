@@ -10,6 +10,8 @@ import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { publicHitlRespondError } from "@/lib/hitl-response-error";
 import { isSpecialPlanReview } from "@/lib/services/personal-hitl-review";
+import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import {
   HUMAN_HITL_SCOPE,
@@ -59,6 +61,8 @@ export async function POST(
   const { runId, hitlRequestId } = await params;
   const db = getDb() as Db;
 
+  let acceptanceAudited = false;
+
   return handleExt(
     req,
     {
@@ -67,6 +71,7 @@ export async function POST(
       method: "POST",
       requireScope: true,
       successAuditInWork: true,
+      hasCommittedWorkAudit: () => acceptanceAudited,
       allowGlobalActorWithoutProject: true,
       admitProjectlessResource: admitCompanyHitlRun(runId),
       resolveProjectId: async ({ db }) => {
@@ -200,7 +205,11 @@ export async function POST(
             };
 
       try {
-        const raw = await readBoundedJson(req, 32768);
+        const structured =
+          structuredAskDeclaration(hitlRows[0].schema) !== undefined;
+        const raw: unknown = structured
+          ? await readBoundedJson(req, STRUCTURED_ASK_RESPONSE_MAX_BYTES)
+          : await req.json().catch(() => undefined);
         const parsed = responseBodySchema.safeParse(raw);
 
         if (!parsed.success)
@@ -214,7 +223,7 @@ export async function POST(
             runId,
             hitlRequestId,
             body: parsed.data,
-            bodyKeys: Object.keys(parsed.data),
+            bodyKeys: Object.keys(raw as object),
           },
           actor,
           {
@@ -225,6 +234,9 @@ export async function POST(
 
                 await promoteNextPending({ db, pool: "flow" });
               }),
+            onAcceptanceAuditCommitted: () => {
+              acceptanceAudited = true;
+            },
             recordSuccessAudit: (tx, statusCode) =>
               recordRequiredTokenAudit(
                 {
@@ -261,7 +273,10 @@ export async function POST(
               ? 413
               : err.code === "UNAUTHORIZED"
                 ? 403
-                : err.code === "NEEDS_INPUT"
+                : err.code === "CONFIG" &&
+                    structuredAskDeclaration(hitlRows[0].schema) !== undefined
+                  ? 400
+                  : err.code === "NEEDS_INPUT"
                   ? 422
                   : httpStatusForExtCode(err.code);
           const responseBody = publicHitlRespondError(err);

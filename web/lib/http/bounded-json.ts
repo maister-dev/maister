@@ -20,11 +20,11 @@ const defaultMessages: BoundedJsonMessages = {
 };
 
 /** Reads at most `maxBytes` of strict UTF-8 JSON, refusing other content types. */
-export async function readBoundedJson(
+export async function readBoundedJsonEnvelope(
   request: Pick<Request, "headers" | "body">,
   maxBytes: number,
   messages: BoundedJsonMessages = defaultMessages,
-): Promise<unknown> {
+): Promise<{ value: unknown; bytesRead: number }> {
   if (
     request.headers
       .get("content-type")
@@ -59,12 +59,21 @@ export async function readBoundedJson(
     reader.releaseLock();
   }
   try {
-    return JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
-    );
+    return {
+      value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))),
+      bytesRead: length,
+    };
   } catch (error) {
     if (error instanceof SyntaxError || error instanceof TypeError)
       throw new MaisterError("CONFIG", messages.invalid);
     throw error;
   }
+}
+
+export async function readBoundedJson(
+  request: Pick<Request, "headers" | "body">,
+  maxBytes: number,
+  messages?: BoundedJsonMessages,
+): Promise<unknown> {
+  return (await readBoundedJsonEnvelope(request, maxBytes, messages)).value;
 }

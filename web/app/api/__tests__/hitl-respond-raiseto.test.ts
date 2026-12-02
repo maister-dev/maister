@@ -19,7 +19,17 @@ vi.mock("@/lib/authz", () => ({
 }));
 
 vi.mock("@/lib/db/client", () => ({
-  getDb: () => ({}),
+  getDb: () => ({
+    select: () => ({
+      from: () => ({
+        innerJoin: () => ({
+          where: async () => [
+            { schema: null, projectId: "project", companyId: null },
+          ],
+        }),
+      }),
+    }),
+  }),
 }));
 
 vi.mock("@/lib/services/hitl", () => ({

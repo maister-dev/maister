@@ -25,6 +25,7 @@ import {
   externalHitlDetails,
   pageExternalHitl,
   readExternalHitlQuery,
+  readExternalStructuredAskChunk,
 } from "@/lib/runs/external-hitl-view";
 import { admitCompanyHitlRun, personalHitlReader } from "@/lib/runs/personal-hitl-reader";
 import { structuredAskDeclaration } from "@/lib/structured-ask";
@@ -137,15 +138,37 @@ export async function GET(
         };
 
         await assertRunKnowledgeDisclosure(db, recipient, runId);
+        const query = readExternalHitlQuery(req, false);
         const rows = await getHitlRequestsForRun(runId, ctx.projectId || null, {
           db,
+          hitlRequestId: query.schemaRequestId,
         });
 
         const externallyVisible = rows.filter(
           (row) => row.kind !== "decision_request",
         );
 
-        const query = readExternalHitlQuery(req, false);
+        if (query.schemaRequestId) {
+          const row = personalHitlReader(ctx.actor) ? externallyVisible[0] : undefined;
+          if (!row)
+            return privateJson({ code: "NOT_FOUND", message: "Structured Ask unavailable" }, 404);
+          const details = await externalHitlDetails(db, ctx.actor, {
+            runId,
+            hitlRequestId: row.id,
+            projectId: ctx.projectId || null,
+            companyId: runRows[0].companyId,
+            schema: row.schema,
+          });
+
+          if (!details?.structuredAsk)
+            return privateJson({ code: "NOT_FOUND", message: "Structured Ask unavailable" }, 404);
+          const schemaChunk = readExternalStructuredAskChunk(
+            ctx.actor, runId, row.id, details.structuredAsk, query.schemaCursor,
+          );
+          await assertRunKnowledgeDisclosure(db, recipient, runId);
+
+          return privateJson({ schemaChunk });
+        }
         const result = await pageExternalHitl({
           items: externallyVisible.map((row) => ({
             ...row,
@@ -156,6 +179,7 @@ export async function GET(
           query,
           tokenId: ctx.actor.tokenId,
           scope: runId,
+          allowSchemaDetail: true,
           project: async ({ row }) => ({
             ...toExtHitlDTO(row, personalHitlReader(ctx.actor)),
             ...(await externalHitlDetails(db, ctx.actor, {
@@ -180,7 +204,11 @@ export async function GET(
         if (!isMaisterError(error)) throw error;
 
         return NextResponse.json(
-          { code: error.code, message: error.message },
+          {
+            code: error.code,
+            message: error.message,
+            ...(error.details?.reason === "stale_source" ? { details: { reason: "stale_source" } } : {}),
+          },
           { status: httpStatusForExtCode(error.code) },
         );
       }

@@ -26,6 +26,7 @@ import {
   librarianTurns,
 } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
+import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { validateHitlResponse } from "@/lib/flows/hitl-validate";
@@ -38,10 +39,13 @@ import {
   authorizeRunStructuredAskSelections,
   readStructuredAskOptionPage,
   projectStructuredAskDefaults,
+  projectStructuredAskAnswer,
 } from "@/lib/services/structured-ask-options";
 import { projectStructuredAskReferences } from "@/lib/services/structured-ask-references";
 import {
   canonicalStructuredAskResponse,
+  structuredAskUsesRepositoryFiles,
+  structuredAskPublicationSchema,
   projectUnresolvedStructuredAsk,
   publicStructuredAskAnswers,
 } from "@/lib/structured-ask";
@@ -81,6 +85,7 @@ export function privateQuestionView(card: LibrarianCardRow) {
           ?.response ?? null)
       : card.questionAnswer,
     additionalNote: card.additionalNote,
+    lookupLabels: undefined as Record<string, Record<string, string>> | undefined,
   };
 }
 
@@ -95,14 +100,20 @@ export async function resolvedPrivateQuestionView(
     userId: ownerId, principal: { kind: "user", userId: ownerId }, projectIds,
     allowTasks: true, allowBrain: true,
   });
+  const reader = { version: 1 as const, answeredVia: "session" as const, ownerUserId: ownerId };
+  const scope = {
+    projectId: projectIds.length === 1 ? projectIds[0] ?? null : null,
+    sourceProjectIds: projectIds,
+  };
+  const [displaySchema, answer] = await Promise.all([
+    projectStructuredAskDefaults(db, reader, scope, schema, definition),
+    projectStructuredAskAnswer(db, reader, scope, schema, card.questionAnswer),
+  ]);
+
   return {
     ...view,
-    schema: await projectStructuredAskDefaults(db, {
-      version: 1, answeredVia: "session", ownerUserId: ownerId,
-    }, {
-      projectId: projectIds.length === 1 ? projectIds[0] ?? null : null,
-      sourceProjectIds: projectIds,
-    }, schema, definition),
+    schema: displaySchema,
+    ...(answer && { answer: answer.response, lookupLabels: answer.lookupLabels }),
   };
 }
 
@@ -112,6 +123,15 @@ export async function openPrivateQuestion(
   db: Db = getDb(),
 ) {
   const body = scopedHumanAskBodySchema.parse(request);
+
+  if (
+    isStructuredAskForm(body.schema) &&
+    structuredAskUsesRepositoryFiles(body.schema)
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "Private questions cannot bind an originating worktree repository catalog",
+    );
 
   return db.transaction(async (tx) => {
     const owner = await lockLibrarianKnowledgeContext(
@@ -138,6 +158,12 @@ export async function openPrivateQuestion(
         );
 
       return { questionId: previous.id, state: questionState(previous) };
+    }
+    if (isStructuredAskForm(body.schema)) {
+      const checked = structuredAskPublicationSchema.safeParse(body.schema);
+
+      if (!checked.success)
+        throw new MaisterError("CONFIG", "Structured Ask declaration exceeds 64 KiB of UTF-8 JSON");
     }
     const [pending] = await tx
       .select({ id: librarianCards.id })
@@ -274,6 +300,7 @@ export async function answerPrivateQuestion(
   answer: Record<string, unknown>,
   db: Db = getDb(),
   additionalNote?: unknown,
+  bytesRead?: number,
 ) {
   const note = parseHumanAnswerNote(additionalNote);
 
@@ -281,6 +308,10 @@ export async function answerPrivateQuestion(
     const { card, turn, segment, conversation, sourceProjectIds } =
       await lockPrivateQuestion(tx, ownerId, cardId);
     const schema = scopedHumanAskBodySchema.parse(card.payload).schema;
+    if (isStructuredAskForm(schema) && bytesRead !== undefined && bytesRead > STRUCTURED_ASK_RESPONSE_MAX_BYTES)
+      throw new MaisterError("CONFIG", "JSON body exceeds its byte limit", {
+        details: { reason: "json_body_too_large" },
+      });
     const validation = validateHitlResponse(answer, schema);
 
     if (!validation.ok) throw new MaisterError("CONFIG", validation.message);

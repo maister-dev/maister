@@ -52,6 +52,7 @@ function StructuredPrivateQuestion({
           ? {
               response: card.answer,
               note: card.additionalNote,
+              lookupLabels: card.lookupLabels,
               attribution: {
                 version: 1,
                 answeredVia: "session",

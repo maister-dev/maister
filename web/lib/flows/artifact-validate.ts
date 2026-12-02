@@ -35,7 +35,7 @@ import { shellLintFindings } from "@/lib/flows/shell-lint";
 import {
   STRUCTURED_ASK_ENGINE_MIN,
   structuredAskDeclaration,
-  structuredAskSchema,
+  structuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
 // NEW content-validation codes (spec §6.1), kept disjoint from the existing
@@ -245,7 +245,7 @@ function validateSchemaFile(
   const grammar =
     structuredAskDeclaration(parsed) === undefined
       ? formSchemaSchema.safeParse(parsed)
-      : structuredAskSchema.safeParse(parsed);
+      : structuredAskPublicationSchema.safeParse(parsed);
 
   if (grammar.success) return;
 
@@ -312,7 +312,7 @@ function validateReferencedSchemaDocument(
   }
 
   if (structuredAskDeclaration(parsed) !== undefined) {
-    const schema = structuredAskSchema.safeParse(parsed);
+    const schema = structuredAskPublicationSchema.safeParse(parsed);
     const problem = outputReference
       ? "cannot be used as an execution result schema"
       : !semverGte(engineMin ?? "", STRUCTURED_ASK_ENGINE_MIN)

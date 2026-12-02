@@ -68,6 +68,7 @@ x-operations:
       response: WorkspaceStatus,
       status: 200
     }
+  stageCGetWorkspaceRepositoryFiles: { method: GET, path: "/v1/workspaces/{id}/repository-files", request: ReviewFingerprintQuery, response: WorkspaceRepositoryFiles, status: 200 }
   stageCGetWorkspaceChangePreview: { method: GET, path: "/v1/workspaces/{id}/change-preview", request: ChangePreviewQuery, response: ChangePreview, status: 200 }
   stageCGetWorkspaceDiff: { method: GET, path: "/v1/workspaces/{id}/diff", request: DiffQuery, response: ObjectReference, status: 200 }
   stageCGetReviewFingerprint: { method: GET, path: "/v1/workspaces/{id}/review-fingerprint", request: ReviewFingerprintQuery, response: ReviewFingerprint, status: 200 }
@@ -370,6 +371,17 @@ definitions:
       generation: { $ref: "#/definitions/Positive" }
       baseCommit: { $ref: "#/definitions/GitObjectId" }
       sha256: { $ref: "#/definitions/Digest" }
+  WorkspaceRepositoryFiles:
+    type: object
+    additionalProperties: false
+    required: [generation, baseCommit, paths]
+    properties:
+      generation: { $ref: "#/definitions/Positive" }
+      baseCommit: { $ref: "#/definitions/GitObjectId" }
+      paths:
+        type: array
+        maxItems: 100000
+        items: { type: string, minLength: 1, maxLength: 4096 }
   ChangePreviewQuery:
     type: object
     additionalProperties: false

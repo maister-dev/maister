@@ -75,7 +75,17 @@ import {
   type MaisterErrorCode,
 } from "@/lib/errors";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
-import { WorkspaceChangePreviewSchema, WorkspacePrepareAcceptanceSchema, WorkspaceCommandReceiptSchema, WorkspaceEvidenceObjectSchema, WorkspacePublicationTargetSchema, WorkspacePullRequestStatusSchema, WorkspaceReviewFingerprintSchema, WorkspaceStatusSchema } from "@/lib/execution-host/workspace-prepare-schema";
+import {
+  WorkspaceRepositoryFilesSchema,
+  WorkspaceChangePreviewSchema,
+  WorkspacePrepareAcceptanceSchema,
+  WorkspaceCommandReceiptSchema,
+  WorkspaceEvidenceObjectSchema,
+  WorkspacePublicationTargetSchema,
+  WorkspacePullRequestStatusSchema,
+  WorkspaceReviewFingerprintSchema,
+  WorkspaceStatusSchema,
+} from "@/lib/execution-host/workspace-prepare-schema";
 import {
   DEFAULT_EVENT_STREAM_LAG_AGE_MS,
   isHostBacklogLagEligible,
@@ -2187,6 +2197,36 @@ export async function getWorkspaceChangePreview(
     );
 
   return preview.data;
+}
+
+export async function getWorkspaceRepositoryFiles(
+  handle: string,
+  input: { generation: number; base: string },
+): Promise<readonly string[]> {
+  const query = new URLSearchParams({
+    generation: String(input.generation),
+    base: input.base,
+  });
+  const result = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/repository-files?${query}`,
+    ctx: "getWorkspaceRepositoryFiles",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+  });
+  const catalog = WorkspaceRepositoryFilesSchema.safeParse(result.body);
+
+  if (
+    !catalog.success ||
+    catalog.data.generation !== input.generation ||
+    catalog.data.baseCommit !== input.base
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned a different workspace repository catalog",
+    );
+
+  return catalog.data.paths;
 }
 
 async function getWorkspaceEvidence(handle: string, resource: "diff" | "log", query: URLSearchParams, generation: number): Promise<WorkspaceEvidenceObject> {

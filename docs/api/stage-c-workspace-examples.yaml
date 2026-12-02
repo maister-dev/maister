@@ -294,6 +294,20 @@ operationCases:
         message: The retained workspace is unavailable.
         details: { reason: resource_not_found }
       newEffects: 0
+  stageCGetWorkspaceRepositoryFiles:
+    request: { generation: 1, base: "0123456789abcdef0123456789abcdef01234567" }
+    invalidRequest: { generation: 1, base: "main" }
+    response:
+      generation: 1
+      baseCommit: "0123456789abcdef0123456789abcdef01234567"
+      paths: [src/main.ts]
+    refusal:
+      status: 404
+      body:
+        code: NOT_FOUND
+        message: The retained workspace is unavailable.
+        details: { reason: resource_not_found }
+      newEffects: 0
   stageCGetWorkspaceChangePreview:
     request: { generation: 1, base: "0123456789abcdef0123456789abcdef01234567", mode: changes }
     invalidRequest: { generation: 1, base: "0123456789abcdef0123456789abcdef01234567", mode: file }

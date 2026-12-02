@@ -66,7 +66,7 @@ import {
   SPACE_DISCUSSION_ASSISTANT_BODY_MAX,
   SPACE_LIBRARIAN_TURN_MAX_MINUTES,
 } from "./types";
-
+import { structuredAskUsesRepositoryFiles } from "@/lib/structured-ask";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import {
   assertAgentCancellationExecutionQuiescent,
@@ -671,11 +671,20 @@ export async function settleSpaceDiscussionTurnInTx(
     const parsedReply = hasAskTag
       ? { text: askReply.text, envelope: null }
       : parseSpaceProposalReply(effectiveOutcome.reply);
-    const structuredAsk =
+    const candidate =
       verifiedActor && turn.requestedByUserId ? askReply.question : null;
+    const unsupportedCatalog =
+      candidate && structuredAskUsesRepositoryFiles(candidate.schema);
+    const structuredAsk = unsupportedCatalog ? null : candidate;
+
+    if (unsupportedCatalog)
+      log.warn(
+        { discussionId: discussion.id, turnId: turn.id },
+        "[FIX:R1] Space ask requires a run-only repository catalog",
+      );
     const boundedBody =
       parsedReply.text.slice(0, SPACE_DISCUSSION_ASSISTANT_BODY_MAX).trim() ||
-      structuredAsk?.question ||
+      candidate?.question ||
       "…";
 
     await tx.insert(spaceDiscussionMessages).values({

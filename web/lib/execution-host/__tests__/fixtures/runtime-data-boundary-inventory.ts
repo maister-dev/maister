@@ -3852,6 +3852,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/flows/graph/artifact-content.ts", "manager-flow-state", [
     ["resolveArtifactContent", false],
     ["readRetainedArtifactFile", false],
+    ["captureExternalArtifactText", false],
   ]),
   ...wrappers("lib/runs/rework-claim-produces.ts", "manager-flow-state", [
     ["captureReworkProducedFiles", false],

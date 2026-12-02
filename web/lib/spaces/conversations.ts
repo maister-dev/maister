@@ -75,12 +75,12 @@ import { MaisterError } from "@/lib/errors";
 import {
   authorizeRunStructuredAskSelections,
   readStructuredAskOptionPage,
+  projectStructuredAskAnswer,
+  projectStructuredAskDefaults,
 } from "@/lib/services/structured-ask-options";
 import { projectStructuredAskReferences } from "@/lib/services/structured-ask-references";
 import {
   canonicalStructuredAskResponse,
-  projectUnresolvedStructuredAsk,
-  publicStructuredAskAnswers,
   structuredAskResponseSchema,
   validateStructuredAskResponse,
 } from "@/lib/structured-ask";
@@ -714,40 +714,43 @@ async function projectMessageForViewerInTx(
   }
 
   const refs = Array.isArray(msg.visibilityRefs) ? msg.visibilityRefs : [];
-  const form = spaceQuestionEnvelope.safeParse(msg.structuredAsk);
-  const sourceProjectIds = form.success && form.data.schema.contextRefs?.length && msg.turnId
-    ? (await tx.select({ ids: spaceDiscussionTurns.selectedProjectIds }).from(spaceDiscussionTurns)
-        .where(eq(spaceDiscussionTurns.id, msg.turnId)))[0]?.ids ?? []
-    : [];
-  const ask = form.success
-    ? {
-        structuredAsk: {
-          question: form.data.question,
-          schema: sourceProjectIds.length
-            ? await projectStructuredAskReferences(tx, form.data.schema, {
-                userId: viewer.id, principal: { kind: "user", userId: viewer.id },
-                projectIds: sourceProjectIds, allowTasks: true, allowBrain: true,
-              })
-            : projectUnresolvedStructuredAsk(form.data.schema),
-          canAnswer:
-            msg.structuredAskRecipientId === viewer.id &&
-            msg.structuredAskAnswer === null &&
-            !msg.restrictedOnBind &&
-            discussion.status === "open" &&
-            discussion.scopeGeneration === msg.scopeGeneration &&
-            discussion.contextEpoch === msg.contextEpoch,
-          answer: msg.structuredAskAnswer
-            ? {
-                ...msg.structuredAskAnswer,
-                response: publicStructuredAskAnswers(
-                  form.data.schema,
-                  msg.structuredAskAnswer.response,
-                )?.response ?? { answers: {} },
-              }
-            : null,
-        },
-      }
-    : {};
+  const projectAsk = async () => {
+    const form = spaceQuestionEnvelope.safeParse(msg.structuredAsk);
+    if (!form.success) return {};
+    const { schema, question } = form.data;
+    const [origin] = msg.turnId
+      ? await tx.select({ ids: spaceDiscussionTurns.selectedProjectIds })
+          .from(spaceDiscussionTurns).where(eq(spaceDiscussionTurns.id, msg.turnId))
+      : [];
+    const sourceProjectIds = origin?.ids ?? [];
+    const reader = { version: 1 as const, answeredVia: "session" as const, ownerUserId: viewer.id };
+    const scope = { projectId: sourceProjectIds.length === 1 ? sourceProjectIds[0] : null, sourceProjectIds };
+    const definition = await projectStructuredAskReferences(tx, schema, {
+      userId: viewer.id, principal: { kind: "user", userId: viewer.id },
+      projectIds: sourceProjectIds, allowTasks: true, allowBrain: true,
+    });
+    const currentAnswer = msg.structuredAskAnswer;
+    const display = currentAnswer
+      ? await projectStructuredAskAnswer(tx, reader, scope, schema, currentAnswer.response)
+      : null;
+
+    return {
+      structuredAsk: {
+        question,
+        schema: await projectStructuredAskDefaults(tx, reader, scope, schema, definition),
+        canAnswer:
+          msg.structuredAskRecipientId === viewer.id &&
+          currentAnswer === null &&
+          !msg.restrictedOnBind &&
+          discussion.status === "open" &&
+          discussion.scopeGeneration === msg.scopeGeneration &&
+          discussion.contextEpoch === msg.contextEpoch,
+        answer: currentAnswer
+          ? { ...currentAnswer, ...(display ?? { response: { answers: {} } }) }
+          : null,
+      },
+    };
+  };
   const answerLink = msg.askResponseToId
     ? { askResponseToId: msg.askResponseToId }
     : {};
@@ -758,7 +761,7 @@ async function projectMessageForViewerInTx(
       body: msg.askResponseToId ? "" : msg.body,
       restricted: false,
       citations: [],
-      ...ask,
+      ...(await projectAsk()),
       ...answerLink,
     };
   }
@@ -805,7 +808,7 @@ async function projectMessageForViewerInTx(
     body: msg.askResponseToId ? "" : msg.body,
     restricted: false,
     citations,
-    ...ask,
+    ...(await projectAsk()),
     ...answerLink,
   };
 }

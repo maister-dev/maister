@@ -17,6 +17,7 @@ export type StructuredAskLookup = (
   q: string,
   cursor: string | null,
   signal: AbortSignal,
+  selectedIds?: readonly string[],
 ) => Promise<Options>;
 type FieldProps = Readonly<{
   question: StructuredAskQuestion;
@@ -53,6 +54,10 @@ function LookupField({
   const [page, setPage] = useState<(Options & { q: string }) | null>(null);
   const [failedQuery, setFailedQuery] = useState<string | null>(null);
   const selected = idList(value);
+  const selectionKey = JSON.stringify(selected);
+  const [chosen, setChosen] = useState<{ key: string; items: Option[] } | null>(
+    null,
+  );
   const source = question.source;
 
   useEffect(() => {
@@ -93,6 +98,23 @@ function LookupField({
     };
   }, [active, cursor, disabled, lookup, query, question.id, source.kind]);
 
+  useEffect(() => {
+    if (source.kind !== "server" || !lookup || selectionKey === "[]") return;
+    const controller = new AbortController();
+    const ids = idList(JSON.parse(selectionKey));
+
+    void lookup(question.id, "", null, controller.signal, ids)
+      .then(({ items }) => {
+        if (!controller.signal.aborted) setChosen({ key: selectionKey, items });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setChosen({ key: selectionKey, items: [] });
+      });
+
+    return () => controller.abort();
+  }, [lookup, question.id, selectionKey, source.kind]);
+
   const visible =
     source.kind === "static"
       ? source.options.filter(({ label }) =>
@@ -104,7 +126,15 @@ function LookupField({
   const choices = visible.filter((option) => !selected.includes(option.id));
   const setSelected = (id: string | null): void => {
     if (!id) return;
-    onChange(question.mode === "single" ? id : [...new Set([...selected, id])]);
+    const ids = question.mode === "single" ? [id] : [...selected, id];
+    const match = visible.find((item) => item.id === id);
+
+    if (source.kind === "server" && match)
+      setChosen({
+        key: JSON.stringify(ids),
+        items: [...(chosen?.items ?? []), match],
+      });
+    onChange(question.mode === "single" ? id : ids);
     setQuery("");
     setCursor(null);
   };
@@ -112,18 +142,22 @@ function LookupField({
   return (
     <div className="grid gap-2">
       <SearchCombobox
+        disabled={disabled || (source.kind === "server" && !lookup)}
+        emptyLabel={t(
+          source.kind === "server" && failedQuery === query
+            ? "lookupFailed"
+            : "noOptions",
+        )}
         items={choices}
         label={question.label}
-        query={query}
         placeholder={t("searchOptions")}
-        disabled={disabled || (source.kind === "server" && !lookup)}
-        emptyLabel={t(source.kind === "server" && failedQuery === query ? "lookupFailed" : "noOptions")}
+        query={query}
+        onOpen={() => setActive(true)}
         onQueryChange={(text) => {
           setActive(true);
           setCursor(null);
           setQuery(text);
         }}
-        onOpen={() => setActive(true)}
         onSelect={setSelected}
       />
       {source.kind === "server" && page?.q === query && page.nextCursor ? (
@@ -139,9 +173,12 @@ function LookupField({
       <div className="flex flex-wrap gap-1">
         {selected.map((id) => {
           const label =
-            (source.kind === "static" ? source.options : visible).find(
-              (option) => option.id === id,
-            )?.label ?? t("selectedOption");
+            (source.kind === "static"
+              ? source.options
+              : chosen?.key === selectionKey
+                ? chosen.items
+                : visible
+            ).find((option) => option.id === id)?.label ?? t("selectedOption");
 
           return (
             <Button
@@ -149,13 +186,16 @@ function LookupField({
               size="sm"
               type="button"
               variant="secondary"
-              onClick={() =>
-                onChange(
-                  question.mode === "single"
-                    ? undefined
-                    : selected.filter((entry) => entry !== id),
-                )
-              }
+              onClick={() => {
+                const ids = selected.filter((entry) => entry !== id);
+
+                if (chosen?.key === selectionKey)
+                  setChosen({
+                    key: JSON.stringify(ids),
+                    items: chosen.items.filter((item) => item.id !== id),
+                  });
+                onChange(question.mode === "single" ? undefined : ids);
+              }}
             >
               {t("removeSelection", { label })}
             </Button>

@@ -2,18 +2,23 @@ import { z } from "zod";
 
 import {
   structuredAskNoteSchema,
+  structuredAskPublicationSchema,
   structuredAskResponseSchema,
   structuredAskSchema,
 } from "@/lib/structured-ask";
 
 export const SPACE_ASK_OPEN = "\n```space-ask";
 export const SPACE_ASK_PROMPT =
-  'When clarification is needed, append one final fenced space-ask JSON block with {"question":"...","schema":{"kind":"structured_ask","version":1,"sections":[...]}}. Ask one independent round, then stop and await the answer. Ask dependent questions in a later turn. A reply may contain a proposal or a question.';
+  'When clarification is needed, append one final fenced space-ask JSON block with {"question":"...","schema":{"kind":"structured_ask","version":1,"sections":[...]}}. Ask one independent round, then stop and await the answer. Ask dependent questions in a later turn. This discussion has no Run worktree. Use a static catalog or a different authorized source instead of repo_files. A reply may contain a proposal or a question.';
 
 export const spaceQuestionEnvelope = z.strictObject({
   question: z.string().trim().min(1).max(4000),
   schema: structuredAskSchema,
 });
+const publishableSpaceQuestion = spaceQuestionEnvelope.extend({
+  schema: structuredAskPublicationSchema,
+});
+
 export const spaceQuestionAnswerInput = z.strictObject({
   expectedScopeGeneration: z.number().int().positive(),
   expectedContextEpoch: z.number().int().positive(),
@@ -55,7 +60,7 @@ export function parseSpaceAskReply(
     return { text, question: null };
 
   try {
-    const value = spaceQuestionEnvelope.safeParse(
+    const value = publishableSpaceQuestion.safeParse(
       JSON.parse(block.slice(0, last)),
     );
 

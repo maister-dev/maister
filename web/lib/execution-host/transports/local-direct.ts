@@ -328,6 +328,9 @@ export function createLocalDirectTransport(
     getWorkspaceDiff(...args) {
       return call(wire.getWorkspaceDiff, ...args);
     },
+    getWorkspaceRepositoryFiles(...args) {
+      return call(wire.getWorkspaceRepositoryFiles, ...args);
+    },
     getWorkspaceChangePreview(...args) {
       return call(wire.getWorkspaceChangePreview, ...args);
     },

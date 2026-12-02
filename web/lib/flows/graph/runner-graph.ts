@@ -124,6 +124,7 @@ import {
 } from "./workspace-checkpoint";
 import { resolveSessionPolicy } from "./session-policy";
 import {
+  captureExternalArtifactText,
   artifactContentToTemplateText,
   capForInline,
   resolveArtifactContent,
@@ -5396,6 +5397,15 @@ export async function runGraph(
             }
 
             const newId = `run:${nodeAttemptId}:${produces.id}`;
+            const preview =
+              produces.visibility === "shared"
+                ? await captureExternalArtifactText({
+                    locatorPath: produces.path,
+                    projectSlug: loaded.projectSlug,
+                    runId,
+                    runtimeRoot,
+                  })
+                : undefined;
 
             await recordCurrentArtifact(
               {
@@ -5407,7 +5417,11 @@ export async function runGraph(
                 artifactDefId: produces.id,
                 kind: produces.kind,
                 producer: "runner",
-                locator: { kind: "file", path: produces.path },
+                locator: {
+                  kind: "file",
+                  path: produces.path,
+                  ...(preview ? { externalTextPreview: preview } : {}),
+                },
                 validity: "current",
                 requiredFor: produces.requiredFor,
                 visibility: produces.visibility ?? "internal",
