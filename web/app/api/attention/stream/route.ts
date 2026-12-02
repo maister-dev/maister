@@ -10,16 +10,13 @@ import type { ReviewSelector } from "@/lib/queries/knowledge-memory-reviews";
  * or a project, because a reader of `/work` or `/activity` watches n runs across
  * m projects and that set changes while they watch (D1).
  *
- * It is a server-side poll of DURABLE read models pushed as SSE (D2) — the same
- * side of the house rule the evaluation-study stream sits on. It never writes
- * run state, never resolves a HITL deferred and never advances a read cursor;
- * it is a read path that happens to push.
+ * Committed changes wake an authorized read of the durable state. Database
+ * time boundaries also wake the reader when a wait becomes overdue or a
+ * first-visit activity leaves its 24-hour window.
  *
  * Frames are TICKS, not a log (D3): "these projects moved, and here are the two
  * counters as of now". The client refetches; it never accumulates frames.
  */
-
-import { setTimeout as delay } from "node:timers/promises";
 
 import { type NextRequest } from "next/server";
 import { sql } from "drizzle-orm";
@@ -29,7 +26,12 @@ import { ATTENTION_PLANE_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import { ACTIVE_RUN_STATUSES } from "@/lib/queries/portfolio";
 import { computeDecisionsQueue } from "@/lib/queries/decisions";
 import { getDb } from "@/lib/db/client";
-import { getUpdatesCount } from "@/lib/queries/updates";
+import { getUpdatesCountWithExpiry } from "@/lib/queries/updates";
+import { getNextWaitDecisionDeadline } from "@/lib/waits/attention";
+import {
+  subscribeAttentionWake,
+  type AttentionWake,
+} from "@/lib/attention/stream-wake";
 import {
   parseReviewSelector,
   readProposalReviewCounter,
@@ -45,16 +47,10 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-// D5: bounds are module constants, not environment variables — an env var
-// nobody asked for is a dev/prod skew surface.
-const POLL_INTERVAL_MS = 2000;
-/**
- * The counters can move with no new activity row at all (a HITL request opens, a
- * notification is read), so they are re-read on this slower beat as well as
- * whenever content changes. It doubles as the heartbeat cadence: an idle stream
- * pays one counter pass per beat instead of a bare comment.
- */
-const COUNTER_INTERVAL_MS = 15_000;
+// Coalesce sustained writes to the same reader into at most one pass per interval.
+const MIN_REFRESH_INTERVAL_MS = 150;
+const HEARTBEAT_INTERVAL_MS = 15_000;
+const MAX_PENDING_PROJECTS = 512;
 /** A genuinely quiet stream is closed rather than held open forever. */
 const MAX_QUIET_MS = 5 * 60 * 1000;
 
@@ -106,7 +102,9 @@ function parseLastEventId(req: NextRequest): number | null {
   if (!raw || !isSseCursor(raw)) return null;
   const parsed = Number.parseInt(raw, 10);
 
-  return parsed > 0 ? parsed : null;
+  return parsed > 0 && Number.isFinite(new Date(parsed).getTime())
+    ? parsed
+    : null;
 }
 
 /**
@@ -212,21 +210,19 @@ async function selectedReviewVersion(
  * status. Form/human HITL creation can emit its domain event earlier, while
  * the run is still Running and its decision is not yet visible in the Inbox.
  * Scanning the later outbox row closes that gap without waiting for the slower
- * counter beat or for an external webhook subscription/delivery.
+ * reconnect or for an external webhook subscription/delivery.
  *
  * `node_attempts` is scanned because `/work` renders per-run node
  * progress (`progressOfSpine`), and a node ending or the next one starting
  * writes no activity row, no event and no promotion — so an Executing run's
  * progress bar sat frozen while the connection said Live. It is joined through
  * `runs` (the table carries no `project_id`) and bounded to IN-FLIGHT runs,
- * whose number is capped by `MAISTER_MAX_CONCURRENT_RUNS`; scanning every
- * attempt ever recorded at a 2 s cadence per open stream is not a trade this
- * freshness is worth.
+ * whose number is capped by `MAISTER_MAX_CONCURRENT_RUNS`.
  *
  * The watermark travels as TEXT, not as a JS `Date`. A `timestamptz` carries
  * microseconds; round-tripping it through `Date` floors to milliseconds, and a
  * floored watermark is still strictly LESS than the row it came from — so
- * `ts > watermark` re-reports that row on every poll, forever. The millisecond
+ * `ts > watermark` re-reports that row on every subsequent scan. The millisecond
  * form is derived alongside it purely as the SSE id, where a coarse resume can
  * only cost one duplicate tick.
  */
@@ -274,6 +270,7 @@ async function scanChangedProjects(
          and (na.started_at > ${since}::timestamptz or na.ended_at > ${since}::timestamptz)
     ) moved
     group by project_id
+    order by max(ts) desc
   `);
   const rows = (
     result as unknown as {
@@ -290,7 +287,7 @@ async function scanChangedProjects(
 
 type StreamAuthority = {
   id: string;
-  role: Parameters<typeof getUpdatesCount>[1];
+  role: Parameters<typeof getUpdatesCountWithExpiry>[1];
 };
 
 type AttentionCounters = {
@@ -302,24 +299,17 @@ type AttentionCounters = {
   selectedReviewVersion: string | null;
 };
 
-/**
- * The reader's CURRENT authority, or `null` when the account may no longer
- * stream. Re-read per poll rather than carried from the connect-time session,
- * because an SSE connection outlives the decision that opened it: a role change
- * or a deactivation has to reach a socket that is already open.
- */
-async function currentAuthority(
-  userId: string,
-): Promise<StreamAuthority | null> {
-  try {
-    const live = await requireActiveUserById(userId);
-
-    return { id: live.id, role: live.role };
-  } catch {
-    // Any refusal — inactive, deleted, password-change-required — ends the
-    // stream. Failing closed is the only safe direction for an authority check.
+/** An audience change closes the stream; infrastructure errors take the reconnect path. */
+function sessionUnavailable(error: unknown): null {
+  if (
+    isMaisterError(error) &&
+    (error.code === "UNAUTHENTICATED" ||
+      error.code === "ACCOUNT_INACTIVE" ||
+      error.code === "PASSWORD_CHANGE_REQUIRED")
+  )
     return null;
-  }
+
+  throw error;
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
@@ -376,13 +366,25 @@ export async function GET(req: NextRequest): Promise<Response> {
       let sentReview = reviewSince;
       let sentSelectedReview: string | null | undefined;
       let sentDecisionSignature: string | null = null;
-      let lastCounterCheckAt = 0;
+      let nextDeadline = Infinity;
+      let refreshAfter = 0;
+      let heartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
+      let initial = true;
+      let dirty = true;
+      let authorityChanged = false;
+      let previousRole: StreamAuthority["role"] | undefined;
+      let knownProjects: Set<string> | null = null;
+      let activity = new Set<string>();
+      let wakeWaiter: (() => void) | undefined;
+      let subscription:
+        Awaited<ReturnType<typeof subscribeAttentionWake>> | undefined;
       let lastChangeAt = Date.now();
       let closed = false;
 
       const close = (): void => {
         if (closed) return;
         closed = true;
+        wakeWaiter?.();
         try {
           controller.close();
         } catch {
@@ -392,24 +394,70 @@ export async function GET(req: NextRequest): Promise<Response> {
 
       signal.addEventListener("abort", close, { once: true });
 
-      const counters = async (): Promise<AttentionCounters> => {
-        // `computeDecisionsQueue`, NOT the React-cached `getDecisionsQueue`: a
-        // request-scoped memo would freeze this loop's counter at the value it
-        // had when the connection opened.
+      const timeout = (reason: "quiet_cap" | "access_revoked"): void => {
+        if (closed || signal.aborted) return;
+        controller.enqueue(
+          encoder.encode(
+            sseFrame({
+              event: "attention.stream_timeout",
+              data: { type: "attention.stream_timeout", reason },
+            }),
+          ),
+        );
+        close();
+      };
+
+      const onWake = (hint: AttentionWake): void => {
+        if (closed || signal.aborted) return;
+        if (hint.kind === "reauth") {
+          close();
+
+          return;
+        }
+        if (hint.kind === "activity") {
+          activity.add(hint.projectId);
+          if (activity.size > MAX_PENDING_PROJECTS) {
+            // A fresh subscription repairs a gap without retaining an unbounded backlog.
+            close();
+
+            return;
+          }
+        }
+        if (hint.kind === "authority") authorityChanged = true;
+        if (!dirty) {
+          dirty = true;
+          wakeWaiter?.();
+        }
+      };
+
+      const readCounters = async (
+        projectIds: string[],
+      ): Promise<AttentionCounters> => {
+        const observedAt = new Date();
+        // Discover future waits before reading the queue. If one expires between
+        // these queries, the queue sees it or the scheduled deadline runs again.
+        const nextWait = await getNextWaitDecisionDeadline(
+          getDb(),
+          projectIds,
+          observedAt,
+        );
         const [queue, updates, reviews, selectedVersion] = await Promise.all([
           computeDecisionsQueue(user.id, user.role),
-          getUpdatesCount(user.id, user.role),
+          getUpdatesCountWithExpiry(user.id, user.role, observedAt),
           readProposalReviewCounter(getDb(), user.id),
           selectedReview
             ? selectedReviewVersion(user.id, selectedReview)
             : null,
         ]);
 
-        lastCounterCheckAt = Date.now();
+        nextDeadline = Math.min(
+          nextWait?.getTime() ?? Infinity,
+          updates.nextExpiry?.getTime() ?? Infinity,
+        );
 
         return {
           decisions: queue.count,
-          updates,
+          updates: updates.count,
           ...reviews,
           selectedReviewVersion: selectedVersion,
           decisionSignature: queue.items
@@ -497,138 +545,168 @@ export async function GET(req: NextRequest): Promise<Response> {
 
       try {
         if (closed || signal.aborted) return;
-        if (resumeFrom === null) {
-          const initial = await counters();
+        subscription = await subscribeAttentionWake(
+          user.id,
+          onWake,
+          close,
+          signal,
+        );
+        // LISTEN is now effective. Recheck the original session to cover logout
+        // committed between the HTTP authorization and LISTEN acknowledgement.
+        if (closed || signal.aborted) return;
+        const session = await requireActiveSession().catch(sessionUnavailable);
 
-          if (closed || signal.aborted) return;
-          emitTick([], [], initial);
+        if (session?.id !== user.id) {
+          timeout("access_revoked");
+
+          return;
         }
 
-        while (!signal.aborted && !closed) {
-          // D6: authority is re-established every iteration — the ROLE as well
-          // as the memberships. Reusing the role captured at connect time meant
-          // a demoted admin kept the see-every-project bypass for as long as
-          // they held the socket open, and a deactivated account kept
-          // streaming; neither is bounded by the quiet cap while events arrive.
-          const live = await currentAuthority(user.id);
+        while (!closed && !signal.aborted) {
+          const now = Date.now();
 
-          if (closed || signal.aborted) break;
-          if (live === null) {
-            controller.enqueue(
-              encoder.encode(
-                sseFrame({
-                  event: "attention.stream_timeout",
-                  data: {
-                    type: "attention.stream_timeout",
-                    reason: "access_revoked",
-                  },
-                }),
-              ),
-            );
+          if (now >= lastChangeAt + MAX_QUIET_MS) {
+            timeout("quiet_cap");
             break;
           }
+          if (now >= refreshAfter && (dirty || now >= nextDeadline)) {
+            const version = subscription.scopeVersion();
+            const hintedProjects = activity;
+            const ownerAuthority: boolean = authorityChanged;
 
-          user = live;
+            activity = new Set();
+            authorityChanged = false;
+            dirty = false;
 
-          const projectIds = await getVisibleProjectIds(user.id, user.role);
-
-          if (closed || signal.aborted) break;
-          const changed =
-            projectIds.length === 0
-              ? []
-              : await scanChangedProjects(projectIds, watermark);
-
-          if (closed || signal.aborted) break;
-          const dueCounters =
-            sentDecisions < 0 ||
-            Date.now() - lastCounterCheckAt >= COUNTER_INTERVAL_MS;
-
-          if (changed.length > 0) {
-            const current = await counters();
-
-            if (closed || signal.aborted) break;
-            const newest = changed.reduce((best, row) =>
-              row.atMs >= best.atMs ? row : best,
+            const live = await requireActiveUserById(user.id).catch(
+              sessionUnavailable,
             );
 
-            watermark = newest.at;
-            watermarkMs = newest.atMs;
-            // A moved row changes what both cross-project surfaces render; the
-            // decision queue only when its own count moved.
-            emitTick(
-              [
-                ...((sentDecisionSignature === null ||
-                  current.decisionSignature === sentDecisionSignature) &&
-                current.decisions === sentDecisions
-                  ? (["work", "activity"] as const)
-                  : (["decisions", "work", "activity"] as const)),
-                ...(reviewChanged(current) ? (["reviews"] as const) : []),
-              ],
-              changed.map((row) => row.projectId),
-              current,
-            );
-            lastChangeAt = Date.now();
-          } else if (dueCounters) {
-            const current = await counters();
-
             if (closed || signal.aborted) break;
-            if (sentDecisionSignature === null)
-              sentDecisionSignature = current.decisionSignature;
-            const movedReview = reviewChanged(current);
-
-            if (
-              current.decisionSignature !== sentDecisionSignature ||
-              current.decisions !== sentDecisions ||
-              current.updates !== sentUpdates ||
-              movedReview
-            ) {
-              // The watermark deliberately does NOT advance here: nothing was
-              // scanned past it, and moving it to "now" would skip a row
-              // written while the scan was in flight.
-              const moved: AttentionRegion[] = [];
-
-              if (
-                current.decisions !== sentDecisions ||
-                current.decisionSignature !== sentDecisionSignature
-              )
-                moved.push("decisions");
-              if (current.updates !== sentUpdates) moved.push("activity");
-              if (movedReview) moved.push("reviews");
-              emitTick(moved, [], current);
-              lastChangeAt = Date.now();
-            } else {
-              controller.enqueue(
-                encoder.encode(
-                  sseFrame({
-                    event: "attention.heartbeat",
-                    data: { type: "attention.heartbeat" },
-                  }),
-                ),
-              );
+            if (live === null) {
+              timeout("access_revoked");
+              break;
             }
+            const roleChanged =
+              previousRole !== undefined && live.role !== previousRole;
+
+            user = { id: live.id, role: live.role };
+            const projectIds = await getVisibleProjectIds(
+              user.id,
+              user.role,
+              getDb(),
+            );
+
+            if (closed || signal.aborted) break;
+            const visible = new Set(projectIds);
+
+            subscription.setProjects(visible, version);
+            const scopedActivity = [...hintedProjects].filter((id) =>
+              visible.has(id),
+            );
+            const scanIds = initial ? projectIds : scopedActivity;
+            const [rows, current] = await Promise.all([
+              scanIds.length ? scanChangedProjects(scanIds, watermark) : [],
+              readCounters(projectIds),
+            ]);
+
+            if (closed || signal.aborted) break;
+            if (subscription.scopeVersion() !== version) {
+              // A grant or policy changed during projection. Re-read before emitting
+              // counts or identities, preserving any still-authorized activity.
+              for (const id of hintedProjects) activity.add(id);
+              if (activity.size > MAX_PENDING_PROJECTS) {
+                close();
+                break;
+              }
+              authorityChanged ||= ownerAuthority;
+              dirty = true;
+              continue;
+            }
+
+            const previous = knownProjects;
+            const scopeChanged =
+              previous !== null &&
+              (roleChanged ||
+                previous.size !== visible.size ||
+                projectIds.some((id) => !previous.has(id)));
+
+            knownProjects = visible;
+            previousRole = user.role;
+            if (initial && resumeFrom === null) emitTick([], [], current);
+            const moved = new Set<AttentionRegion>();
+            const projects = new Set([
+              ...rows.map((row) => row.projectId),
+              ...scopedActivity,
+            ]);
+
+            if (rows.length) {
+              // Rows are sorted by full PG precision. A late commit may reuse the
+              // current cursor while its authorized project still needs a refetch.
+              watermark = rows[0].at;
+              watermarkMs = rows[0].atMs;
+            }
+            if (projects.size || scopeChanged) {
+              moved.add("work");
+              moved.add("activity");
+            }
+            if (
+              sentDecisions !== current.decisions ||
+              (sentDecisionSignature !== null &&
+                sentDecisionSignature !== current.decisionSignature)
+            )
+              moved.add("decisions");
+            if (sentUpdates !== current.updates) moved.add("activity");
+            if (reviewChanged(current)) moved.add("reviews");
+            if (
+              ownerAuthority ||
+              (initial && resumeFrom !== null && params.get("resync") === "1")
+            )
+              for (const region of ATTENTION_REGIONS) moved.add(region);
+
+            if (moved.size) {
+              emitTick([...moved], [...projects], current);
+              lastChangeAt = Date.now();
+              heartbeatAt = lastChangeAt + HEARTBEAT_INTERVAL_MS;
+            } else if (initial && resumeFrom !== null) {
+              // Flush headers for a current render immediately so EventSource
+              // reports Live without waiting 15 seconds for the next heartbeat.
+              heartbeatAt = 0;
+            }
+            sentDecisionSignature = current.decisionSignature;
+            refreshAfter = initial ? 0 : Date.now() + MIN_REFRESH_INTERVAL_MS;
+            initial = false;
+            continue;
           }
 
-          if (Date.now() - lastChangeAt > MAX_QUIET_MS) {
-            if (closed || signal.aborted) break;
+          if (now >= heartbeatAt) {
             controller.enqueue(
               encoder.encode(
                 sseFrame({
-                  event: "attention.stream_timeout",
-                  data: {
-                    type: "attention.stream_timeout",
-                    reason: "quiet_cap",
-                  },
+                  event: "attention.heartbeat",
+                  data: { type: "attention.heartbeat" },
                 }),
               ),
             );
-            break;
+            heartbeatAt = now + HEARTBEAT_INTERVAL_MS;
           }
+          const wakeAt = Math.min(
+            heartbeatAt,
+            lastChangeAt + MAX_QUIET_MS,
+            Math.max(nextDeadline, refreshAfter),
+            dirty ? refreshAfter : Infinity,
+          );
 
-          if (!signal.aborted && !closed) {
-            await delay(POLL_INTERVAL_MS, undefined, {
-              signal,
-            }).catch(() => {});
-          }
+          await new Promise<void>((resolve) => {
+            const finish = (): void => {
+              clearTimeout(timer);
+              wakeWaiter = undefined;
+              resolve();
+            };
+            const timer = setTimeout(finish, Math.max(0, wakeAt - Date.now()));
+
+            wakeWaiter = finish;
+          });
         }
       } catch (err) {
         if (!closed && !signal.aborted) {
@@ -643,6 +721,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       } finally {
         signal.removeEventListener("abort", close);
         close();
+        await subscription?.release();
         const durationMs = Date.now() - startedAt;
 
         if (signal.aborted) {

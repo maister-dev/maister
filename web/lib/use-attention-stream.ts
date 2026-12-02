@@ -89,6 +89,7 @@ function streamUrl(
   origin: string,
   lastEventId: string | null,
   counters: Counters | null,
+  recoverSubscription: boolean,
   reviewKind: ReviewSelector["kind"] | undefined,
   reviewId: string | undefined,
 ): string {
@@ -102,6 +103,7 @@ function streamUrl(
 
   if (lastEventId !== null) {
     url.searchParams.set("lastEventId", lastEventId);
+    if (recoverSubscription) url.searchParams.set("resync", "1");
     // A baseline means something only beside the cursor it was read at.
     if (counters !== null) {
       url.searchParams.set("decisions", String(counters.decisions));
@@ -136,6 +138,9 @@ export function useAttentionStream(
   const renderedReviewVersion = since?.reviewVersion;
   const reviewRender = useRef<Pick<Counters, "reviews" | "reviewVersion">>({});
   const sourceRef = useRef<EventSource | null>(null);
+  // A disconnected tab may miss a scope change or an older concurrent commit
+  // even when its rendered counters and timestamp cursor still match.
+  const previouslyOpened = useRef(false);
   // Read once, at mount: later renders move the page, not this subscription —
   // a reconnect resumes from the last tick instead.
   const lastEventIdRef = useRef<string | null>(
@@ -226,6 +231,7 @@ export function useAttentionStream(
           origin,
           lastEventIdRef.current,
           countersRef.current,
+          previouslyOpened.current,
           reviewKind,
           reviewId,
         ),
@@ -234,6 +240,7 @@ export function useAttentionStream(
       sourceRef.current = source;
       source.onopen = () => {
         if (sourceRef.current !== source) return;
+        previouslyOpened.current = true;
         lifecycleRef.current = advanceRunStreamLifecycle(
           lifecycleRef.current,
           "opened",

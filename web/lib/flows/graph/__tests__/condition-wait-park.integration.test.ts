@@ -29,7 +29,8 @@ it("W10 counts a wait only when overdue or handing off to its human node", async
   const { promoteNextPending } = await import("@/lib/scheduler");
   const { runWaitDeadlineSweep } =
     await import("@/lib/scheduler/handlers/wait-deadline");
-  const { listWaitDecisions } = await import("@/lib/waits/attention");
+  const { getNextWaitDecisionDeadline, listWaitDecisions } =
+    await import("@/lib/waits/attention");
   const { seedGraphRun } = await import("@/test-support/graph-run-seed");
   const { fakeGraphHosts } = await import("@/test-support/fake-execution-host");
   const { runId, projectId, runtimeRoot, worktreePath } = await seedGraphRun(
@@ -76,14 +77,22 @@ it("W10 counts a wait only when overdue or handing off to its human node", async
       [projectId],
     );
 
+  const nextDeadline = () =>
+    getNextWaitDecisionDeadline(
+      database.db as unknown as import("@/lib/execution-host/db").Db,
+      [projectId],
+    );
+
   await drive();
   expect(await decisions()).toEqual([]);
+  expect((await nextDeadline())?.getTime()).toBeGreaterThan(Date.now());
   await database.pool.query(
     `UPDATE run_waits SET deadline_at=opened_at+'1 microsecond'::interval,
     next_due_at=opened_at+'1 microsecond'::interval WHERE run_id=$1`,
     [runId],
   );
   expect(await decisions()).toMatchObject([{ runId, reason: "overdue" }]);
+  expect(await nextDeadline()).toBeNull();
   expect(await runWaitDeadlineSweep(database.db)).toMatchObject({
     resolved: 1,
   });

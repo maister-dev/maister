@@ -3046,6 +3046,13 @@
       "when": 1796236987409,
       "tag": "0438_run_inspector_wake",
       "breakpoints": true
+    },
+    {
+      "idx": 439,
+      "version": "7",
+      "when": 1796237542182,
+      "tag": "0439_attention_wake",
+      "breakpoints": true
     }
   ]
 }

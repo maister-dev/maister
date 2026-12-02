@@ -6,11 +6,11 @@ info:
     Browser-safe attention notifications delivered by
     `GET /api/attention/stream` (ADR-171).
 
-    One `EventSource` per reader, addressed by the **session user** rather than
-    by a run, a project or a filter. The server polls durable read models and
-    pushes a tick when they move; the client refetches the affected region. The
-    stream is a read path that happens to push: it never writes run state, never
-    resolves a HITL deferred and never advances a read cursor.
+    Each visible tab uses one `EventSource` for its authenticated reader. A
+    shared PostgreSQL listener wakes the server after relevant transactions
+    commit. The server rechecks current authority and reads the durable state
+    before sending a tick. Clients refetch the affected regions. Local timers
+    cover the next wait deadline and the expiry of first-visit activity.
 
     Designed (ADR-216/217) — an overdue wait or autonomy refusal invalidates the
     authorized region through the existing tick contract. A timeout-to-human handoff
@@ -85,7 +85,7 @@ channels:
         `reviewKind` (`vault`, `brain` or `knowledge`) and one `reviewId`
         (1–192 characters) on the same stream. An incomplete or invalid
         selector returns `422`. The server rechecks that exact selection
-        with current read authority on the existing counter cadence. A
+        with current read authority after relevant commits. A
         selected item becoming inaccessible can mark the `reviews`
         region changed even if the pending count and version stay fixed.
         The same invalidation is used for History and pending previews. An
@@ -94,10 +94,15 @@ channels:
         invalidation. In History it also rereads the filtered page and total.
         The stream carries neither the selection nor its content.
 
-        A quiet stream emits `attention.heartbeat`; a stream that stays quiet
-        past the module-level cap is closed with `attention.stream_timeout`
-        rather than held open. Poll interval, heartbeat period and quiet cap are
-        module constants, deliberately not environment variables (ADR-171 D5).
+        When a previously connected tab opens a replacement connection it sends
+        `resync=1` with its cursor. One tick invalidates all regions, including
+        equal-count changes and facts that committed late with older timestamps.
+        A live activity hint may also reuse the preceding cursor.
+
+        A quiet stream sends a local heartbeat every 15 seconds. Five minutes
+        of quiet ends the stream with `attention.stream_timeout`. An account
+        losing access receives an access_revoked timeout. A lost database
+        listener closes the connection so the browser can reauthorize and resync.
       message:
         oneOf:
           - $ref: "#/components/messages/AttentionTick"

@@ -1,0 +1,38 @@
+CREATE OR REPLACE FUNCTION public.notify_attention_wake()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  CASE TG_ARGV[0]
+    WHEN 'policy', 'reauth' THEN
+      PERFORM pg_notify('maister_attention_wake', jsonb_build_object('kind', TG_ARGV[0])::text);
+    WHEN 'project', 'activity' THEN
+      PERFORM attention_wake_scoped(TG_ARGV[0], 'projectId', OLD.project_id, NEW.project_id);
+    WHEN 'company' THEN
+      PERFORM attention_wake_scoped('company', 'companyId', OLD.company_id, NEW.company_id);
+    WHEN 'project_or_company' THEN
+      PERFORM attention_wake_scoped('project', 'projectId', OLD.project_id, NEW.project_id);
+      PERFORM attention_wake_scoped('company', 'companyId', OLD.company_id, NEW.company_id);
+    WHEN 'owner', 'authority' THEN
+      PERFORM attention_wake_scoped(TG_ARGV[0], 'userId', OLD.user_id, NEW.user_id);
+    WHEN 'user_access' THEN
+      PERFORM attention_wake_scoped('authority', 'userId', OLD.id, NEW.id);
+    WHEN 'grant' THEN
+      PERFORM attention_wake_scoped('authority', 'userId',
+        CASE WHEN OLD.principal_type = 'user' THEN OLD.principal_id END,
+        CASE WHEN NEW.principal_type = 'user' THEN NEW.principal_id END);
+    WHEN 'episode' THEN
+      PERFORM attention_wake_scoped('project', 'projectId', NULL, e.project_id)
+      FROM agent_incident_episodes e WHERE e.id IN (OLD.episode_id, NEW.episode_id);
+    WHEN 'inbox' THEN
+      PERFORM attention_wake_scoped('owner', 'userId',
+        CASE WHEN OLD.recipient_type = 'user' THEN OLD.recipient_id END,
+        CASE WHEN NEW.recipient_type = 'user' THEN NEW.recipient_id END);
+    WHEN 'clarification' THEN
+      PERFORM attention_wake_scoped('owner', 'userId',
+        CASE WHEN OLD.origin_kind = 'user' THEN OLD.recipient_user_id END,
+        CASE WHEN NEW.origin_kind = 'user' THEN NEW.recipient_user_id END);
+  END CASE;
+  RETURN NULL;
+END;
+$function$;

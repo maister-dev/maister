@@ -2991,11 +2991,11 @@ paths:
         projects and that set changes while they watch. There is no parameter
         naming a user.
 
-        A server-side poll of DURABLE read models pushed as SSE. It never writes
-        run state, never resolves a HITL deferred and never advances a read
-        cursor. Project visibility is RE-ESTABLISHED on every poll, so a project
-        that leaves the reader's reach mid-stream stops producing frames without
-        a reconnect.
+        Committed PostgreSQL changes wake a shared listener. Before each
+        refresh the server rechecks the reader's authority, reads the current
+        counters and filters activity by visible project. Deadlines wake the
+        stream when waits become overdue or first-visit activity expires.
+        Idle heartbeats run entirely on the web server.
 
         Tick frames carry the current counters and tell the client which
         surfaces to refetch. A client can watch one exact proposal by providing
@@ -3025,6 +3025,12 @@ paths:
             Query-string fallback for `Last-Event-ID`, same canonical decimal
             form. An unusable value yields a snapshot rather than an error.
           schema: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        - name: resync
+          in: query
+          description: >-
+            Set to 1 with a cursor after losing an established connection.
+            One authorized tick invalidates all regions even if counts match.
+          schema: { type: string, enum: ["1"] }
         - name: decisions
           in: query
           required: false

@@ -32,6 +32,7 @@ let db: NodePgDatabase;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
+let getUpdatesCountWithExpiry: typeof import("@/lib/queries/updates").getUpdatesCountWithExpiry;
 let getUpdatesCount: typeof import("@/lib/queries/updates").getUpdatesCount;
 
 const NOW = new Date("2026-09-10T12:00:00.000Z");
@@ -157,7 +158,8 @@ beforeAll(async () => {
     [randomUUID(), fx.project, fx.blockerTask, fx.blockedTask, fx.member],
   );
 
-  ({ getUpdatesCount } = await import("@/lib/queries/updates"));
+  ({ getUpdatesCount, getUpdatesCountWithExpiry } =
+    await import("@/lib/queries/updates"));
 }, 180_000);
 
 afterAll(async () => {
@@ -211,6 +213,36 @@ describe("IT-ATN-03 no cursor row means a bounded window, not all history", () =
     await addActivity(fx.task, fx.project, HOURS_AGO_30);
 
     expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(1);
+  });
+
+  it("wakes when counted activity leaves the rolling window, until the reader saves a cursor", async () => {
+    const mention = await addActivity(fx.task, fx.project, HOURS_AGO_2);
+
+    await addInboxItem(fx.task, fx.project, mention, HOURS_AGO_2);
+    await addActivity(fx.foreignTask, fx.foreignProject, HOURS_AGO_2);
+    await addActivity(fx.task, fx.project, NOW);
+    const expires = new Date("2026-09-11T12:00:00.000Z");
+
+    expect(await getUpdatesCountWithExpiry(fx.member, "member", NOW)).toEqual({
+      count: 2,
+      nextExpiry: expires,
+    });
+    expect(
+      await getUpdatesCountWithExpiry(fx.member, "member", expires),
+    ).toEqual({
+      count: 1,
+      nextExpiry: null,
+    });
+    await pool.query(
+      "insert into user_activity_cursors (user_id, seen_through) values ($1, $2)",
+      [fx.member, HOURS_AGO_30],
+    );
+    expect(
+      await getUpdatesCountWithExpiry(fx.member, "member", expires),
+    ).toEqual({
+      count: 2,
+      nextExpiry: null,
+    });
   });
 
   it("counts everything after the cursor once one exists", async () => {

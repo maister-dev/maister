@@ -83,6 +83,7 @@ export function getDb(): ReturnType<typeof buildClient> {
 /** Notification clients are autocommit and never borrow a query-pool slot. */
 export function createDbNotificationClient(
   applicationName = "maister-run-peek",
+  timeoutMs?: number,
 ): Client {
   if (lifecycle.closing)
     throw new MaisterError(
@@ -93,6 +94,8 @@ export function createDbNotificationClient(
   return new Client({
     connectionString: resolvePostgresDbUrl(),
     application_name: applicationName,
+    connectionTimeoutMillis: timeoutMs,
+    query_timeout: timeoutMs,
   });
 }
 

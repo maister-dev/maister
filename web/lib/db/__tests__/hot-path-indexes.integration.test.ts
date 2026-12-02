@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
-import { type Pool } from "pg";
+import { Client, type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -62,7 +62,12 @@ let projectIds: string[] = [];
 let targetRunId: string;
 let segmentId: string;
 
-vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/db/client", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/db/client")>()),
+  getDb: () => db,
+  createDbNotificationClient: () =>
+    new Client({ connectionString: testDatabase.databaseUrl }),
+}));
 vi.mock("@/lib/authz", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({
