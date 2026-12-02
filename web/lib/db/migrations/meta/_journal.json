@@ -3179,6 +3179,20 @@
       "when": 1796372860352,
       "tag": "0457_stage_d_host_registry",
       "breakpoints": true
+    },
+    {
+      "idx": 458,
+      "version": "7",
+      "when": 1796372860353,
+      "tag": "0458_stage_d_launch_backfill",
+      "breakpoints": true
+    },
+    {
+      "idx": 459,
+      "version": "7",
+      "when": 1796372860354,
+      "tag": "0459_stage_d_validate_launch_requests",
+      "breakpoints": true
     }
   ]
 }

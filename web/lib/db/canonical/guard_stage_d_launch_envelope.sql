@@ -22,18 +22,16 @@ BEGIN
       RAISE EXCEPTION 'Accept the request envelope before inserting its immutable intent'
         USING ERRCODE = '23514', CONSTRAINT = 'task_launch_request_state';
     END IF;
-  ELSIF TG_OP = 'INSERT' THEN
-    -- During coexistence the v1 admission transaction also creates its envelope.
+  ELSE
+    -- Until the backfill reaches this key, an update by a v1 worker can mirror
+    -- its immutable request identity. New v1 writes always mirror immediately.
     INSERT INTO task_launch_requests (
       id, project_id, task_id, principal_kind, principal_id, operation, request_key,
       payload_digest, state, reservation_lane, state_version, policy_version, requested_at
     ) VALUES (
       NEW.id, NEW.project_id, NEW.task_id, NEW.principal_kind, NEW.principal_id, NEW.operation, NEW.request_key,
       NEW.payload_digest, 'accepted', NEW.reservation_lane, NEW.state_version, 1, NEW.accepted_at
-    );
-  ELSE
-    RAISE EXCEPTION 'The task launch request envelope is missing'
-      USING ERRCODE = '23514', CONSTRAINT = 'task_launch_request_identity';
+    ) ON CONFLICT (id) DO NOTHING;
   END IF;
   RETURN NEW;
 END;

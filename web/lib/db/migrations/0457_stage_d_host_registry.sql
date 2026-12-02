@@ -260,18 +260,8 @@ WHERE h.capabilities ? 'workspaceProtocol'
   )
 ON CONFLICT (assignment_id) DO NOTHING;
 --> statement-breakpoint
--- Stop the old write path between copying rows and installing its mirror.
-LOCK TABLE task_launch_intents IN SHARE ROW EXCLUSIVE MODE;
---> statement-breakpoint
-INSERT INTO task_launch_requests (
-  id, project_id, task_id, principal_kind, principal_id, operation, request_key,
-  payload_digest, state, reservation_lane, state_version, policy_version, requested_at
-)
-SELECT id, project_id, task_id, principal_kind, principal_id, operation, request_key,
-       payload_digest, 'accepted', reservation_lane, state_version, 1, accepted_at
-FROM task_launch_intents;
---> statement-breakpoint
-ALTER TABLE "task_launch_intents" ADD CONSTRAINT "task_launch_intents_id_task_launch_requests_id_fk" FOREIGN KEY ("id") REFERENCES "public"."task_launch_requests"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE task_launch_intents ADD CONSTRAINT task_launch_intents_id_task_launch_requests_id_fk
+FOREIGN KEY (id) REFERENCES task_launch_requests(id) ON DELETE RESTRICT NOT VALID;
 --> statement-breakpoint
 CREATE FUNCTION guard_stage_d_launch_envelope() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE envelope task_launch_requests%ROWTYPE;
@@ -294,18 +284,16 @@ BEGIN
       RAISE EXCEPTION 'Accept the request envelope before inserting its immutable intent'
         USING ERRCODE = '23514', CONSTRAINT = 'task_launch_request_state';
     END IF;
-  ELSIF TG_OP = 'INSERT' THEN
-    -- During coexistence the v1 admission transaction also creates its envelope.
+  ELSE
+    -- Until the backfill reaches this key, an update by a v1 worker can mirror
+    -- its immutable request identity. New v1 writes always mirror immediately.
     INSERT INTO task_launch_requests (
       id, project_id, task_id, principal_kind, principal_id, operation, request_key,
       payload_digest, state, reservation_lane, state_version, policy_version, requested_at
     ) VALUES (
       NEW.id, NEW.project_id, NEW.task_id, NEW.principal_kind, NEW.principal_id, NEW.operation, NEW.request_key,
       NEW.payload_digest, 'accepted', NEW.reservation_lane, NEW.state_version, 1, NEW.accepted_at
-    );
-  ELSE
-    RAISE EXCEPTION 'The task launch request envelope is missing'
-      USING ERRCODE = '23514', CONSTRAINT = 'task_launch_request_identity';
+    ) ON CONFLICT (id) DO NOTHING;
   END IF;
   RETURN NEW;
 END;

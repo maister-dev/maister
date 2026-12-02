@@ -5954,6 +5954,14 @@ table task_launch_intents {
   }
 }
 
+table task_launch_request_backfill {
+  id text [pk, not null]
+  after_intent_id text
+  scanned bigint [not null, default: `0`]
+  complete boolean [not null, default: false]
+  completed_at "timestamp with time zone"
+}
+
 table task_launch_requests {
   id text [pk, not null]
   project_id text [not null]

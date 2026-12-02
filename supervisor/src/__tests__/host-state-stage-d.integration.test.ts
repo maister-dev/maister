@@ -1,4 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,11 +10,40 @@ import { expect, it } from "vitest";
 import { HOST_STATE_FILE, openHostState } from "../host-state";
 
 it("upgrades a main-line host store and reopens the same identity and assignment fence", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "maister-stage-d-host-"));
+  const root = await mkdtemp(join(tmpdir(), "maister-stage-d-host-"));
+  const stateDir = join(root, "host-state");
   try {
     const existing = openHostState({ stateDir });
     const hostKey = existing.hostKey;
     existing.setFence("run", "assignment", 1);
+    const workspacePath = join(root, "retained-workspace");
+    await mkdir(workspacePath);
+    const dirtyFile = join(workspacePath, "dirty.txt");
+    execFileSync("git", ["-C", workspacePath, "init", "-q"]);
+    await writeFile(dirtyFile, "staged version\n");
+    execFileSync("git", ["-C", workspacePath, "add", "--", "dirty.txt"]);
+    const dirtyBytes = Buffer.from(
+      "unsaved changes from the retained workspace\n",
+    );
+    await writeFile(dirtyFile, dirtyBytes);
+    const digest = (bytes: Buffer) =>
+      createHash("sha256").update(bytes).digest("hex");
+    const workspace = {
+      id: "ws_" + "a".repeat(32),
+      runId: "run",
+      projectSlug: "stage-d-upgrade",
+      kind: "directory",
+      path: workspacePath,
+      realPath: workspacePath,
+      repoPath: null,
+      runDir: join(root, "run"),
+      contextMounts: null,
+      adoptedAt: new Date().toISOString(),
+      releasedAt: null,
+    };
+    existing.insertWorkspace(workspace);
+    const originalWorkspace = existing.getWorkspace(workspace.id);
+    expect(originalWorkspace).toMatchObject(workspace);
     existing.close();
     using predecessor = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
     predecessor.exec(
@@ -32,13 +63,20 @@ it("upgrades a main-line host store and reopens the same identity and assignment
     const reopened = openHostState({ stateDir });
     expect(reopened.storeId).toBe(storeId);
     expect(reopened.hostKey).toBe(hostKey);
+    expect(reopened.getWorkspace(workspace.id)).toEqual(originalWorkspace);
+    expect(digest(await readFile(dirtyFile))).toBe(digest(dirtyBytes));
+    expect(
+      execFileSync("git", ["-C", workspacePath, "status", "--short"], {
+        encoding: "utf8",
+      }),
+    ).toContain("AM dirty.txt");
     reopened.close();
 
     expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
       user_version: 24,
     });
   } finally {
-    await rm(stateDir, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 

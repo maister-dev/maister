@@ -4016,6 +4016,21 @@ export const executionCommands = pgTable(
   }),
 );
 
+export const taskLaunchRequestBackfill = pgTable(
+  "task_launch_request_backfill",
+  {
+    id: text("id").primaryKey(),
+    afterIntentId: text("after_intent_id"),
+    scanned: bigint("scanned", { mode: "bigint" }).notNull().default(sql`0`),
+    complete: boolean("complete").notNull().default(false),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    singleton: check("task_launch_request_backfill_singleton_ck", sql`${t.id} = 'singleton'`),
+    state: check("task_launch_request_backfill_state_ck", sql`${t.scanned} >= 0 AND ${t.complete} = (${t.completedAt} IS NOT NULL)`),
+  }),
+);
+
 export const taskLaunchRequests = pgTable(
   "task_launch_requests",
   {

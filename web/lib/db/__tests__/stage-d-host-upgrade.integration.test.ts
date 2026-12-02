@@ -6,6 +6,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { expect, it } from "vitest";
 
@@ -14,6 +16,12 @@ import {
   findPendingMigrations,
 } from "@/lib/db/check-migrations";
 import { createMigrationRootBefore } from "@/lib/db/m43-cutover-migration-root";
+import { pgErrorOf } from "@/lib/db/pg-error";
+import {
+  backfillStageDLaunchRequestPage,
+  STAGE_D_LAUNCH_REQUEST_VALIDATION,
+} from "@/lib/db/stage-d-launch-backfill";
+import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
 import {
   acceptAutomaticTaskLaunch,
   taskLaunchSettingsToken,
@@ -87,6 +95,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
   });
   const migrationsFolder = resolve("lib/db/migrations");
   let predecessorRoot: string | null = null;
+  let expansionRoot: string | null = null;
   let worktreeRoot: string | null = null;
 
   try {
@@ -98,53 +107,59 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     await declareCurrentTestDatabaseWriter(fixture);
     worktreeRoot = await mkdtempReal("maister-stage-d-launch-history-");
     const launchFixture = await seedTaskLaunchFixture(fixture, worktreeRoot);
-    const taskId = randomUUID();
-    await fixture.pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, runner_id, launch_intent)
-       VALUES ($1, $2, 1, 'Stage D retained intent', 'Preserve the frozen input', $3, $4, 'triage_then_launch')`,
-      [
-        taskId,
-        launchFixture.projectId,
-        launchFixture.flowId,
-        launchFixture.runnerId,
-      ],
-    );
-    const qualification = await prepareTaskQualification(fixture.db, {
-      projectId: launchFixture.projectId,
-      taskId,
-      author: {
-        kind: "user",
-        identity: launchFixture.userId,
-        userId: launchFixture.userId,
-      },
-      request: {
-        requestKey: randomUUID(),
-        expectedInputRevision: 1,
-        expectedQualificationRevision: null,
-        qualification: qualificationFixture(),
-        enqueue: true,
-      },
-    });
-    await fixture.db.transaction(qualification.apply);
-    const {
-      rows: [task],
-    } = await fixture.pool.query<{ revision: number }>(
-      "SELECT revision FROM tasks WHERE id = $1",
-      [taskId],
-    );
-    const requestKey = randomUUID();
-    const intent = await acceptAutomaticTaskLaunch(
-      fixture.db,
-      {
-        taskId,
-        expectedTaskRevision: task.revision,
-        expectedSettingsToken: await taskLaunchSettingsToken(
-          fixture.db,
+    async function acceptLegacyIntent(number: number) {
+      const taskId = randomUUID();
+      await fixture.pool.query(
+        `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, runner_id, launch_intent)
+         VALUES ($1, $2, $5, 'Stage D retained intent', 'Preserve the frozen input', $3, $4, 'triage_then_launch')`,
+        [
           taskId,
-        ),
-      },
-      requestKey,
-    );
+          launchFixture.projectId,
+          launchFixture.flowId,
+          launchFixture.runnerId,
+          number,
+        ],
+      );
+      const qualification = await prepareTaskQualification(fixture.db, {
+        projectId: launchFixture.projectId,
+        taskId,
+        author: {
+          kind: "user",
+          identity: launchFixture.userId,
+          userId: launchFixture.userId,
+        },
+        request: {
+          requestKey: randomUUID(),
+          expectedInputRevision: 1,
+          expectedQualificationRevision: null,
+          qualification: qualificationFixture(),
+          enqueue: true,
+        },
+      });
+      await fixture.db.transaction(qualification.apply);
+      const {
+        rows: [task],
+      } = await fixture.pool.query<{ revision: number }>(
+        "SELECT revision FROM tasks WHERE id = $1",
+        [taskId],
+      );
+      const requestKey = randomUUID();
+      const intent = await acceptAutomaticTaskLaunch(
+        fixture.db,
+        {
+          taskId,
+          expectedTaskRevision: task.revision,
+          expectedSettingsToken: await taskLaunchSettingsToken(
+            fixture.db,
+            taskId,
+          ),
+        },
+        requestKey,
+      );
+      return { intent, requestKey };
+    }
+
+    const { intent, requestKey } = await acceptLegacyIntent(1);
     const frozenIntent = async () =>
       (
         await fixture.pool.query(
@@ -220,6 +235,20 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
         "a".repeat(64),
       ],
     );
+    await fixture.db.transaction(async (tx) => {
+      await declareExecutionHostRegistryWriter(tx);
+      await tx.execute(sql`
+        INSERT INTO execution_hosts (id, host_key, kind, display_name, transport, retired_at)
+        VALUES (${randomUUID()}, 'eh_stage_d_peer', 'local_direct',
+                'Configured peer', '{"kind":"local_direct","role":"secondary"}', NULL),
+               (${randomUUID()}, 'eh_stage_d_retired', 'local_direct',
+                'Retired host', '{"kind":"local_direct"}', now())
+      `);
+    });
+    const registry = async () =>
+      (await fixture.pool.query("SELECT * FROM execution_hosts ORDER BY id"))
+        .rows;
+    const originalRegistry = await registry();
     // A legacy worker could skip the debit whenever its capacity feature was not configured.
     await fixture.pool.query("DELETE FROM execution_host_slot_reservations");
     const retained = async () => {
@@ -253,6 +282,42 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       ).rows[0],
     ).toEqual({ name: null });
 
+    expansionRoot = await createMigrationRootBefore(
+      migrationsFolder,
+      STAGE_D_LAUNCH_REQUEST_VALIDATION,
+    );
+    await migrate(fixture.db, { migrationsFolder: expansionRoot });
+    const worker = await fixture.pool.connect();
+    try {
+      await expect(
+        backfillStageDLaunchRequestPage(drizzle(worker), 1),
+      ).resolves.toEqual({
+        afterIntentId: intent.intentId,
+        scanned: "1",
+        complete: false,
+      });
+      // v1 admissions remain authoritative even when their ID lands before
+      // the current cursor. The mirror must commit in the admission itself.
+      const late = await acceptLegacyIntent(2);
+      expect(
+        (
+          await fixture.pool.query(
+            "SELECT request_key, policy_version FROM task_launch_requests WHERE id = $1",
+            [late.intent.intentId],
+          )
+        ).rows,
+      ).toEqual([{ request_key: late.requestKey, policy_version: 1 }]);
+      const comesAfter = late.intent.intentId > intent.intentId;
+      await expect(
+        backfillStageDLaunchRequestPage(fixture.db, 10),
+      ).resolves.toEqual({
+        afterIntentId: comesAfter ? late.intent.intentId : intent.intentId,
+        scanned: comesAfter ? "2" : "1",
+        complete: true,
+      });
+    } finally {
+      worker.release();
+    }
     await migrate(fixture.db, { migrationsFolder });
     await migrate(fixture.db, { migrationsFolder });
     await expect(findPendingMigrations(fixture.db)).resolves.toEqual([]);
@@ -262,6 +327,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     await assertPredecessorCannotBoot(fixture.databaseUrl, predecessorRoot);
 
     expect(await retained()).toEqual(before);
+    expect(await registry()).toEqual(originalRegistry);
     expect(await frozenIntent()).toEqual(beforeIntent);
     expect(
       (
@@ -278,13 +344,19 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
         )
       ).rows,
     ).toEqual([{ assignment_id: acceptedAssignment }]);
-    await expect(
-      fixture.pool.query(
-        `INSERT INTO execution_hosts (id, host_key, kind, display_name, transport)
-       VALUES ($1, 'eh_stage_d_outbound', 'outbound', 'Outbound', '{"kind":"outbound"}')`,
-        [randomUUID()],
-      ),
-    ).rejects.toMatchObject({
+    const rejectedWriter = await fixture.db
+      .transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        await tx.execute(sql`
+        INSERT INTO execution_hosts (id, host_key, kind, display_name, transport)
+        VALUES (${randomUUID()}, 'eh_stage_d_outbound', 'outbound', 'Outbound', '{"kind":"outbound"}')
+      `);
+      })
+      .then(
+        () => null,
+        (error: unknown) => pgErrorOf(error),
+      );
+    expect(rejectedWriter).toMatchObject({
       code: "23514",
       constraint: "stage_d_host_registry_writer",
     });
@@ -292,6 +364,8 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     await fixture.stop();
     if (predecessorRoot)
       await rm(predecessorRoot, { recursive: true, force: true });
+    if (expansionRoot)
+      await rm(expansionRoot, { recursive: true, force: true });
     if (worktreeRoot) await rm(worktreeRoot, { recursive: true, force: true });
   }
 }, 180_000);
