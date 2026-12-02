@@ -200,11 +200,33 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const hostKey = "eh_" + randomUUID();
     const storeId = randomUUID();
     const workloadSocket = join(root, "host.sock");
+    let holdDiagnostics = false;
+    let diagnosticEntered: () => void = () => {};
+    let diagnosticClosed: () => void = () => {};
+    const heldDiagnostic = new Promise<void>((resolve) => {
+      diagnosticEntered = resolve;
+    });
+    const closedDiagnostic = new Promise<void>((resolve) => {
+      diagnosticClosed = resolve;
+    });
     const workload = httpServer((request, response) => {
-      response.writeHead(request.url === "/_workload/identity" ? 200 : 404);
-      response.end(
-        JSON.stringify({ hostKey, storeId, bootId: "fixture-boot" }),
-      );
+      if (request.url === "/_workload/identity") {
+        response.end(
+          JSON.stringify({ hostKey, storeId, bootId: "fixture-boot" }),
+        );
+        return;
+      }
+      if (request.url === "/diagnostics?refresh=1") {
+        if (holdDiagnostics) {
+          response.once("close", diagnosticClosed);
+          diagnosticEntered();
+          return;
+        }
+        response.end(JSON.stringify({ host: hostKey, probe: "fresh" }));
+        return;
+      }
+      response.writeHead(404);
+      response.end();
     });
     servers.push(workload);
     workload.listen(workloadSocket);
@@ -308,6 +330,26 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         { cause: error },
       );
     }
+    const { GET: diagnostics } =
+      await import("@/app/api/admin/execution-hosts/[id]/diagnostics/route");
+    const { registerApplicationLifecycle } =
+      await import("@/lib/server-lifecycle");
+    registerApplicationLifecycle({
+      quiesce: () => {},
+      drain: gateway.shutdown,
+      readExecutionHost: gateway.read,
+    });
+    const probe = await diagnostics(
+      new Request(
+        origin +
+          "/api/admin/execution-hosts/" +
+          receipt.hostId +
+          "/diagnostics?refresh=1",
+      ),
+      { params: Promise.resolve({ id: receipt.hostId }) },
+    );
+    expect(probe.status).toBe(200);
+    expect(await probe.json()).toEqual({ host: hostKey, probe: "fresh" });
     await expect(run(["rotate"], certFile)).rejects.toMatchObject({
       stderr: expect.stringContaining(
         "Enrollment HTTPS credentials/rotate failed",
@@ -343,9 +385,22 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       slots: 2,
       hostId: receipt.hostId,
     });
+    holdDiagnostics = true;
+    const heldRead = diagnostics(
+      new Request(
+        origin +
+          "/api/admin/execution-hosts/" +
+          receipt.hostId +
+          "/diagnostics?refresh=1",
+      ),
+      { params: Promise.resolve({ id: receipt.hostId }) },
+    );
+    await heldDiagnostic;
     expect(JSON.parse((await run(["unpair"], certFile)).stdout)).toEqual({
       kind: "unpaired",
     });
+    expect((await heldRead).status).toBe(503);
+    await closedDiagnostic;
     expect(unpairStatuses).toEqual([200, 200]);
     expect(JSON.parse((await run(["status"])).stdout)).toMatchObject({
       enrollment: "unpaired",

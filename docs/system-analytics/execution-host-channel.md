@@ -18,6 +18,8 @@ Migration [0441](../../web/lib/db/migrations/0441_stage_d_session_offers.sql) pe
 
 Migration [0443](../../web/lib/db/migrations/0443_stage_d_wss_attachment_fence.sql) binds a WSS offer to the gateway that accepted the socket. Signed activation claims the host's delivery row and records the negotiated version with its generation. A competing socket receives a duplicate-host refusal. A signed retry recovers the original live lease even if another gateway has since attached a candidate.
 
+The first WSS operation profile negotiates health, capabilities and diagnostics. Web checks the lease before dispatch and before returning a reply. The connector accepts only the named operations and sends them to the workload's private Unix socket. Disconnect cancels its in-flight reads. Administrative reads require a current global administrator session.
+
 ## Process flows
 
 The live host prefers WSS and can switch to HTTPS after authenticated same-origin negotiation establishes an upgrade-only refusal. It keeps one receive outstanding during execution. Both modes prioritize cancellation, human input and receipts over bulk traffic. A reconnect first reconciles the committed command ID and payload digest, then resumes events and acknowledges contiguous progress. Byte ranges use a bounded data lane under the applicable authorization and integrity contract.

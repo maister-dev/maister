@@ -2,6 +2,11 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Db } from "@/lib/execution-host/db";
 import type { WssAttachment } from "@/lib/execution-host/enrollment/session-lease";
+import type {
+  ExecutionHostRead,
+  ExecutionHostReadCommand,
+  ExecutionHostReadResult,
+} from "../../../../runtime/execution-host-reads";
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { STATUS_CODES } from "node:http";
@@ -9,21 +14,42 @@ import { STATUS_CODES } from "node:http";
 import pino from "pino";
 import { WebSocket, WebSocketServer } from "ws";
 
+import {
+  decodeControlJson,
+  HOST_CONTROL_MAX_BYTES,
+  readReply,
+} from "../../../../runtime/execution-host-reads";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import {
   attachWssOffer,
   closeWssAttachment,
+  readActiveWssLease,
   renewWssAttachment,
   wssAttachmentStatus,
 } from "@/lib/execution-host/enrollment/session-lease";
+import { MaisterError } from "@/lib/errors";
 import { EXECUTION_HOST_WSS_PATH } from "@/lib/server-lifecycle";
 
 const log = pino({ name: "execution-host-wss-gateway" });
 const maxSockets = 256;
+const maxReadsPerSocket = 16;
 const controlProtocol = "maister.execution-host.v1";
 const attachmentHeader = "X-Maister-Attachment-Id";
+
+type PendingRead = {
+  command: ExecutionHostReadCommand;
+  resolve: (result: ExecutionHostReadResult) => void;
+  reject: (error: Error) => void;
+  deadline: NodeJS.Timeout;
+};
+
+function unavailable(reason: string, message: string): MaisterError {
+  return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
+    details: { reason },
+  });
+}
 
 async function rejectUpgrade(socket: Duplex, error: unknown): Promise<void> {
   const response = enrollmentError(error, "session");
@@ -40,12 +66,16 @@ export function createExecutionHostWssGateway(db: Db) {
   const gatewayId = randomUUID();
   const handshakes = new WeakMap<IncomingMessage, WssAttachment>();
   const connections = new Set<Duplex>();
+  const readers = new Map<
+    string,
+    { socket: WebSocket; pending: Map<string, PendingRead> }
+  >();
   const cleanups = new Set<Promise<void>>();
   let draining = false;
   const server = new WebSocketServer({
     noServer: true,
     perMessageDeflate: false,
-    maxPayload: 1024 * 1024,
+    maxPayload: HOST_CONTROL_MAX_BYTES,
     handleProtocols: (protocols) =>
       protocols.has(controlProtocol) ? controlProtocol : false,
   });
@@ -72,6 +102,8 @@ export function createExecutionHostWssGateway(db: Db) {
   }
 
   function monitor(socket: WebSocket, attachment: WssAttachment): void {
+    const pending = new Map<string, PendingRead>();
+    readers.set(attachment.attachmentId, { socket, pending });
     let checking = false;
     let renewing = false;
     let expectedPong: Buffer | undefined;
@@ -122,9 +154,58 @@ export function createExecutionHostWssGateway(db: Db) {
           renewing = false;
         });
     });
-    socket.on("message", () =>
-      socket.close(1003, "Execution frames are not negotiated"),
-    );
+    socket.on("message", (data, binary) => {
+      void (async () => {
+        if (binary)
+          throw new Error("The execution control lane requires JSON text");
+        const frame = readReply(decodeControlJson(data));
+        const waiting = pending.get(frame.correlationId);
+        if (!waiting) {
+          log.debug(
+            { correlationId: frame.correlationId },
+            "ignored late execution host reply",
+          );
+          return;
+        }
+        if (
+          frame.sessionId !== waiting.command.sessionId ||
+          frame.generation !== waiting.command.generation ||
+          frame.payload.operation !== waiting.command.payload.operation
+        )
+          throw new Error(
+            "Execution host reply did not match the dispatched read",
+          );
+        const authority = await readActiveWssLease(
+          db,
+          attachment.hostId,
+          gatewayId,
+        );
+        if (pending.get(frame.correlationId) !== waiting) return;
+        pending.delete(frame.correlationId);
+        clearTimeout(waiting.deadline);
+        if (
+          !authority ||
+          authority.sessionId !== frame.sessionId ||
+          authority.generation.toString() !== frame.generation
+        )
+          waiting.reject(
+            unavailable(
+              "execution_host_lease_changed",
+              "Execution host authority changed during the request",
+            ),
+          );
+        else waiting.resolve(frame.payload.result);
+      })().catch((error: unknown) => {
+        log.warn(
+          {
+            attachmentId: attachment.attachmentId,
+            errorType: error instanceof Error ? error.name : "unknown",
+          },
+          "execution host read reply rejected",
+        );
+        socket.close(1008, "Execution reply rejected");
+      });
+    });
     socket.on("error", (error: unknown) => {
       log.warn(
         {
@@ -135,8 +216,90 @@ export function createExecutionHostWssGateway(db: Db) {
       );
     });
     socket.once("close", () => {
+      readers.delete(attachment.attachmentId);
+      for (const read of pending.values()) {
+        clearTimeout(read.deadline);
+        read.reject(
+          unavailable(
+            "execution_host_disconnected",
+            "Execution host disconnected before replying",
+          ),
+        );
+      }
+      pending.clear();
       clearInterval(observe);
       clearInterval(ping);
+    });
+  }
+
+  async function read(
+    hostId: string,
+    request: ExecutionHostRead,
+  ): Promise<ExecutionHostReadResult> {
+    if (draining)
+      throw unavailable(
+        "execution_host_gateway_draining",
+        "Execution host gateway is shutting down",
+      );
+    const lease = await readActiveWssLease(db, hostId, gatewayId);
+    if (draining)
+      throw unavailable(
+        "execution_host_gateway_draining",
+        "Execution host gateway is shutting down",
+      );
+    const reader = lease?.attachmentId
+      ? readers.get(lease.attachmentId)
+      : undefined;
+    if (!lease || !reader || reader.socket.readyState !== WebSocket.OPEN)
+      throw unavailable(
+        "execution_host_gateway_unavailable",
+        "The host has no live read channel on this Web instance",
+      );
+    if (!lease.effectiveOperations.includes(request.operation))
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The host did not negotiate this read operation",
+      );
+    if (
+      reader.pending.size >= maxReadsPerSocket ||
+      reader.socket.bufferedAmount > HOST_CONTROL_MAX_BYTES
+    )
+      throw unavailable(
+        "execution_host_read_pressure",
+        "The host has too many pending reads",
+      );
+    const correlationId = randomUUID();
+    const command: ExecutionHostReadCommand = {
+      kind: "command",
+      sessionId: lease.sessionId,
+      generation: lease.generation.toString(),
+      correlationId,
+      payload: request,
+    };
+    return new Promise((resolve, reject) => {
+      const deadline = setTimeout(
+        () => {
+          reader.pending.delete(correlationId);
+          reject(
+            unavailable(
+              "execution_host_read_timeout",
+              "Execution host read timed out",
+            ),
+          );
+        },
+        request.operation === "diagnostics" ? 15_000 : 5_000,
+      );
+      reader.pending.set(correlationId, { command, resolve, reject, deadline });
+      reader.socket.send(JSON.stringify(command), (error) => {
+        if (!error || !reader.pending.delete(correlationId)) return;
+        clearTimeout(deadline);
+        reject(
+          unavailable(
+            "execution_host_read_send_failed",
+            "Execution host read could not be delivered",
+          ),
+        );
+      });
     });
   }
 
@@ -214,5 +377,5 @@ export function createExecutionHostWssGateway(db: Db) {
       for (const socket of connections) socket.destroy();
     }
   }
-  return { upgrade, shutdown };
+  return { upgrade, shutdown, read };
 }

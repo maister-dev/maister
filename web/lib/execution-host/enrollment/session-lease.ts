@@ -5,7 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../../runtime/command-json";
@@ -17,6 +17,7 @@ import {
   executionHostObservations,
   executionHostSessionOffers,
   executionHosts,
+  users,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 
@@ -328,6 +329,7 @@ export async function wssAttachmentStatus(
   } = await db.execute<{ status: "active" | "pending" | "closed" }>(sql`
     SELECT CASE
       WHEN h.credential_revoked_at IS NOT NULL THEN 'closed'
+      WHEN h.owner_user_id IS NOT NULL AND owner.account_status IS DISTINCT FROM 'active' THEN 'closed'
       WHEN lease.session_id IS NOT NULL THEN
         CASE WHEN lease.closed_at IS NULL AND lease.expires_at > statement_timestamp()
              AND active_key.state = 'active' THEN 'active' ELSE 'closed' END
@@ -335,6 +337,7 @@ export async function wssAttachmentStatus(
            AND offered_key.state = 'active' THEN 'pending'
       ELSE 'closed' END AS status
     FROM execution_host_enrollments h
+    LEFT JOIN users owner ON owner.id = h.owner_user_id
     LEFT JOIN execution_host_delivery lease ON lease.host_id = h.host_id
       AND lease.gateway_id = ${attachment.gatewayId} AND lease.attachment_id = ${attachment.attachmentId}
     LEFT JOIN execution_host_credentials active_key ON active_key.host_id = lease.host_id
@@ -346,6 +349,58 @@ export async function wssAttachmentStatus(
     WHERE h.host_id = ${attachment.hostId}
   `);
   return result?.status ?? "closed";
+}
+
+export async function readActiveWssLease(
+  db: Db,
+  hostId: string,
+  gatewayId: string,
+): Promise<
+  | Pick<
+      Delivery,
+      "sessionId" | "generation" | "attachmentId" | "effectiveOperations"
+    >
+  | undefined
+> {
+  const [lease] = await db
+    .select({
+      sessionId: executionHostDelivery.sessionId,
+      generation: executionHostDelivery.generation,
+      attachmentId: executionHostDelivery.attachmentId,
+      effectiveOperations: executionHostDelivery.effectiveOperations,
+    })
+    .from(executionHostDelivery)
+    .innerJoin(
+      executionHostEnrollments,
+      eq(executionHostEnrollments.hostId, executionHostDelivery.hostId),
+    )
+    .innerJoin(
+      executionHostCredentials,
+      and(
+        eq(executionHostCredentials.hostId, executionHostDelivery.hostId),
+        eq(
+          executionHostCredentials.generation,
+          executionHostDelivery.credentialGeneration,
+        ),
+      ),
+    )
+    .leftJoin(users, eq(users.id, executionHostEnrollments.ownerUserId))
+    .where(
+      and(
+        eq(executionHostDelivery.hostId, hostId),
+        eq(executionHostDelivery.gatewayId, gatewayId),
+        eq(executionHostDelivery.mode, "wss"),
+        isNull(executionHostDelivery.closedAt),
+        isNull(executionHostEnrollments.credentialRevokedAt),
+        eq(executionHostCredentials.state, "active"),
+        or(
+          isNull(executionHostEnrollments.ownerUserId),
+          eq(users.accountStatus, "active"),
+        ),
+        sql`${executionHostDelivery.expiresAt} > statement_timestamp()`,
+      ),
+    );
+  return lease;
 }
 
 export async function renewWssAttachment(
@@ -362,6 +417,9 @@ export async function renewWssAttachment(
       AND lease.attachment_id = ${attachment.attachmentId}
       AND lease.closed_at IS NULL AND lease.expires_at > statement_timestamp()
       AND host.host_id = lease.host_id AND host.credential_revoked_at IS NULL
+      AND (host.owner_user_id IS NULL OR EXISTS (
+        SELECT 1 FROM users owner WHERE owner.id = host.owner_user_id AND owner.account_status = 'active'
+      ))
       AND credential.host_id = lease.host_id AND credential.generation = lease.credential_generation
       AND credential.state = 'active'
   `);

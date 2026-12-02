@@ -29609,6 +29609,48 @@ paths:
             type: string
             minLength: 1
             maxLength: 256
+  /api/admin/execution-hosts/{id}/diagnostics:
+    get:
+      operationId: stageDReadHostDiagnostics
+      summary: Read a negotiated host diagnostic operation
+      description: Requires an active administrator session and a live execution host channel that negotiated the operation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: view
+          in: query
+          schema:
+            type: string
+            enum: [diagnostics, health, capabilities]
+            default: diagnostics
+        - name: refresh
+          in: query
+          description: Force a fresh diagnostics read. Applies to the diagnostics view.
+          schema:
+            type: string
+            enum: ["1"]
+      responses:
+        "200":
+          description: Private response for the selected supervisor view
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                description: The object returned by the supervisor endpoint for the selected diagnostic view.
+        "400":
+          description: Invalid identifier or diagnostic selection
+        "401":
+          description: Session required
+        "403":
+          description: Active administrator required
+        "503":
+          description: Diagnostic operation or channel temporarily unavailable
   /api/admin/execution-hosts/{id}/revoke:
     parameters:
       - name: id

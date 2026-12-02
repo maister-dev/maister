@@ -15,6 +15,7 @@ import {
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../../runtime/execution-host-hello";
+import { executionHostReadOperations } from "../../../../runtime/execution-host-reads";
 import {
   executionHostDelivery,
   executionHostObservations,
@@ -209,7 +210,12 @@ export async function prepareSessionOffer(
       hello,
       helloDigest,
       wireVersion,
-      effectiveOperations: [],
+      effectiveOperations:
+        mode === "wss"
+          ? executionHostReadOperations.filter((operation) =>
+              hello.capabilities.includes(operation),
+            )
+          : [],
       attachmentId: null,
       gatewayId: null,
       expiresAt: new Date(now.getTime() + offerLifetimeMs),

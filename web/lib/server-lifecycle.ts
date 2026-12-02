@@ -1,5 +1,9 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import type {
+  ExecutionHostRead,
+  ExecutionHostReadResult,
+} from "../../runtime/execution-host-reads";
 
 export const EXECUTION_HOST_WSS_PATH = "/api/execution-host/v1/channel";
 
@@ -11,6 +15,10 @@ export type ApplicationLifecycle = Readonly<{
     socket: Duplex,
     head: Buffer,
   ) => Promise<void>;
+  readExecutionHost?: (
+    hostId: string,
+    request: ExecutionHostRead,
+  ) => Promise<ExecutionHostReadResult>;
 }>;
 
 // Next bundles instrumentation separately from the production server entrypoint.

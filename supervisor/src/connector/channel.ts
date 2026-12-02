@@ -24,6 +24,7 @@ import {
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../runtime/execution-host-hello";
+import { executionHostReadOperations } from "../../../runtime/execution-host-reads";
 import { readInstalledSupervisorRelease } from "../release-manifest";
 
 import {
@@ -36,6 +37,7 @@ import {
   workloadIdentity,
 } from "./enrollment";
 import { observeProcessEnvironment } from "./environment";
+import { bindWorkloadReads } from "./read-dispatch";
 import { connectorDirectory, readConnectorState } from "./state";
 
 const log = pino({ name: "execution-host-connector" });
@@ -217,7 +219,7 @@ export async function runConnectorChannel(): Promise<void> {
           bootId: workload.bootId,
           observationId: randomUUID(),
           supportedWireVersions: SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
-          capabilities: [],
+          capabilities: executionHostReadOperations,
           ownerSlots: state.paused ? 0 : state.slots,
           daemonEnvironment,
           ...(workload.executionEnvironment
@@ -259,17 +261,17 @@ export async function runConnectorChannel(): Promise<void> {
               .export({ type: "spki", format: "der" })
               .toString("base64url"),
           };
-          const active = activeShape.parse(
-            await signedSessionRequest(
-              enrollment.origin,
-              scope,
-              enrollment.privateKey,
-              activation,
-              createHash("sha256")
-                .update(canonicalCommandJson(activation))
-                .digest("hex"),
-            ),
-          );
+          const ready = signedSessionRequest(
+            enrollment.origin,
+            scope,
+            enrollment.privateKey,
+            activation,
+            createHash("sha256")
+              .update(canonicalCommandJson(activation))
+              .digest("hex"),
+          ).then((value) => activeShape.parse(value));
+          bindWorkloadReads(connection.socket, ready);
+          const active = await ready;
           log.info(
             {
               hostId: scope.hostId,
