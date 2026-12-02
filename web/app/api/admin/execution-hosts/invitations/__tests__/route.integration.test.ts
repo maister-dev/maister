@@ -362,7 +362,8 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     await prove(contenders[winnerIndex]),
   );
   expect(recovered.status).toBe(200);
-  expect(await recovered.json()).toEqual(await responses[winnerIndex].json());
+  const credential = await recovered.json();
+  expect(credential).toEqual(await responses[winnerIndex].json());
   const result = await database.pool.query(
     `SELECT h.host_key, e.store_id, c.generation FROM execution_host_invitations i
        JOIN execution_hosts h ON h.id=i.redeemed_host_id
@@ -390,6 +391,47 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       )
     ).status,
   ).toBe(401);
+
+  const { POST: revoke } =
+    await import("@/app/api/admin/execution-hosts/[id]/revoke/route");
+  await database.pool.query(
+    `INSERT INTO execution_host_delivery
+     (host_id,generation,credential_generation,session_id,boot_id,gateway_id,mode,attempt_id,attempt_digest,successor_public_key,last_contact_at,expires_at)
+     VALUES ($1,1,1,$2,'fixture-boot','fixture-gateway','httpsPoll',$3,$4,'fixture-key',now(),now()+interval '1 minute')`,
+    [credential.hostId, randomUUID(), randomUUID(), "a".repeat(64)],
+  );
+  const revokeNow = () =>
+    revoke(
+      new Request(
+        `${origin}/api/admin/execution-hosts/${credential.hostId}/revoke`,
+        {
+          method: "POST",
+          headers: { origin, "if-match": '"1"' },
+        },
+      ),
+      { params: Promise.resolve({ id: credential.hostId }) },
+    );
+  const revoked = await revokeNow();
+  expect(revoked.status).toBe(200);
+  expect(await revoked.json()).toEqual({ revision: "2" });
+  expect(await (await revokeNow()).json()).toEqual({ revision: "2" });
+  const forbidden = await send(
+    enroll,
+    enrollPath,
+    await prove(contenders[winnerIndex]),
+  );
+  expect(forbidden.status).toBe(403);
+  expect(await forbidden.json()).toMatchObject({
+    reason: "credential_revoked",
+  });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT generation, closed_at IS NOT NULL AS closed FROM execution_host_delivery WHERE host_id=$1",
+        [credential.hostId],
+      )
+    ).rows,
+  ).toEqual([{ generation: "1", closed: true }]);
 });
 
 it("issues private instance-bound invitations and fences cancellation through the admin routes", async () => {
