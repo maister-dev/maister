@@ -29,7 +29,7 @@ import {
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../runtime/execution-host-hello";
-import { executionHostReadOperations } from "../../../runtime/execution-host-reads";
+import { executionHostWssOperations } from "../../../runtime/execution-host-control";
 import { readInstalledSupervisorRelease } from "../release-manifest";
 
 import {
@@ -43,7 +43,7 @@ import {
 } from "./enrollment";
 import { observeProcessEnvironment } from "./environment";
 import { runHttpsReadChannel } from "./poll-channel";
-import { bindWorkloadReads } from "./read-dispatch";
+import { bindWorkloadControl } from "./read-dispatch";
 import { connectorDirectory, readConnectorState } from "./state";
 
 const log = pino({ name: "execution-host-connector" });
@@ -305,7 +305,7 @@ export async function runConnectorChannel(): Promise<void> {
           bootId: workload.bootId,
           observationId: randomUUID(),
           supportedWireVersions: SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
-          capabilities: executionHostReadOperations,
+          capabilities: executionHostWssOperations,
           ownerSlots: state.paused ? 0 : state.slots,
           daemonEnvironment,
           ...(workload.executionEnvironment
@@ -401,7 +401,7 @@ export async function runConnectorChannel(): Promise<void> {
               throw new Error("Session activation changed its transport");
             return active;
           });
-          if (connection) bindWorkloadReads(connection.socket, ready);
+          if (connection) bindWorkloadControl(connection.socket, ready);
           const active = await ready;
           log.info(
             {

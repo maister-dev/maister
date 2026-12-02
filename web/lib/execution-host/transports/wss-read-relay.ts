@@ -3,6 +3,7 @@ import "server-only";
 import type { Client } from "pg";
 import type { Db } from "@/lib/execution-host/db";
 import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import type { ExecutionHostRelayOperation } from "../../../../runtime/execution-host-control";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -12,6 +13,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import pino from "pino";
+import { z } from "zod";
 
 import { readCommand } from "../../../../runtime/execution-host-reads";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
@@ -30,6 +32,10 @@ const wakeChannel = EXECUTION_HOST_READ_WAKE_CHANNEL;
 const relayPumpIntervalMs = 1000;
 const maxInFlight = 16;
 type ReadRelay = typeof executionHostReadRelays.$inferSelect;
+const cancelRelaySchema = z.strictObject({
+  operation: z.literal("cancelPrompt"),
+  arguments: z.tuple([z.guid()]),
+});
 
 function refusal(reason: string, message: string): MaisterError {
   return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
@@ -55,6 +61,10 @@ export function createWssReadRelay(
     readLocal: (
       lease: ActiveDeliveryLease,
       request: ExecutionHostRead,
+    ) => Promise<ExecutionHostReadResult>;
+    cancelLocal: (
+      lease: ActiveDeliveryLease,
+      commandId: string,
     ) => Promise<ExecutionHostReadResult>;
     createListener?: () => Client;
   }>,
@@ -117,6 +127,14 @@ export function createWssReadRelay(
       const lease = await readActiveDeliveryLease(db, row.hostId);
       if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
         await report(row, null);
+        return;
+      }
+      const cancellation = cancelRelaySchema.safeParse(row.request);
+      if (cancellation.success) {
+        await report(
+          row,
+          await input.cancelLocal(lease, cancellation.data.arguments[0]),
+        );
         return;
       }
       const parsed = readCommand({
@@ -261,7 +279,7 @@ export function createWssReadRelay(
   async function readAcrossGateways(
     hostId: string,
     scope: ActiveDeliveryLease,
-    read: ExecutionHostRead,
+    read: ExecutionHostRelayOperation,
   ): Promise<ExecutionHostReadResult> {
     if (stopping)
       throw refusal(
@@ -338,7 +356,7 @@ export function createWssReadRelay(
         if (!row || row.state === "failed")
           throw refusal(
             "execution_host_relay_unavailable",
-            "The socket owner could not complete the execution host read",
+            "The socket owner could not complete the execution host operation",
           );
         if (row.state === "done" && row.result) {
           const current = await readActiveDeliveryLease(db, hostId);
@@ -370,7 +388,7 @@ export function createWssReadRelay(
   function request(
     hostId: string,
     scope: ActiveDeliveryLease,
-    read: ExecutionHostRead,
+    read: ExecutionHostRelayOperation,
   ): Promise<ExecutionHostReadResult> {
     const active = readAcrossGateways(hostId, scope, read).finally(() =>
       requests.delete(active),

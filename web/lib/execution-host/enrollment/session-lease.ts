@@ -365,6 +365,7 @@ export async function wssAttachmentStatus(
 
 export type ActiveDeliveryLease = Pick<
   Delivery,
+  | "hostId"
   | "sessionId"
   | "generation"
   | "attachmentId"
@@ -379,6 +380,7 @@ export async function readActiveDeliveryLease(
 ): Promise<ActiveDeliveryLease | undefined> {
   const [lease] = await db
     .select({
+      hostId: executionHostDelivery.hostId,
       sessionId: executionHostDelivery.sessionId,
       generation: executionHostDelivery.generation,
       attachmentId: executionHostDelivery.attachmentId,

@@ -1,6 +1,7 @@
 import type { ExecutionHostDescriptor } from "../../../runtime/execution-host-descriptor";
 import type { ExecutionHostHello } from "../../../runtime/execution-host-hello";
-import type { ExecutionHostRead, ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
+import type { ExecutionHostRelayOperation } from "../../../runtime/execution-host-control";
+import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { OidcSyncedClaimsSummary } from "@/lib/auth/types";
 import type {
   SpaceProposalPayload,
@@ -3483,7 +3484,7 @@ export const executionHostReadRelays = pgTable(
     ownerGatewayId: text("owner_gateway_id").notNull(),
     requesterGatewayId: text("requester_gateway_id").notNull(),
     state: text("state", { enum: ["queued", "running", "done", "failed"] }).notNull().default("queued"),
-    request: jsonb("request").$type<ExecutionHostRead>().notNull(),
+    request: jsonb("request").$type<ExecutionHostRelayOperation>().notNull(),
     result: jsonb("result").$type<ExecutionHostReadResult>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),

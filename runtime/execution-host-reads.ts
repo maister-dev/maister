@@ -1,7 +1,11 @@
-export const executionHostReadOperations = [
+export const executionHostPollReadOperations = [
   "health",
   "capabilities",
   "diagnostics",
+] as const;
+export const executionHostReadOperations = [
+  ...executionHostPollReadOperations,
+  "getCommandReceipt",
 ] as const;
 export type ExecutionHostReadOperation =
   (typeof executionHostReadOperations)[number];
@@ -9,7 +13,8 @@ export type ExecutionHostReadOperation =
 export type ExecutionHostRead =
   | { operation: "health"; arguments: [] }
   | { operation: "capabilities"; arguments: [] }
-  | { operation: "diagnostics"; arguments: [refresh: boolean] };
+  | { operation: "diagnostics"; arguments: [refresh: boolean] }
+  | { operation: "getCommandReceipt"; arguments: [commandId: string] };
 export type ExecutionHostReadResult = Readonly<{
   status: number;
   body: unknown;
@@ -35,8 +40,10 @@ export type ExecutionHostReadReply = ControlContext & {
 export const HOST_CONTROL_MAX_BYTES = 1024 * 1024;
 const identifier = /^[A-Za-z0-9_-]{1,128}$/u;
 const generation = /^[1-9][0-9]{0,18}$/u;
+export const executionHostCommandIdPattern =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 
-function exactRecord(
+export function exactRecord(
   input: unknown,
   keys: readonly string[],
 ): Record<string, unknown> | undefined {
@@ -49,7 +56,7 @@ function exactRecord(
     : undefined;
 }
 
-function controlContext(value: unknown, kind: "command" | "reply") {
+export function controlContext(value: unknown, kind: "command" | "reply") {
   const record = exactRecord(value, [
     "sessionId",
     "generation",
@@ -101,6 +108,17 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
       kind: "command",
       payload: { operation, arguments: [args[0]] },
     };
+  if (
+    operation === "getCommandReceipt" &&
+    args.length === 1 &&
+    typeof args[0] === "string" &&
+    executionHostCommandIdPattern.test(args[0])
+  )
+    return {
+      ...context,
+      kind: "command",
+      payload: { operation, arguments: [args[0]] },
+    };
   throw new Error("Execution-host read operation or arguments unavailable");
 }
 
@@ -112,7 +130,8 @@ export function readReply(value: unknown): ExecutionHostReadReply {
   if (
     operation !== "health" &&
     operation !== "capabilities" &&
-    operation !== "diagnostics"
+    operation !== "diagnostics" &&
+    operation !== "getCommandReceipt"
   )
     throw new Error("Invalid execution-host read reply operation");
   if (

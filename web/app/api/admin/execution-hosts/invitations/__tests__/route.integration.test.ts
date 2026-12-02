@@ -16,8 +16,11 @@ import { promisify } from "node:util";
 import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
+import { sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -254,6 +257,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         upstream.pipe(client).pipe(upstream);
       });
       upstream.once("error", () => client.destroy());
+      client.once("error", () => upstream.destroy());
       client.once("close", () => upstream.destroy());
     });
     proxy.on("connection", (socket) => {
@@ -265,6 +269,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
 
     const hostKey = "eh_" + randomUUID();
     const storeId = randomUUID();
+    const commandId = randomUUID();
+    const cancellationId = randomUUID();
+    const hostSessionId = randomUUID();
+    const cancellationFrames: unknown[] = [];
+    let receiptReads = 0;
     const workloadSocket = join(root, "host.sock");
     let holdDiagnostics = false;
     let diagnosticEntered: () => void = () => {};
@@ -289,6 +298,27 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           return;
         }
         response.end(JSON.stringify({ host: hostKey, probe: "fresh" }));
+        return;
+      }
+      if (request.url?.startsWith("/commands/")) {
+        receiptReads++;
+        response.end(JSON.stringify({ commandId, phase: "completed" }));
+        return;
+      }
+      if (
+        request.method === "POST" &&
+        request.url === `/sessions/${hostSessionId}/cancel`
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          cancellationFrames.push(
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          );
+          response.end(
+            JSON.stringify({ cancelled: true, sessionId: hostSessionId }),
+          );
+        });
         return;
       }
       response.writeHead(404);
@@ -436,6 +466,67 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     );
     expect(probe.status).toBe(200);
     expect(await probe.json()).toEqual({ host: hostKey, probe: "fresh" });
+
+    const project = await seedProjectRow(database.db);
+    const runId = await seedRun(database.db, { projectId: project.id });
+    const assignmentId = randomUUID();
+    await database.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`
+        insert into execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason)
+        values (${assignmentId}, ${runId}, ${receipt.hostId}, 1, 'active', 'launch')
+      `);
+      await tx.execute(sql`
+        insert into execution_commands (id, run_id, execution_assignment_id, execution_host_id,
+          assignment_epoch, kind, state, attempts, max_attempts)
+        values (${commandId}, ${runId}, ${assignmentId}, ${receipt.hostId}, 1, 'session.create', 'delivering', 1, 2)
+      `);
+      await tx.execute(sql`
+        insert into execution_commands (id, run_id, execution_assignment_id, execution_host_id,
+          assignment_epoch, kind, target_session_id, state, attempts, max_attempts)
+        values (${cancellationId}, ${runId}, ${assignmentId}, ${receipt.hostId}, 1, 'session.cancel',
+          ${hostSessionId}, 'delivering', 1, 2)
+      `);
+    });
+    await expect(
+      requestingGateway.read(receipt.hostId, {
+        operation: "getCommandReceipt",
+        arguments: [randomUUID()],
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "execution_host_command_not_owned" },
+    });
+    expect(receiptReads).toBe(0);
+    await expect(
+      requestingGateway.read(receipt.hostId, {
+        operation: "getCommandReceipt",
+        arguments: [commandId],
+      }),
+    ).resolves.toEqual({
+      status: 200,
+      body: { commandId, phase: "completed" },
+    });
+    expect(receiptReads).toBe(1);
+    await expect(
+      requestingGateway.cancelPrompt(receipt.hostId, commandId),
+    ).rejects.toMatchObject({
+      details: { reason: "execution_host_command_not_owned" },
+    });
+    expect(cancellationFrames).toEqual([]);
+    await expect(
+      requestingGateway.cancelPrompt(receipt.hostId, cancellationId),
+    ).resolves.toEqual({ cancelled: true });
+    expect(cancellationFrames).toEqual([
+      {
+        command: {
+          id: cancellationId,
+          kind: "session.cancel",
+          issuedAt: expect.any(String),
+        },
+        fence: { hostKey, assignmentId, assignmentEpoch: 1, runId },
+        payload: {},
+      },
+    ]);
     await expect(run(["rotate"], certFile)).rejects.toMatchObject({
       stderr: expect.stringContaining(
         "Enrollment HTTPS credentials/rotate failed",

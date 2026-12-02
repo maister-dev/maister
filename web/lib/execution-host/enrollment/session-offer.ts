@@ -15,7 +15,8 @@ import {
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../../runtime/execution-host-hello";
-import { executionHostReadOperations } from "../../../../runtime/execution-host-reads";
+import { executionHostPollReadOperations } from "../../../../runtime/execution-host-reads";
+import { executionHostWssOperations } from "../../../../runtime/execution-host-control";
 import {
   executionHostDelivery,
   executionHostObservations,
@@ -223,9 +224,10 @@ export async function prepareSessionOffer(
       hello,
       helloDigest,
       wireVersion,
-      effectiveOperations: executionHostReadOperations.filter((operation) =>
-        hello.capabilities.includes(operation),
-      ),
+      effectiveOperations: (mode === "httpsPoll"
+        ? executionHostPollReadOperations
+        : executionHostWssOperations
+      ).filter((operation) => hello.capabilities.includes(operation)),
       attachmentId: null,
       gatewayId: null,
       expiresAt: new Date(now.getTime() + offerLifetimeMs),

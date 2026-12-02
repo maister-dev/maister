@@ -1,46 +1,81 @@
 import type { WebSocket } from "ws";
 import type {
+  ExecutionHostControl,
+  ExecutionHostControlReply,
+} from "../../../runtime/execution-host-control";
+import type {
   ExecutionHostRead,
-  ExecutionHostReadReply,
   ExecutionHostReadResult,
 } from "../../../runtime/execution-host-reads";
 
-import { get } from "node:http";
+import { createHash } from "node:crypto";
+import { request as httpRequest } from "node:http";
 
 import pino from "pino";
 
 import {
   decodeControlJson,
   HOST_CONTROL_MAX_BYTES,
-  readCommand,
 } from "../../../runtime/execution-host-reads";
+import { readWssCommand } from "../../../runtime/execution-host-control";
 
 const log = pino({ name: "execution-host-read-dispatch" });
 const maxReads = 16;
 const maxBodyBytes = HOST_CONTROL_MAX_BYTES - 4096;
 
+function workloadReadPath(request: ExecutionHostRead): string {
+  switch (request.operation) {
+    case "health":
+      return "/health";
+    case "capabilities":
+      return "/capabilities";
+    case "diagnostics":
+      return request.arguments[0] ? "/diagnostics?refresh=1" : "/diagnostics";
+    case "getCommandReceipt":
+      return `/commands/${encodeURIComponent(request.arguments[0])}`;
+  }
+}
+
 export function privateRead(
   request: ExecutionHostRead,
+  connection: AbortSignal,
+): Promise<ExecutionHostReadResult> {
+  return privateControl(request, connection);
+}
+
+function privateControl(
+  request: ExecutionHostControl,
   connection: AbortSignal,
 ): Promise<ExecutionHostReadResult> {
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
-  const path =
-    request.operation === "health"
-      ? "/health"
-      : request.operation === "capabilities"
-        ? "/capabilities"
-        : request.arguments[0]
-          ? "/diagnostics?refresh=1"
-          : "/diagnostics";
+  const cancelling = request.operation === "cancelPrompt";
+  const path = cancelling
+    ? `/sessions/${encodeURIComponent(request.arguments[0])}/cancel`
+    : workloadReadPath(request);
+  const body = cancelling ? JSON.stringify(request.arguments[1]) : undefined;
   const signal = AbortSignal.any([
     connection,
     AbortSignal.timeout(request.operation === "diagnostics" ? 14_000 : 4_000),
   ]);
   return new Promise((resolve, reject) => {
-    const query = get(
-      { socketPath, path, agent: false, signal },
+    const query = httpRequest(
+      {
+        socketPath,
+        path,
+        agent: false,
+        signal,
+        method: cancelling ? "POST" : "GET",
+        ...(body === undefined
+          ? {}
+          : {
+              headers: {
+                "content-type": "application/json",
+                "content-length": Buffer.byteLength(body),
+              },
+            }),
+      },
       (response) => {
         let bytes = 0;
         const chunks: Buffer[] = [];
@@ -76,10 +111,11 @@ export function privateRead(
       },
     );
     query.once("error", reject);
+    query.end(body);
   });
 }
 
-export function bindWorkloadReads(
+export function bindWorkloadControl(
   socket: WebSocket,
   ready: Promise<
     Readonly<{
@@ -89,23 +125,31 @@ export function bindWorkloadReads(
     }>
   >,
 ): void {
-  const inFlight = new Set<string>();
+  const inFlight = new Map<string, string>();
   const disconnected = new AbortController();
   socket.once("close", () => disconnected.abort());
   socket.on("message", (data, binary) => {
     void (async () => {
       if (binary) throw new Error("Execution control requires JSON text");
-      const command = readCommand(decodeControlJson(data));
-      if (inFlight.has(command.correlationId)) {
+      const command = readWssCommand(decodeControlJson(data));
+      const digest = createHash("sha256")
+        .update(JSON.stringify(command))
+        .digest("hex");
+      const existing = inFlight.get(command.correlationId);
+      if (existing) {
+        if (existing !== digest)
+          throw new Error(
+            "Execution host correlation ID was reused with a different request",
+          );
         log.debug(
           { correlationId: command.correlationId },
-          "ignored duplicate execution host read",
+          "ignored duplicate in-flight execution host request",
         );
         return;
       }
       if (inFlight.size >= maxReads)
         throw new Error("Too many execution host reads");
-      inFlight.add(command.correlationId);
+      inFlight.set(command.correlationId, digest);
       try {
         const lease = await ready;
         if (
@@ -116,8 +160,13 @@ export function bindWorkloadReads(
           throw new Error("Execution host read is outside the active scope");
         let result: ExecutionHostReadResult;
         try {
-          result = await privateRead(command.payload, disconnected.signal);
+          result = await privateControl(command.payload, disconnected.signal);
         } catch (error) {
+          if (command.payload.operation === "cancelPrompt") {
+            // A lost IPC response can follow a committed SQLite receipt.
+            socket.close(1011, "Workload cancellation reply unavailable");
+            return;
+          }
           log.warn(
             {
               operation: command.payload.operation,
@@ -133,7 +182,7 @@ export function bindWorkloadReads(
             },
           };
         }
-        const reply: ExecutionHostReadReply = {
+        const reply: ExecutionHostControlReply = {
           kind: "reply",
           sessionId: command.sessionId,
           generation: command.generation,

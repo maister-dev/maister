@@ -7,23 +7,35 @@ import type {
 } from "@/lib/execution-host/enrollment/session-lease";
 import type { Client } from "pg";
 import type {
+  ExecutionHostControl,
+  ExecutionHostControlCommand,
+} from "../../../../runtime/execution-host-control";
+import type {
   ExecutionHostRead,
-  ExecutionHostReadCommand,
   ExecutionHostReadResult,
 } from "../../../../runtime/execution-host-reads";
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { STATUS_CODES } from "node:http";
 
+import { and, eq, gt } from "drizzle-orm";
 import pino from "pino";
 import { WebSocket, WebSocketServer } from "ws";
 
 import {
   decodeControlJson,
   HOST_CONTROL_MAX_BYTES,
-  readReply,
 } from "../../../../runtime/execution-host-reads";
+import {
+  readWssCommand,
+  readWssReply,
+} from "../../../../runtime/execution-host-control";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
+import {
+  executionAssignments,
+  executionCommands,
+  executionHosts,
+} from "@/lib/db/schema";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import {
@@ -35,6 +47,10 @@ import {
 } from "@/lib/execution-host/enrollment/session-lease";
 import { MaisterError } from "@/lib/errors";
 import { EXECUTION_HOST_WSS_PATH } from "@/lib/server-lifecycle";
+import {
+  supervisorErrorToMaister,
+  UNKNOWN_OUTCOME_TRANSPORT,
+} from "@/lib/supervisor-client";
 
 import { createWssReadRelay } from "./wss-read-relay";
 
@@ -45,7 +61,7 @@ const controlProtocol = "maister.execution-host.v1";
 const attachmentHeader = "X-Maister-Attachment-Id";
 
 type PendingRead = {
-  command: ExecutionHostReadCommand;
+  command: ExecutionHostControlCommand;
   resolve: (result: ExecutionHostReadResult) => void;
   reject: (error: Error) => void;
   deadline: NodeJS.Timeout;
@@ -81,6 +97,33 @@ export function createExecutionHostWssGateway(
   >();
   const cleanups = new Set<Promise<void>>();
   let draining = false;
+
+  async function assertReadOwner(
+    hostId: string,
+    request: ExecutionHostRead,
+  ): Promise<void> {
+    if (request.operation !== "getCommandReceipt") return;
+    const [owner] = await db
+      .select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.id, request.arguments[0]),
+          eq(executionCommands.executionHostId, hostId),
+          gt(executionCommands.attempts, 0),
+        ),
+      );
+    if (!owner) {
+      log.debug(
+        { hostId, operation: request.operation },
+        "execution host command receipt refused",
+      );
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The requested command has no delivery attempt on this execution host",
+      );
+    }
+  }
   const server = new WebSocketServer({
     noServer: true,
     perMessageDeflate: false,
@@ -167,7 +210,7 @@ export function createExecutionHostWssGateway(
       void (async () => {
         if (binary)
           throw new Error("The execution control lane requires JSON text");
-        const frame = readReply(decodeControlJson(data));
+        const frame = readWssReply(decodeControlJson(data));
         const waiting = pending.get(frame.correlationId);
         if (!waiting) {
           log.debug(
@@ -182,8 +225,24 @@ export function createExecutionHostWssGateway(
           frame.payload.operation !== waiting.command.payload.operation
         )
           throw new Error(
-            "Execution host reply did not match the dispatched read",
+            "Execution host reply did not match the dispatched operation",
           );
+        if (
+          waiting.command.payload.operation === "getCommandReceipt" &&
+          frame.payload.result.status === 200
+        ) {
+          const body = frame.payload.result.body;
+          if (
+            !body ||
+            typeof body !== "object" ||
+            !("commandId" in body) ||
+            body.commandId !== waiting.command.payload.arguments[0]
+          ) {
+            throw new Error(
+              "Execution host receipt did not match the requested command",
+            );
+          }
+        }
         const authority = await readActiveDeliveryLease(db, attachment.hostId);
         if (pending.get(frame.correlationId) !== waiting) return;
         pending.delete(frame.correlationId);
@@ -242,6 +301,14 @@ export function createExecutionHostWssGateway(
     lease: ActiveDeliveryLease,
     request: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
+    await assertReadOwner(lease.hostId, request);
+    return dispatchLocal(lease, request);
+  }
+
+  async function dispatchLocal(
+    lease: ActiveDeliveryLease,
+    request: ExecutionHostControl,
+  ): Promise<ExecutionHostReadResult> {
     if (draining)
       throw unavailable(
         "execution_host_gateway_draining",
@@ -273,13 +340,20 @@ export function createExecutionHostWssGateway(
         "The host has too many pending reads",
       );
     const correlationId = randomUUID();
-    const command: ExecutionHostReadCommand = {
+    const command = readWssCommand({
       kind: "command",
       sessionId: lease.sessionId,
       generation: lease.generation.toString(),
       correlationId,
       payload: request,
-    };
+    });
+    const encoded = JSON.stringify(command);
+    if (Buffer.byteLength(encoded) > HOST_CONTROL_MAX_BYTES) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Execution host control frame exceeds its limit",
+      );
+    }
     return new Promise((resolve, reject) => {
       const deadline = setTimeout(
         () => {
@@ -294,7 +368,7 @@ export function createExecutionHostWssGateway(
         request.operation === "diagnostics" ? 15_000 : 5_000,
       );
       reader.pending.set(correlationId, { command, resolve, reject, deadline });
-      reader.socket.send(JSON.stringify(command), (error) => {
+      reader.socket.send(encoded, (error) => {
         if (!error || !reader.pending.delete(correlationId)) return;
         clearTimeout(deadline);
         reject(
@@ -307,10 +381,168 @@ export function createExecutionHostWssGateway(
     });
   }
 
+  async function resolveCancellation(hostId: string, commandId: string) {
+    const [owner] = await db
+      .select({ command: executionCommands, hostKey: executionHosts.hostKey })
+      .from(executionCommands)
+      .innerJoin(
+        executionHosts,
+        eq(executionHosts.id, executionCommands.executionHostId),
+      )
+      .innerJoin(
+        executionAssignments,
+        and(
+          eq(executionAssignments.id, executionCommands.executionAssignmentId),
+          eq(executionAssignments.runId, executionCommands.runId),
+          eq(executionAssignments.epoch, executionCommands.assignmentEpoch),
+          eq(
+            executionAssignments.executionHostId,
+            executionCommands.executionHostId,
+          ),
+          eq(executionAssignments.state, "active"),
+        ),
+      )
+      .where(
+        and(
+          eq(executionCommands.id, commandId),
+          eq(executionCommands.executionHostId, hostId),
+          eq(executionCommands.kind, "session.cancel"),
+          eq(executionCommands.state, "delivering"),
+          gt(executionCommands.attempts, 0),
+        ),
+      );
+    const target = owner?.command.targetSessionId;
+    if (!owner || !target) {
+      log.debug(
+        { hostId, commandId },
+        "execution host cancellation has no committed owner",
+      );
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The cancellation is not delivering for an active assignment on this host",
+      );
+    }
+    return { owner, target };
+  }
+
+  async function cancelLocal(
+    lease: ActiveDeliveryLease,
+    commandId: string,
+  ): Promise<ExecutionHostReadResult> {
+    const hostId = lease.hostId;
+    const { owner, target } = await resolveCancellation(hostId, commandId);
+    const current = await readActiveDeliveryLease(db, hostId);
+    if (
+      !current ||
+      current.sessionId !== lease.sessionId ||
+      current.generation !== lease.generation ||
+      current.gatewayId !== gatewayId
+    ) {
+      throw unavailable(
+        "execution_host_lease_changed",
+        "Execution host authority changed before cancellation",
+      );
+    }
+    const { command, hostKey } = owner;
+    log.debug(
+      {
+        hostId,
+        commandId,
+        assignmentId: command.executionAssignmentId,
+        generation: lease.generation.toString(),
+      },
+      "sending fenced execution host cancellation",
+    );
+    return dispatchLocal(current, {
+      operation: "cancelPrompt",
+      arguments: [
+        target,
+        {
+          command: {
+            id: command.id,
+            kind: "session.cancel",
+            issuedAt: command.createdAt.toISOString(),
+          },
+          fence: {
+            hostKey,
+            assignmentId: command.executionAssignmentId,
+            assignmentEpoch: command.assignmentEpoch,
+            runId: command.runId,
+          },
+          payload: {},
+        },
+      ],
+    });
+  }
+
+  async function cancelPrompt(
+    hostId: string,
+    commandId: string,
+  ): Promise<{ cancelled: boolean }> {
+    const { target } = await resolveCancellation(hostId, commandId);
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      lease.mode !== "wss" ||
+      !lease.effectiveOperations.includes("cancelPrompt")
+    ) {
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The active transport cannot deliver this cancellation",
+      );
+    }
+    const delivery =
+      lease.gatewayId === gatewayId
+        ? cancelLocal(lease, commandId)
+        : relay.request(hostId, lease, {
+            operation: "cancelPrompt",
+            arguments: [commandId],
+          });
+    const result = await delivery.catch((cause: unknown) => {
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Execution host cancellation outcome requires reconciliation",
+        {
+          cause: cause instanceof Error ? cause : undefined,
+          details: { transport: UNKNOWN_OUTCOME_TRANSPORT, reason: "network" },
+        },
+      );
+    });
+    if (result.status >= 400)
+      throw supervisorErrorToMaister(
+        result.status,
+        result.body,
+        "ACP_PROTOCOL",
+      );
+    const body = result.body;
+    if (
+      result.status !== 200 ||
+      !body ||
+      typeof body !== "object" ||
+      !("sessionId" in body) ||
+      body.sessionId !== target ||
+      !("cancelled" in body) ||
+      typeof body.cancelled !== "boolean"
+    ) {
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "The cancellation reply does not identify the expected session",
+        {
+          details: {
+            transport: UNKNOWN_OUTCOME_TRANSPORT,
+            reason: "invalid_cancellation_reply",
+          },
+        },
+      );
+    }
+    return { cancelled: body.cancelled };
+  }
+
   const relay = createWssReadRelay({
     db,
     gatewayId,
     readLocal,
+    cancelLocal,
     createListener,
   });
   async function read(
@@ -333,6 +565,7 @@ export function createExecutionHostWssGateway(
         "execution_host_operation_unavailable",
         "The host did not negotiate this read operation",
       );
+    if (lease.gatewayId !== gatewayId) await assertReadOwner(hostId, request);
     return lease.gatewayId === gatewayId
       ? readLocal(lease, request)
       : relay.request(hostId, lease, request);
@@ -413,5 +646,11 @@ export function createExecutionHostWssGateway(
       for (const socket of connections) socket.destroy();
     }
   }
-  return { upgrade, shutdown, read, subscribeReceive: relay.subscribeReceive };
+  return {
+    upgrade,
+    shutdown,
+    read,
+    cancelPrompt,
+    subscribeReceive: relay.subscribeReceive,
+  };
 }
