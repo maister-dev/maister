@@ -1251,7 +1251,7 @@ Read by Next.js (`web/`) and `supervisor/` at startup:
 | `MAISTER_AUTH_LOCAL_ENABLED`                   | no                                                                   | `true`                                                            | **(Implemented — [ADR-231](decisions.md#adr-231-oidc-and-oauth2-provider-federation-encrypted-token-persistence-role-synchronization-and-federated-logout).)** Web tier. Enables local PostgreSQL email/password authentication. Setting `false` with zero configured external providers fails closed with `CONFIG`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED`      | no                                                                   | `true` (0 external providers) / `false` (≥ 1 external provider)   | **(Implemented — ADR-231.)** Web tier. Controls public self-registration (`POST /api/auth/register` and `/login` Register tab). Always explicitly overridable with `true` or `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `MAISTER_AUTH_PROVIDERS`                       | no                                                                   | `[]`                                                              | **(Implemented — ADR-231.)** Web tier. JSON array of `1..N` typed external auth providers (`kind: "oidc"` or `kind: "github"`). Mutually exclusive with `MAISTER_OIDC_*` shorthand (`CONFIG` on conflict). Boot logs emit sanitized provider IDs/modes at `INFO` and field-path-only errors at `ERROR`, never secrets.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `MAISTER_OIDC_ISSUER`                          | no                                                                   | —                                                                 | **(Implemented — ADR-231.)** Web tier. Single-provider OIDC shorthand issuer URL (e.g. `https://idp.example.com/realms/maister`). Requires `MAISTER_OIDC_CLIENT_ID` and `MAISTER_OIDC_CLIENT_SECRET`. Optional shorthand companions: `MAISTER_OIDC_ID` (default `oidc`), `MAISTER_OIDC_NAME` (`SSO`), `MAISTER_OIDC_SCOPES`, `MAISTER_OIDC_PROVISIONING_MODE` (`auto_active\|pending_approval\|existing_only`), `MAISTER_OIDC_LINK_BY_EMAIL` (`verified_only\|never`), `MAISTER_OIDC_ROLE_SYNC_MODE` (`sync_on_login\|initial_only\|manual`), `MAISTER_OIDC_ROLE_CLAIM`, `MAISTER_OIDC_ROLE_MAP`, `MAISTER_OIDC_DEFAULT_ROLE`, `MAISTER_OIDC_REQUIRE_MAPPED_ROLE`, `MAISTER_OIDC_PROJECT_ROLE_CLAIM`, `MAISTER_OIDC_PROJECT_ROLE_PATTERN`, `MAISTER_OIDC_PROJECT_ROLE_MAP`, `MAISTER_OIDC_ALLOWED_DOMAINS`, `MAISTER_OIDC_REQUIRED_GROUPS`, `MAISTER_OIDC_FEDERATED_LOGOUT`, `MAISTER_OIDC_END_SESSION_URL`, `MAISTER_OIDC_BACKCHANNEL_LOGOUT`, `MAISTER_OIDC_ALLOW_INSECURE_HTTP`. For private CAs, set standard Node `NODE_EXTRA_CA_CERTS`. |
+| `MAISTER_OIDC_ISSUER`                          | no                                                                   | —                                                                 | **(Implemented — ADR-231.)** Web tier. Single-provider OIDC shorthand issuer URL (e.g. `https://idp.example.com/realms/maister`). Requires `MAISTER_OIDC_CLIENT_ID` and `MAISTER_OIDC_CLIENT_SECRET`. Optional shorthand companions: `MAISTER_OIDC_ID` (default `oidc`), `MAISTER_OIDC_NAME` (`SSO`), `MAISTER_OIDC_SCOPES`, `MAISTER_OIDC_PROVISIONING_MODE` (`auto_active\|pending_approval\|existing_only`), `MAISTER_OIDC_LINK_BY_EMAIL` (`verified_only\|never`), `MAISTER_OIDC_ROLE_SYNC_MODE` (`sync_on_login\|initial_only\|manual`), `MAISTER_OIDC_ROLE_CLAIM`, `MAISTER_OIDC_ROLE_MAP`, `MAISTER_OIDC_DEFAULT_ROLE`, `MAISTER_OIDC_REQUIRE_MAPPED_ROLE`, `MAISTER_OIDC_PROJECT_ROLE_CLAIM`, `MAISTER_OIDC_PROJECT_ROLE_PATTERN`, `MAISTER_OIDC_PROJECT_ROLE_MAP`, `MAISTER_OIDC_ALLOWED_DOMAINS`, `MAISTER_OIDC_GROUPS_CLAIM`, `MAISTER_OIDC_REQUIRED_GROUPS`, `MAISTER_OIDC_FEDERATED_LOGOUT`, `MAISTER_OIDC_END_SESSION_URL`, `MAISTER_OIDC_JWKS_URI`, `MAISTER_OIDC_BACKCHANNEL_LOGOUT`, `MAISTER_OIDC_ALLOW_INSECURE_HTTP`. For private CAs, set standard Node `NODE_EXTRA_CA_CERTS`. |
 | `MAISTER_OIDC_TOKEN_ENCRYPTION_KEY`            | no                                                                   | HKDF(`AUTH_SECRET`)                                               | **(Implemented — ADR-231.)** Web tier. Optional dedicated 32-byte key (base64/hex or ≥ 32-char secret passed through HKDF-SHA256) used for AES-256-GCM encryption of `accounts.{access_token,refresh_token,id_token}` with row+field AAD. Never logged or exposed to clients.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `DB_URL`                                       | yes                                                                  | —                                                                 | `lib/db/client.ts`; accepts only `postgres://...` or `postgresql://...`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `MAISTER_DB_POOL_MAX`                          | no                                                                   | `25`                                                              | Postgres pool size in `lib/db/client.ts` (pool also sets `connectionTimeoutMillis: 10_000` and `idleTimeoutMillis: 30_000`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -1430,54 +1430,105 @@ inspect the owning host and any effects before retrying the revision.
 
 ## Authentication & RBAC
 
-MAIster uses **Auth.js v5** (formerly NextAuth.js) with a **credentials
-provider only**. OAuth providers are not configured.
+MAIster uses **Auth.js v5** (formerly NextAuth.js) in **pure JWT mode**
+(without `DrizzleAdapter`, [ADR-231](decisions/adr-231.md)). By default — when
+no external identity provider env vars are set — MAIster runs with local
+PostgreSQL credentials (`users` + bcrypt) and public pending-approval
+registration. Teams can optionally configure `1..N` OIDC (`kind: "oidc"`) or
+GitHub OAuth 2.0 (`kind: "github"`) providers via `MAISTER_AUTH_PROVIDERS` (JSON
+array) or single-provider `MAISTER_OIDC_*` shorthand, running in **hybrid**
+mode (`MAISTER_AUTH_LOCAL_ENABLED=true`) or **SSO-only** mode
+(`MAISTER_AUTH_LOCAL_ENABLED=false`). Full lifecycle details live in
+[OIDC & OAuth2 federation](system-analytics/oidc-federation.md).
+
+### `MAISTER_AUTH_PROVIDERS` JSON schema
+
+Each element in the JSON array accepts:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `id` | `string` (`^[a-z0-9][a-z0-9_-]{0,31}$`, not `"credentials"`) | required | Unique provider slug used in `/api/auth/callback/{id}` and Back-Channel Logout URLs. |
+| `kind` | `"oidc" \| "github"` | required | Provider protocol factory. |
+| `name` | `string` | required | Display label shown on `/login`, `/account`, and admin surfaces. |
+| `issuer` | `string` (URL) | required for `oidc` | Exact OIDC issuer identifier (trailing slash preserved for RFC 8414 equality). |
+| `clientId` / `clientSecret` | `string` | required | OAuth2/OIDC client credentials (never serialized to public config or logs). |
+| `scopes` | `string` | `"openid email profile"` (`oidc`) / `"read:user user:email"` (`github`) | Space-delimited scopes. |
+| `provisioningMode` | `"auto_active" \| "pending_approval" \| "existing_only"` | `"auto_active"` (`oidc`) / `"pending_approval"` (`github`) | First-login user creation policy. |
+| `linkByEmail` | `"verified_only" \| "never"` | `"verified_only"` | Email linking policy when `(provider, sub)` is unseen. |
+| `allowedDomains` | `string[]` | `[]` | Restrict login to verified email domains (requires `email_verified=true`). |
+| `requiredGroups` / `groupClaims` | `string[]` | `[]` / `["groups"]` | Require at least one matching group claim. |
+| `roleSyncMode` | `"sync_on_login" \| "initial_only" \| "manual"` | `"sync_on_login"` if any role/project mapping is set, else `"manual"` | Controls global and project role reconciliation. |
+| `roleClaims` / `roleMap` / `defaultRole` / `requireMappedRole` | `string[]` / `Record<GlobalRole, string[]>` / `GlobalRole` / `boolean` | `["roles","groups","realm_access.roles"]` / `{}` / `"member"` / `false` | Global role extraction (highest privilege wins: `admin > member > viewer`). |
+| `projectRoleClaims` / `projectRolePattern` / `projectRoleMap` | `string[]` / regex string / `Record<string, Record<string, ProjectRole>>` | `["groups","roles","realm_access.roles"]` / unset / `{}` | Optional project membership sync (`managed_by_provider = provider.id`). |
+| `syncProfileOnLogin` | `boolean` | `true` | Sync `name` and `image` from provider claims on repeat sign-in. |
+| `authorizationUrl` / `tokenUrl` / `userinfoUrl` / `jwksUri` / `endSessionUrl` | `string` (URL) | discovered | Explicit OIDC endpoint overrides (`oidc` only). `userinfoUrl` enables subject-checked UserInfo retrieval after ID-token validation. |
+| `federatedLogout` / `backchannelLogout` | `boolean` | `true` (`oidc`), `false` (`github`) | Enable RP-Initiated Logout and OIDC Back-Channel Logout 1.0 (`github` refuses `true`). |
+| `allowInsecureHttp` | `boolean` | `false` | Permit `http://` issuer and endpoint URLs for trusted private networks. An HTTPS issuer always requires HTTPS endpoints. |
+
+Sign-in and logout use the same bounded OIDC discovery cache. Explicit
+authorization and token URLs allow sign-in without fetching discovery.
+With a discovered token URL, the discovery document must also supply a
+UserInfo URL unless `userinfoUrl` is configured explicitly. Authorization
+URLs navigate the browser. Server-side discovery, token, and UserInfo
+requests reject HTTP redirects.
 
 The implementation is split into two files to satisfy Auth.js's edge/node
 boundary requirements:
 
-- `web/auth.config.ts` — edge-safe: credentials provider slot + `jwt` /
-  `session` callbacks (no DB). `web/middleware.ts` builds `NextAuth(authConfig)`
-  to protect all `(app)` routes (redirect to `/login` when unauthenticated).
-- `web/auth.ts` — Node.js runtime only: Drizzle adapter
-  (`@auth/drizzle-adapter`) + credentials `authorize`, and a DB-backed `jwt`
-  callback that re-reads `users.role` / `users.mustChangePassword` on every
-  refresh and **invalidates the session (returns `null`) if the user no longer
-  exists**. This keeps the JWT from outliving a role revocation.
+- `web/auth.config.ts` — edge-safe: `jwt` / `session` / `redirect` callbacks
+  (no DB). `web/proxy.ts` builds `NextAuth(authConfig)` to protect all `(app)`
+  routes (redirect to `/login` when unauthenticated, while passing
+  `/login?error=...` through without a bounce loop).
+- `web/auth.ts` — Node.js runtime only (pure JWT mode, no `DrizzleAdapter`):
+  registers env-configured OIDC/GitHub providers + credentials `authorize`,
+  routes external sign-ins through transactional `reconcileOidcSignIn`, and runs
+  a DB-backed `jwt` callback that re-reads `users.role` / `users.mustChangePassword`
+  on every refresh and **invalidates the session (returns `null`) if the user no
+  longer exists or was revoked by OIDC Back-Channel Logout**. Non-active
+  accounts (`disabled` / `pending`) stay inspectable so `requireActiveSession()`
+  returns `403 ACCOUNT_INACTIVE` and layouts route cleanly through
+  `/api/auth/session-invalidated?reason=disabled|pending`.
 
 **Admin bootstrap (seeded, not first-user).** A single default admin is created
 by **migration `0005`** (`admin@maister.local` / `maister-admin`, bcrypt) so
 every deployment has exactly one bootstrap admin after `pnpm db:migrate`. The
-row carries `must_change_password = true`, so the well-known default password
-**must be changed on first login** before any app access. `pnpm db:seed` is
-idempotent with this (it reuses the existing admin by email). **Public
-registration never grants admin** — registration creates `member` with
+row carries `must_change_password = true`, so when local login is enabled the
+well-known default password **must be changed on first login** before any app
+access (in SSO-only mode, `MAISTER_AUTH_LOCAL_ENABLED=false`, verified OIDC
+sign-in clears `must_change_password` and `authz.ts` does not block on it).
+`pnpm db:seed` is idempotent with this (it reuses the existing admin by email).
+**Public registration never grants admin** — registration creates `member` with
 `account_status = pending`; this closes the concurrent-first-user admin-minting
 race and requires an existing admin to activate the account.
 
 **Admin user management.** Global admins use `/admin/users` and the
 `/api/admin/users` REST routes to activate pending registrations, disable or
-re-enable accounts, change global roles, and reset passwords. Password reset can
+re-enable accounts, change global roles (unless managed by an active
+`sync_on_login` IdP), and reset local passwords (for accounts with
+`password_hash IS NOT NULL` when local login is enabled). Password reset can
 set `must_change_password = true`, forcing the user through `/change-password`
 on next sign-in.
 
 **DB-authoritative authorization.** `lib/authz.ts` re-reads the live `users.role`
 and `users.account_status` from the database on every request (`getSessionUser` →
-`requireGlobalRole` / `requireProjectRole`; the row is read once per server
-render and again on every call outside one — see
+`requireGlobalRole` / `requireProjectRole`; the row and OIDC revocation check
+are memoized once per server render and re-read on every call outside one — see
 [per-render memoization](system-analytics/identity-access.md#per-render-memoization-implemented));
 the cached JWT role is **never**
-trusted for an authorization decision. A demoted, disabled, or deleted user
-loses authority on their next request, not at JWT expiry.
+trusted for an authorization decision. A demoted, disabled, deleted, or
+back-channel-revoked user loses authority on their next request, not at JWT
+expiry.
 
-**Forced password change fails closed on APIs too.** The `(app)` layout redirects
-`must_change_password` users to `/change-password`, AND every role-gated API
-funnels through `requireActiveSession()` (inside `requireGlobalRole` /
-`requireProjectRole`), which rejects a forced-change account with
-`PASSWORD_CHANGE_REQUIRED` (403). So the seeded admin cannot call `POST /api/projects`,
-`POST /api/runs`, task creation, or HITL response with the default password — the
-page redirect is not the only gate. `requireSession` / `getSessionUser` stay
-permissive so the change-password flow itself can run.
+**Forced password change fails closed on APIs too.** When local login is enabled
+and the account has a local password, the `(app)` layout and
+`GET /api/auth/post-login` redirect `must_change_password` users to
+`/change-password`, AND every role-gated API funnels through
+`requireActiveSession()` (inside `requireGlobalRole` / `requireProjectRole`),
+which rejects a forced-change account with `PASSWORD_CHANGE_REQUIRED` (403). So
+the seeded admin cannot call `POST /api/projects`, `POST /api/runs`, task
+creation, or HITL response with the default password — the page redirect is not
+the only gate. `requireSession` / `getSessionUser` stay permissive so the
+change-password flow itself can run.
 
 **Global roles** (`users.role`): `admin | member | viewer`. Enforced by
 `lib/authz.ts:requireGlobalRole()`.
@@ -1501,7 +1552,7 @@ Enforced by `lib/authz.ts:requireProjectRole()` / `requireProjectAction()`.
 Global `admin` users bypass the `project_members` table and are treated
 as `owner` on every project. Source: `web/lib/authz.ts`.
 
-**Middleware protection.** `web/middleware.ts` (Auth.js middleware) protects
+**Proxy protection.** `web/proxy.ts` (Next.js 16 Auth.js proxy) protects
 all routes under `(app)/`. Unauthenticated requests are redirected to
 `/login`. API routes additionally call `requireSession()` /
 `requireProjectAction()` directly to enforce role checks and return

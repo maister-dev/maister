@@ -29,12 +29,14 @@ function patchUser(
 }
 
 export interface UserEditModalProps {
+  localLoginEnabled?: boolean;
   user: AdminUserRow;
   onClose: () => void;
   onSaved: () => void;
 }
 
 export function UserEditModal({
+  localLoginEnabled = true,
   user,
   onClose,
   onSaved,
@@ -53,17 +55,26 @@ export function UserEditModal({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteHelpId = useId();
+  const roleHintId = useId();
 
   const passwordTooShort = password.length > 0 && password.length < 12;
   const canDelete = user.status === "pending" && user.lastLoginAt === null;
   const isRoleLocked = Boolean(user.isRoleIdpManaged);
   const isOidcOnly = user.hasLocalPassword === false;
+  const canResetLocalPassword = !isOidcOnly && localLoginEnabled;
+  const linkedProviders =
+    user.providerItems ??
+    (user.providers ?? []).map((id) => ({ id, name: id }));
+  const roleProviderLabel =
+    user.roleManagedByProviderName ??
+    user.roleManagedByProvider ??
+    t("externalProviderFallback");
   const dirty =
     name.trim() !== (user.name ?? "") ||
     email.trim() !== user.email ||
     (!isRoleLocked && role !== user.role) ||
     (status !== user.status && status !== "pending") ||
-    (!isOidcOnly && password.length >= 12);
+    (canResetLocalPassword && password.length >= 12);
 
   async function save(): Promise<void> {
     const patch: Record<string, unknown> = {};
@@ -73,7 +84,7 @@ export function UserEditModal({
     if (!isRoleLocked && role !== user.role) patch.role = role;
     if (status !== user.status && status !== "pending") patch.status = status;
 
-    if (!isOidcOnly && password.length >= 12) {
+    if (canResetLocalPassword && password.length >= 12) {
       patch.password = password;
       patch.mustChangePassword = forceChange;
     }
@@ -252,6 +263,7 @@ export function UserEditModal({
 
             <div className="flex flex-col gap-1">
               <SelectField
+                aria-describedby={isRoleLocked ? roleHintId : undefined}
                 disabled={busy || isRoleLocked}
                 label={t("roleLabel")}
                 options={[
@@ -266,9 +278,10 @@ export function UserEditModal({
                 <span
                   className="font-mono text-[10px] text-mute"
                   data-testid="role-idp-managed-hint"
+                  id={roleHintId}
                 >
                   {t("roleManagedHint", {
-                    provider: user.roleManagedByProvider ?? "IdP",
+                    provider: roleProviderLabel,
                   })}
                 </span>
               ) : null}
@@ -289,14 +302,29 @@ export function UserEditModal({
             />
           </div>
 
+          {linkedProviders.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <span className={FIELD_LABEL_CLASS}>{t("linkedProviders")}</span>
+              <div className="flex flex-wrap gap-1.5">
+                {linkedProviders.map((provider) => (
+                  <StatusChip key={provider.id} title={provider.id} tone="info">
+                    {provider.name}
+                  </StatusChip>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex flex-col gap-2 rounded-lg border border-line bg-ivory/40 px-3.5 py-3">
             <span className={FIELD_LABEL_CLASS}>{t("resetPassword")}</span>
-            {isOidcOnly ? (
+            {!canResetLocalPassword ? (
               <p
                 className="m-0 text-[12px] leading-[1.5] text-mute"
                 data-testid="password-idp-managed-hint"
               >
-                {t("passwordManagedByIdpHint")}
+                {isOidcOnly
+                  ? t("passwordManagedByIdpHint")
+                  : t("passwordLocalDisabledHint")}
               </p>
             ) : (
               <>

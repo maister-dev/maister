@@ -18,28 +18,54 @@ const AUTH_COOKIES_TO_CLEAR = [
   { name: "__Secure-authjs.callback-url", secure: true },
 ] as const;
 
+const CHUNKED_AUTH_COOKIE_RE =
+  /^(?:__Secure-)?authjs\.(?:session-token|callback-url)\.\d+$/;
+
 export async function GET(req: NextRequest): Promise<NextResponse> {
   const origin = resolveRequestPublicOrigin(req);
   const rawReason = req.nextUrl.searchParams.get("reason") ?? "";
-  const reason = OIDC_SIGN_IN_ERROR_CODES.has(rawReason)
-    ? rawReason
-    : "session_revoked";
+  const reason =
+    rawReason === "none"
+      ? null
+      : OIDC_SIGN_IN_ERROR_CODES.has(rawReason)
+        ? rawReason
+        : "session_revoked";
 
   log.info(
-    { reason },
+    { reason: reason ?? "none" },
     "[api-auth-session-invalidated] clearing session cookies",
   );
 
   const target = new URL("/login", origin);
 
-  target.searchParams.set("error", reason);
+  if (reason) {
+    target.searchParams.set("error", reason);
+  }
 
   const response = NextResponse.redirect(target, {
     status: 302,
     headers: { "Cache-Control": "no-store" },
   });
 
-  for (const cookie of AUTH_COOKIES_TO_CLEAR) {
+  const cookiesToClear: Array<{ name: string; secure: boolean }> = [
+    ...AUTH_COOKIES_TO_CLEAR,
+  ];
+  const seen = new Set(cookiesToClear.map((c) => c.name));
+
+  for (const incoming of req.cookies.getAll()) {
+    if (
+      CHUNKED_AUTH_COOKIE_RE.test(incoming.name) &&
+      !seen.has(incoming.name)
+    ) {
+      seen.add(incoming.name);
+      cookiesToClear.push({
+        name: incoming.name,
+        secure: incoming.name.startsWith("__Secure-"),
+      });
+    }
+  }
+
+  for (const cookie of cookiesToClear) {
     response.cookies.set({
       name: cookie.name,
       value: "",

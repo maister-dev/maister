@@ -1,3 +1,5 @@
+import "server-only";
+
 import type { ExternalProviderConfig } from "@/lib/auth/config";
 import type { OidcSyncedClaimsSummary } from "@/lib/auth/types";
 import type { GlobalRole, ProjectRole } from "@/lib/db/schema";
@@ -46,16 +48,28 @@ export function extractClaimStrings(
 ): string[] {
   if (!dotPath) return [];
 
+  const segments = dotPath.split(".");
+
+  for (const seg of segments) {
+    if (FORBIDDEN_SEGMENTS.has(seg)) {
+      log.warn(
+        { dotPath, segment: seg },
+        "[auth-oidc-claims.extractClaimStrings] forbidden claim path segment",
+      );
+
+      return [];
+    }
+  }
+
   // Support exact top-level URI/namespaced claim keys (e.g. "https://maister.dev/roles")
   if (Object.hasOwn(claims, dotPath)) {
     return coerceToStrings(claims[dotPath]);
   }
 
-  const segments = dotPath.split(".");
   let current: unknown = claims;
 
   for (const seg of segments) {
-    if (!seg || FORBIDDEN_SEGMENTS.has(seg)) {
+    if (!seg) {
       log.warn(
         { dotPath, segment: seg },
         "[auth-oidc-claims.extractClaimStrings] forbidden claim path segment",

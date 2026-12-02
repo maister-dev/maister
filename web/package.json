@@ -59,6 +59,7 @@
     "install-authored-flow-package": "tsx --import ./scripts/_register-shim.mjs scripts/install-authored-flow-package.ts"
   },
   "dependencies": {
+    "@auth/core": "0.41.3",
     "@auth/drizzle-adapter": "1.11.3",
     "@codemirror/autocomplete": "6.20.4",
     "@codemirror/commands": "6.11.1",

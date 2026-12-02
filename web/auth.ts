@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { authConfig } from "@/auth.config";
 import { findProviderById, loadAuthConfig } from "@/lib/auth/config";
+import { saveOidcLogoutHint } from "@/lib/auth/oidc-logout-hints";
 import { reconcileOidcSignIn } from "@/lib/auth/oidc-sync";
 import {
   buildAuthProviders,
@@ -80,11 +81,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
         };
 
         const providerAccountId =
-          asString(account.providerAccountId) ??
-          asString(mergedClaims.sub) ??
-          asString(user.id);
+          provider.kind === "oidc"
+            ? idTokenClaims.sub
+            : account.providerAccountId;
 
-        if (!providerAccountId) {
+        if (typeof providerAccountId !== "string" || !providerAccountId.trim()) {
           log.warn(
             { providerId: provider.id },
             "[auth.signIn] missing provider subject identifier",
@@ -93,8 +94,35 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
           return "/login?error=oidc_error";
         }
 
-        let email = asString(mergedClaims.email) ?? asString(user.email);
-        let emailVerified = mergedClaims.email_verified === true;
+        // Pair email and email_verified from the SAME claim source so an
+        // unverified UserInfo email cannot inherit email_verified=true from
+        // a different id_token email. When UserInfo omits email_verified for
+        // the exact same email present and verified in id_token, honor id_token.
+        const profileEmail = asString(profileClaims.email);
+        const idTokenEmail = asString(idTokenClaims.email);
+        let email: string | null;
+        let emailVerified: boolean;
+
+        if (profileEmail) {
+          email = profileEmail;
+          if (typeof profileClaims.email_verified === "boolean") {
+            emailVerified = profileClaims.email_verified;
+          } else if (
+            idTokenEmail &&
+            idTokenEmail.toLowerCase() === profileEmail.toLowerCase() &&
+            idTokenClaims.email_verified === true
+          ) {
+            emailVerified = true;
+          } else {
+            emailVerified = false;
+          }
+        } else if (idTokenEmail) {
+          email = idTokenEmail;
+          emailVerified = idTokenClaims.email_verified === true;
+        } else {
+          email = asString(user.email);
+          emailVerified = false;
+        }
 
         if (provider.kind === "github" && account.access_token) {
           const ghEmail = await resolveGithubVerifiedPrimaryEmail(
@@ -112,37 +140,64 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
           asString(mergedClaims.login) ??
           null;
         const issuer =
-          asString(mergedClaims.iss) ??
-          (provider.kind === "oidc" ? provider.issuer : null);
-        const oidcSid = asString(mergedClaims.sid) ?? undefined;
+          provider.kind === "oidc" && typeof idTokenClaims.iss === "string"
+            ? idTokenClaims.iss
+            : null;
 
-        const reconciled = await reconcileOidcSignIn({
-          provider,
-          providerAccountId,
-          email,
-          emailVerified,
-          name: asString(mergedClaims.name) ?? asString(user.name),
-          image:
-            asString(mergedClaims.picture) ??
-            asString(mergedClaims.avatar_url) ??
-            asString(user.image),
-          providerUsername,
-          issuer,
-          claims: mergedClaims,
-          tokens: {
-            type: account.type,
-            accessToken: account.access_token ?? null,
-            refreshToken: account.refresh_token ?? null,
-            idToken: account.id_token ?? null,
-            expiresAt: account.expires_at ?? null,
-            tokenType: account.token_type ?? null,
-            scope: account.scope ?? null,
-            sessionState:
-              typeof account.session_state === "string"
-                ? account.session_state
-                : null,
-          },
-        });
+        if (provider.kind === "oidc" && issuer !== provider.issuer) {
+          log.warn(
+            { providerId: provider.id },
+            "[FIX:oidc-issuer] rejected mismatched ID token issuer",
+          );
+
+          return "/login?error=oidc_error";
+        }
+        const oidcSid =
+          provider.kind === "oidc" && typeof idTokenClaims.sid === "string"
+            ? idTokenClaims.sid
+            : undefined;
+
+        let reconciled: Awaited<ReturnType<typeof reconcileOidcSignIn>>;
+
+        try {
+          reconciled = await reconcileOidcSignIn({
+            provider,
+            providerAccountId,
+            email,
+            emailVerified,
+            name: asString(mergedClaims.name) ?? asString(user.name),
+            image:
+              asString(mergedClaims.picture) ??
+              asString(mergedClaims.avatar_url) ??
+              asString(user.image),
+            providerUsername,
+            issuer,
+            claims: mergedClaims,
+            tokens: {
+              type: account.type,
+              accessToken: account.access_token ?? null,
+              refreshToken: account.refresh_token ?? null,
+              idToken: account.id_token ?? null,
+              expiresAt: account.expires_at ?? null,
+              tokenType: account.token_type ?? null,
+              scope: account.scope ?? null,
+              sessionState:
+                typeof account.session_state === "string"
+                  ? account.session_state
+                  : null,
+            },
+          });
+        } catch (err) {
+          log.error(
+            {
+              providerId: provider.id,
+              error: err instanceof Error ? err.message : String(err),
+            },
+            "[FIX:auth-signin-catch] unexpected external reconciliation error",
+          );
+
+          return "/login?error=oidc_error";
+        }
 
         log.debug(
           {
@@ -195,7 +250,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
       },
       // Node-only JWT callback: re-read the live user status/role and check OIDC
       // back-channel revocations on every refresh. Returns null to invalidate.
-      jwt: async ({ token, user }) => {
+      jwt: async ({ token, user, account }) => {
         if (user) {
           const u = user as {
             id?: string;
@@ -215,7 +270,38 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
           token.oidcSid = u.oidcSid;
           token.sessionIssuedAtMs = u.sessionIssuedAtMs ?? Date.now();
 
+          const provider = u.authProvider
+            ? findProviderById(runtimeConfig, u.authProvider)
+            : undefined;
+
+          if (
+            provider?.kind === "oidc" &&
+            provider.federatedLogout &&
+            account?.id_token &&
+            u.id &&
+            u.oidcSub
+          ) {
+            token.oidcLogoutHintId = await saveOidcLogoutHint({
+              userId: u.id,
+              providerId: provider.id,
+              providerAccountId: u.oidcSub,
+              issuer: provider.issuer,
+              idToken: account.id_token,
+            });
+          }
+
           return token;
+        }
+
+        const provider = token.authProvider ?? "credentials";
+
+        if (provider === "credentials" && !runtimeConfig.localLoginEnabled) {
+          log.info(
+            { userId: token.id },
+            "[FIX:credentials-disabled] expired local session while local login is disabled",
+          );
+
+          return null;
         }
 
         if (typeof token.id === "string") {
@@ -229,19 +315,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
                 reason: "user_missing",
               },
               "[auth.jwt] user gone — invalidating session",
-            );
-
-            return null;
-          }
-
-          if (row.accountStatus !== "active") {
-            log.warn(
-              {
-                userId: token.id,
-                authProvider: token.authProvider,
-                reason: row.accountStatus,
-              },
-              "[auth.jwt] user inactive — invalidating session",
             );
 
             return null;
@@ -274,6 +347,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
             }
           }
 
+          // Preserve non-active accounts on the JWT so requireActiveSession()
+          // can surface 403 ACCOUNT_INACTIVE and layouts can redirect with the
+          // exact reason (disabled/pending) instead of misreporting session_revoked.
           token.role = row.role;
           token.mustChangePassword = row.mustChangePassword;
         }

@@ -78,6 +78,7 @@ export function DeliveryPolicySettingsControl({
   defaultPolicy,
 }: Props): ReactElement {
   const t = useTranslations("settings");
+  const headingId = useId();
   const [strategy, setStrategy] = useState<DeliveryPolicyStrategy>(
     defaultPolicy?.strategy ?? "merge",
   );
@@ -169,10 +170,16 @@ export function DeliveryPolicySettingsControl({
   }
 
   return (
-    <div className="mb-4 rounded-[8px] border border-line bg-paper px-[18px] py-[15px]">
+    <section
+      aria-labelledby={headingId}
+      className="mb-4 rounded-[8px] border border-line bg-paper px-[18px] py-[15px]"
+    >
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h3 className="m-0 text-[13px] font-semibold tracking-[-0.005em] text-ink">
+          <h3
+            className="m-0 text-[13px] font-semibold tracking-[-0.005em] text-ink"
+            id={headingId}
+          >
             {t("deliveryPolicyTitle")}
           </h3>
           <p className="m-0 mt-1 font-mono text-[10.5px] text-mute">
@@ -249,6 +256,6 @@ export function DeliveryPolicySettingsControl({
           {error}
         </p>
       ) : null}
-    </div>
+    </section>
   );
 }

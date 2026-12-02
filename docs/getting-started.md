@@ -207,7 +207,7 @@ the credentials from `pnpm db:seed`. Active routes:
 
 | Route                        | Description                                                                                              |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `/login`                     | Credentials sign-in (Auth.js v5).                                                                        |
+| `/login`                     | Local credentials and optional OIDC/GitHub SSO sign-in (Auth.js v5).                                     |
 | `/`                          | Portfolio home — workspaces grid across all projects.                                                    |
 | `/projects`                  | Registered projects list + "Add project" button (admin only).                                            |
 | `/projects/new`              | Add-project form (admin only). Accepts a repository source; absent manifests use runtime defaults until an explicit reviewed save. |

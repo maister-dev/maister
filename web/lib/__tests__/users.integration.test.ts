@@ -470,13 +470,14 @@ describe("createAdminUser (integration)", () => {
       status: "pending",
     });
 
-    expect(res.tempPassword.length).toBeGreaterThanOrEqual(12);
+    expect(res.tempPassword).not.toBeNull();
+    expect(res.tempPassword!.length).toBeGreaterThanOrEqual(12);
 
     const row = await userByEmail("gen.create@example.com");
 
     expect(row.accountStatus).toBe("pending");
     await expect(
-      verifyPassword(res.tempPassword, row.passwordHash),
+      verifyPassword(res.tempPassword!, row.passwordHash),
     ).resolves.toBe(true);
   });
 
@@ -1039,6 +1040,28 @@ describe("admin IdP-managed user guards & listAdminUsers providers (T18)", () =>
         details: { reason: "admin_user_role_idp_managed" },
       });
 
+      // Two-request lock-bypass regression: sending the unchanged current role
+      // MUST NOT clear roleManagedByProvider; a subsequent role edit must still fail.
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          role: "member",
+          name: "Keycloak User Renamed",
+        }),
+      ).resolves.toBeUndefined();
+
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          role: "admin",
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_role_idp_managed" },
+      });
+
       await expect(
         usersApi.updateAdminUser({
           adminUserId: "usr_bootstrap_admin",
@@ -1049,6 +1072,92 @@ describe("admin IdP-managed user guards & listAdminUsers providers (T18)", () =>
         code: "PRECONDITION",
         details: { reason: "admin_user_password_idp_managed" },
       });
+
+      const summary = await usersApi.getUserAuthSummary(userId);
+
+      expect(summary.roleManagedByProvider).toBe("keycloak");
+      expect(summary.roleManagedByProviderName).toBe("Keycloak");
+
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          mustChangePassword: true,
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_password_idp_managed" },
+      });
+
+      // Clearing stale mustChangePassword: false on an OIDC-only user MUST succeed
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          mustChangePassword: false,
+        }),
+      ).resolves.toBeUndefined();
+
+      // In SSO-only mode, createAdminUser omits passwordHash and mustChangePassword
+      const prevLocal = process.env.MAISTER_AUTH_LOCAL_ENABLED;
+
+      try {
+        process.env.MAISTER_AUTH_LOCAL_ENABLED = "false";
+        resetAuthConfigCache();
+
+        const localAdmin = await userByEmail("admin@maister.local");
+
+        for (const passwordEdit of [
+          { password: "ResetPassword1234!" },
+          { mustChangePassword: true },
+          { mustChangePassword: false },
+        ]) {
+          await expect(
+            usersApi.updateAdminUser({
+              adminUserId: "usr_bootstrap_admin",
+              targetUserId: "usr_bootstrap_admin",
+              ...passwordEdit,
+            }),
+          ).rejects.toMatchObject({
+            code: "PRECONDITION",
+            details: { reason: "local_auth_disabled" },
+          });
+        }
+
+        expect(await userByEmail("admin@maister.local")).toMatchObject({
+          passwordHash: localAdmin.passwordHash,
+          mustChangePassword: localAdmin.mustChangePassword,
+        });
+
+        const preProvisioned = await usersApi.createAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          name: "Pre-provisioned SSO User",
+          email: "pre-sso@example.com",
+          role: "member",
+          status: "active",
+        });
+
+        expect(preProvisioned.tempPassword).toBeNull();
+        const [preRow] = await db
+          .select({
+            passwordHash: schema.users.passwordHash,
+            mustChangePassword: schema.users.mustChangePassword,
+          })
+          .from(schema.users)
+          .where(eq(schema.users.id, preProvisioned.id));
+
+        expect(preRow).toEqual({
+          passwordHash: null,
+          mustChangePassword: false,
+        });
+      } finally {
+        if (prevLocal === undefined) {
+          delete process.env.MAISTER_AUTH_LOCAL_ENABLED;
+        } else {
+          process.env.MAISTER_AUTH_LOCAL_ENABLED = prevLocal;
+        }
+        resetAuthConfigCache();
+      }
 
       // Local Disable and Activate MUST still work!
       await expect(
@@ -1075,7 +1184,7 @@ describe("admin IdP-managed user guards & listAdminUsers providers (T18)", () =>
       resetAuthConfigCache();
     }
 
-    // Once provider removed from config, role edit succeeds
+    // Once provider removed from config, role edit succeeds and clears stale roleManagedByProvider
     await expect(
       usersApi.updateAdminUser({
         adminUserId: "usr_bootstrap_admin",
@@ -1083,5 +1192,18 @@ describe("admin IdP-managed user guards & listAdminUsers providers (T18)", () =>
         role: "viewer",
       }),
     ).resolves.toBeUndefined();
+
+    const [updatedRow] = await db
+      .select({
+        role: schema.users.role,
+        roleManagedByProvider: schema.users.roleManagedByProvider,
+      })
+      .from(schema.users)
+      .where(eq(schema.users.id, userId));
+
+    expect(updatedRow).toEqual({
+      role: "viewer",
+      roleManagedByProvider: null,
+    });
   });
 });

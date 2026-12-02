@@ -8,6 +8,7 @@ import {
   EnvelopeIcon,
   EyeIcon,
   EyeSlashIcon,
+  GlobeAltIcon,
   KeyIcon,
   LockClosedIcon,
   UserIcon,
@@ -139,6 +140,9 @@ export function AuthCard({
   const [registeredPending, setRegisteredPending] = useState(false);
   const [regPending, setRegPending] = useState(false);
   const [ssoPendingId, setSsoPendingId] = useState<string | null>(null);
+  const [ssoError, setSsoError] = useState<AuthErrorCode | undefined>(
+    undefined,
+  );
   const [isSsoTransitioning, startSsoTransition] = useTransition();
 
   const [loginState, loginAction, loginPending] = useActionState(
@@ -149,11 +153,32 @@ export function AuthCard({
   const strength = strengthOf(pwdValue);
   const isLogin = !canRegister || mode === "login";
   const hasProviders = providers.length > 0;
+  const authBusy = isSsoTransitioning || loginPending;
+  const bannerError =
+    ssoError ?? (!loginState?.error ? initialError : undefined);
 
   const handleSsoClick = (providerId: string) => {
+    setSsoError(undefined);
     setSsoPendingId(providerId);
-    startSsoTransition(() => {
-      void authenticateWithProvider(providerId, redirectTo);
+    startSsoTransition(async () => {
+      try {
+        await authenticateWithProvider(providerId, redirectTo);
+      } catch (err) {
+        // Next.js redirect() throws a framework error carrying a NEXT_REDIRECT
+        // digest — rethrow so navigation completes; surface genuine failures.
+        if (
+          err &&
+          typeof err === "object" &&
+          "digest" in err &&
+          typeof (err as { digest?: unknown }).digest === "string" &&
+          (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
+        ) {
+          throw err;
+        }
+        setSsoError("oidc_error");
+      } finally {
+        setSsoPendingId(null);
+      }
     });
   };
 
@@ -169,19 +194,23 @@ export function AuthCard({
     const email = String(data.get("email") ?? "");
     const password = String(data.get("password") ?? "");
 
-    const result = await register({ name, email, password });
+    try {
+      const result = await register({ name, email, password });
 
-    if (!result.ok) {
-      setRegError(result.error);
+      if (!result.ok) {
+        setRegError(result.error);
+
+        return;
+      }
+
+      form.reset();
+      setPwdValue("");
+      setRegisteredPending(true);
+    } catch {
+      setRegError("generic");
+    } finally {
       setRegPending(false);
-
-      return;
     }
-
-    form.reset();
-    setPwdValue("");
-    setRegPending(false);
-    setRegisteredPending(true);
   };
 
   return (
@@ -210,12 +239,12 @@ export function AuthCard({
         {isLogin ? t("subLogin") : t("subRegister")}
       </p>
 
-      {initialError && !loginState?.error ? (
+      {isLogin && bannerError ? (
         <p
           className="mb-4 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] leading-[1.5] text-danger"
           role="alert"
         >
-          {t(resolveAuthErrorKey(initialError))}
+          {t(resolveAuthErrorKey(bannerError))}
         </p>
       ) : null}
 
@@ -235,22 +264,40 @@ export function AuthCard({
       ) : null}
 
       {isLogin && hasProviders ? (
-        <div className="flex flex-col gap-2.5" data-testid="sso-providers">
-          {providers.map((provider) => (
-            <Button
-              key={provider.id}
-              fullWidth
-              data-provider-id={provider.id}
-              disabled={isSsoTransitioning && ssoPendingId === provider.id}
-              size="lg"
-              type="button"
-              variant={localLoginEnabled ? "secondary" : "primary"}
-              onClick={() => handleSsoClick(provider.id)}
-            >
-              <KeyIcon aria-hidden="true" className="h-4 w-4 opacity-80" />
-              <span>{t("ssoContinueWith", { provider: provider.name })}</span>
-            </Button>
-          ))}
+        <div
+          aria-busy={isSsoTransitioning}
+          className="flex flex-col gap-2.5"
+          data-testid="sso-providers"
+        >
+          {providers.map((provider) => {
+            const isProviderPending =
+              isSsoTransitioning && ssoPendingId === provider.id;
+
+            return (
+              <Button
+                key={provider.id}
+                fullWidth
+                data-busy={isProviderPending ? "true" : undefined}
+                data-provider-id={provider.id}
+                disabled={authBusy}
+                isPending={isProviderPending}
+                size="lg"
+                type="button"
+                variant={localLoginEnabled ? "secondary" : "primary"}
+                onClick={() => handleSsoClick(provider.id)}
+              >
+                {provider.kind === "github" ? (
+                  <GlobeAltIcon
+                    aria-hidden="true"
+                    className="h-4 w-4 opacity-80"
+                  />
+                ) : (
+                  <KeyIcon aria-hidden="true" className="h-4 w-4 opacity-80" />
+                )}
+                <span>{t("ssoContinueWith", { provider: provider.name })}</span>
+              </Button>
+            );
+          })}
 
           {localLoginEnabled ? (
             <div className="my-3 flex items-center gap-3 text-[11px] font-mono uppercase tracking-[0.08em] text-mute">
@@ -340,7 +387,8 @@ export function AuthCard({
           <Button
             fullWidth
             className="mt-2"
-            disabled={loginPending}
+            disabled={authBusy}
+            isPending={loginPending}
             size="lg"
             type="submit"
             variant="primary"

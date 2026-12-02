@@ -44,7 +44,17 @@ export async function isOidcSessionRevoked(
   const targetPredicates = [];
 
   if (oidcSid) {
-    targetPredicates.push(eq(oidcLogoutRevocations.oidcSid, oidcSid));
+    targetPredicates.push(
+      oidcSub
+        ? and(
+            eq(oidcLogoutRevocations.oidcSid, oidcSid),
+            or(
+              isNull(oidcLogoutRevocations.providerAccountId),
+              eq(oidcLogoutRevocations.providerAccountId, oidcSub),
+            ),
+          )
+        : eq(oidcLogoutRevocations.oidcSid, oidcSid),
+    );
   }
 
   if (oidcSub) {
@@ -93,6 +103,7 @@ export const isOidcSessionRevokedCached = cache(isOidcSessionRevoked);
 export interface PruneExpiredOidcLogoutResult {
   revocationsRemoved: number;
   jtisRemoved: number;
+  hintsRemoved: number;
 }
 
 export async function pruneExpiredOidcLogoutRows(
@@ -135,11 +146,22 @@ export async function pruneExpiredOidcLogoutRows(
   `);
 
   const jtisRemoved = expiredJtis.rows.length;
+  const expiredHints = await db().execute<{ id: string }>(sql`
+    DELETE FROM "oidc_logout_hints"
+    WHERE "id" IN (
+      SELECT "id"
+      FROM "oidc_logout_hints"
+      WHERE "expires_at" <= ${now}
+      LIMIT ${limit}
+    )
+    RETURNING "id"
+  `);
+  const hintsRemoved = expiredHints.rows.length;
 
   log.debug(
-    { revocationsRemoved, jtisRemoved },
+    { revocationsRemoved, jtisRemoved, hintsRemoved },
     "[auth-revocation.pruneExpiredOidcLogoutRows] pruned expired rows",
   );
 
-  return { revocationsRemoved, jtisRemoved };
+  return { revocationsRemoved, jtisRemoved, hintsRemoved };
 }

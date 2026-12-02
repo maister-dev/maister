@@ -1,13 +1,13 @@
+export const POST_LOGIN_PATH = "/api/auth/post-login";
+
 /**
  * Validates that a redirect target is a safe same-origin relative path.
  * Rejects absolute URLs (`https://...`), scheme-relative (`//...`), backslashes,
  * and ASCII control characters (CR/LF/NUL).
  */
-export function sanitizeRelativeRedirect(
-  raw: string | null | undefined,
-  fallback = "/",
-): string {
-  if (!raw) return fallback;
+export function sanitizeRelativeRedirect(raw: unknown): string {
+  if (typeof raw !== "string") return "/";
+
   const trimmed = raw.trim();
 
   if (
@@ -16,51 +16,159 @@ export function sanitizeRelativeRedirect(
     trimmed.includes("\\") ||
     /[\u0000-\u001f\u007f]/.test(trimmed)
   ) {
-    return fallback;
+    return "/";
   }
 
   try {
     const parsed = new URL(trimmed, "http://maister.local");
 
-    if (parsed.origin !== "http://maister.local") {
-      return fallback;
+    if (
+      parsed.origin !== "http://maister.local" ||
+      parsed.pathname.startsWith("//")
+    ) {
+      return "/";
     }
 
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
-    return fallback;
+    return "/";
+  }
+}
+
+export const LOOPBACK_HOSTS = new Set([
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+  "::1",
+]);
+
+export function hasSameAuthOrigin(target: URL, origin: URL): boolean {
+  return (
+    target.origin === origin.origin ||
+    (target.protocol === origin.protocol &&
+      target.port === origin.port &&
+      LOOPBACK_HOSTS.has(target.hostname) &&
+      LOOPBACK_HOSTS.has(origin.hostname))
+  );
+}
+
+export function parseConfiguredAuthOrigin(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const configured = env.AUTH_URL;
+
+  if (configured === undefined || configured === "") {
+    return null;
+  }
+
+  if (configured.trim() !== configured || /[\r\n\t]/u.test(configured)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(configured);
+
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password ||
+      parsed.href.includes("?") ||
+      parsed.href.includes("#")
+    ) {
+      return null;
+    }
+
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function parseValidatedHostOrigin(
+  rawHost: string | null | undefined,
+  proto: "http" | "https",
+): { origin: string; hostname: string } | null {
+  const host = rawHost?.trim();
+
+  if (!host || /[\s\\/?#@,\u0000-\u001f\u007f]/u.test(host)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(`${proto}://${host}`);
+
+    if (
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== "/" ||
+      parsed.search !== "" ||
+      parsed.hash !== ""
+    ) {
+      return null;
+    }
+
+    return { origin: parsed.origin, hostname: parsed.hostname.toLowerCase() };
+  } catch {
+    return null;
   }
 }
 
 /**
- * Resolves the browser-facing origin for redirects using `X-Forwarded-Host` /
- * `Host` so Next.js custom-server loopback binding (`localhost` vs `127.0.0.1`)
- * or reverse proxies never bounce a browser across hostnames and drop cookies.
+ * Resolves the canonical public origin for redirects and OAuth callbacks:
+ * 1. When `AUTH_URL` is configured, returns its validated origin unconditionally
+ *    (ignoring all forwarded/Host headers — docs/configuration.md).
+ * 2. Otherwise, allows the validated HTTP `Host` header ONLY when it names a
+ *    loopback host (`localhost` / `127.0.0.1` / `[::1]`) or matches `req.nextUrl.hostname`,
+ *    so Next.js loopback binding preserves cookies without enabling arbitrary
+ *    Host-header open redirects.
  */
 export function resolveRequestPublicOrigin(
   req: Pick<Request, "headers"> & { nextUrl?: URL },
 ): string {
-  const forwardedHost = req.headers
-    .get("x-forwarded-host")
-    ?.split(",")[0]
-    ?.trim();
-  const host = forwardedHost || req.headers.get("host")?.trim();
+  const configuredOrigin = parseConfiguredAuthOrigin();
 
-  if (host && !/[\s/\\]/.test(host)) {
-    const forwardedProto = req.headers
-      .get("x-forwarded-proto")
-      ?.split(",")[0]
-      ?.trim()
-      .toLowerCase();
-    const proto =
-      forwardedProto === "https" || forwardedProto === "http"
-        ? forwardedProto
-        : req.nextUrl?.protocol === "https:"
-          ? "https"
-          : "http";
+  if (configuredOrigin) {
+    return configuredOrigin;
+  }
 
-    return `${proto}://${host}`;
+  const proto: "http" | "https" =
+    req.nextUrl?.protocol === "https:" ? "https" : "http";
+  const hostParsed = parseValidatedHostOrigin(req.headers.get("host"), proto);
+  const reqHostname = req.nextUrl?.hostname.toLowerCase();
+
+  if (
+    hostParsed &&
+    (LOOPBACK_HOSTS.has(hostParsed.hostname) ||
+      (reqHostname !== undefined && hostParsed.hostname === reqHostname))
+  ) {
+    return hostParsed.origin;
   }
 
   return req.nextUrl?.origin ?? "http://localhost:3000";
+}
+
+/**
+ * Resolves the canonical public origin inside Server Actions from `AUTH_URL`,
+ * falling back ONLY to a validated loopback HTTP `Host` header (never trusting
+ * spoofable `X-Forwarded-*` or arbitrary remote hosts, and never downgrading
+ * non-loopback HTTPS deployments to `http://`).
+ */
+export function resolveRequestOriginFromHeaders(
+  hdrs: Pick<Headers, "get">,
+): string | null {
+  const configuredOrigin = parseConfiguredAuthOrigin();
+
+  if (configuredOrigin) {
+    return configuredOrigin;
+  }
+
+  const hostParsed = parseValidatedHostOrigin(hdrs.get("host"), "http");
+
+  if (hostParsed && LOOPBACK_HOSTS.has(hostParsed.hostname)) {
+    return hostParsed.origin;
+  }
+
+  return null;
 }

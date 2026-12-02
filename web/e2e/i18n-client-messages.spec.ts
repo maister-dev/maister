@@ -157,10 +157,10 @@ test.describe("CMSG-08 root client i18n messages (EN / RU)", () => {
         routeLabel = "/change-password";
         await unauthPage
           .locator('input[name="email"]')
-          .fill(fixtures.users.mustChange.email);
+          .fill(fixtures.users.mustChangeI18n.email);
         await unauthPage
           .locator('input[name="password"]')
-          .fill(fixtures.users.mustChange.password);
+          .fill(fixtures.users.mustChangeI18n.password);
         await unauthPage.locator('form button[type="submit"]').click();
         await unauthPage.waitForURL("**/change-password", { timeout: 30_000 });
         await expect(unauthPage.getByRole("main")).toBeVisible();

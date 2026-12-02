@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { auth, signOut } from "@/auth";
 import { resolveFederatedLogoutUrl } from "@/lib/auth/federated-logout";
+import { resolveRequestOriginFromHeaders } from "@/lib/auth/safe-redirect";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
@@ -46,7 +47,8 @@ export type AccountPasswordState =
   | { status: "saved" }
   | {
       status: "error";
-      error: "weak" | "mismatch" | "provider_managed" | "generic";
+      error:
+        "weak" | "mismatch" | "provider_managed" | "local_disabled" | "generic";
     }
   | undefined;
 
@@ -97,12 +99,20 @@ export async function updateAccountPassword(
     await changeOwnLocalPassword(user.id, parsed.data.password);
   } catch (err) {
     if (isMaisterError(err) && err.code === "PRECONDITION") {
+      const reason = err.details?.reason;
+
       log.warn(
-        { userId: user.id, reason: err.details?.reason },
+        { userId: user.id, reason },
         "[action-account.updateAccountPassword] refused password change",
       );
 
-      return { status: "error", error: "provider_managed" };
+      return {
+        status: "error",
+        error:
+          reason === "local_auth_disabled"
+            ? "local_disabled"
+            : "provider_managed",
+      };
     }
     throw err;
   }
@@ -113,23 +123,13 @@ export async function updateAccountPassword(
 }
 
 async function resolveRequestOrigin(): Promise<string | null> {
-  if (process.env.AUTH_URL?.trim()) {
-    return process.env.AUTH_URL.trim();
-  }
-
   try {
     const hdrs = await headers();
-    const host = hdrs.get("x-forwarded-host") ?? hdrs.get("host");
-    const proto = hdrs.get("x-forwarded-proto") ?? "http";
 
-    if (host) {
-      return `${proto}://${host}`;
-    }
+    return resolveRequestOriginFromHeaders(hdrs);
   } catch {
-    // Non-request context fallback
+    return resolveRequestOriginFromHeaders({ get: () => null });
   }
-
-  return null;
 }
 
 export async function signOutUser(): Promise<void> {
@@ -137,6 +137,7 @@ export async function signOutUser(): Promise<void> {
   const userId = session?.user?.id;
   const authProvider = session?.user?.authProvider;
   const oidcSub = session?.user?.oidcSub;
+  const oidcLogoutHintId = session?.user?.oidcLogoutHintId;
 
   // Fail-closed: always terminate the local Auth.js session BEFORE redirecting
   // to an external IdP end_session_endpoint (ADR-231 / OIDC-T06).
@@ -150,6 +151,7 @@ export async function signOutUser(): Promise<void> {
       userId,
       authProvider,
       oidcSub,
+      oidcLogoutHintId,
       origin,
     });
 

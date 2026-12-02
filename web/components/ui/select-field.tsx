@@ -127,7 +127,6 @@ export function SelectField({
         />
       ) : null}
       <Select
-        aria-describedby={describedBy}
         aria-label={label ? undefined : effectiveAriaLabel}
         className="flex min-w-0 flex-col gap-1"
         data-testid={testId}
@@ -141,6 +140,7 @@ export function SelectField({
       >
         {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
         <Select.Trigger
+          aria-describedby={describedBy}
           className={fieldRecipe({
             className: `flex min-h-0 min-w-0 items-center justify-between gap-2 py-0 pe-3 text-left ${triggerClassName ?? ""}`,
             font,

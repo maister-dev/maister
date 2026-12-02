@@ -1,3 +1,5 @@
+import "server-only";
+
 import type { GlobalRole, ProjectRole } from "@/lib/db/schema";
 
 import pino from "pino";
@@ -126,12 +128,50 @@ export function isAllowedProviderUrl(
   try {
     const parsed = new URL(rawUrl);
 
+    if (parsed.username || parsed.password || parsed.href.includes("#")) {
+      return false;
+    }
     if (parsed.protocol === "https:") return true;
     if (parsed.protocol === "http:") {
-      return allowInsecureHttp || DEV_HTTP_HOSTS.has(parsed.hostname);
+      if (allowInsecureHttp) return true;
+
+      // In production, never silently downgrade to plain http:// even on loopback
+      // or host.docker.internal unless allowInsecureHttp is explicitly enabled.
+      return (
+        process.env.NODE_ENV !== "production" &&
+        DEV_HTTP_HOSTS.has(parsed.hostname)
+      );
     }
 
     return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates endpoints discovered from an OIDC issuer: an `https:` issuer may
+ * never downgrade discovered endpoints (such as `jwks_uri` or `end_session_endpoint`)
+ * to `http://` (blocking compromised-IdP loopback SSRF even in non-production).
+ */
+export function isAllowedDiscoveredEndpointUrl(
+  rawUrl: string,
+  issuerUrl: string,
+  allowInsecureHttp: boolean,
+): boolean {
+  if (!isAllowedProviderUrl(rawUrl, allowInsecureHttp)) {
+    return false;
+  }
+
+  try {
+    const endpoint = new URL(rawUrl);
+    const issuer = new URL(issuerUrl);
+
+    if (issuer.protocol === "https:" && endpoint.protocol !== "https:") {
+      return false;
+    }
+
+    return true;
   } catch {
     return false;
   }
@@ -314,7 +354,6 @@ const oidcProviderInputSchema = baseProviderInputSchema
   .superRefine((val, ctx) => {
     const allowHttp = val.allowInsecureHttp ?? false;
     const urlFields = [
-      ["issuer", val.issuer],
       ["authorizationUrl", val.authorizationUrl],
       ["tokenUrl", val.tokenUrl],
       ["userinfoUrl", val.userinfoUrl],
@@ -322,12 +361,26 @@ const oidcProviderInputSchema = baseProviderInputSchema
       ["endSessionUrl", val.endSessionUrl],
     ] as const;
 
+    const parsedIssuer = URL.parse(val.issuer);
+
+    if (
+      !parsedIssuer ||
+      parsedIssuer.href.includes("?") ||
+      !isAllowedProviderUrl(val.issuer, allowHttp)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["issuer"],
+        message: "issuer must be a permitted OIDC URL without a query",
+      });
+    }
+
     for (const [field, url] of urlFields) {
-      if (url && !isAllowedProviderUrl(url, allowHttp)) {
+      if (url && !isAllowedDiscoveredEndpointUrl(url, val.issuer, allowHttp)) {
         ctx.addIssue({
           code: "custom",
           path: [field],
-          message: `${field} must be a valid https:// URL (or http:// on loopback/dev host)`,
+          message: `${field} must be a permitted URL for the configured issuer`,
         });
       }
     }
@@ -400,7 +453,7 @@ function normalizeProvider(
   return {
     ...common,
     kind: "oidc",
-    issuer: raw.issuer.replace(/\/+$/, ""),
+    issuer: raw.issuer,
     authorizationUrl: raw.authorizationUrl,
     tokenUrl: raw.tokenUrl,
     userinfoUrl: raw.userinfoUrl,
@@ -608,6 +661,16 @@ export function parseAuthConfig(
     );
   }
 
+  if (!localLoginEnabled && localRegistrationEnabled) {
+    log.error(
+      "[FIX:auth-config-registration] local registration enabled while local login is disabled",
+    );
+    throw new MaisterError(
+      "CONFIG",
+      "MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED cannot be true when MAISTER_AUTH_LOCAL_ENABLED is false",
+    );
+  }
+
   return {
     localLoginEnabled,
     localRegistrationEnabled,
@@ -620,6 +683,7 @@ let cachedConfig: AuthConfig | null = null;
 
 function envSignature(env: Record<string, string | undefined>): string {
   return JSON.stringify([
+    env.NODE_ENV ?? "",
     env.MAISTER_AUTH_LOCAL_ENABLED ?? "",
     env.MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED ?? "",
     env.MAISTER_AUTH_PROVIDERS ?? "",
@@ -706,12 +770,19 @@ export function getConfiguredProvider(
   return findProviderById(loadAuthConfig(env), providerId);
 }
 
+export function isSyncOnLoginProvider(
+  cfg: AuthConfig,
+  providerId: string | null | undefined,
+): boolean {
+  if (!providerId) return false;
+  const provider = findProviderById(cfg, providerId);
+
+  return provider?.roleSyncMode === "sync_on_login";
+}
+
 export function isActiveSyncOnLoginProvider(
   providerId: string | null | undefined,
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  if (!providerId) return false;
-  const provider = getConfiguredProvider(providerId, env);
-
-  return provider?.roleSyncMode === "sync_on_login";
+  return isSyncOnLoginProvider(loadAuthConfig(env), providerId);
 }

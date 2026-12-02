@@ -59,7 +59,11 @@ test.describe("branch sync (ADR-141)", () => {
     // whole point of promoting it — so the chip remains, now reading "0 behind".
     await expect(chip).toContainText("0 behind", { timeout: 30_000 });
     await expect(
-      page.getByTestId("git-panel-update-result").filter({ visible: true }),
+      page
+        .getByTestId("git-panel")
+        .filter({ visible: true })
+        .getByRole("status")
+        .filter({ hasText: "Branch sync #1 · Sync complete" }),
     ).toBeVisible();
 
     // (5) The promote action is live again (no sync claim held) and succeeds —

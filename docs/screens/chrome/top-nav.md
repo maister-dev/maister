@@ -92,8 +92,10 @@ mount.
 
 ## States
 
-Authenticated only (the `(app)` group redirects unauthenticated requests to
-`/login`); the user menu is omitted when no session user is present.
+Authenticated only (`web/proxy.ts` redirects unauthenticated requests to
+`/login`, and the `(app)` layout routes revoked/inactive/missing sessions
+through `/api/auth/session-invalidated?reason=...`); the user menu is omitted
+when no session user is present.
 
 ## Data & APIs
 

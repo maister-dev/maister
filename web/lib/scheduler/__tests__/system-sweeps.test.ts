@@ -347,9 +347,11 @@ describe("scheduler system sweeps", () => {
     runPlainAgentDirectoryGcSweepMock
       .mockReset()
       .mockResolvedValue({ scanned: 0, removed: 0, missing: 0, failed: 0 });
-    pruneExpiredOidcLogoutRowsMock
-      .mockReset()
-      .mockResolvedValue({ revocationsRemoved: 0, jtisRemoved: 0 });
+    pruneExpiredOidcLogoutRowsMock.mockReset().mockResolvedValue({
+      revocationsRemoved: 0,
+      jtisRemoved: 0,
+      hintsRemoved: 0,
+    });
     ensureLocalExecutionDataPlaneMock.mockReset().mockResolvedValue({
       status: "registered",
       host: { id: "11111111-1111-4111-8111-111111111111" },
@@ -855,6 +857,7 @@ describe("scheduler system sweeps", () => {
     pruneExpiredOidcLogoutRowsMock.mockResolvedValueOnce({
       revocationsRemoved: 4,
       jtisRemoved: 2,
+      hintsRemoved: 3,
     });
 
     const { runSystemSweep } = await import("../system-sweeps");
@@ -864,7 +867,22 @@ describe("scheduler system sweeps", () => {
     expect(summary.oidcLogoutCleanup).toEqual({
       revocationsRemoved: 4,
       jtisRemoved: 2,
+      hintsRemoved: 3,
     });
     expect(summary.errors).toEqual([]);
+  });
+
+  it("ADR-231: isolates pruneExpiredOidcLogoutRows errors into summary.errors without aborting the sweep", async () => {
+    pruneExpiredOidcLogoutRowsMock.mockRejectedValueOnce(
+      new Error("oidc prune boom"),
+    );
+
+    const { runSystemSweep } = await import("../system-sweeps");
+    const summary = await runSystemSweep();
+
+    expect(summary.oidcLogoutCleanup).toBeNull();
+    expect(summary.errors).toContainEqual(
+      expect.stringContaining("oidc prune boom"),
+    );
   });
 });

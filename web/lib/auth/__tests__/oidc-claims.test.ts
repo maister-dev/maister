@@ -123,10 +123,40 @@ describe("OIDC claim extraction and role mapping (OIDC-R05)", () => {
     });
   });
 
-  it("UT-EDGE-OIDC-04 rejects prototype-pollution claim paths safely", () => {
+  it("supports top-level URI claim keys, scalar strings, and defaultRole fallback", () => {
+    const provider = makeOidcProvider({
+      roleClaims: ["https://maister.dev/roles", "role"],
+      defaultRole: "member",
+      requireMappedRole: false,
+    });
+
+    expect(
+      extractClaimStrings(
+        { "https://maister.dev/roles": ["maister-admin"], role: "scalar-role" },
+        "https://maister.dev/roles",
+      ),
+    ).toEqual(["maister-admin"]);
+    expect(extractClaimStrings({ role: "maister-viewer" }, "role")).toEqual([
+      "maister-viewer",
+    ]);
+
+    expect(resolveGlobalRole(provider, { role: "unmapped" })).toEqual({
+      ok: true,
+      role: "member",
+      matchedRoles: [],
+      usedDefault: true,
+    });
+  });
+
+  it("UT-EDGE-OIDC-04 rejects prototype-pollution claim paths including exact own __proto__ keys safely", () => {
     const claims = { roles: ["maister-member"] };
+    const ownProtoClaims = JSON.parse(
+      '{"__proto__":["maister-admin"],"constructor":["maister-admin"]}',
+    ) as Record<string, unknown>;
 
     expect(extractClaimStrings(claims, "__proto__.polluted")).toEqual([]);
+    expect(extractClaimStrings(ownProtoClaims, "__proto__")).toEqual([]);
+    expect(extractClaimStrings(ownProtoClaims, "constructor")).toEqual([]);
     expect(extractClaimStrings(claims, "constructor.prototype.roles")).toEqual(
       [],
     );

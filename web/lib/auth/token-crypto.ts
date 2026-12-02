@@ -31,6 +31,17 @@ export interface AccountTokenCryptoContext {
   field: AccountTokenField;
 }
 
+export interface LogoutHintCryptoContext {
+  provider: string;
+  providerAccountId: string;
+  field: "logout_hint";
+  userId: string;
+  issuer: string;
+  hintId: string;
+}
+
+type TokenCryptoContext = AccountTokenCryptoContext | LogoutHintCryptoContext;
+
 function deriveKey(env: Record<string, string | undefined>): Buffer {
   const dedicated = env.MAISTER_OIDC_TOKEN_ENCRYPTION_KEY?.trim();
 
@@ -93,7 +104,21 @@ function deriveKey(env: Record<string, string | undefined>): Buffer {
   );
 }
 
-function buildAad(ctx: AccountTokenCryptoContext): Buffer {
+function buildAad(ctx: TokenCryptoContext): Buffer {
+  if (ctx.field === "logout_hint") {
+    return Buffer.from(
+      JSON.stringify([
+        ctx.field,
+        ctx.provider,
+        ctx.providerAccountId,
+        ctx.issuer,
+        ctx.userId,
+        ctx.hintId,
+      ]),
+      "utf8",
+    );
+  }
+
   return Buffer.from(
     `${ctx.provider}:${ctx.providerAccountId}:${ctx.field}`,
     "utf8",
@@ -106,9 +131,15 @@ export function isEncryptedAccountToken(
   return typeof value === "string" && value.startsWith(ENVELOPE_PREFIX);
 }
 
+export function validateTokenEncryptionKey(
+  env: Record<string, string | undefined> = process.env,
+): void {
+  deriveKey(env);
+}
+
 export function encryptAccountToken(
   plaintext: string,
-  ctx: AccountTokenCryptoContext,
+  ctx: TokenCryptoContext,
   env: Record<string, string | undefined> = process.env,
 ): string {
   const key = deriveKey(env);
@@ -127,7 +158,7 @@ export function encryptAccountToken(
 
 export function decryptAccountToken(
   envelope: string,
-  ctx: AccountTokenCryptoContext,
+  ctx: TokenCryptoContext,
   env: Record<string, string | undefined> = process.env,
 ): string {
   if (!envelope.startsWith(ENVELOPE_PREFIX)) {

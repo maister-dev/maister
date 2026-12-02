@@ -23,9 +23,12 @@ import { ProjectRail } from "@/components/product-workspace/project-rail";
 import { WorkspaceRail } from "@/components/product-workspace/workspace-rail";
 import { summarizeAdapterReadiness } from "@/lib/acp-runners/readiness-summary";
 import { loadRunnerReadinessRows } from "@/lib/acp-runners/runner-readiness-rows";
-import { isLocalLoginEnabled } from "@/lib/auth/config";
-import { getSessionUser } from "@/lib/authz";
-import { getUserAuthSummary } from "@/lib/users";
+import { getPublicAuthConfig } from "@/lib/auth/config";
+import {
+  canChangeLocalPassword,
+  getSessionUser,
+  isPasswordChangeEnforced,
+} from "@/lib/authz";
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { readLibrarianIndicator } from "@/lib/librarian/view";
@@ -63,9 +66,12 @@ export default async function AppLayout({
   // here misses nothing the page could be stale about.
   const renderedAt = readServerClockMs();
   const sessionUser = await getSessionUser();
+  const publicAuth = getPublicAuthConfig();
 
   if (!sessionUser) {
-    redirect("/api/auth/session-invalidated?reason=session_revoked");
+    const reason = publicAuth.providers.length > 0 ? "session_revoked" : "none";
+
+    redirect(`/api/auth/session-invalidated?reason=${reason}`);
   }
 
   if (sessionUser.accountStatus !== "active") {
@@ -75,8 +81,7 @@ export default async function AppLayout({
     redirect(`/api/auth/session-invalidated?reason=${reason}`);
   }
 
-  // Force a password change before any app access (seeded admin / admin-reset).
-  if (sessionUser?.mustChangePassword) {
+  if (isPasswordChangeEnforced(sessionUser)) {
     redirect("/change-password");
   }
   const mode = sessionUser ? await getWorkspaceMode(sessionUser.id) : undefined;
@@ -112,7 +117,6 @@ export default async function AppLayout({
     updates,
     reviewCounter,
     librarianIndicator,
-    authSummary,
   ] = await Promise.all([
     sessionUser
       ? getVisibleProjectIds(sessionUser.id, sessionUser.role).then(
@@ -134,7 +138,6 @@ export default async function AppLayout({
           () => "none" as const,
         )
       : ("none" as const),
-    getUserAuthSummary(sessionUser.id),
   ]);
 
   const runnersReadiness = summarizeAdapterReadiness({
@@ -147,8 +150,7 @@ export default async function AppLayout({
         name: sessionUser.name ?? sessionUser.email ?? "you",
         email: sessionUser.email ?? "",
         role: sessionUser.role,
-        canChangePassword:
-          authSummary.hasLocalPassword && isLocalLoginEnabled(),
+        canChangePassword: canChangeLocalPassword(sessionUser),
         initials: initialsOf(
           sessionUser.name ?? null,
           sessionUser.email ?? null,

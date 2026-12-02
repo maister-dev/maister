@@ -10,9 +10,15 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
 
-import { and, count, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { loadAuthConfig } from "@/lib/auth/config";
+import {
+  conflictingProviderBinding,
+  hasOtherUsableAdmin,
+  providerAccountBinding,
+} from "@/lib/auth/identity-policy";
 import {
   buildSyncedClaimsSummary,
   evaluateAccessFilters,
@@ -20,13 +26,11 @@ import {
   resolveProjectRoles,
   type ResolvedProjectRole,
 } from "@/lib/auth/oidc-claims";
-import {
-  decryptAccountToken,
-  encryptAccountToken,
-} from "@/lib/auth/token-crypto";
+import { encryptAccountToken } from "@/lib/auth/token-crypto";
 import { getDb } from "@/lib/db/client";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import * as schema from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
 import { cancelClarificationsForRecipientWithoutProjectAccess } from "@/lib/tasks/clarification-requests";
 
 const log = pino({
@@ -139,6 +143,7 @@ async function resolveNextGlobalRole(
     currentManagedBy: string | null;
     desiredRole: GlobalRole;
     provider: ExternalProviderConfig;
+    adminLockHeld: boolean;
     afterAdminLock?: () => Promise<void>;
   },
 ): Promise<{ role: GlobalRole; roleManagedByProvider: string | null }> {
@@ -149,6 +154,7 @@ async function resolveNextGlobalRole(
     currentManagedBy,
     desiredRole,
     provider,
+    adminLockHeld,
     afterAdminLock,
   } = params;
 
@@ -167,24 +173,22 @@ async function resolveNextGlobalRole(
     currentStatus === "active" &&
     desiredRole !== "admin"
   ) {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${"admin-user-active-admin"}, 0))`,
-    );
+    if (!adminLockHeld) {
+      throw new MaisterError(
+        "CRASH",
+        "Invariant violated: admin-user-active-admin advisory lock must be acquired before users FOR UPDATE",
+      );
+    }
     await afterAdminLock?.();
 
-    const adminRows = await tx
-      .select({ value: count() })
-      .from(users)
-      .where(and(eq(users.role, "admin"), eq(users.accountStatus, "active")));
-
-    if (Number(adminRows[0]?.value ?? 0) <= 1) {
+    if (!(await hasOtherUsableAdmin(tx, userId, loadAuthConfig()))) {
       log.error(
         {
           userId,
           providerId: provider.id,
           requestedRole: desiredRole,
         },
-        "[auth-oidc-sync.resolveNextGlobalRole] last active admin demotion blocked",
+        "[FIX:usable-admin] OIDC demotion would remove the last available admin",
       );
       nextRole = "admin";
     }
@@ -209,7 +213,23 @@ async function reconcileProjectMemberships(
     provider.roleSyncMode === "sync_on_login" ||
     (provider.roleSyncMode === "initial_only" && action === "created");
 
-  if (!shouldApply) return;
+  if (!shouldApply) {
+    // Release stale provider ownership markers when this provider is no longer sync_on_login
+    // so manual admin edits stay decoupled if sync_on_login is later re-enabled.
+    if (provider.roleSyncMode !== "sync_on_login" && action !== "created") {
+      await tx
+        .update(projectMembers)
+        .set({ managedByProvider: null, updatedAt: now })
+        .where(
+          and(
+            eq(projectMembers.userId, userId),
+            eq(projectMembers.managedByProvider, provider.id),
+          ),
+        );
+    }
+
+    return;
+  }
 
   const hasMappingConfigured =
     Boolean(provider.projectRolePattern) ||
@@ -269,15 +289,27 @@ async function reconcileProjectMemberships(
     const existing = existingByProjectId.get(projectId);
 
     if (!existing) {
-      await tx.insert(projectMembers).values({
-        id: randomUUID(),
-        projectId,
-        userId,
-        role: desiredRole,
-        addedBy: actorTag,
-        managedByProvider: provider.id,
-      });
-      added += 1;
+      const inserted = await tx
+        .insert(projectMembers)
+        .values({
+          id: randomUUID(),
+          projectId,
+          userId,
+          role: desiredRole,
+          addedBy: actorTag,
+          managedByProvider:
+            provider.roleSyncMode === "sync_on_login" ? provider.id : null,
+        })
+        .onConflictDoNothing({
+          target: [projectMembers.projectId, projectMembers.userId],
+        })
+        .returning({ id: projectMembers.id });
+
+      if (inserted.length > 0) {
+        added += 1;
+      } else {
+        skippedManual += 1;
+      }
       continue;
     }
 
@@ -348,7 +380,6 @@ async function upsertEncryptedAccount(
     providerAccountId: string;
     normalizedEmail: string;
     providerUsername: string | null;
-    issuer: string | null;
     tokens: ReconcileOidcTokensInput;
     encrypted: EncryptedTokens;
     summary: OidcSyncedClaimsSummary;
@@ -361,23 +392,19 @@ async function upsertEncryptedAccount(
     providerAccountId,
     normalizedEmail,
     providerUsername,
-    issuer,
     tokens,
     encrypted,
     summary,
     now,
   } = params;
 
-  const accountType =
-    tokens.type ?? (provider.kind === "github" ? "oauth" : "oidc");
-  const resolvedIssuer =
-    issuer ?? (provider.kind === "oidc" ? provider.issuer : null);
+  const binding = providerAccountBinding(provider);
 
-  await tx
+  const updated = await tx
     .insert(accounts)
     .values({
       userId,
-      type: accountType,
+      type: binding.type,
       provider: provider.id,
       providerAccountId,
       access_token: encrypted.accessToken,
@@ -387,7 +414,7 @@ async function upsertEncryptedAccount(
       token_type: tokens.tokenType ?? null,
       scope: tokens.scope ?? null,
       session_state: tokens.sessionState ?? null,
-      issuer: resolvedIssuer,
+      issuer: binding.issuer,
       providerEmail: normalizedEmail,
       providerUsername,
       lastSyncedAt: now,
@@ -405,13 +432,208 @@ async function upsertEncryptedAccount(
         token_type: tokens.tokenType ?? null,
         scope: tokens.scope ?? null,
         session_state: tokens.sessionState ?? null,
-        issuer: resolvedIssuer,
         providerEmail: normalizedEmail,
         providerUsername,
         lastSyncedAt: now,
         syncedClaimsSummary: summary,
       },
-    });
+      setWhere: and(
+        eq(accounts.userId, userId),
+        eq(accounts.type, binding.type),
+        sql`${accounts.issuer} IS NOT DISTINCT FROM ${binding.issuer}`,
+      ),
+    })
+    .returning({ userId: accounts.userId });
+
+  if (updated.length === 0) {
+    throw new MaisterError(
+      "CONFLICT",
+      "The external account binding changed during sign-in",
+    );
+  }
+}
+
+type ExistingUserRow = typeof users.$inferSelect;
+
+async function reconcileExistingUser(
+  tx: Tx,
+  params: {
+    action: "updated" | "linked";
+    existingUser: ExistingUserRow;
+    input: ReconcileOidcSignInInput;
+    normalizedEmail: string;
+    desiredRole: GlobalRole;
+    resolvedProjects: ResolvedProjectRole[];
+    summary: OidcSyncedClaimsSummary;
+    encrypted: EncryptedTokens;
+    adminLockHeld: boolean;
+    now: Date;
+    actorTag: string;
+  },
+): Promise<ReconcileOidcSignInResult> {
+  const {
+    action,
+    existingUser,
+    input,
+    normalizedEmail,
+    desiredRole,
+    resolvedProjects,
+    summary,
+    encrypted,
+    adminLockHeld,
+    now,
+    actorTag,
+  } = params;
+  const { provider, providerAccountId, tokens } = input;
+
+  const promotedToActive =
+    existingUser.accountStatus === "pending" &&
+    provider.provisioningMode === "auto_active";
+  const finalStatus: AccountStatus = promotedToActive
+    ? "active"
+    : existingUser.accountStatus;
+
+  // Minimal-friction pre-account-takeover guard: whenever a verified external
+  // identity reconciles against an unapproved pending local row that already
+  // had a passwordHash (under ANY provisioningMode — auto_active,
+  // pending_approval, or existing_only), wipe the unverified local password so
+  // the pre-registrant cannot sign in locally after approval or auto-activation.
+  const wipePendingLocalPassword =
+    existingUser.accountStatus === "pending" &&
+    existingUser.passwordHash !== null;
+
+  if (wipePendingLocalPassword) {
+    log.info(
+      { userId: existingUser.id, providerId: provider.id, action },
+      "[FIX:oidc-pending-takeover] clearing unapproved local passwordHash upon verified external reconciliation",
+    );
+  }
+
+  // Pass pre-promotion DB status so a pending admin synced to member is not
+  // erroneously kept as admin by the last-active-admin guard.
+  const { role: nextRole, roleManagedByProvider } = await resolveNextGlobalRole(
+    tx,
+    {
+      userId: existingUser.id,
+      currentRole: existingUser.role,
+      currentStatus: existingUser.accountStatus,
+      currentManagedBy: existingUser.roleManagedByProvider,
+      desiredRole,
+      provider,
+      adminLockHeld,
+      afterAdminLock: input._testHooks?.afterAdminLock,
+    },
+  );
+
+  const nextName = provider.syncProfileOnLogin
+    ? action === "updated"
+      ? (input.name ?? existingUser.name)
+      : (existingUser.name ?? input.name ?? null)
+    : existingUser.name;
+  const nextImage = provider.syncProfileOnLogin
+    ? (input.image ?? existingUser.image)
+    : existingUser.image;
+  const nextEmail = action === "updated" ? normalizedEmail : existingUser.email;
+  const emailChanged = action === "updated" && existingUser.email !== nextEmail;
+  const stampEmailVerified =
+    emailChanged ||
+    (action === "linked" &&
+      input.emailVerified &&
+      existingUser.emailVerified === null);
+  const nextMustChangePassword =
+    !wipePendingLocalPassword && existingUser.mustChangePassword;
+
+  try {
+    await tx
+      .update(users)
+      .set({
+        ...(action === "updated" ? { email: nextEmail } : {}),
+        ...(stampEmailVerified ? { emailVerified: now } : {}),
+        name: nextName,
+        image: nextImage,
+        ...(wipePendingLocalPassword
+          ? { passwordHash: null, mustChangePassword: false }
+          : {}),
+        role: nextRole,
+        roleManagedByProvider,
+        accountStatus: finalStatus,
+        ...(promotedToActive
+          ? {
+              accountStatusUpdatedAt: now,
+              accountStatusUpdatedBy: actorTag,
+            }
+          : {}),
+        lastAuthProvider: provider.id,
+        lastLoginAt: finalStatus === "active" ? now : existingUser.lastLoginAt,
+        updatedAt: now,
+      })
+      .where(eq(users.id, existingUser.id));
+  } catch (err) {
+    if (isUniqueViolation(err, "users_email_unique")) {
+      return { ok: false, error: "email_conflict" };
+    }
+    throw err;
+  }
+
+  await upsertEncryptedAccount(tx, {
+    userId: existingUser.id,
+    provider,
+    providerAccountId,
+    normalizedEmail,
+    providerUsername: input.providerUsername ?? null,
+    tokens,
+    encrypted,
+    summary,
+    now,
+  });
+
+  await reconcileProjectMemberships(tx, {
+    userId: existingUser.id,
+    provider,
+    action,
+    resolvedProjects,
+    now,
+  });
+
+  if (finalStatus !== "active") {
+    log.warn(
+      {
+        userId: existingUser.id,
+        providerId: provider.id,
+        reason: "pending",
+      },
+      "[auth-oidc-sync.reconcileOidcSignIn] account awaiting approval",
+    );
+
+    return { ok: false, error: "pending" };
+  }
+
+  log.info(
+    {
+      userId: existingUser.id,
+      providerId: provider.id,
+      action,
+      status: finalStatus,
+      role: nextRole,
+      roleManagedByProvider,
+    },
+    "[auth-oidc-sync.reconcileOidcSignIn] reconciled sign-in",
+  );
+
+  return {
+    ok: true,
+    action,
+    roleManagedByProvider,
+    user: {
+      id: existingUser.id,
+      email: nextEmail,
+      name: nextName,
+      image: nextImage,
+      role: nextRole,
+      accountStatus: finalStatus,
+      mustChangePassword: nextMustChangePassword,
+    },
+  };
 }
 
 export async function reconcileOidcSignIn(
@@ -419,11 +641,24 @@ export async function reconcileOidcSignIn(
 ): Promise<ReconcileOidcSignInResult> {
   const { provider, providerAccountId, claims, tokens } = input;
   const normalizedEmail = input.email?.trim().toLowerCase() ?? "";
+  const binding = providerAccountBinding(provider);
 
   log.debug(
     { providerId: provider.id, hasEmail: Boolean(normalizedEmail) },
     "[auth-oidc-sync.reconcileOidcSignIn] entry",
   );
+
+  if (
+    (tokens.type !== undefined && tokens.type !== binding.type) ||
+    (input.issuer != null && input.issuer !== binding.issuer)
+  ) {
+    log.warn(
+      { providerId: provider.id, reason: "provider_binding_mismatch" },
+      "[FIX:oidc-issuer-binding] callback disagrees with the configured provider",
+    );
+
+    return { ok: false, error: "link_conflict" };
+  }
 
   if (!normalizedEmail) {
     log.warn(
@@ -432,6 +667,17 @@ export async function reconcileOidcSignIn(
     );
 
     return { ok: false, error: "email_missing" };
+  }
+
+  // Domain allow-lists require an IdP-verified email so an unverified email
+  // cannot bypass allowedDomains on new provisioning or squat an org address.
+  if (provider.allowedDomains.length > 0 && !input.emailVerified) {
+    log.warn(
+      { providerId: provider.id, reason: "email_unverified" },
+      "[FIX:oidc-unverified-domain] rejected unverified email with allowedDomains configured",
+    );
+
+    return { ok: false, error: "email_unverified" };
   }
 
   const filterRes = evaluateAccessFilters(provider, {
@@ -472,9 +718,40 @@ export async function reconcileOidcSignIn(
   );
   const now = new Date();
   const actorTag = `oidc:${provider.id}`;
+  const mayDemoteAdmin =
+    provider.roleSyncMode === "sync_on_login" && roleRes.role !== "admin";
 
   return db().transaction(
     async (tx) => {
+      // Take the admin lock before identity locks so admin edits can lock users in the same order.
+      if (mayDemoteAdmin) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${"admin-user-active-admin"}, 0))`,
+        );
+      }
+
+      // Serialize the first binding across subjects during a configuration rollout.
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`oidc-provider:${provider.id}`}, 0))`,
+      );
+      const mismatchedBindings = await tx
+        .select({ provider: accounts.provider })
+        .from(accounts)
+        .where(conflictingProviderBinding(provider))
+        .limit(1);
+
+      if (mismatchedBindings.length > 0) {
+        log.warn(
+          { providerId: provider.id, reason: "persisted_provider_binding_mismatch" },
+          "[FIX:oidc-issuer-binding] configured provider conflicts with existing account bindings",
+        );
+
+        return { ok: false, error: "link_conflict" };
+      }
+
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`oidc-sub:${provider.id}:${providerAccountId}`}, 0))`,
+      );
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${`oidc-email:${normalizedEmail}`}, 0))`,
       );
@@ -518,6 +795,19 @@ export async function reconcileOidcSignIn(
         }
 
         if (existingUser.email !== normalizedEmail) {
+          if (!input.emailVerified) {
+            log.warn(
+              {
+                userId: existingUser.id,
+                providerId: provider.id,
+                reason: "email_unverified",
+              },
+              "[FIX:oidc-unverified-email-change] rejected unverified IdP email change",
+            );
+
+            return { ok: false, error: "email_unverified" };
+          }
+
           const emailCollision = await tx
             .select({ id: users.id })
             .from(users)
@@ -542,113 +832,19 @@ export async function reconcileOidcSignIn(
           }
         }
 
-        const promotedToActive =
-          existingUser.accountStatus === "pending" &&
-          provider.provisioningMode === "auto_active";
-        const finalStatus: AccountStatus = promotedToActive
-          ? "active"
-          : existingUser.accountStatus;
-
-        const { role: nextRole, roleManagedByProvider } =
-          await resolveNextGlobalRole(tx, {
-            userId: existingUser.id,
-            currentRole: existingUser.role,
-            currentStatus: finalStatus,
-            currentManagedBy: existingUser.roleManagedByProvider,
-            desiredRole: roleRes.role,
-            provider,
-            afterAdminLock: input._testHooks?.afterAdminLock,
-          });
-
-        try {
-          await tx
-            .update(users)
-            .set({
-              email: normalizedEmail,
-              name: input.name ?? existingUser.name,
-              image: input.image ?? existingUser.image,
-              role: nextRole,
-              roleManagedByProvider,
-              accountStatus: finalStatus,
-              ...(promotedToActive
-                ? {
-                    accountStatusUpdatedAt: now,
-                    accountStatusUpdatedBy: actorTag,
-                  }
-                : {}),
-              lastAuthProvider: provider.id,
-              lastLoginAt:
-                finalStatus === "active" ? now : existingUser.lastLoginAt,
-              updatedAt: now,
-            })
-            .where(eq(users.id, existingUser.id));
-        } catch (err) {
-          if (isUniqueViolation(err, "users_email_unique")) {
-            return { ok: false, error: "email_conflict" };
-          }
-          throw err;
-        }
-
-        await upsertEncryptedAccount(tx, {
-          userId: existingUser.id,
-          provider,
-          providerAccountId,
+        return reconcileExistingUser(tx, {
+          action: "updated",
+          existingUser,
+          input,
           normalizedEmail,
-          providerUsername: input.providerUsername ?? null,
-          issuer: input.issuer ?? null,
-          tokens,
-          encrypted,
-          summary,
-          now,
-        });
-
-        await reconcileProjectMemberships(tx, {
-          userId: existingUser.id,
-          provider,
-          action: "updated",
+          desiredRole: roleRes.role,
           resolvedProjects,
+          summary,
+          encrypted,
+          adminLockHeld: mayDemoteAdmin,
           now,
+          actorTag,
         });
-
-        if (finalStatus !== "active") {
-          log.warn(
-            {
-              userId: existingUser.id,
-              providerId: provider.id,
-              reason: "pending",
-            },
-            "[auth-oidc-sync.reconcileOidcSignIn] account awaiting approval",
-          );
-
-          return { ok: false, error: "pending" };
-        }
-
-        log.info(
-          {
-            userId: existingUser.id,
-            providerId: provider.id,
-            action: "updated",
-            status: finalStatus,
-            role: nextRole,
-            roleManagedByProvider,
-          },
-          "[auth-oidc-sync.reconcileOidcSignIn] reconciled sign-in",
-        );
-
-        return {
-          ok: true,
-          action: "updated",
-          roleManagedByProvider,
-          user: {
-            id: existingUser.id,
-            email: normalizedEmail,
-            name: input.name ?? existingUser.name,
-            image: input.image ?? existingUser.image,
-            role: nextRole,
-            accountStatus: finalStatus,
-            mustChangePassword: existingUser.mustChangePassword,
-          },
-        };
       }
 
       // No existing (provider, sub): check for an existing user by normalized email
@@ -660,19 +856,8 @@ export async function reconcileOidcSignIn(
       const existingByEmail = emailUserRows[0];
 
       if (existingByEmail) {
-        if (existingByEmail.accountStatus === "disabled") {
-          log.warn(
-            {
-              userId: existingByEmail.id,
-              providerId: provider.id,
-              reason: "disabled",
-            },
-            "[auth-oidc-sync.reconcileOidcSignIn] rejected login",
-          );
-
-          return { ok: false, error: "disabled" };
-        }
-
+        // Check linking policy and email verification BEFORE inspecting accountStatus
+        // so unverified/disallowed callers cannot probe local disabled status.
         if (provider.linkByEmail === "never") {
           log.warn(
             {
@@ -699,105 +884,53 @@ export async function reconcileOidcSignIn(
           return { ok: false, error: "email_unverified" };
         }
 
-        const promotedToActive =
-          existingByEmail.accountStatus === "pending" &&
-          provider.provisioningMode === "auto_active";
-        const finalStatus: AccountStatus = promotedToActive
-          ? "active"
-          : existingByEmail.accountStatus;
+        if (existingByEmail.emailVerified === null) {
+          const existingExternalLinks = await tx
+            .select({ provider: accounts.provider })
+            .from(accounts)
+            .where(eq(accounts.userId, existingByEmail.id))
+            .limit(1);
 
-        const { role: nextRole, roleManagedByProvider } =
-          await resolveNextGlobalRole(tx, {
-            userId: existingByEmail.id,
-            currentRole: existingByEmail.role,
-            currentStatus: finalStatus,
-            currentManagedBy: existingByEmail.roleManagedByProvider,
-            desiredRole: roleRes.role,
-            provider,
-            afterAdminLock: input._testHooks?.afterAdminLock,
-          });
+          if (existingExternalLinks.length > 0) {
+            log.warn(
+              {
+                userId: existingByEmail.id,
+                providerId: provider.id,
+                reason: "link_conflict",
+              },
+              "[FIX:oidc-unverified-squat] refused linking verified identity onto an unverified external account",
+            );
 
-        await tx
-          .update(users)
-          .set({
-            name: existingByEmail.name ?? input.name ?? null,
-            image: input.image ?? existingByEmail.image,
-            role: nextRole,
-            roleManagedByProvider,
-            accountStatus: finalStatus,
-            ...(promotedToActive
-              ? {
-                  accountStatusUpdatedAt: now,
-                  accountStatusUpdatedBy: actorTag,
-                }
-              : {}),
-            lastAuthProvider: provider.id,
-            lastLoginAt:
-              finalStatus === "active" ? now : existingByEmail.lastLoginAt,
-            updatedAt: now,
-          })
-          .where(eq(users.id, existingByEmail.id));
+            return { ok: false, error: "link_conflict" };
+          }
+        }
 
-        await upsertEncryptedAccount(tx, {
-          userId: existingByEmail.id,
-          provider,
-          providerAccountId,
-          normalizedEmail,
-          providerUsername: input.providerUsername ?? null,
-          issuer: input.issuer ?? null,
-          tokens,
-          encrypted,
-          summary,
-          now,
-        });
-
-        await reconcileProjectMemberships(tx, {
-          userId: existingByEmail.id,
-          provider,
-          action: "linked",
-          resolvedProjects,
-          now,
-        });
-
-        if (finalStatus !== "active") {
+        if (existingByEmail.accountStatus === "disabled") {
           log.warn(
             {
               userId: existingByEmail.id,
               providerId: provider.id,
-              reason: "pending",
+              reason: "disabled",
             },
-            "[auth-oidc-sync.reconcileOidcSignIn] linked pending account",
+            "[auth-oidc-sync.reconcileOidcSignIn] rejected login",
           );
 
-          return { ok: false, error: "pending" };
+          return { ok: false, error: "disabled" };
         }
 
-        log.info(
-          {
-            userId: existingByEmail.id,
-            providerId: provider.id,
-            action: "linked",
-            status: finalStatus,
-            role: nextRole,
-            roleManagedByProvider,
-          },
-          "[auth-oidc-sync.reconcileOidcSignIn] reconciled sign-in",
-        );
-
-        return {
-          ok: true,
+        return reconcileExistingUser(tx, {
           action: "linked",
-          roleManagedByProvider,
-          user: {
-            id: existingByEmail.id,
-            email: existingByEmail.email,
-            name: existingByEmail.name ?? input.name ?? null,
-            image: input.image ?? existingByEmail.image,
-            role: nextRole,
-            accountStatus: finalStatus,
-            mustChangePassword: existingByEmail.mustChangePassword,
-          },
-        };
+          existingUser: existingByEmail,
+          input,
+          normalizedEmail,
+          desiredRole: roleRes.role,
+          resolvedProjects,
+          summary,
+          encrypted,
+          adminLockHeld: mayDemoteAdmin,
+          now,
+          actorTag,
+        });
       }
 
       // Brand-new identity: enforce provisioningMode
@@ -820,21 +953,33 @@ export async function reconcileOidcSignIn(
       const roleManagedByProvider =
         provider.roleSyncMode === "sync_on_login" ? provider.id : null;
 
-      await tx.insert(users).values({
-        id: newUserId,
-        name: input.name ?? null,
-        email: normalizedEmail,
-        emailVerified: input.emailVerified ? now : null,
-        image: input.image ?? null,
-        passwordHash: null,
-        role: initialRole,
-        accountStatus: finalStatus,
-        mustChangePassword: false,
-        roleManagedByProvider,
-        lastAuthProvider: provider.id,
-        lastLoginAt: finalStatus === "active" ? now : null,
-        createdBy: actorTag,
-      });
+      try {
+        await tx.insert(users).values({
+          id: newUserId,
+          name: input.name ?? null,
+          email: normalizedEmail,
+          emailVerified: input.emailVerified ? now : null,
+          image: input.image ?? null,
+          passwordHash: null,
+          role: initialRole,
+          accountStatus: finalStatus,
+          mustChangePassword: false,
+          roleManagedByProvider,
+          lastAuthProvider: provider.id,
+          lastLoginAt: finalStatus === "active" ? now : null,
+          createdBy: actorTag,
+        });
+      } catch (err) {
+        if (isUniqueViolation(err, "users_email_unique")) {
+          log.warn(
+            { providerId: provider.id, reason: "email_conflict" },
+            "[FIX:oidc-concurrent-email] concurrent email collision on brand-new OIDC insert",
+          );
+
+          return { ok: false, error: "email_conflict" };
+        }
+        throw err;
+      }
 
       await upsertEncryptedAccount(tx, {
         userId: newUserId,
@@ -842,7 +987,6 @@ export async function reconcileOidcSignIn(
         providerAccountId,
         normalizedEmail,
         providerUsername: input.providerUsername ?? null,
-        issuer: input.issuer ?? null,
         tokens,
         encrypted,
         summary,
@@ -902,39 +1046,4 @@ export async function reconcileOidcSignIn(
     },
     { isolationLevel: "read committed" },
   );
-}
-
-export async function getDecryptedIdTokenForLogout(
-  userId: string,
-  providerId: string,
-  providerAccountId?: string | null,
-): Promise<string | null> {
-  const filters = [
-    eq(accounts.userId, userId),
-    eq(accounts.provider, providerId),
-  ];
-
-  if (providerAccountId) {
-    filters.push(eq(accounts.providerAccountId, providerAccountId));
-  }
-
-  const rows = await db()
-    .select({
-      provider: accounts.provider,
-      providerAccountId: accounts.providerAccountId,
-      idToken: accounts.id_token,
-    })
-    .from(accounts)
-    .where(and(...filters))
-    .limit(1);
-
-  const row = rows[0];
-
-  if (!row?.idToken) return null;
-
-  return decryptAccountToken(row.idToken, {
-    provider: row.provider,
-    providerAccountId: row.providerAccountId,
-    field: "id_token",
-  });
 }

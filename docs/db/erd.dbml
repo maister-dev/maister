@@ -2661,6 +2661,22 @@ table notification_subscriptions {
   }
 }
 
+table oidc_logout_hints {
+  id uuid [pk, not null]
+  user_id text [not null]
+  provider text [not null]
+  provider_account_id text [not null]
+  issuer text [not null]
+  encrypted_id_token text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+
+    (provider, provider_account_id) [name: 'oidc_logout_hints_account_idx']
+    expires_at [name: 'oidc_logout_hints_expires_idx']
+  }
+}
+
 table oidc_logout_jti_cache {
   provider text [not null]
   jti text [not null]
@@ -6821,6 +6837,8 @@ ref node_attempts_owner_user_id_users_id_fk: node_attempts.owner_user_id > users
 ref node_attempts_execution_assignment_id_execution_assignments_id_fk: node_attempts.execution_assignment_id > execution_assignments.id [delete: set null, update: no action]
 
 ref notification_subscriptions_owner_user_id_users_id_fk: notification_subscriptions.owner_user_id > users.id [delete: cascade, update: no action]
+
+ref oidc_logout_hints_account_fk: oidc_logout_hints.(provider, provider_account_id) > accounts.(provider, provider_account_id) [delete: cascade, update: no action]
 
 ref operational_run_acknowledgements_user_id_users_id_fk: operational_run_acknowledgements.user_id > users.id [delete: cascade, update: no action]
 

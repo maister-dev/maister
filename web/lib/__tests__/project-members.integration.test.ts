@@ -493,7 +493,7 @@ describe("IdP-managed project membership locks (T18)", () => {
       resetAuthConfigCache();
     }
 
-    // Provider removed from config -> lock released, mutations succeed
+    // Provider removed from config -> lock released, role edit succeeds and clears stale managedByProvider
     await expect(
       api.changeProjectMemberRole({
         projectId,
@@ -503,6 +503,16 @@ describe("IdP-managed project membership locks (T18)", () => {
         actorId: ACTOR,
       }),
     ).resolves.toBeUndefined();
+
+    const [afterEdit] = await db
+      .select({
+        role: projectMembers.role,
+        managedByProvider: projectMembers.managedByProvider,
+      })
+      .from(projectMembers)
+      .where(eq(projectMembers.id, memberId));
+
+    expect(afterEdit).toEqual({ role: "admin", managedByProvider: null });
 
     await expect(
       api.removeProjectMember({

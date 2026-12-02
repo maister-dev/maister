@@ -7,11 +7,12 @@ import pino from "pino";
 
 import {
   findProviderById,
-  isAllowedProviderUrl,
+  isAllowedDiscoveredEndpointUrl,
   loadAuthConfig,
 } from "@/lib/auth/config";
 import { getOidcDiscoveryMetadata } from "@/lib/auth/oidc-discovery";
-import { getDecryptedIdTokenForLogout } from "@/lib/auth/oidc-sync";
+import { consumeOidcLogoutHint } from "@/lib/auth/oidc-logout-hints";
+import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
 
 const log = pino({
   name: "auth-federated-logout",
@@ -22,6 +23,7 @@ export interface ResolveFederatedLogoutInput {
   userId: string;
   authProvider: string | null | undefined;
   oidcSub?: string | null;
+  oidcLogoutHintId?: string | null;
   origin?: string | null;
 }
 
@@ -30,22 +32,29 @@ export interface ResolveFederatedLogoutDeps {
   getMetadata?: (
     provider: OidcProviderConfig,
   ) => Promise<OidcDiscoveryMetadata>;
-  getIdToken?: (
-    userId: string,
-    providerId: string,
-    providerAccountId?: string | null,
-  ) => Promise<string | null>;
+  getIdToken?: typeof consumeOidcLogoutHint;
 }
 
 function normalizeOrigin(origin: string | null | undefined): string | null {
-  const raw = origin?.trim() || process.env.AUTH_URL?.trim() || "";
+  const configured = parseConfiguredAuthOrigin();
+
+  if (configured) {
+    return configured;
+  }
+
+  const raw = origin?.trim() ?? "";
 
   if (!raw) return null;
 
   try {
     const parsed = new URL(raw);
 
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    if (
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password
+    ) {
       return null;
     }
 
@@ -59,7 +68,7 @@ export async function resolveFederatedLogoutUrl(
   input: ResolveFederatedLogoutInput,
   deps: ResolveFederatedLogoutDeps = {},
 ): Promise<string | null> {
-  const { userId, authProvider, oidcSub } = input;
+  const { userId, authProvider, oidcSub, oidcLogoutHintId } = input;
 
   if (!authProvider || authProvider === "credentials") {
     return null;
@@ -73,7 +82,7 @@ export async function resolveFederatedLogoutUrl(
   }
 
   const getMetadata = deps.getMetadata ?? getOidcDiscoveryMetadata;
-  const getIdToken = deps.getIdToken ?? getDecryptedIdTokenForLogout;
+  const getIdToken = deps.getIdToken ?? consumeOidcLogoutHint;
 
   let endSessionEndpoint: string | undefined = provider.endSessionUrl;
 
@@ -87,7 +96,7 @@ export async function resolveFederatedLogoutUrl(
         {
           userId,
           authProvider,
-          reason: err instanceof Error ? err.message : "discovery_failed",
+          errorType: err instanceof Error ? err.name : typeof err,
         },
         "[auth-federated-logout.resolve] discovery failed — falling back to local sign-out",
       );
@@ -98,7 +107,11 @@ export async function resolveFederatedLogoutUrl(
 
   if (
     !endSessionEndpoint ||
-    !isAllowedProviderUrl(endSessionEndpoint, provider.allowInsecureHttp)
+    !isAllowedDiscoveredEndpointUrl(
+      endSessionEndpoint,
+      provider.issuer,
+      provider.allowInsecureHttp,
+    )
   ) {
     log.debug(
       {
@@ -115,19 +128,27 @@ export async function resolveFederatedLogoutUrl(
 
   let idTokenHint: string | null = null;
 
-  try {
-    idTokenHint = await getIdToken(userId, provider.id, oidcSub);
-  } catch (err) {
-    log.warn(
-      {
+  if (oidcSub && oidcLogoutHintId) {
+    try {
+      idTokenHint = await getIdToken({
         userId,
-        authProvider,
-        reason: err instanceof Error ? err.message : "token_decrypt_failed",
-      },
-      "[auth-federated-logout.resolve] id_token decrypt failed — falling back to local sign-out",
-    );
+        providerId: provider.id,
+        providerAccountId: oidcSub,
+        issuer: provider.issuer,
+        hintId: oidcLogoutHintId,
+      });
+    } catch (err) {
+      log.warn(
+        {
+          userId,
+          authProvider,
+          errorType: err instanceof Error ? err.name : typeof err,
+        },
+        "[FIX:oidc-logout-hint] session logout hint unavailable",
+      );
 
-    return null;
+      return null;
+    }
   }
 
   const logoutUrl = new URL(endSessionEndpoint);

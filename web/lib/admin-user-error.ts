@@ -29,6 +29,10 @@ const ADMIN_USER_ERRORS = {
     code: "PRECONDITION",
     key: "adminUserPasswordIdpManaged",
   },
+  local_auth_disabled: {
+    code: "PRECONDITION",
+    key: "adminUserPasswordLocalDisabled",
+  },
 } as const satisfies Record<string, { code: MaisterErrorCode; key: string }>;
 
 export type AdminUserErrorReason = keyof typeof ADMIN_USER_ERRORS;

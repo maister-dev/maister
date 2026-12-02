@@ -6,9 +6,13 @@ import { z } from "zod";
 import { signIn } from "@/auth";
 import {
   getConfiguredProvider,
+  isLocalLoginEnabled,
   isLocalRegistrationEnabled,
 } from "@/lib/auth/config";
-import { sanitizeRelativeRedirect } from "@/lib/auth/safe-redirect";
+import {
+  POST_LOGIN_PATH,
+  sanitizeRelativeRedirect,
+} from "@/lib/auth/safe-redirect";
 import { isMaisterError } from "@/lib/errors";
 import { resolveLandingRoute } from "@/lib/navigation/landing";
 import { registerPendingUser, verifyCredentialAccount } from "@/lib/users";
@@ -34,7 +38,7 @@ export async function register(input: {
   email: string;
   password: string;
 }): Promise<RegisterResult> {
-  if (!isLocalRegistrationEnabled()) {
+  if (!isLocalLoginEnabled() || !isLocalRegistrationEnabled()) {
     log.warn("register rejected: local registration disabled");
 
     return { ok: false, error: "registration_disabled" };
@@ -91,7 +95,9 @@ export async function authenticate(
   _prev: AuthState,
   formData: FormData,
 ): Promise<AuthState> {
-  const requestedRedirect = (formData.get("redirectTo") as string) || "/";
+  const requestedRedirect = sanitizeRelativeRedirect(
+    formData.get("redirectTo"),
+  );
   const email = String(formData.get("email") ?? "");
   const password = String(formData.get("password") ?? "");
 
@@ -147,14 +153,14 @@ export async function authenticateWithProvider(
     return;
   }
 
-  const safeNext = sanitizeRelativeRedirect(redirectTo, "/");
+  const safeNext = sanitizeRelativeRedirect(redirectTo);
 
   log.info(
-    { providerId: provider.id, safeNext },
+    { providerId: provider.id, hasDeepLink: safeNext !== "/" },
     "[action-auth.authenticateWithProvider] starting external provider sign-in",
   );
 
   await signIn(provider.id, {
-    redirectTo: `/api/auth/post-login?next=${encodeURIComponent(safeNext)}`,
+    redirectTo: `${POST_LOGIN_PATH}?next=${encodeURIComponent(safeNext)}`,
   });
 }

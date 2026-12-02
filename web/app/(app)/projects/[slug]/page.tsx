@@ -34,6 +34,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import {
   getProjectRoleCached,
   getSessionUser,
+  isPasswordChangeEnforced,
   requireProjectAction,
 } from "@/lib/authz";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
@@ -156,7 +157,7 @@ export async function generateMetadata({
   const fallback = { title: tPortfolio("heading") };
   const user = await getSessionUser();
 
-  if (!user || user.accountStatus !== "active" || user.mustChangePassword) {
+  if (!user || user.accountStatus !== "active" || isPasswordChangeEnforced(user)) {
     return fallback;
   }
 
@@ -220,7 +221,7 @@ export default async function ProjectBoardPage({
 
   if (!user) notFound();
   if (user.accountStatus !== "active") redirect("/login");
-  if (user.mustChangePassword) redirect("/change-password");
+  if (isPasswordChangeEnforced(user)) redirect("/change-password");
 
   const project = await getProjectBySlugCached(slug);
 

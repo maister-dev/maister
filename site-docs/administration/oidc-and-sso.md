@@ -27,10 +27,20 @@ Choose the topology that fits your environment:
 | --- | --- | --- |
 | Local database only (default) | No OIDC variables set | Email/password sign-in and self-registration (pending admin approval) work identically with zero external dependencies. |
 | Hybrid SSO + break-glass local admin | `MAISTER_AUTH_PROVIDERS` or `MAISTER_OIDC_*` + `MAISTER_AUTH_LOCAL_ENABLED=true` | Login screen displays SSO buttons alongside the email/password form. Local self-registration defaults to `false` once external providers are configured. |
-| SSO-only | `MAISTER_AUTH_PROVIDERS` or `MAISTER_OIDC_*` + `MAISTER_AUTH_LOCAL_ENABLED=false` | Login screen displays only external providers. Credential sign-in and local registration endpoints are refused. |
+| SSO-only | `MAISTER_AUTH_PROVIDERS` or `MAISTER_OIDC_*` + `MAISTER_AUTH_LOCAL_ENABLED=false` | Only external providers appear on login. Existing local sessions, password sign-in, and local registration are refused. Pending local password changes apply again when local sign-in resumes. |
 
 If you set `MAISTER_AUTH_LOCAL_ENABLED=false` without at least one valid
 external provider, MAIster fails fast at startup to prevent operator lockout.
+
+Before switching to SSO-only, sign in through the external provider and verify
+administrator access in a separate browser session. For initial setup, start
+in hybrid mode with a local administrator, then verify the external account's
+role and sign-in. If the external path becomes unavailable, restore hybrid
+mode and use the retained local administrator credentials. Rotate any temporary
+or reset password when prompted.
+
+An OIDC provider ID is bound to its original issuer after accounts are linked.
+For a different issuer, assign a new provider ID and register its callback URI.
 
 ## Environment configuration reference
 
@@ -59,13 +69,13 @@ MAISTER_OIDC_SCOPES="openid email profile"
 MAISTER_OIDC_PROVISIONING_MODE=auto_active
 MAISTER_OIDC_LINK_BY_EMAIL=verified_only
 MAISTER_OIDC_ROLE_SYNC_MODE=sync_on_login
-MAISTER_OIDC_ROLE_CLAIMS=realm_access.roles,groups
-MAISTER_OIDC_ROLE_MAP_ADMIN=maister-admin
-MAISTER_OIDC_ROLE_MAP_MEMBER=maister-member
-MAISTER_OIDC_ROLE_MAP_VIEWER=maister-viewer
+MAISTER_OIDC_ROLE_CLAIM=realm_access.roles,groups
+MAISTER_OIDC_ROLE_MAP='{"admin":["maister-admin"],"member":["maister-member"],"viewer":["maister-viewer"]}'
 MAISTER_OIDC_DEFAULT_ROLE=member
+MAISTER_OIDC_GROUPS_CLAIM=groups
 MAISTER_OIDC_ALLOWED_DOMAINS=example.com
 MAISTER_OIDC_REQUIRED_GROUPS=engineering
+MAISTER_OIDC_PROJECT_ROLE_CLAIM=groups,realm_access.roles
 MAISTER_OIDC_PROJECT_ROLE_PATTERN=^maister:project:(?<slug>[a-z0-9-]+):(?<role>owner|admin|member|viewer)$
 MAISTER_OIDC_FEDERATED_LOGOUT=true
 MAISTER_OIDC_BACKCHANNEL_LOGOUT=true
@@ -74,9 +84,10 @@ MAISTER_OIDC_BACKCHANNEL_LOGOUT=true
 ### Multi-provider configuration (`MAISTER_AUTH_PROVIDERS`)
 
 To configure multiple providers (for example Keycloak plus GitHub, or two
-separate OIDC tenants), pass a JSON array in `MAISTER_AUTH_PROVIDERS`. When
-`MAISTER_AUTH_PROVIDERS` is set, it takes precedence over `MAISTER_OIDC_*`
-shorthand variables.
+separate OIDC tenants), pass a JSON array in `MAISTER_AUTH_PROVIDERS`.
+`MAISTER_AUTH_PROVIDERS` and `MAISTER_OIDC_*` shorthand variables are mutually
+exclusive — setting both at the same time fails closed at startup so configuration
+cannot silently conflict.
 
 Each provider entry supports:
 
@@ -90,20 +101,22 @@ Each provider entry supports:
 | `scopes` | All | Space-delimited scopes (default: `openid email profile` for OIDC; `read:user user:email` for GitHub). |
 | `allowInsecureHttp` | `oidc` | Allows plain `http://` issuer URLs for local development only (default `false`). |
 | `authorizationUrl`, `tokenUrl`, `userinfoUrl`, `jwksUri`, `endSessionUrl` | `oidc` | Optional explicit endpoint overrides when discovery is unavailable or uses split internal/external hostnames. |
-| `provisioningMode` | All | `"auto_active"`, `"pending_approval"`, or `"existing_only"`. |
+| `provisioningMode` | All | `"auto_active"` (default for `oidc`), `"pending_approval"` (default for `github`), or `"existing_only"`. |
 | `linkByEmail` | All | `"verified_only"` (default) or `"never"`. |
-| `allowedDomains` | All | Optional list of permitted email domains (case-insensitive). |
-| `requiredGroups` | `oidc` | Optional list of groups; the user must belong to at least one. |
-| `roleSyncMode` | All | `"sync_on_login"`, `"initial_only"`, or `"manual"`. |
+| `syncProfileOnLogin` | All | Whether to update `name` and avatar `image` from IdP claims on sign-in (default `true`). |
+| `allowedDomains` | All | Optional list of permitted email domains (case-insensitive; requires IdP-verified email). |
+| `groupsClaim` | `oidc` | Dot-path claim inspected for `requiredGroups` and default project-role lookup (default `"groups"`). |
+| `requiredGroups` | `oidc` | Optional list of groups; the user must belong to at least one value in `groupsClaim`. |
+| `roleSyncMode` | All | `"sync_on_login"` (default when any role or project mapping is configured), `"initial_only"`, or `"manual"` (default otherwise). |
 | `roleClaims` | `oidc` | Dot-path list inspected for global roles (for example `["realm_access.roles", "groups"]`). |
 | `roleMap` | `oidc` | Maps MAIster roles (`admin`, `member`, `viewer`) to IdP role or group names. |
-| `defaultRole` | All | Fallback global role when no IdP role matches (default `"viewer"`). |
-| `projectRoleClaims` | `oidc` | Optional dot-path list for project role claims (defaults to `roleClaims`). |
+| `requireMappedRole` | `oidc` | Refuses sign-in when no claim matches `roleMap` instead of falling back to `defaultRole` (default `false`). |
+| `defaultRole` | All | Fallback global role when no IdP role matches (default `"member"`). |
+| `projectRoleClaims` | `oidc` | Optional dot-path list for project role claims (defaults to `[groupsClaim, ...roleClaims]`). |
 | `projectRolePattern` | `oidc` | Optional regex with named capture groups `slug` and `role` to map IdP groups to project memberships. |
-| `projectRoleMap` | `oidc` | Optional explicit map from claim values to `{ "slug": "...", "role": "..." }` (`owner`, `admin`, `member`, or `viewer`). |
+| `projectRoleMap` | `oidc` | Optional explicit map from claim values to `{ "projectSlug": "...", "role": "..." }` (`owner`, `admin`, `member`, or `viewer`). |
 | `federatedLogout` | `oidc` | Enables RP-Initiated Logout redirect to the IdP on Sign out (default `true`). |
 | `backchannelLogout` | `oidc` | Enables the `POST /api/auth/oidc/backchannel-logout/<id>` endpoint (default `true`). |
-| `allowedOrganizations` | `github` | Restricts GitHub sign-in to members of listed organizations. |
 
 ## Provisioning and approval policies
 
@@ -138,8 +151,11 @@ person signs in with an external provider for the first time:
   with that email already exists, sign-in is refused so an administrator can
   resolve the collision explicitly.
 
-Existing local users who migrate to SSO keep their user ID, project history,
-and personal API tokens. They can view linked providers under **Account →
+Existing active local users who migrate to SSO keep their user ID, local
+password (for hybrid mode), project history, and personal API tokens. If a
+verified external login matches an unapproved `pending` local registration,
+MAIster clears the unverified local password hash so a pre-registrant cannot
+take over the account. Users can view linked providers under **Account →
 Connected identity providers**. Users who only sign in via SSO do not have a
 local password; MAIster hides the **Change password** shortcut and displays a
 provider-managed notice on `/account/password`.
@@ -153,13 +169,13 @@ MAIster evaluates claims from the ID token and UserInfo payload according to
 | --- | --- | --- |
 | `sync_on_login` | Recomputes the user's global role on every external sign-in using `roleMap` (precedence: `admin` > `member` > `viewer`, falling back to `defaultRole`). | Role dropdown on **Users** is locked as IdP-managed so manual edits cannot drift from the IdP. |
 | `initial_only` | Maps the global role once on first provisioning; subsequent logins leave manual admin changes intact. | Global administrators can change the user's role freely on **Users**. |
-| `manual` | Assigns `defaultRole` on creation and never reads IdP role claims. | Global administrators manage roles exclusively in MAIster. |
+| `manual` | Assigns `defaultRole` on creation (unless `requireMappedRole: true` enforces a mapped role) and never overwrites roles on subsequent logins. | Global administrators manage roles exclusively in MAIster. |
 
 Safety guarantees during role synchronization:
 
 - **Last-active-admin protection:** If an IdP claim would demote the sole
   remaining active global administrator in MAIster, MAIster preserves `admin`
-  access and logs a warning so the instance cannot lock itself out.
+  access and logs an error so the instance cannot lock itself out.
 - **Project memberships:** When `projectRolePattern` or `projectRoleMap` is
   configured with `roleSyncMode: "sync_on_login"`, MAIster grants, updates, and
   revokes only memberships that were synced by that provider. Manually added
@@ -175,9 +191,9 @@ Safety guarantees during role synchronization:
 When `federatedLogout` is enabled on an OIDC provider, clicking **Sign out** in
 MAIster clears the local session cookie and redirects the browser to the IdP's
 `end_session_endpoint` with `client_id`, `post_logout_redirect_uri`
-(`<AUTH_URL>/login`), and the stored encrypted `id_token_hint`. If the IdP does
-not advertise an `end_session_endpoint` or is unreachable, MAIster still clears
-the local session and returns cleanly to `/login`.
+(`<AUTH_URL>/login`), and the decrypted `id_token_hint` for the departing
+session when available. Each session has its own encrypted hint, kept for up to
+31 days. The app returns to `/login` when it cannot resolve the IdP endpoint.
 
 ### Back-Channel Logout 1.0
 
@@ -189,9 +205,10 @@ POST <AUTH_URL>/api/auth/oidc/backchannel-logout/<providerId>
 
 Configure this URL in your IdP's client settings. MAIster validates the signed
 `logout_token` JWT against the provider's JWKS (`iss`, `aud`, `events`,
-`sub`/`sid`, `iat`, `jti` replay protection, and absence of `nonce`), records
+`sub`/`sid`, `iat`, `exp`, `jti` replay protection, and absence of `nonce`), records
 the revocation, and terminates matching browser sessions on their next request
-with a clear notice on `/login`.
+with a notice on `/login`. Invalid tokens return `400`. A discovery or JWKS
+outage returns `500` so the provider can retry.
 
 ### Personal API tokens boundary
 
@@ -231,13 +248,17 @@ encryption keys:
 
 Common `/login?error=...` failure signals:
 
-| Error message | Cause and remediation |
+| Error code (`?error=...`) | Cause and remediation |
 | --- | --- |
-| Account awaiting administrator approval | Provider uses `pending_approval`. Activate the user in **Users** or switch a trusted private IdP to `auto_active`. |
-| Account is disabled | User was disabled in **Users**. Reactivate the user in MAIster before retrying. |
-| Email domain or group not permitted | User's email failed `allowedDomains` or claims missed `requiredGroups`. Verify IdP group mappers and `roleClaims`. |
-| Unverified email or linking refused | IdP omitted `email_verified: true` or `linkByEmail` is `never` for an existing email address. |
-| Session ended by identity provider | A Back-Channel Logout revoked the browser session. Sign in again to establish a fresh session. |
+| `pending` | Account awaiting administrator approval (`pending_approval`). Activate the user in **Users** or switch a trusted private IdP to `auto_active`. |
+| `disabled` | User was disabled in **Users**. Reactivate the user in MAIster before retrying. |
+| `domain_not_allowed` / `group_required` | User's email failed `allowedDomains` or claims missed `requiredGroups`. Verify IdP group mappers and `groupsClaim`. |
+| `role_required` | `requireMappedRole: true` is set and no IdP claim matched `roleMap`. Assign a mapped role/group in the IdP. |
+| `account_not_provisioned` | Provider uses `provisioningMode: "existing_only"` and no matching MAIster user exists yet. Pre-create the user in **Users**. |
+| `email_unverified` / `email_missing` / `email_conflict` | IdP omitted `email_verified: true`, returned no email, or attempted to change email to an address already owned by another MAIster account. |
+| `link_conflict` | `linkByEmail: "never"` refused linking onto an existing email, or the target row already had an unverified external account link. |
+| `session_revoked` | A Back-Channel Logout revoked the browser session. Sign in again to establish a fresh session. |
+| `oidc_error` | Unexpected OIDC callback or reconciliation failure. Inspect `auth` / `auth-oidc-sync` server logs. |
 
 ## Related guides
 

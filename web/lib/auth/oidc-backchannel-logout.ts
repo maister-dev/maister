@@ -4,7 +4,12 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
 
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import {
+  createRemoteJWKSet,
+  customFetch as joseCustomFetch,
+  errors as joseErrors,
+  jwtVerify,
+} from "jose";
 import pino from "pino";
 
 import { findProviderById, loadAuthConfig } from "@/lib/auth/config";
@@ -12,6 +17,7 @@ import { getOidcDiscoveryMetadata } from "@/lib/auth/oidc-discovery";
 import { getDb } from "@/lib/db/client";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import * as schema from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
 
 const log = pino({
   name: "auth-backchannel-logout",
@@ -41,6 +47,15 @@ const JTI_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const { oidcLogoutJtiCache, oidcLogoutRevocations } = schema;
 
 const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+const ALLOWED_LOGOUT_TYP = new Set([
+  "jwt",
+  "logout+jwt",
+  "application/logout+jwt",
+]);
+
+export function clearBackchannelJwksCache(): void {
+  jwksCache.clear();
+}
 
 function getRemoteJwks(jwksUri: string): ReturnType<typeof createRemoteJWKSet> {
   let cached = jwksCache.get(jwksUri);
@@ -48,6 +63,8 @@ function getRemoteJwks(jwksUri: string): ReturnType<typeof createRemoteJWKSet> {
   if (!cached) {
     cached = createRemoteJWKSet(new URL(jwksUri), {
       timeoutDuration: 5_000,
+      [joseCustomFetch]: (url, options) =>
+        fetch(url, { ...options, redirect: "error" }),
     });
     jwksCache.set(jwksUri, cached);
   }
@@ -67,6 +84,19 @@ function asNonEmptyString(value: unknown): string | null {
 
 export type BackchannelLogoutResult =
   { ok: true; status: 200 } | { ok: false; status: 400 | 404; reason: string };
+
+function isInvalidLogoutToken(err: unknown): boolean {
+  return (
+    err instanceof joseErrors.JOSEAlgNotAllowed ||
+    err instanceof joseErrors.JWSInvalid ||
+    err instanceof joseErrors.JWTInvalid ||
+    err instanceof joseErrors.JWTExpired ||
+    err instanceof joseErrors.JWTClaimValidationFailed ||
+    err instanceof joseErrors.JWKSNoMatchingKey ||
+    err instanceof joseErrors.JWKSMultipleMatchingKeys ||
+    err instanceof joseErrors.JWSSignatureVerificationFailed
+  );
+}
 
 export function isBackchannelLogoutEnabledForProvider(
   providerId: string,
@@ -107,46 +137,50 @@ export async function handleBackchannelLogout(
     "[auth-backchannel-logout] resolving discovery metadata",
   );
 
-  let jwksUri: string;
-  let expectedIssuer: string;
+  const metadata = await getOidcDiscoveryMetadata(provider);
 
-  try {
-    const metadata = await getOidcDiscoveryMetadata(provider);
-
-    if (!metadata.jwksUri) {
-      log.warn(
-        { providerId, reason: "missing_jwks_uri" },
-        "[auth-backchannel-logout] rejected request",
-      );
-
-      return { ok: false, status: 400, reason: "missing_jwks_uri" };
-    }
-    jwksUri = metadata.jwksUri;
-    expectedIssuer = metadata.issuer;
-  } catch {
-    log.warn(
-      { providerId, reason: "discovery_failed" },
-      "[auth-backchannel-logout] rejected request",
+  if (!metadata.jwksUri) {
+    throw new MaisterError(
+      "CONFIG",
+      `OIDC provider ${providerId} has no JWKS URI for back-channel logout`,
     );
-
-    return { ok: false, status: 400, reason: "discovery_failed" };
   }
 
   let payload: Record<string, unknown>;
 
   try {
-    const jwks = getRemoteJwks(jwksUri);
+    const jwks = getRemoteJwks(metadata.jwksUri);
     const verified = await jwtVerify(logoutToken, jwks, {
-      issuer: expectedIssuer,
+      issuer: metadata.issuer,
       audience: provider.clientId,
       algorithms: [...ALLOWED_ASYMMETRIC_ALGS],
+      requiredClaims: ["exp"],
     });
 
-    payload = verified.payload as Record<string, unknown>;
-  } catch {
+    if (
+      verified.protectedHeader.typ !== undefined &&
+      (typeof verified.protectedHeader.typ !== "string" ||
+        !ALLOWED_LOGOUT_TYP.has(verified.protectedHeader.typ.toLowerCase()))
+    ) {
+      log.warn(
+        { providerId, reason: "invalid_typ" },
+        "[auth-backchannel-logout] rejected request",
+      );
+
+      return { ok: false, status: 400, reason: "invalid_typ" };
+    }
+
+    payload = verified.payload;
+  } catch (err) {
+    if (!isInvalidLogoutToken(err)) throw err;
+
     log.warn(
-      { providerId, reason: "jwt_verification_failed" },
-      "[auth-backchannel-logout] rejected request",
+      {
+        providerId,
+        reason: "jwt_verification_failed",
+        errorType: err instanceof Error ? err.name : typeof err,
+      },
+      "[FIX:bcl-token-validation] rejected invalid logout token",
     );
 
     return { ok: false, status: 400, reason: "jwt_verification_failed" };
@@ -245,7 +279,7 @@ export async function handleBackchannelLogout(
       });
     });
   } catch (err) {
-    if (isUniqueViolation(err)) {
+    if (isUniqueViolation(err, "oidc_logout_jti_cache_provider_jti_pk")) {
       log.warn(
         { providerId, reason: "jti_replay", jtiPrefix: jti.slice(0, 8) },
         "[auth-backchannel-logout] rejected replayed logout_token",

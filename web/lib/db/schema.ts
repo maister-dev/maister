@@ -177,6 +177,7 @@ import {
   timestamp,
   unique,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core";
 
 import {
@@ -464,6 +465,34 @@ export const accounts = pgTable(
   (t) => ({
     pk: primaryKey({ columns: [t.provider, t.providerAccountId] }),
     idxUser: index("accounts_user_id_idx").on(t.userId),
+  }),
+);
+
+export const oidcLogoutHints = pgTable(
+  "oidc_logout_hints",
+  {
+    id: uuid("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    provider: text("provider").notNull(),
+    providerAccountId: text("provider_account_id").notNull(),
+    issuer: text("issuer").notNull(),
+    encryptedIdToken: text("encrypted_id_token").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+  },
+  (t) => ({
+    account: foreignKey({
+      name: "oidc_logout_hints_account_fk",
+      columns: [t.provider, t.providerAccountId],
+      foreignColumns: [accounts.provider, accounts.providerAccountId],
+    }).onDelete("cascade"),
+    idxAccount: index("oidc_logout_hints_account_idx").on(
+      t.provider,
+      t.providerAccountId,
+    ),
+    idxExpires: index("oidc_logout_hints_expires_idx").on(t.expiresAt),
   }),
 );
 

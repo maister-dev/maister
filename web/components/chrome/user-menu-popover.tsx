@@ -3,13 +3,38 @@
 import type { NavUser } from "@/components/chrome/user-menu";
 import type { ReactElement } from "react";
 
-import { ChevronDownIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowRightStartOnRectangleIcon,
+  ChevronDownIcon,
+} from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { useState } from "react";
+import { useFormStatus } from "react-dom";
 
 import { Button } from "@/components/ui/button";
 import { PopoverSurface } from "@/components/ui/popover-surface";
 import { StatusChip } from "@/components/ui/status-chip";
+
+function SignOutSubmitButton({ label }: { label: string }): ReactElement {
+  const { pending } = useFormStatus();
+
+  return (
+    <Button
+      fullWidth
+      className="justify-start gap-2 px-3 font-mono"
+      disabled={pending}
+      isPending={pending}
+      type="submit"
+      variant="ghost"
+    >
+      <ArrowRightStartOnRectangleIcon
+        aria-hidden="true"
+        className="h-4 w-4 shrink-0 opacity-80"
+      />
+      <span>{label}</span>
+    </Button>
+  );
+}
 
 interface UserMenuPopoverProps {
   user: NavUser;
@@ -90,14 +115,7 @@ export function UserMenuPopover({
         ))}
       </nav>
       <form action={signOutAction} className="border-t border-line p-1.5">
-        <Button
-          fullWidth
-          className="justify-start px-3 font-mono"
-          type="submit"
-          variant="ghost"
-        >
-          {signOutLabel}
-        </Button>
+        <SignOutSubmitButton label={signOutLabel} />
       </form>
     </PopoverSurface>
   );

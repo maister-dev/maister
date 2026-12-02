@@ -6,14 +6,26 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
 
-import { and, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  isNotNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import pino from "pino";
 
 import {
-  getConfiguredProvider,
-  isActiveSyncOnLoginProvider,
+  findProviderById,
   isLocalLoginEnabled,
+  isSyncOnLoginProvider,
+  loadAuthConfig,
 } from "@/lib/auth/config";
+import { hasOtherUsableAdmin } from "@/lib/auth/identity-policy";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -74,6 +86,11 @@ export interface AdminUserProject {
   slug: string;
 }
 
+export interface AdminUserProviderItem {
+  id: string;
+  name: string;
+}
+
 export interface AdminUserListItem {
   createdAt: Date;
   email: string;
@@ -84,9 +101,11 @@ export interface AdminUserListItem {
   mustChangePassword: boolean;
   name: string | null;
   projects: AdminUserProject[];
+  providerItems: AdminUserProviderItem[];
   providers: string[];
   role: GlobalRole;
   roleManagedByProvider: string | null;
+  roleManagedByProviderName: string | null;
   status: AccountStatus;
   statusUpdatedAt: Date | null;
   statusUpdatedBy: string | null;
@@ -153,14 +172,21 @@ export async function registerPendingUser(
   const id = randomUUID();
   const passwordHash = await hashPassword(input.password);
 
-  await db().insert(users).values({
-    id,
-    name: input.name,
-    email,
-    passwordHash,
-    role: "member",
-    accountStatus: "pending",
-  });
+  try {
+    await db().insert(users).values({
+      id,
+      name: input.name,
+      email,
+      passwordHash,
+      role: "member",
+      accountStatus: "pending",
+    });
+  } catch (err) {
+    if (isUniqueViolation(err, "users_email_unique")) {
+      throw new MaisterError("CONFLICT", `User already exists: ${email}`);
+    }
+    throw err;
+  }
 
   log.info({ email, userId: id }, "public user registration pending");
 
@@ -357,13 +383,31 @@ export async function listAdminUsers(
     providersByUser.set(a.userId, list);
   }
 
-  return rows.map((row) => ({
-    ...row,
-    hasLocalPassword: Boolean(row.hasLocalPassword),
-    isRoleIdpManaged: isActiveSyncOnLoginProvider(row.roleManagedByProvider),
-    providers: providersByUser.get(row.id) ?? [],
-    projects: byUser.get(row.id) ?? [],
-  }));
+  const authConfig = loadAuthConfig();
+
+  return rows.map((row) => {
+    const providerIds = providersByUser.get(row.id) ?? [];
+    const roleProvider = row.roleManagedByProvider
+      ? findProviderById(authConfig, row.roleManagedByProvider)
+      : undefined;
+
+    return {
+      ...row,
+      hasLocalPassword: Boolean(row.hasLocalPassword),
+      isRoleIdpManaged: isSyncOnLoginProvider(
+        authConfig,
+        row.roleManagedByProvider,
+      ),
+      roleManagedByProviderName:
+        roleProvider?.name ?? row.roleManagedByProvider,
+      providers: providerIds,
+      providerItems: providerIds.map((id) => ({
+        id,
+        name: findProviderById(authConfig, id)?.name ?? id,
+      })),
+      projects: byUser.get(row.id) ?? [],
+    };
+  });
 }
 
 export async function countAdminUsers(
@@ -385,7 +429,7 @@ export async function countAdminUsers(
 /**
  * Apply a partial admin edit (role / status / password) to one user in a single
  * transaction. Role and status edits share a transaction-scoped lock so an
- * edit evaluates the active-admin count after the preceding edit commits.
+ * edit checks backup administrator access after the preceding edit commits.
  * The target row lock also coordinates edits with hard deletion.
  */
 export async function updateAdminUser(
@@ -410,8 +454,9 @@ export async function updateAdminUser(
     });
   }
 
+  const authConfig = loadAuthConfig();
   const passwordHash =
-    input.password !== undefined
+    authConfig.localLoginEnabled && input.password !== undefined
       ? await hashPassword(input.password)
       : undefined;
 
@@ -450,7 +495,7 @@ export async function updateAdminUser(
       if (
         input.role !== undefined &&
         input.role !== target.role &&
-        isActiveSyncOnLoginProvider(target.roleManagedByProvider)
+        isSyncOnLoginProvider(authConfig, target.roleManagedByProvider)
       ) {
         log.warn(
           {
@@ -473,8 +518,28 @@ export async function updateAdminUser(
       }
 
       if (
+        !authConfig.localLoginEnabled &&
+        target.passwordHash !== null &&
         (input.password !== undefined ||
-          input.mustChangePassword !== undefined) &&
+          input.mustChangePassword !== undefined)
+      ) {
+        log.warn(
+          { adminUserId, targetUserId, reason: "local_auth_disabled" },
+          "[FIX:local-password-disabled] refused local password edit",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          "Local password changes are disabled when local sign-in is off",
+          {
+            details: {
+              reason: "local_auth_disabled" satisfies AdminUserErrorReason,
+            },
+          },
+        );
+      }
+
+      if (
+        (input.password !== undefined || input.mustChangePassword === true) &&
         !target.passwordHash
       ) {
         log.warn(
@@ -504,26 +569,20 @@ export async function updateAdminUser(
         (input.status === "disabled" ||
           (input.role !== undefined && input.role !== "admin"));
 
-      if (losesAdmin) {
-        const adminRows = await tx
-          .select({ value: count() })
-          .from(users)
-          .where(
-            and(eq(users.role, "admin"), eq(users.accountStatus, "active")),
-          );
-
-        if (Number(adminRows[0]?.value ?? 0) <= 1) {
-          throw new MaisterError(
-            "PRECONDITION",
-            "Cannot remove access from the last active admin",
-            {
-              details: {
-                reason:
-                  "admin_user_last_active_admin" satisfies AdminUserErrorReason,
-              },
+      if (
+        losesAdmin &&
+        !(await hasOtherUsableAdmin(tx, targetUserId, authConfig))
+      ) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "At least one active admin must retain an enabled sign-in method",
+          {
+            details: {
+              reason:
+                "admin_user_last_active_admin" satisfies AdminUserErrorReason,
             },
-          );
-        }
+          },
+        );
       }
 
       const patch: Partial<typeof users.$inferInsert> = {};
@@ -534,7 +593,12 @@ export async function updateAdminUser(
         patch.email = input.email.toLowerCase();
       }
 
-      if (input.role !== undefined) patch.role = input.role;
+      if (input.role !== undefined && input.role !== target.role) {
+        patch.role = input.role;
+        // Manual admin role change passed the active-IdP lock guard; clear any
+        // stale provider ownership marker so future re-enablement does not surprise.
+        patch.roleManagedByProvider = null;
+      }
 
       if (input.status !== undefined) {
         patch.accountStatus = input.status;
@@ -602,10 +666,14 @@ export async function updateAdminUser(
 
 export async function createAdminUser(
   input: CreateAdminUserInput,
-): Promise<{ id: string; tempPassword: string }> {
+): Promise<{ id: string; tempPassword: string | null }> {
   const email = input.email.toLowerCase();
-  const tempPassword = input.password ?? generateTempPassword();
-  const passwordHash = await hashPassword(tempPassword);
+  const localEnabled = isLocalLoginEnabled();
+  const tempPassword = localEnabled
+    ? (input.password ?? generateTempPassword())
+    : null;
+  const passwordHash =
+    tempPassword !== null ? await hashPassword(tempPassword) : null;
   const id = randomUUID();
 
   try {
@@ -616,7 +684,7 @@ export async function createAdminUser(
       passwordHash,
       role: input.role,
       accountStatus: input.status,
-      mustChangePassword: true,
+      mustChangePassword: localEnabled,
       createdBy: input.adminUserId,
     });
   } catch (err) {
@@ -776,6 +844,7 @@ export interface UserAuthSummary {
   hasLocalPassword: boolean;
   lastAuthProvider: string | null;
   roleManagedByProvider: string | null;
+  roleManagedByProviderName: string | null;
   isRoleIdpManaged: boolean;
   linkedProviders: LinkedIdentityProviderSummary[];
 }
@@ -806,15 +875,21 @@ export async function getUserAuthSummary(
 
   const user = userRows[0];
   const roleManagedByProvider = user?.roleManagedByProvider ?? null;
+  const authConfig = loadAuthConfig();
+  const roleProvider = roleManagedByProvider
+    ? findProviderById(authConfig, roleManagedByProvider)
+    : undefined;
 
   return {
     hasLocalPassword: Boolean(user?.passwordHash),
     lastAuthProvider: user?.lastAuthProvider ?? null,
     roleManagedByProvider,
-    isRoleIdpManaged: isActiveSyncOnLoginProvider(roleManagedByProvider),
+    roleManagedByProviderName: roleProvider?.name ?? roleManagedByProvider,
+    isRoleIdpManaged: isSyncOnLoginProvider(authConfig, roleManagedByProvider),
     linkedProviders: accountRows.map((row) => ({
       providerId: row.provider,
-      providerName: getConfiguredProvider(row.provider)?.name ?? row.provider,
+      providerName:
+        findProviderById(authConfig, row.provider)?.name ?? row.provider,
       providerEmail: row.providerEmail ?? null,
       providerUsername: row.providerUsername ?? null,
       lastSyncedAt: row.lastSyncedAt ?? null,
@@ -858,8 +933,21 @@ export async function changeOwnLocalPassword(
 
   const passwordHash = await hashPassword(newPassword);
 
-  await db()
+  const updated = await db()
     .update(users)
     .set({ passwordHash, mustChangePassword: false, updatedAt: new Date() })
-    .where(eq(users.id, userId));
+    .where(and(eq(users.id, userId), isNotNull(users.passwordHash)))
+    .returning({ id: users.id });
+
+  if (updated.length === 0) {
+    log.warn(
+      { userId, reason: "oidc_only_account" },
+      "[FIX:change-password-toctou] refused password update because passwordHash was concurrently cleared",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      "This account signs in through an external identity provider and has no local password",
+      { details: { reason: "oidc_only_account" } },
+    );
+  }
 }

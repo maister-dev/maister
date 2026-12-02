@@ -5,7 +5,10 @@ import pino from "pino";
 import { z } from "zod";
 
 import { typedErrorResponse } from "@/lib/api/admin-error-response";
-import { isLocalRegistrationEnabled } from "@/lib/auth/config";
+import {
+  isLocalLoginEnabled,
+  isLocalRegistrationEnabled,
+} from "@/lib/auth/config";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { registerPendingUser } from "@/lib/users";
 
@@ -54,7 +57,7 @@ async function parseJson(req: NextRequest): Promise<unknown> {
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
-  if (!isLocalRegistrationEnabled()) {
+  if (!isLocalLoginEnabled() || !isLocalRegistrationEnabled()) {
     log.warn("local registration rejected: disabled by auth configuration");
 
     return errorResponse(

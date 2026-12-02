@@ -10,6 +10,7 @@ declare module "next-auth" {
       authProvider?: string;
       oidcSub?: string;
       oidcSid?: string;
+      oidcLogoutHintId?: string;
       sessionIssuedAtMs?: number;
     } & DefaultSession["user"];
   }
@@ -20,6 +21,7 @@ declare module "next-auth" {
     authProvider?: string;
     oidcSub?: string;
     oidcSid?: string;
+    oidcLogoutHintId?: string;
     sessionIssuedAtMs?: number;
   }
 }
@@ -32,6 +34,7 @@ declare module "next-auth/jwt" {
     authProvider?: string;
     oidcSub?: string;
     oidcSid?: string;
+    oidcLogoutHintId?: string;
     sessionIssuedAtMs?: number;
   }
 }

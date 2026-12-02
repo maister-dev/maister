@@ -5,9 +5,10 @@ import type { AccountStatus, GlobalRole, ProjectRole } from "@/lib/db/schema";
 import type { CompanyAction, ConfirmationClass } from "@/lib/company/types";
 
 import { cache } from "react";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 import pino from "pino";
 
+import { isLocalLoginEnabled } from "@/lib/auth/config";
 import { isOidcSessionRevokedCached } from "@/lib/auth/revocation";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
@@ -26,6 +27,7 @@ export interface SessionUser {
   accountStatus: AccountStatus;
   role: GlobalRole;
   mustChangePassword: boolean;
+  hasLocalPassword?: boolean;
   email?: string | null;
   name?: string | null;
 }
@@ -126,6 +128,7 @@ async function loadUser(id: string) {
       email: users.email,
       name: users.name,
       mustChangePassword: users.mustChangePassword,
+      hasLocalPassword: isNotNull(users.passwordHash).mapWith(Boolean),
     })
     .from(users)
     .where(eq(users.id, id));
@@ -140,13 +143,32 @@ async function loadUser(id: string) {
  */
 export const loadUserCached = cache(loadUser);
 
+export function isPasswordChangeEnforced(
+  user: Pick<SessionUser, "mustChangePassword" | "hasLocalPassword">,
+): boolean {
+  return (
+    user.mustChangePassword &&
+    user.hasLocalPassword !== false &&
+    isLocalLoginEnabled()
+  );
+}
+
+export function canChangeLocalPassword(
+  user: Pick<SessionUser, "hasLocalPassword">,
+): boolean {
+  return user.hasLocalPassword === true && isLocalLoginEnabled();
+}
+
 export function hasActiveGlobalRole(
-  user: Pick<SessionUser, "accountStatus" | "mustChangePassword" | "role">,
+  user: Pick<
+    SessionUser,
+    "accountStatus" | "mustChangePassword" | "hasLocalPassword" | "role"
+  >,
   min: GlobalRole,
 ): boolean {
   return (
     user.accountStatus === "active" &&
-    !user.mustChangePassword &&
+    !isPasswordChangeEnforced(user) &&
     GLOBAL_ORDER[user.role] >= GLOBAL_ORDER[min]
   );
 }
@@ -207,6 +229,7 @@ export const getSessionUser = cache(
       role: row.role,
       accountStatus: row.accountStatus,
       mustChangePassword: row.mustChangePassword,
+      hasLocalPassword: row.hasLocalPassword,
       email: row.email,
       name: row.name,
     };
@@ -246,7 +269,7 @@ export async function requireActiveSession(): Promise<SessionUser> {
     );
   }
 
-  if (user.mustChangePassword) {
+  if (isPasswordChangeEnforced(user)) {
     log.warn({ userId: user.id }, "denied: password change required");
     throw new MaisterError(
       "PASSWORD_CHANGE_REQUIRED",
@@ -332,7 +355,9 @@ export async function requireCompanyActionForUser(
         eq(companyGrants.action, action),
         isNull(companyGrants.revokedAt),
         eq(users.accountStatus, "active"),
-        eq(users.mustChangePassword, false),
+        isLocalLoginEnabled()
+          ? or(eq(users.mustChangePassword, false), isNull(users.passwordHash))
+          : undefined,
       ),
     );
 
@@ -380,6 +405,7 @@ export async function requireActiveUserById(
     role: row.role,
     accountStatus: row.accountStatus,
     mustChangePassword: row.mustChangePassword,
+    hasLocalPassword: row.hasLocalPassword,
     email: row.email,
     name: row.name,
   };
@@ -395,7 +421,7 @@ export async function requireActiveUserById(
     );
   }
 
-  if (user.mustChangePassword) {
+  if (isPasswordChangeEnforced(user)) {
     log.warn({ userId: user.id }, "denied: password change required");
     throw new MaisterError(
       "PASSWORD_CHANGE_REQUIRED",

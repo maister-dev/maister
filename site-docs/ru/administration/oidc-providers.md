@@ -44,10 +44,10 @@ description: "Пошаговые инструкции по подключени�
 
 | Логин | Роль / группа в реалме | Результат в MAIster |
 | --- | --- | --- |
-| `alice` | `maister-admin` | Автоматически активный глобальный `admin`, переход на `/` |
-| `bob` | `maister-member`, `/maister:project:demo:admin` | Автоматически активный `member`, переход на `/work`, синхронизация роли `admin` в проекте `demo` (если проект создан) |
-| `carol` | `maister-viewer` | Автоматически активный `viewer`, переход на `/work` |
-| `unverified` | `email_verified: false` | Отклоняется от автоматического связывания с существующей локальной почтой |
+| `kc-admin` (`kc-admin@maister.local`) | `maister-admin`, `/maister:project:demo:admin` | Автоматически активный глобальный `admin`, переход на `/`, синхронизация роли `admin` в проекте `demo` (если проект создан) |
+| `kc-member` (`kc-member@maister.local`) | `maister-member`, `/maister:project:demo:member` | Автоматически активный `member`, переход на `/work`, синхронизация роли `member` в проекте `demo` (если проект создан) |
+| `kc-viewer` (`kc-viewer@maister.local`) | `maister-viewer` | Автоматически активный `viewer`, переход на `/work` |
+| `kc-unmapped` (`kc-unmapped@maister.local`) | Без сопоставленных ролей реалма | Получает `defaultRole` (либо отклоняется при `requireMappedRole: true`) |
 
 ## Продакшен и собственный Keycloak
 
@@ -110,8 +110,11 @@ OIDC-клиент вместо тестового реалма разработ�
 
 Зарегистрируйте веб-приложение в Entra ID с адресом обратного вызова
 `<AUTH_URL>/api/auth/callback/entra`, добавьте роли приложения
-(`maister.admin`, `maister.member`, `maister.viewer`) и задайте Logout URL
-`<AUTH_URL>/api/auth/oidc/backchannel-logout/entra`:
+(`maister.admin`, `maister.member`, `maister.viewer`) и оставьте
+`backchannelLogout: false` (поле Logout URL в Entra ID отправляет браузерный
+`GET`-запрос front-channel logout, а не `POST` `logout_token` по OIDC
+Back-Channel Logout 1.0; `federatedLogout: true` при этом выполняет
+RP-Initiated Logout):
 
 ```json
 [
@@ -134,7 +137,7 @@ OIDC-клиент вместо тестового реалма разработ�
     },
     "defaultRole": "viewer",
     "federatedLogout": true,
-    "backchannelLogout": true
+    "backchannelLogout": false
   }
 ]
 ```
@@ -179,9 +182,11 @@ discovery с `kind: "oidc"` и PKCE S256:
   области `openid email profile`, `roleClaims: ["groups"]`.
 - **Authelia:** `issuer: "https://auth.example.com"`, области
   `openid email profile groups`, `roleClaims: ["groups"]`.
-- **Zitadel:** `issuer: "https://auth.example.com"`, включите **User roles
-  inside ID token** и сопоставьте `roleClaims: ["urn:zitadel:iam:org:project:roles"]`
-  либо пользовательский клейм групп.
+- **Zitadel:** `issuer: "https://auth.example.com"`. Поскольку встроенный клейм
+  `urn:zitadel:iam:org:project:roles` в Zitadel является вложенным JSON-объектом,
+  а не плоским массивом строк, сформируйте плоский массив строк через Zitadel
+  Action (например, `"maister_roles": ["maister-admin"]`) и укажите его в
+  `roleClaims: ["maister_roles"]`.
 
 ### Произвольный OIDC с явными адресами эндпоинтов
 
@@ -213,6 +218,13 @@ discovery с `kind: "oidc"` и PKCE S256:
   }
 ]
 ```
+
+Для входа без discovery укажите и `authorizationUrl`, и `tokenUrl`.
+Если адрес токена определяется через discovery, документ должен также
+содержать адрес UserInfo, если `userinfoUrl` не задан явно. При явно заданном
+`userinfoUrl` MAIster после проверки ID-токена запрашивает профиль по этому
+адресу и проверяет совпадение идентификатора пользователя в обоих ответах.
+Для issuer с HTTPS все эндпоинты, включая явно заданные, должны использовать HTTPS.
 
 ## Публичные OIDC и OAuth2 провайдеры
 
@@ -251,8 +263,8 @@ Google не предоставляет `end_session_endpoint` и Back-Channel Lo
 
 GitHub является OAuth2-провайдером (не OIDC). Задайте `kind: "github"`,
 зарегистрируйте callback URL `<AUTH_URL>/api/auth/callback/github` в GitHub
-OAuth App и укажите области `read:user user:email` (добавьте `read:org` при
-использовании `allowedOrganizations`):
+OAuth App и используйте области `read:user user:email` вместе с
+`provisioningMode: "pending_approval"` (и при необходимости `allowedDomains`):
 
 ```json
 [
@@ -262,8 +274,8 @@ OAuth App и укажите области `read:user user:email` (добавь�
     "name": "GitHub",
     "clientId": "<GITHUB_CLIENT_ID>",
     "clientSecret": "<GITHUB_CLIENT_SECRET>",
-    "scopes": "read:user user:email read:org",
-    "allowedOrganizations": ["your-github-org"],
+    "scopes": "read:user user:email",
+    "allowedDomains": ["example.com"],
     "provisioningMode": "pending_approval",
     "linkByEmail": "verified_only",
     "roleSyncMode": "manual",
@@ -274,8 +286,9 @@ OAuth App и укажите области `read:user user:email` (добавь�
 
 > **Предупреждение безопасности:** никогда не настраивайте публичный провайдер
 > GitHub или Google с `provisioningMode: "auto_active"` без строгих ограничений
-> `allowedOrganizations` или `allowedDomains`. Неограниченный `auto_active`
-> позволит любому внешнему пользователю создать активную учётную запись в MAIster.
+> `allowedDomains` (или ручного одобрения в режиме `pending_approval`).
+> Неограниченный `auto_active` позволит любому внешнему пользователю создать
+> активную учётную запись в MAIster.
 
 ## Критерии успеха и признаки ошибок
 

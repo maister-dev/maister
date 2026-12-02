@@ -7,7 +7,7 @@ import {
   resolveRequestPublicOrigin,
   sanitizeRelativeRedirect,
 } from "@/lib/auth/safe-redirect";
-import { getSessionUser } from "@/lib/authz";
+import { getSessionUser, isPasswordChangeEnforced } from "@/lib/authz";
 import { resolveLandingRoute } from "@/lib/navigation/landing";
 
 const log = pino({
@@ -20,10 +20,13 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   const user = await getSessionUser();
 
   if (!user) {
-    return NextResponse.redirect(new URL("/login", origin), {
-      status: 302,
-      headers: { "Cache-Control": "no-store" },
-    });
+    return NextResponse.redirect(
+      new URL("/api/auth/session-invalidated?reason=none", origin),
+      {
+        status: 302,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
   }
 
   if (user.accountStatus !== "active") {
@@ -35,7 +38,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     );
   }
 
-  if (user.mustChangePassword) {
+  if (isPasswordChangeEnforced(user)) {
     return NextResponse.redirect(new URL("/change-password", origin), {
       status: 302,
       headers: { "Cache-Control": "no-store" },
@@ -44,16 +47,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   const safeNext = sanitizeRelativeRedirect(
     req.nextUrl.searchParams.get("next"),
-    "/",
   );
   const destination = resolveLandingRoute(safeNext, user.role);
 
   log.debug(
-    { userId: user.id, role: user.role, destination },
-    "[api-auth-post-login] redirecting after sign-in",
+    { userId: user.id, role: user.role, hasDeepLink: safeNext !== "/" },
+    "[FIX:auth-redirect] resolved post-login landing",
   );
 
-  return NextResponse.redirect(new URL(destination, origin), {
+  return NextResponse.redirect(new URL(`${origin}${destination}`), {
     status: 302,
     headers: { "Cache-Control": "no-store" },
   });

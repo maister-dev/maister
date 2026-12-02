@@ -9,7 +9,12 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, ilike, notInArray, or } from "drizzle-orm";
 import pino from "pino";
 
-import { isActiveSyncOnLoginProvider } from "@/lib/auth/config";
+import {
+  findProviderById,
+  isActiveSyncOnLoginProvider,
+  isSyncOnLoginProvider,
+  loadAuthConfig,
+} from "@/lib/auth/config";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -36,6 +41,7 @@ export interface ProjectMemberRow {
   createdAt: Date;
   addedBy: string | null;
   managedByProvider: string | null;
+  managedByProviderName: string | null;
   isIdpManaged: boolean;
 }
 
@@ -86,10 +92,19 @@ export async function listProjectMembers(
     .where(eq(projectMembers.projectId, projectId))
     .orderBy(asc(projectMembers.createdAt));
 
-  return rows.map((row) => ({
-    ...row,
-    isIdpManaged: isActiveSyncOnLoginProvider(row.managedByProvider),
-  }));
+  const authConfig = loadAuthConfig();
+
+  return rows.map((row) => {
+    const provider = row.managedByProvider
+      ? findProviderById(authConfig, row.managedByProvider)
+      : undefined;
+
+    return {
+      ...row,
+      managedByProviderName: provider?.name ?? row.managedByProvider,
+      isIdpManaged: isSyncOnLoginProvider(authConfig, row.managedByProvider),
+    };
+  });
 }
 
 export async function searchMemberCandidates(
@@ -214,7 +229,12 @@ export async function changeProjectMemberRole(
 
     const updated = await tx
       .update(projectMembers)
-      .set({ role, updatedBy: actorId, updatedAt: new Date() })
+      .set({
+        role,
+        managedByProvider: null,
+        updatedBy: actorId,
+        updatedAt: new Date(),
+      })
       .where(
         and(
           eq(projectMembers.id, memberId),

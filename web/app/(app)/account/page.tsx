@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 
 import { NotificationsPanel } from "@/components/account/notifications-panel";
 import { PersonalTokensPanel } from "@/components/account/personal-tokens-panel";
@@ -11,8 +11,8 @@ import { countPushEndpoints } from "@/lib/notifications/subscriptions";
 import { publicVapidKey } from "@/lib/notifications/vapid";
 import { PageHeader } from "@/components/ui/page-header";
 import { buttonRecipe } from "@/components/ui/primitives";
-import { isLocalLoginEnabled } from "@/lib/auth/config";
-import { requireActiveSession } from "@/lib/authz";
+import { StatusChip } from "@/components/ui/status-chip";
+import { canChangeLocalPassword, requireActiveSession } from "@/lib/authz";
 import { listOwnerTokens } from "@/lib/tokens/list";
 import { getUserAuthSummary } from "@/lib/users";
 
@@ -24,15 +24,20 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function AccountPage(): Promise<ReactElement> {
   const user = await requireActiveSession();
-  const t = await getTranslations("account");
-  const tNotifications = await getTranslations("notifications");
-  const [tokens, registeredEndpoints, authSummary] = await Promise.all([
-    listOwnerTokens(user.id),
-    countPushEndpoints(user.id),
-    getUserAuthSummary(user.id),
-  ]);
-  const canChangePassword =
-    authSummary.hasLocalPassword && isLocalLoginEnabled();
+  const [locale, t, tNotifications, tokens, registeredEndpoints, authSummary] =
+    await Promise.all([
+      getLocale(),
+      getTranslations("account"),
+      getTranslations("notifications"),
+      listOwnerTokens(user.id),
+      countPushEndpoints(user.id),
+      getUserAuthSummary(user.id),
+    ]);
+  const syncDateFormatter = new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  const canChangePassword = canChangeLocalPassword(user);
   const personalTokens = tokens.map((token) => ({
     id: token.id,
     name: token.name,
@@ -126,11 +131,13 @@ export default async function AccountPage(): Promise<ReactElement> {
             </div>
             {authSummary.isRoleIdpManaged &&
             authSummary.roleManagedByProvider ? (
-              <span className="rounded-full border border-line bg-ivory px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-2">
+              <StatusChip tone="info">
                 {t("roleManagedByProvider", {
-                  provider: authSummary.roleManagedByProvider,
+                  provider:
+                    authSummary.roleManagedByProviderName ??
+                    authSummary.roleManagedByProvider,
                 })}
-              </span>
+              </StatusChip>
             ) : null}
           </div>
           <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
@@ -150,14 +157,14 @@ export default async function AccountPage(): Promise<ReactElement> {
                   </div>
                 </div>
                 {linked.lastSyncedAt ? (
-                  <span className="font-mono text-[10.5px] text-mute">
+                  <time
+                    className="font-mono text-[10.5px] text-mute"
+                    dateTime={linked.lastSyncedAt.toISOString()}
+                  >
                     {t("lastSyncedAt", {
-                      date: linked.lastSyncedAt
-                        .toISOString()
-                        .slice(0, 16)
-                        .replace("T", " "),
+                      date: syncDateFormatter.format(linked.lastSyncedAt),
                     })}
-                  </span>
+                  </time>
                 ) : null}
               </li>
             ))}

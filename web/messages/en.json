@@ -4325,7 +4325,8 @@
     "connectedProvidersSub": "External single sign-on accounts linked to your MAIster profile.",
     "roleManagedByProvider": "Role synced from {provider}",
     "lastSyncedAt": "Last synced {date} UTC",
-    "passwordProviderManaged": "Your password is managed by your identity provider. Local password changes are unavailable for this account."
+    "passwordProviderManaged": "Your password is managed by your identity provider. Local password changes are unavailable for this account.",
+    "passwordLocalDisabled": "Local password sign-in is disabled on this instance. Use your identity provider to manage credentials."
   },
   "adminExecutionHost": {
     "eyebrow": "Admin",
@@ -4778,7 +4779,11 @@
     },
     "roleSyncedBy": "Synced ({provider})",
     "roleManagedHint": "Role is automatically synced on login from {provider}.",
-    "passwordManagedByIdpHint": "This user signs in via an external identity provider and has no local password."
+    "externalProviderFallback": "your identity provider",
+    "linkedProviders": "Identity providers",
+    "passwordManagedByIdpHint": "This user signs in via an external identity provider and has no local password.",
+    "passwordLocalDisabledHint": "Local password sign-in is disabled for this deployment.",
+    "createSsoOnlyPasswordHint": "Local sign-in is disabled. The user will authenticate through your configured SSO provider."
   },
   "roles": {
     "admin": "admin",
@@ -6001,6 +6006,7 @@
     "configPublicationBusy": "Finish or recover the active configuration save in Settings → Git before changing exportable settings.",
     "adminUserRoleIdpManaged": "This user's global role is managed by an identity provider.",
     "adminUserPasswordIdpManaged": "Cannot set a local password for an identity-provider-only account.",
+    "adminUserPasswordLocalDisabled": "Local password sign-in is disabled for this deployment.",
     "projectMemberIdpManaged": "This project membership is managed by an identity provider."
   },
   "webhooks": {

@@ -42,10 +42,10 @@ credentials are documented in `deploy/keycloak/.env.keycloak.example`):
 
 | Username | Realm role / group | Result in MAIster |
 | --- | --- | --- |
-| `alice` | `maister-admin` | Auto-activated global `admin`, lands on `/` |
-| `bob` | `maister-member`, `/maister:project:demo:admin` | Auto-activated global `member`, lands on `/work`, synced as `admin` on project `demo` (if project exists) |
-| `carol` | `maister-viewer` | Auto-activated global `viewer`, lands on `/work` |
-| `unverified` | `email_verified: false` | Refused from auto-linking to an existing local email |
+| `kc-admin` (`kc-admin@maister.local`) | `maister-admin`, `/maister:project:demo:admin` | Auto-activated global `admin`, lands on `/`, synced as `admin` on project `demo` (if project exists) |
+| `kc-member` (`kc-member@maister.local`) | `maister-member`, `/maister:project:demo:member` | Auto-activated global `member`, lands on `/work`, synced as `member` on project `demo` (if project exists) |
+| `kc-viewer` (`kc-viewer@maister.local`) | `maister-viewer` | Auto-activated global `viewer`, lands on `/work` |
+| `kc-unmapped` (`kc-unmapped@maister.local`) | No mapped realm roles | Falls back to `defaultRole` (or refused if `requireMappedRole: true`) |
 
 ## Production and custom self-hosted Keycloak
 
@@ -109,8 +109,10 @@ confidential OIDC client instead of using the development realm:
 
 Register a Web application in Entra ID with redirect URI
 `<AUTH_URL>/api/auth/callback/entra`, enable App Roles (`maister.admin`,
-`maister.member`, `maister.viewer`), and set the Logout URL to
-`<AUTH_URL>/api/auth/oidc/backchannel-logout/entra`:
+`maister.member`, `maister.viewer`), and keep `backchannelLogout: false`
+(Entra ID's App Registration Logout URL sends browser `GET` front-channel
+requests rather than OIDC Back-Channel Logout 1.0 `POST` `logout_token` JWTs;
+`federatedLogout: true` still performs RP-Initiated Logout):
 
 ```json
 [
@@ -133,7 +135,7 @@ Register a Web application in Entra ID with redirect URI
     },
     "defaultRole": "viewer",
     "federatedLogout": true,
-    "backchannelLogout": true
+    "backchannelLogout": false
   }
 ]
 ```
@@ -178,9 +180,11 @@ standard discovery flow with `kind: "oidc"` and PKCE S256:
   scopes `openid email profile`, and `roleClaims: ["groups"]`.
 - **Authelia:** Use `issuer: "https://auth.example.com"`, scopes
   `openid email profile groups`, and `roleClaims: ["groups"]`.
-- **Zitadel:** Use `issuer: "https://auth.example.com"`, enable **User roles
-  inside ID token**, and map `roleClaims: ["urn:zitadel:iam:org:project:roles"]`
-  or your custom group claim.
+- **Zitadel:** Use `issuer: "https://auth.example.com"`. Because Zitadel's
+  built-in `urn:zitadel:iam:org:project:roles` claim is a nested JSON object
+  rather than a flat string array, emit a flat string-array claim (for example
+  `"maister_roles": ["maister-admin"]`) via a Zitadel Action and point
+  `roleClaims: ["maister_roles"]` to it.
 
 ### Custom generic OIDC with explicit endpoint overrides
 
@@ -212,6 +216,13 @@ OIDC Discovery, supply explicit endpoint URLs alongside `issuer`:
   }
 ]
 ```
+
+For sign-in without discovery, set both `authorizationUrl` and `tokenUrl`.
+When the token URL comes from discovery, the document must also advertise a
+UserInfo URL unless you supply `userinfoUrl`. Setting `userinfoUrl` explicitly
+fetches the profile from that endpoint after validating the ID token and
+checks that both responses identify the same subject. An HTTPS issuer
+requires HTTPS endpoints, including overrides.
 
 ## Public OIDC and OAuth2 providers
 
@@ -251,7 +262,7 @@ endpoint, so disable `federatedLogout` and `backchannelLogout`.
 GitHub is an OAuth2 provider (not OIDC). Use `kind: "github"`, set the
 authorization callback URL in your GitHub OAuth App to
 `<AUTH_URL>/api/auth/callback/github`, and keep `read:user user:email` scopes
-(add `read:org` when using `allowedOrganizations`):
+with `provisioningMode: "pending_approval"` (and optional `allowedDomains`):
 
 ```json
 [
@@ -261,8 +272,8 @@ authorization callback URL in your GitHub OAuth App to
     "name": "GitHub",
     "clientId": "<GITHUB_CLIENT_ID>",
     "clientSecret": "<GITHUB_CLIENT_SECRET>",
-    "scopes": "read:user user:email read:org",
-    "allowedOrganizations": ["your-github-org"],
+    "scopes": "read:user user:email",
+    "allowedDomains": ["example.com"],
     "provisioningMode": "pending_approval",
     "linkByEmail": "verified_only",
     "roleSyncMode": "manual",
@@ -272,9 +283,9 @@ authorization callback URL in your GitHub OAuth App to
 ```
 
 > **Security warning:** Never configure a public GitHub or Google provider with
-> `provisioningMode: "auto_active"` without strict `allowedOrganizations` or
-> `allowedDomains` restrictions. Unrestricted `auto_active` allows any public
-> account on the internet to create an active MAIster account.
+> `provisioningMode: "auto_active"` without strict `allowedDomains` restrictions
+> (or manual admin approval via `pending_approval`). Unrestricted `auto_active`
+> allows any public account on the internet to create an active MAIster account.
 
 ## Success criteria and failure signals
 

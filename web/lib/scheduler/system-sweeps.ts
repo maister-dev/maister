@@ -793,7 +793,8 @@ export async function runSystemSweep(
     oidcLogoutCleanup = await pruneExpiredOidcLogoutRows(500);
     if (
       oidcLogoutCleanup.revocationsRemoved > 0 ||
-      oidcLogoutCleanup.jtisRemoved > 0
+      oidcLogoutCleanup.jtisRemoved > 0 ||
+      oidcLogoutCleanup.hintsRemoved > 0
     ) {
       log.info(
         oidcLogoutCleanup,

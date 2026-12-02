@@ -9,6 +9,7 @@ import {
   type AdminUserRow,
 } from "@/components/admin/users-table";
 import { PageHeader } from "@/components/ui/page-header";
+import { isLocalLoginEnabled } from "@/lib/auth/config";
 import { requireGlobalRole } from "@/lib/authz";
 import { parsePageParam } from "@/lib/numbered-page";
 import { listProjectOptions } from "@/lib/queries/project";
@@ -92,9 +93,12 @@ export default async function AdminUsersPage({
     projects: user.projects,
     hasLocalPassword: user.hasLocalPassword,
     providers: user.providers,
+    providerItems: user.providerItems,
     roleManagedByProvider: user.roleManagedByProvider,
+    roleManagedByProviderName: user.roleManagedByProviderName,
     isRoleIdpManaged: user.isRoleIdpManaged,
   }));
+  const localLoginEnabled = isLocalLoginEnabled();
 
   return (
     <div className="flex w-full flex-col gap-6">
@@ -111,6 +115,7 @@ export default async function AdminUsersPage({
           status: status ?? "all",
           projectId: projectId ?? "all",
         }}
+        localLoginEnabled={localLoginEnabled}
         page={page}
         perPage={perPage}
         projectOptions={projectOptions.map((p) => ({ id: p.id, name: p.name }))}

@@ -92,11 +92,12 @@ test("flow-bound agent launch records its selected Flow settings and any actual 
     exact: true,
   });
 
-  await expect(createRun).toBeEnabled();
   const options = await optionsResponse;
+
+  expect(options.status(), await options.text()).toBe(200);
   const preview: { selectedRunnerId: string } = await options.json();
 
-  expect(options.status()).toBe(200);
+  await expect(createRun).toBeEnabled();
   expect(preview.selectedRunnerId).toBeTruthy();
   expect(launchRequests).toEqual([]);
 

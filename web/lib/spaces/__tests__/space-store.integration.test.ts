@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { hashPassword } from "@/lib/password";
 import { seedProject, seedRun } from "@/test-support/execution-host-seed";
 import {
   startMainAndBrainPostgresTestDb,
@@ -11,6 +12,7 @@ import {
 } from "@/test-support/pg-container";
 
 let database: BrainTestDb;
+let localPasswordHash: string;
 
 vi.mock("@/lib/db/client", () => ({
   getDb: () => database.db,
@@ -43,9 +45,9 @@ async function insertUser(
   const mustChangePassword = opts.mustChangePassword ?? false;
 
   await database.pool.query(
-    `INSERT INTO users (id, email, name, role, account_status, must_change_password)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [id, email, name, role, accountStatus, mustChangePassword],
+    `INSERT INTO users (id, email, name, role, account_status, must_change_password, password_hash)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [id, email, name, role, accountStatus, mustChangePassword, localPasswordHash],
   );
 
   return {
@@ -72,6 +74,7 @@ async function addProjectMember(
 
 beforeAll(async () => {
   vi.stubEnv("AUTH_SECRET", "space-store-integration-secret");
+  localPasswordHash = await hashPassword("space-test-local-password");
   database = await startMainAndBrainPostgresTestDb({
     databaseName: "space_store_it",
     poolMax: 10,

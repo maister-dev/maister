@@ -59,6 +59,14 @@ describe("readApiError", () => {
       "admin_user_delete_referenced",
       "adminUserDeleteReferenced",
     ],
+    ["PRECONDITION", "admin_user_role_idp_managed", "adminUserRoleIdpManaged"],
+    [
+      "PRECONDITION",
+      "admin_user_password_idp_managed",
+      "adminUserPasswordIdpManaged",
+    ],
+    ["PRECONDITION", "local_auth_disabled", "adminUserPasswordLocalDisabled"],
+    ["PRECONDITION", "project_member_idp_managed", "projectMemberIdpManaged"],
     ["CONFLICT", "admin_user_self_disable", "CONFLICT"],
     ["PRECONDITION", "unknown_admin_user_error", "PRECONDITION"],
   ])("localizes %s with reason %s", async (code, reason, key) => {

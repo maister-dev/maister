@@ -96,27 +96,19 @@ async function seedProject(slug: string): Promise<string> {
   return id;
 }
 
-async function waitForAdvisoryWaiter(
-  queryFragment: string,
-  timeoutMs = 5_000,
-): Promise<boolean> {
+async function waitForAdvisoryWaiter(timeoutMs = 5_000): Promise<boolean> {
   const start = Date.now();
 
   while (Date.now() - start < timeoutMs) {
     const res = await db.execute(sql`
-      SELECT pid, state, wait_event_type, wait_event, query
+      SELECT pid
       FROM pg_stat_activity
       WHERE datname = current_database()
         AND wait_event_type = 'Lock'
         AND wait_event = 'advisory'
     `);
-    const rows = res.rows as Array<{ query?: string }>;
 
-    if (
-      rows.some(
-        (r) => (r.query ?? "").includes(queryFragment) || rows.length > 0,
-      )
-    ) {
+    if (res.rows.length > 0) {
       return true;
     }
 
@@ -166,6 +158,127 @@ beforeEach(async () => {
 });
 
 describe("reconcileOidcSignIn (integration)", () => {
+  it("keeps each provider ID bound to its established issuer before account lookup or linking", async () => {
+    const provider = makeKeycloakProvider();
+    const signIn = {
+      provider,
+      providerAccountId: "stable-issuer-sub",
+      email: "stable-issuer@acme.com",
+      emailVerified: true,
+      claims: { realm_access: { roles: ["maister-admin"] } },
+      tokens: {},
+    };
+    const firstLogin = await oidcSync.reconcileOidcSignIn(signIn);
+
+    expect(firstLogin).toMatchObject({ ok: true, action: "created" });
+
+    const replacement = makeKeycloakProvider({
+      issuer: "https://replacement.example.com/realms/maister",
+    });
+
+    for (const attemptedLogin of [
+      { ...signIn, issuer: replacement.issuer },
+      { ...signIn, provider: replacement },
+      {
+        ...signIn,
+        provider: replacement,
+        providerAccountId: "replacement-sub",
+      },
+    ]) {
+      await expect(
+        oidcSync.reconcileOidcSignIn(attemptedLogin),
+      ).resolves.toEqual({ ok: false, error: "link_conflict" });
+    }
+
+    const bindings = await db
+      .select({
+        issuer: schema.accounts.issuer,
+        providerAccountId: schema.accounts.providerAccountId,
+      })
+      .from(schema.accounts)
+      .where(eq(schema.accounts.provider, provider.id));
+
+    expect(bindings).toEqual([
+      { issuer: provider.issuer, providerAccountId: signIn.providerAccountId },
+    ]);
+    await expect(oidcSync.reconcileOidcSignIn(signIn)).resolves.toMatchObject({
+      ok: true,
+      action: "updated",
+    });
+  });
+
+  it("protects the only admin with an available sign-in method in SSO-only mode", async () => {
+    const provider = makeKeycloakProvider();
+    const retired = makeKeycloakProvider({
+      id: "other",
+      issuer: "https://retired.example.com/realms/maister",
+    });
+    const replacement = { ...retired, issuer: "https://current.example.com" };
+
+    vi.stubEnv("MAISTER_AUTH_LOCAL_ENABLED", "false");
+    vi.stubEnv("MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED", "false");
+    vi.stubEnv("MAISTER_AUTH_PROVIDERS", JSON.stringify([provider, replacement]));
+
+    try {
+      const signIn = {
+        provider,
+        providerAccountId: "sso-admin",
+        email: "sso-admin@acme.com",
+        emailVerified: true,
+        claims: { realm_access: { roles: ["maister-admin"] } },
+        tokens: {},
+      };
+      const firstLogin = await oidcSync.reconcileOidcSignIn(signIn);
+
+      expect(firstLogin).toMatchObject({ ok: true, user: { role: "admin" } });
+      if (!firstLogin.ok) throw new Error("SSO administrator provisioning failed");
+
+      const otherAdminId = randomUUID();
+
+      await db.insert(schema.users).values({
+        id: otherAdminId,
+        email: "other-admin@acme.com",
+        accountStatus: "active",
+        role: "admin",
+      });
+      await db.insert(schema.accounts).values({
+        userId: otherAdminId,
+        type: "oidc",
+        provider: retired.id,
+        providerAccountId: "other-admin",
+        issuer: retired.issuer,
+      });
+
+      await expect(
+        oidcSync.reconcileOidcSignIn({
+          ...signIn,
+          claims: { realm_access: { roles: ["maister-member"] } },
+        }),
+      ).resolves.toMatchObject({ ok: true, user: { role: "admin" } });
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: firstLogin.user.id,
+          status: "disabled",
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_last_active_admin" },
+      });
+
+      vi.stubEnv("MAISTER_AUTH_PROVIDERS", JSON.stringify([provider, retired]));
+
+      await expect(
+        oidcSync.reconcileOidcSignIn({
+          ...signIn,
+          claims: { realm_access: { roles: ["maister-member"] } },
+        }),
+      ).resolves.toMatchObject({ ok: true, user: { role: "member" } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("IT-OIDC-08: auto_active provisioning encrypts tokens at rest, sets role & project grants, and passes authz checks", async () => {
     const projectId = await seedProject("payments");
     const provider = makeKeycloakProvider();
@@ -224,15 +337,6 @@ describe("reconcileOidcSignIn (integration)", () => {
       groups: ["/projects/payments/member"],
     });
 
-    // Verify getDecryptedIdTokenForLogout round-trip
-    const decryptedId = await oidcSync.getDecryptedIdTokenForLogout(
-      res.user.id,
-      "keycloak",
-      "kc-sub-001",
-    );
-
-    expect(decryptedId).toBe("plain-id-secret-3");
-
     // Positive authorization grants
     mockSession.current = {
       user: { id: res.user.id, authProvider: "keycloak" },
@@ -252,7 +356,7 @@ describe("reconcileOidcSignIn (integration)", () => {
   it("IT-OIDC-04: resolves immutable (provider, sub) before email and obeys linkByEmail verified_only / never", async () => {
     const provider = makeKeycloakProvider({ linkByEmail: "verified_only" });
 
-    // Seed an existing local user with passwordHash (hybrid linking target)
+    // Seed an existing ACTIVE local user with passwordHash (hybrid linking target)
     const localId = randomUUID();
     const pwHash = await hashPassword("LocalSecret123!");
 
@@ -262,11 +366,11 @@ describe("reconcileOidcSignIn (integration)", () => {
       email: "bob@acme.com",
       passwordHash: pwHash,
       role: "member",
-      accountStatus: "pending",
+      accountStatus: "active",
       mustChangePassword: false,
     });
 
-    // Verified email links existing local user, preserves passwordHash, and activates under auto_active
+    // Verified email links existing active local user and preserves passwordHash (hybrid)
     const linked = await oidcSync.reconcileOidcSignIn({
       provider,
       providerAccountId: "kc-bob-sub",
@@ -290,7 +394,20 @@ describe("reconcileOidcSignIn (integration)", () => {
 
     expect(bobRow.passwordHash).toBe(pwHash);
 
-    // Subsequent login where IdP changed email: lookup by (provider, sub) still finds localId and updates email
+    // Subsequent login where IdP changed email with emailVerified=false -> refused (H2)
+    const unverifiedMove = await oidcSync.reconcileOidcSignIn({
+      provider,
+      providerAccountId: "kc-bob-sub",
+      email: "bob.spoofed@acme.com",
+      emailVerified: false,
+      name: "Bob Updated",
+      claims: { realm_access: { roles: ["maister-member"] } },
+      tokens: { idToken: "bob-id-bad" },
+    });
+
+    expect(unverifiedMove).toEqual({ ok: false, error: "email_unverified" });
+
+    // Subsequent login where IdP changed email with emailVerified=true: lookup by (provider, sub) updates email
     const moved = await oidcSync.reconcileOidcSignIn({
       provider,
       providerAccountId: "kc-bob-sub",
@@ -306,6 +423,225 @@ describe("reconcileOidcSignIn (integration)", () => {
     expect(moved.action).toBe("updated");
     expect(moved.user.id).toBe(localId);
     expect(moved.user.email).toBe("bob.new@acme.com");
+  });
+
+  it("removes the unapproved password when verified OIDC activates a pending local account", async () => {
+    const provider = makeKeycloakProvider({
+      provisioningMode: "auto_active",
+      roleSyncMode: "sync_on_login",
+    });
+
+    // C1: Attacker pre-registered a local pending account with a known password
+    const pendingLocalId = randomUUID();
+    const attackerHash = await hashPassword("AttackerPassword123!");
+
+    await db.insert(schema.users).values({
+      id: pendingLocalId,
+      name: "Victim Pre-Reg",
+      email: "victim@acme.com",
+      passwordHash: attackerHash,
+      role: "member",
+      accountStatus: "pending",
+      mustChangePassword: true,
+    });
+
+    const activated = await oidcSync.reconcileOidcSignIn({
+      provider,
+      providerAccountId: "kc-victim-sub",
+      email: "victim@acme.com",
+      emailVerified: true,
+      name: "Real Victim",
+      claims: { realm_access: { roles: ["maister-member"] } },
+      tokens: { idToken: "victim-id-1" },
+    });
+
+    expect(activated.ok).toBe(true);
+    if (!activated.ok) return;
+    expect(activated.action).toBe("linked");
+    expect(activated.user.id).toBe(pendingLocalId);
+    expect(activated.user.accountStatus).toBe("active");
+    expect(activated.user.mustChangePassword).toBe(false);
+
+    const [victimRow] = await db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.id, pendingLocalId));
+
+    expect(victimRow.passwordHash).toBeNull();
+    expect(victimRow.mustChangePassword).toBe(false);
+  });
+
+  it("uses the mapped role when a pending admin becomes active", async () => {
+    const provider = makeKeycloakProvider({
+      provisioningMode: "auto_active",
+      roleSyncMode: "sync_on_login",
+    });
+    const pendingAdminId = randomUUID();
+
+    await db.insert(schema.users).values({
+      id: pendingAdminId,
+      name: "Pending Admin",
+      email: "pending-admin@acme.com",
+      passwordHash: null,
+      role: "admin",
+      accountStatus: "pending",
+      mustChangePassword: false,
+    });
+
+    const demotedOnActivate = await oidcSync.reconcileOidcSignIn({
+      provider,
+      providerAccountId: "kc-pending-admin-sub",
+      email: "pending-admin@acme.com",
+      emailVerified: true,
+      name: "Pending Admin",
+      claims: { realm_access: { roles: ["maister-member"] } },
+      tokens: {},
+    });
+
+    expect(demotedOnActivate.ok).toBe(true);
+    if (!demotedOnActivate.ok) return;
+    expect(demotedOnActivate.user.accountStatus).toBe("active");
+    expect(demotedOnActivate.user.role).toBe("member");
+  });
+
+  it("requires verified email when an allowed domain is configured", async () => {
+    const domainProvider = makeKeycloakProvider({
+      allowedDomains: ["acme.com"],
+    });
+
+    await expect(
+      oidcSync.reconcileOidcSignIn({
+        provider: domainProvider,
+        providerAccountId: "sub-unver-domain",
+        email: "unver@acme.com",
+        emailVerified: false,
+        claims: { realm_access: { roles: ["maister-member"] } },
+        tokens: {},
+      }),
+    ).resolves.toEqual({ ok: false, error: "email_unverified" });
+  });
+
+  it("refuses an ineligible email link before disclosing disabled status", async () => {
+    await db.insert(schema.users).values({
+      id: randomUUID(),
+      name: "Disabled Target",
+      email: "disabled-oracle@acme.com",
+      role: "member",
+      accountStatus: "disabled",
+    });
+
+    await expect(
+      oidcSync.reconcileOidcSignIn({
+        provider: makeKeycloakProvider({ linkByEmail: "never" }),
+        providerAccountId: "sub-oracle-1",
+        email: "disabled-oracle@acme.com",
+        emailVerified: true,
+        claims: {},
+        tokens: {},
+      }),
+    ).resolves.toEqual({ ok: false, error: "link_conflict" });
+
+    await expect(
+      oidcSync.reconcileOidcSignIn({
+        provider: makeKeycloakProvider({ linkByEmail: "verified_only" }),
+        providerAccountId: "sub-oracle-2",
+        email: "disabled-oracle@acme.com",
+        emailVerified: false,
+        claims: {},
+        tokens: {},
+      }),
+    ).resolves.toEqual({ ok: false, error: "email_unverified" });
+  });
+
+  it("preserves local profile and role edits when those fields are provisioned only once", async () => {
+    const initialProvider = makeKeycloakProvider({
+      roleSyncMode: "initial_only",
+      syncProfileOnLogin: false,
+    });
+    const created = await oidcSync.reconcileOidcSignIn({
+      provider: initialProvider,
+      providerAccountId: "sub-init-1",
+      email: "init@acme.com",
+      emailVerified: true,
+      name: "Initial Name",
+      image: "https://idp.example.com/avatar1.png",
+      claims: { realm_access: { roles: ["maister-member"] } },
+      tokens: {},
+    });
+
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.user.role).toBe("member");
+    expect(created.roleManagedByProvider).toBeNull();
+
+    await db
+      .update(schema.users)
+      .set({
+        name: "Local Edited Name",
+        image: "https://local.example.com/custom.png",
+        role: "admin",
+      })
+      .where(eq(schema.users.id, created.user.id));
+
+    const repeated = await oidcSync.reconcileOidcSignIn({
+      provider: initialProvider,
+      providerAccountId: "sub-init-1",
+      email: "init@acme.com",
+      emailVerified: true,
+      name: "IdP Overwrite Attempt",
+      image: "https://idp.example.com/avatar2.png",
+      claims: { realm_access: { roles: ["maister-viewer"] } },
+      tokens: {},
+    });
+
+    expect(repeated.ok).toBe(true);
+    if (!repeated.ok) return;
+    expect(repeated.user.name).toBe("Local Edited Name");
+    expect(repeated.user.role).toBe("admin");
+
+    const [initRow] = await db
+      .select({ image: schema.users.image })
+      .from(schema.users)
+      .where(eq(schema.users.id, created.user.id));
+
+    expect(initRow.image).toBe("https://local.example.com/custom.png");
+  });
+
+  it("releases project membership ownership when provider role sync switches to manual", async () => {
+    const projectId = await seedProject("m2-release");
+    const synced = await oidcSync.reconcileOidcSignIn({
+      provider: makeKeycloakProvider({ roleSyncMode: "sync_on_login" }),
+      providerAccountId: "sub-m2",
+      email: "m2@acme.com",
+      emailVerified: true,
+      claims: { groups: ["/projects/m2-release/admin"] },
+      tokens: {},
+    });
+
+    expect(synced.ok).toBe(true);
+    if (!synced.ok) return;
+
+    await oidcSync.reconcileOidcSignIn({
+      provider: makeKeycloakProvider({ roleSyncMode: "manual" }),
+      providerAccountId: "sub-m2",
+      email: "m2@acme.com",
+      emailVerified: true,
+      claims: {},
+      tokens: {},
+    });
+
+    const [pmRow] = await db
+      .select()
+      .from(schema.projectMembers)
+      .where(
+        and(
+          eq(schema.projectMembers.projectId, projectId),
+          eq(schema.projectMembers.userId, synced.user.id),
+        ),
+      );
+
+    expect(pmRow.role).toBe("admin");
+    expect(pmRow.managedByProvider).toBeNull();
   });
 
   it("IT-EDGE-OIDC-05: refuses email_missing, email_unverified, and link_conflict before any DB mutation", async () => {
@@ -789,7 +1125,7 @@ describe("reconcileOidcSignIn (integration)", () => {
       tokens: { idToken: "id-r2" },
     });
 
-    const sawWaiter = await waitForAdvisoryWaiter("oidc-email:racer@acme.com");
+    const sawWaiter = await waitForAdvisoryWaiter();
 
     expect(sawWaiter).toBe(true);
 
@@ -801,6 +1137,7 @@ describe("reconcileOidcSignIn (integration)", () => {
     expect(r2.ok).toBe(true);
     if (r1.ok && r2.ok) {
       expect(r1.user.id).toBe(r2.user.id);
+      expect([r1.action, r2.action].sort()).toEqual(["created", "updated"]);
     }
 
     const userRows = await db
@@ -867,7 +1204,7 @@ describe("reconcileOidcSignIn (integration)", () => {
       status: "disabled",
     });
 
-    const sawWaiter = await waitForAdvisoryWaiter("admin-user-active-admin");
+    const sawWaiter = await waitForAdvisoryWaiter();
 
     expect(sawWaiter).toBe(true);
 
@@ -900,5 +1237,240 @@ describe("reconcileOidcSignIn (integration)", () => {
     if (soloAdmin.ok) {
       expect(soloAdmin.user.role).toBe("admin");
     }
+  });
+
+  it("removes the unapproved local password when a verified link remains pending", async () => {
+    const pendingVictimEmail = `pending-gh-${randomUUID().slice(0, 8)}@corp.example.com`;
+    const pendingVictimId = randomUUID();
+
+    await db.insert(schemaModule.users).values({
+      id: pendingVictimId,
+      email: pendingVictimEmail,
+      name: "Squatted Pending",
+      passwordHash: "$2b$10$attackerpreseededhash00000000000000000000000000000",
+      role: "member",
+      accountStatus: "pending",
+      mustChangePassword: true,
+    });
+
+    const ghProvider: GithubProviderConfig = {
+      id: "github",
+      kind: "github",
+      name: "GitHub",
+      clientId: "gh-client",
+      clientSecret: "gh-secret",
+      scopes: "read:user user:email",
+      provisioningMode: "pending_approval",
+      linkByEmail: "verified_only",
+      allowedDomains: [],
+      requiredGroups: [],
+      groupsClaim: "groups",
+      roleSyncMode: "manual",
+      roleClaims: [],
+      roleMap: {},
+      defaultRole: "member",
+      requireMappedRole: false,
+      projectRoleClaims: [],
+      projectRoleMap: {},
+      syncProfileOnLogin: true,
+      federatedLogout: false,
+      backchannelLogout: false,
+    };
+
+    const ghLink = await oidcSync.reconcileOidcSignIn({
+      provider: ghProvider,
+      providerAccountId: `gh-victim-${randomUUID().slice(0, 6)}`,
+      email: pendingVictimEmail,
+      emailVerified: true,
+      name: "Real Victim",
+      claims: {},
+      tokens: {},
+    });
+
+    expect(ghLink).toEqual({ ok: false, error: "pending" });
+    const [wipedPendingRow] = await db
+      .select({
+        passwordHash: schemaModule.users.passwordHash,
+        mustChangePassword: schemaModule.users.mustChangePassword,
+        emailVerified: schemaModule.users.emailVerified,
+      })
+      .from(schemaModule.users)
+      .where(eq(schemaModule.users.id, pendingVictimId));
+
+    expect(wipedPendingRow.passwordHash).toBeNull();
+    expect(wipedPendingRow.mustChangePassword).toBe(false);
+    expect(wipedPendingRow.emailVerified).not.toBeNull();
+  });
+
+  it("refuses to link a verified identity to an earlier unverified external account", async () => {
+    const squatEmail = `squat-${randomUUID().slice(0, 8)}@other.example.com`;
+    const providerA = makeKeycloakProvider({
+      id: "idp-a",
+      allowedDomains: [],
+      provisioningMode: "auto_active",
+      roleSyncMode: "manual",
+      roleMap: {},
+    });
+    const providerB = makeKeycloakProvider({
+      id: "idp-b",
+      allowedDomains: [],
+      provisioningMode: "auto_active",
+      roleSyncMode: "sync_on_login",
+    });
+
+    const unverifiedProvision = await oidcSync.reconcileOidcSignIn({
+      provider: providerA,
+      providerAccountId: `a-sub-${randomUUID().slice(0, 6)}`,
+      email: squatEmail,
+      emailVerified: false,
+      claims: {},
+      tokens: {},
+    });
+
+    expect(unverifiedProvision.ok).toBe(true);
+
+    const verifiedVictim = await oidcSync.reconcileOidcSignIn({
+      provider: providerB,
+      providerAccountId: `b-sub-${randomUUID().slice(0, 6)}`,
+      email: squatEmail,
+      emailVerified: true,
+      claims: { realm_access: { roles: ["maister-admin"] } },
+      tokens: {},
+    });
+
+    expect(verifiedVictim).toEqual({ ok: false, error: "link_conflict" });
+  });
+
+  it("preserves a pending local password rotation during SSO-only sign-in", async () => {
+    const prevLocal = process.env.MAISTER_AUTH_LOCAL_ENABLED;
+    const prevProviders = process.env.MAISTER_AUTH_PROVIDERS;
+    const { resetAuthConfigCache } = await import("@/lib/auth/config");
+
+    try {
+      process.env.MAISTER_AUTH_LOCAL_ENABLED = "false";
+      process.env.MAISTER_AUTH_PROVIDERS = JSON.stringify([
+        {
+          id: "keycloak",
+          kind: "oidc",
+          name: "Keycloak",
+          issuer: "https://idp.example.com/realms/maister",
+          clientId: "maister-web",
+          clientSecret: "secret",
+        },
+      ]);
+      resetAuthConfigCache();
+
+      const migratedId = randomUUID();
+      const migratedEmail = `migrated-${randomUUID().slice(0, 8)}@corp.example.com`;
+      const passwordHash =
+        "$2b$10$existinghash00000000000000000000000000000000000000";
+
+      await db.insert(schemaModule.users).values({
+        id: migratedId,
+        email: migratedEmail,
+        name: "Migrated",
+        passwordHash,
+        role: "admin",
+        accountStatus: "active",
+        mustChangePassword: true,
+      });
+
+      const migratedRes = await oidcSync.reconcileOidcSignIn({
+        provider: makeKeycloakProvider({ id: "keycloak" }),
+        providerAccountId: `kc-mig-${randomUUID().slice(0, 6)}`,
+        email: migratedEmail,
+        emailVerified: true,
+        claims: { realm_access: { roles: ["maister-admin"] } },
+        tokens: {},
+      });
+
+      expect(migratedRes.ok).toBe(true);
+      if (migratedRes.ok) {
+        expect(migratedRes.user.mustChangePassword).toBe(true);
+      }
+
+      const [migratedUser] = await db
+        .select({
+          passwordHash: schema.users.passwordHash,
+          mustChangePassword: schema.users.mustChangePassword,
+        })
+        .from(schema.users)
+        .where(eq(schema.users.id, migratedId));
+
+      expect(migratedUser).toEqual({ passwordHash, mustChangePassword: true });
+    } finally {
+      if (prevLocal === undefined)
+        delete process.env.MAISTER_AUTH_LOCAL_ENABLED;
+      else process.env.MAISTER_AUTH_LOCAL_ENABLED = prevLocal;
+      if (prevProviders === undefined)
+        delete process.env.MAISTER_AUTH_PROVIDERS;
+      else process.env.MAISTER_AUTH_PROVIDERS = prevProviders;
+      resetAuthConfigCache();
+    }
+  });
+
+  it("preserves memberships owned by another synchronization provider", async () => {
+    const projSlug = `iso-${randomUUID().slice(0, 6)}`;
+    const projId = await seedProject(projSlug);
+
+    const multiEmail = `multi-proj-${randomUUID().slice(0, 8)}@corp.example.com`;
+    const syncA = makeKeycloakProvider({
+      id: "sync-a",
+      roleSyncMode: "sync_on_login",
+      projectRolePattern:
+        "^project:(?<slug>[a-z0-9-]+):(?<role>owner|admin|member|viewer)$",
+    });
+    const syncB = makeKeycloakProvider({
+      id: "sync-b",
+      roleSyncMode: "sync_on_login",
+      projectRolePattern:
+        "^project:(?<slug>[a-z0-9-]+):(?<role>owner|admin|member|viewer)$",
+    });
+
+    const resA = await oidcSync.reconcileOidcSignIn({
+      provider: syncA,
+      providerAccountId: `sa-${randomUUID().slice(0, 6)}`,
+      email: multiEmail,
+      emailVerified: true,
+      claims: {
+        realm_access: { roles: ["maister-member"] },
+        groups: [`project:${projSlug}:admin`],
+      },
+      tokens: {},
+    });
+
+    expect(resA.ok).toBe(true);
+    if (!resA.ok) throw new Error("expected ok");
+
+    // Provider B logs in for the same user with NO project groups -> must preserve Provider A's row!
+    const resB = await oidcSync.reconcileOidcSignIn({
+      provider: syncB,
+      providerAccountId: `sb-${randomUUID().slice(0, 6)}`,
+      email: multiEmail,
+      emailVerified: true,
+      claims: {
+        realm_access: { roles: ["maister-member"] },
+        groups: [],
+      },
+      tokens: {},
+    });
+
+    expect(resB.ok).toBe(true);
+    const memberRows = await db
+      .select({
+        role: schemaModule.projectMembers.role,
+        managedByProvider: schemaModule.projectMembers.managedByProvider,
+      })
+      .from(schemaModule.projectMembers)
+      .where(
+        and(
+          eq(schemaModule.projectMembers.userId, resA.user.id),
+          eq(schemaModule.projectMembers.projectId, projId),
+        ),
+      );
+
+    expect(memberRows).toEqual([
+      { role: "admin", managedByProvider: "sync-a" },
+    ]);
   });
 });

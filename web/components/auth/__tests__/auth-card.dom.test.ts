@@ -188,14 +188,39 @@ it("renders SSO buttons and hides registration in hybrid mode when localRegistra
   expect(kcBtn.textContent).toContain("ssoContinueWith:Keycloak Corp");
   expect(ghBtn.textContent).toContain("ssoContinueWith:GitHub");
 
+  // SSO provider buttons disable while async sign-in transition is pending
+  let releaseSso!: () => void;
+
+  authenticateWithProvider.mockImplementationOnce(
+    () =>
+      new Promise<undefined>((resolve) => {
+        releaseSso = () => resolve(undefined);
+      }),
+  );
+
   await act(async () => {
     kcBtn.click();
   });
 
+  expect(kcBtn.disabled).toBe(true);
+  expect(kcBtn.getAttribute("data-busy")).toBe("true");
+  expect(
+    document
+      .querySelector('[data-testid="sso-providers"]')
+      ?.getAttribute("aria-busy"),
+  ).toBe("true");
+  expect(ghBtn.disabled).toBe(true);
   expect(authenticateWithProvider).toHaveBeenCalledWith(
     "keycloak",
     "/projects/demo",
   );
+
+  await act(async () => {
+    releaseSso();
+  });
+
+  expect(kcBtn.disabled).toBe(false);
+  expect(ghBtn.disabled).toBe(false);
 });
 
 it("hides credentials form and registration tab in SSO-only mode (localLoginEnabled=false)", () => {
@@ -230,6 +255,7 @@ it("renders localized alert messages for every OIDC error code via initialError"
     ["session_revoked", "errorSessionRevoked"],
     ["oidc_error", "errorOidcGeneric"],
     ["registration_disabled", "errorRegistrationDisabled"],
+    ["unknown_future_code", "errorOidcGeneric"],
   ];
 
   for (const [code, expectedKey] of cases) {
@@ -248,4 +274,40 @@ it("renders localized alert messages for every OIDC error code via initialError"
       expectedKey,
     );
   }
+
+  // Switching to Register tab hides the stale login initialError banner
+  const registerTab = [
+    ...document.querySelectorAll<HTMLButtonElement>('button[role="tab"]'),
+  ].find((node) => node.textContent === "tabRegister")!;
+
+  act(() => registerTab.click());
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("surfaces an error alert when SSO sign-in fails and disables local submit while SSO is in flight", async () => {
+  vi.mocked(authenticateWithProvider).mockRejectedValueOnce(
+    new Error("network down"),
+  );
+
+  render(
+    createElement(AuthCard, {
+      redirectTo: "/",
+      localLoginEnabled: true,
+      localRegistrationEnabled: false,
+      providers: [{ id: "keycloak", name: "Keycloak", kind: "oidc" }],
+    }),
+  );
+
+  const kcBtn = document.querySelector<HTMLButtonElement>(
+    'button[data-provider-id="keycloak"]',
+  )!;
+
+  await act(async () => {
+    kcBtn.click();
+  });
+
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+    "errorOidcGeneric",
+  );
+  expect(kcBtn.disabled).toBe(false);
 });

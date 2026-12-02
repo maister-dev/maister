@@ -8,7 +8,7 @@ import { LangSwitch } from "@/components/chrome/lang-switch";
 import { ThemeSwitch } from "@/components/chrome/theme-switch";
 import { ChangePasswordForm } from "@/components/auth/change-password-form";
 import { Logo } from "@/components/logo";
-import { getSessionUser } from "@/lib/authz";
+import { getSessionUser, isPasswordChangeEnforced } from "@/lib/authz";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("changePassword");
@@ -19,9 +19,13 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function ChangePasswordPage(): Promise<ReactElement> {
   const user = await getSessionUser();
 
-  if (!user) redirect("/login");
-  if (user.accountStatus !== "active") redirect("/login");
-  if (!user.mustChangePassword) redirect("/");
+  if (!user) redirect("/api/auth/session-invalidated?reason=none");
+  if (user.accountStatus !== "active") {
+    const reason = user.accountStatus === "disabled" ? "disabled" : "pending";
+
+    redirect(`/api/auth/session-invalidated?reason=${reason}`);
+  }
+  if (!isPasswordChangeEnforced(user)) redirect("/");
 
   const t = await getTranslations("changePassword");
 

@@ -8,14 +8,147 @@ import type {
 import type { Provider } from "next-auth/providers";
 import type { OIDCConfig } from "next-auth/providers";
 
+import { customFetch } from "@auth/core";
 import Credentials from "next-auth/providers/credentials";
 import GitHub from "next-auth/providers/github";
 import pino from "pino";
+
+import { isAllowedDiscoveredEndpointUrl } from "@/lib/auth/config";
+import { getOidcSignInMetadata } from "@/lib/auth/oidc-discovery";
+import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
+import { MaisterError } from "@/lib/errors";
 
 const log = pino({
   name: "auth-providers",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+const NON_LOCALHOST_LOOPBACK = new Set(["127.0.0.1", "[::1]", "::1"]);
+
+/**
+ * Next.js 16 `NextURL` rewrites `127.0.0.1` / `[::1]` to `localhost` inside
+ * `NextRequest`, whereas Auth.js Server Actions (`signIn`) use standard `URL`
+ * on `AUTH_URL`. When `AUTH_URL` points at a loopback IP, restore the exact
+ * configured origin on the `/token` `redirect_uri` parameter so strict OIDC
+ * IdPs (RFC 6749 §4.1.3) see the same `redirect_uri` sent to `/authorize`.
+ */
+export function createLoopbackAwareOAuthFetch(
+  providerId: string,
+  fetchImpl: typeof fetch = fetch,
+  env: Record<string, string | undefined> = process.env,
+): typeof fetch {
+  return async (input, init) => {
+    const configuredOrigin = parseConfiguredAuthOrigin(env);
+
+    if (!configuredOrigin || !(init?.body instanceof URLSearchParams)) {
+      return fetchImpl(input, init);
+    }
+
+    const configuredUrl = new URL(configuredOrigin);
+    const redirect = URL.parse(init.body.get("redirect_uri") ?? "");
+    const expectedPath = `/api/auth/callback/${providerId}`;
+
+    if (
+      NON_LOCALHOST_LOOPBACK.has(configuredUrl.hostname) &&
+      redirect?.hostname === "localhost" &&
+      redirect.protocol === configuredUrl.protocol &&
+      redirect.port === configuredUrl.port &&
+      redirect.pathname === expectedPath
+    ) {
+      const body = new URLSearchParams(init.body);
+
+      body.set("redirect_uri", `${configuredOrigin}${expectedPath}`);
+
+      return fetchImpl(input, { ...init, body });
+    }
+
+    return fetchImpl(input, init);
+  };
+}
+
+function createOidcFetch(provider: OidcProviderConfig): typeof fetch {
+  const fetchEndpoint = createLoopbackAwareOAuthFetch(provider.id);
+  const discoveryUrl = new URL(provider.issuer);
+
+  // oauth4webapi normalizes its lookup path before invoking customFetch.
+  discoveryUrl.pathname =
+    `${discoveryUrl.pathname}/.well-known/openid-configuration`.replace(
+      "//",
+      "/",
+    );
+
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const method =
+      init?.method ?? (input instanceof Request ? input.method : "GET");
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+
+    if (
+      method === "GET" &&
+      url.href === discoveryUrl.href &&
+      !headers.has("authorization")
+    ) {
+      const metadata = await getOidcSignInMetadata(provider);
+
+      return Response.json({
+        issuer: metadata.issuer,
+        authorization_endpoint: metadata.authorizationEndpoint,
+        token_endpoint: metadata.tokenEndpoint,
+        userinfo_endpoint: metadata.userinfoEndpoint,
+        jwks_uri: metadata.jwksUri,
+        end_session_endpoint: metadata.endSessionEndpoint,
+        authorization_response_iss_parameter_supported:
+          metadata.authorizationResponseIssuerParameterSupported,
+        code_challenge_methods_supported:
+          metadata.codeChallengeMethodsSupported,
+        id_token_signing_alg_values_supported:
+          metadata.idTokenSigningAlgorithms,
+      });
+    }
+
+    const endpoint =
+      method === "POST"
+        ? (provider.tokenUrl ??
+          (await getOidcSignInMetadata(provider)).tokenEndpoint)
+        : method === "GET"
+          ? provider.userinfoUrl
+          : undefined;
+
+    if (
+      !endpoint ||
+      new URL(endpoint).href !== url.href ||
+      !isAllowedDiscoveredEndpointUrl(
+        url.href,
+        provider.issuer,
+        provider.allowInsecureHttp,
+      )
+    ) {
+      log.warn(
+        { providerId: provider.id, method },
+        "[FIX:oidc-discovery] refused OIDC endpoint request",
+      );
+      throw new MaisterError(
+        "CONFIG",
+        `Disallowed OIDC endpoint request for ${provider.id}`,
+      );
+    }
+
+    const upstreamSignal =
+      init?.signal ?? (input instanceof Request ? input.signal : null);
+    const timeout = AbortSignal.timeout(5_000);
+
+    return fetchEndpoint(input, {
+      ...init,
+      cache: "no-store",
+      redirect: "error",
+      signal: upstreamSignal
+        ? AbortSignal.any([upstreamSignal, timeout])
+        : timeout,
+    });
+  };
+}
 
 export type CredentialsAuthorizeFn = (
   credentials: Partial<Record<"email" | "password", unknown>>,
@@ -120,8 +253,12 @@ function buildGenericOidcProvider(
           params: { scope: cfg.scopes },
         },
     ...(cfg.tokenUrl ? { token: cfg.tokenUrl } : {}),
-    ...(cfg.userinfoUrl ? { userinfo: cfg.userinfoUrl } : {}),
-    ...(cfg.jwksUri ? { jwks_endpoint: cfg.jwksUri } : {}),
+    // Auth.js skips callback discovery as soon as either endpoint is
+    // configured. A UserInfo-only override is supplied through discovery so
+    // Auth.js still resolves the token endpoint.
+    ...(cfg.tokenUrl && cfg.userinfoUrl ? { userinfo: cfg.userinfoUrl } : {}),
+    ...(cfg.userinfoUrl ? { idToken: false } : {}),
+    [customFetch]: createOidcFetch(cfg),
     profile(profile) {
       return {
         id: String(profile.sub ?? ""),
@@ -151,6 +288,7 @@ function buildGithubProvider(cfg: GithubProviderConfig): Provider {
         scope: cfg.scopes,
       },
     },
+    [customFetch]: createLoopbackAwareOAuthFetch(cfg.id),
   });
 }
 

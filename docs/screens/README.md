@@ -52,6 +52,7 @@ docs/screens/
     add-project.md   # /projects/new add-project form
     project-settings-git.md # /projects/:slug?tab=settings Git section (block)
   inbox.md           # /inbox
+  login.md           # /login local credentials, registration, and OIDC/GitHub SSO
   account.md         # /account personal profile, password, personal API tokens
   admin-users.md     # /admin/users account management (admin)
   mcps.md            # /mcps (admin)

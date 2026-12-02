@@ -935,7 +935,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(surface.getByText("Confirmed", { exact: true })).toBeVisible();
   const recordUrl = page.url();
 
-  await page.goto("/knowledge?limit=1");
+  await page.goto("/knowledge?cursor=invalid&page=invalid&limit=1");
   const search = surface.getByRole("searchbox", {
     name: "Search knowledge",
     exact: true,
@@ -945,7 +945,9 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(page).toHaveURL(
     (url) =>
       url.searchParams.get("q") === title &&
-      url.searchParams.get("limit") === "1",
+      url.searchParams.get("limit") === "1" &&
+      !url.searchParams.has("page") &&
+      !url.searchParams.has("cursor"),
   );
   await expect(
     surface.getByRole("link", { name: title, exact: true }),
@@ -976,15 +978,13 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     .click();
   await expect(page).toHaveURL(
     (url) =>
-      !url.searchParams.has("q") && url.searchParams.get("limit") === "1",
+      !url.searchParams.has("q") &&
+      !url.searchParams.has("confirmation") &&
+      url.searchParams.get("limit") === "1",
   );
-  await page.goto("/knowledge?cursor=invalid&limit=1");
+  await page.goto("/knowledge/proposals?cursor=invalid&limit=1");
   await surface.getByRole("link", { name: "First page", exact: true }).click();
-  await expect(page).toHaveURL(
-    (url) =>
-      !url.searchParams.has("cursor") && url.searchParams.get("limit") === "1",
-  );
-  await page.goto("/knowledge/proposals?limit=1");
+  await expect(page).toHaveURL("/knowledge/proposals?limit=1");
   const proposalFilters = surface.getByRole("region", {
     name: "Proposal review",
     exact: true,

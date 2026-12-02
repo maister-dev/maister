@@ -21,7 +21,7 @@ export default async function LoginPage({
   searchParams: Promise<{ callbackUrl?: string; error?: string }>;
 }): Promise<ReactElement> {
   const { callbackUrl, error } = await searchParams;
-  const redirectTo = sanitizeRelativeRedirect(callbackUrl, "/");
+  const redirectTo = sanitizeRelativeRedirect(callbackUrl);
   const publicAuth = getPublicAuthConfig();
   const platformStatus = await getPlatformStatus();
 

@@ -26,10 +26,11 @@ export interface RecordedLogoutRequest {
 
 interface IssuedAuthCode {
   persona: MockOidcPersona;
-  nonce?: string;
+  nonce: string;
+  redirectUri: string;
   sid: string;
-  codeChallenge?: string;
-  codeChallengeMethod?: string;
+  codeChallenge: string;
+  codeChallengeMethod: string;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -114,15 +115,22 @@ export async function startMockOidcIdp(
 
     if (req.method === "GET" && url.pathname === "/authorize") {
       const redirectUri = url.searchParams.get("redirect_uri");
+      const reqClientId = url.searchParams.get("client_id");
       const state = url.searchParams.get("state");
-      const nonce = url.searchParams.get("nonce") ?? undefined;
-      const codeChallenge = url.searchParams.get("code_challenge") ?? undefined;
-      const codeChallengeMethod =
-        url.searchParams.get("code_challenge_method") ?? undefined;
+      const nonce = url.searchParams.get("nonce");
+      const codeChallenge = url.searchParams.get("code_challenge");
+      const codeChallengeMethod = url.searchParams.get("code_challenge_method");
 
-      if (!redirectUri) {
+      if (
+        !redirectUri ||
+        reqClientId !== clientId ||
+        !state ||
+        !nonce ||
+        !codeChallenge ||
+        codeChallengeMethod !== "S256"
+      ) {
         res.writeHead(400);
-        res.end("missing redirect_uri");
+        res.end("missing or invalid required OIDC authorize parameters");
 
         return;
       }
@@ -134,6 +142,7 @@ export async function startMockOidcIdp(
       authCodes.set(code, {
         persona: currentPersona,
         nonce,
+        redirectUri,
         sid,
         codeChallenge,
         codeChallengeMethod,
@@ -142,7 +151,7 @@ export async function startMockOidcIdp(
       const target = new URL(redirectUri);
 
       target.searchParams.set("code", code);
-      if (state) target.searchParams.set("state", state);
+      target.searchParams.set("state", state);
 
       res.writeHead(302, { location: target.toString() });
       res.end();
@@ -154,27 +163,74 @@ export async function startMockOidcIdp(
       const body = await readBody(req);
       const params = new URLSearchParams(body);
       const code = params.get("code") ?? "";
-      const codeVerifier = params.get("code_verifier") ?? undefined;
-      const issued = authCodes.get(code);
+      const tokenRedirectUri = params.get("redirect_uri") ?? "";
+      const codeVerifier = params.get("code_verifier") ?? "";
 
-      if (!issued) {
-        res.writeHead(400, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "invalid_grant" }));
+      // Validate client credentials (HTTP Basic or form-post client_secret_post)
+      let authedClientId = params.get("client_id");
+      let authedClientSecret = params.get("client_secret");
+      const authHeader = req.headers.authorization;
+
+      if (authHeader?.startsWith("Basic ")) {
+        const decoded = Buffer.from(
+          authHeader.slice("Basic ".length),
+          "base64",
+        ).toString("utf8");
+        const colon = decoded.indexOf(":");
+
+        if (colon !== -1) {
+          authedClientId = decodeURIComponent(decoded.slice(0, colon));
+          authedClientSecret = decodeURIComponent(decoded.slice(colon + 1));
+        }
+      }
+
+      if (authedClientId !== clientId || authedClientSecret !== clientSecret) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid_client" }));
 
         return;
       }
 
-      if (issued.codeChallenge && issued.codeChallengeMethod === "S256") {
-        const computed = createHash("sha256")
-          .update(codeVerifier ?? "")
-          .digest("base64url");
+      const issued = authCodes.get(code);
 
-        if (computed !== issued.codeChallenge) {
-          res.writeHead(400, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "invalid_grant" }));
+      if (!issued) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: "unknown authorization code",
+          }),
+        );
 
-          return;
-        }
+        return;
+      }
+
+      if (tokenRedirectUri !== issued.redirectUri) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: `redirect_uri mismatch: got=${tokenRedirectUri} expected=${issued.redirectUri}`,
+          }),
+        );
+
+        return;
+      }
+
+      const computed = createHash("sha256")
+        .update(codeVerifier)
+        .digest("base64url");
+
+      if (!codeVerifier || computed !== issued.codeChallenge) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: `pkce code_verifier mismatch: hasVerifier=${Boolean(codeVerifier)}`,
+          }),
+        );
+
+        return;
       }
 
       authCodes.delete(code);
@@ -309,6 +365,7 @@ export async function startMockOidcIdp(
         .setIssuer(issuer)
         .setAudience(clientId)
         .setIssuedAt(now)
+        .setExpirationTime(now + 120)
         .sign(privateKey);
 
       const res = await fetch(endpointUrl, {

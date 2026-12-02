@@ -354,7 +354,7 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
       .split("\n")
       .filter(
         (line) =>
-          line.includes('"msg":"full board read"') &&
+          line.includes('"msg":"product board load started"') &&
           line.includes(`"projectId":"${projectId}"`),
       ).length;
   };

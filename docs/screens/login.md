@@ -12,7 +12,7 @@ When accessing a MAIster instance, I want to sign in with my organization's iden
 
 | Visitor | Can see | Can do |
 | --- | --- | --- |
-| Unauthenticated visitor | Configured SSO buttons (`providers[]`), local credentials form (when `localLoginEnabled`), Register tab (when `localRegistrationEnabled`), localized auth error banners | Initiate OIDC/GitHub sign-in, sign in with local credentials, register a pending local account |
+| Unauthenticated visitor | Configured SSO buttons (`providers[]`), local credentials form (when `localLoginEnabled`), Register tab (when `localLoginEnabled && localRegistrationEnabled`), localized auth error banners | Initiate OIDC/GitHub sign-in, sign in with local credentials, register a pending local account |
 | Authenticated active user (no `?error=`) | Redirected away from `/login` to `/` by `web/proxy.ts` | N/A |
 | Revoked or inactive user (`?error=...`) | Renders `/login` with localized error banner (no bounce loop in `proxy.ts`) | Re-authenticate after session revocation or activation |
 
@@ -20,6 +20,7 @@ When accessing a MAIster instance, I want to sign in with my organization's iden
 
 - **Entry:** direct `/login`, proxy redirect from unauthenticated `(app)` routes (`?callbackUrl=...`), `GET /api/auth/session-invalidated?reason=...`, or RP-Initiated Logout return.
 - **Exit:** local login → `resolveLandingRoute(callbackUrl, role)`; external SSO → IdP authorize → Auth.js callback → `GET /api/auth/post-login?next=...` → `resolveLandingRoute(safeNext, role)`.
+- **Retry:** An external sign-in refusal returns to the login error banner with the validated destination recovered from the Auth.js flow cookie. Retry keeps that destination, including its query and fragment. Invalid destinations fall back to the role landing page.
 
 ## Layout & regions
 

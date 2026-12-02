@@ -6,6 +6,7 @@ import {
   decryptAccountToken,
   encryptAccountToken,
   isEncryptedAccountToken,
+  validateTokenEncryptionKey,
 } from "@/lib/auth/token-crypto";
 import { isMaisterError } from "@/lib/errors";
 
@@ -64,11 +65,15 @@ describe("OIDC account token AES-256-GCM encryption (OIDC-R04)", () => {
       ),
     ).toThrow();
 
-    // Tampered ciphertext byte
+    // Tampered ciphertext byte (XOR first decoded byte so base64url padding bits never mask the mutation)
     const parts = encrypted.split(":");
-    const flipped =
-      parts[4].slice(0, -1) + (parts[4].endsWith("A") ? "B" : "A");
-    const tampered = [...parts.slice(0, 4), flipped].join(":");
+    const rawCipher = Buffer.from(parts[4], "base64url");
+
+    rawCipher[0] ^= 0xff;
+    const tampered = [
+      ...parts.slice(0, 4),
+      rawCipher.toString("base64url"),
+    ].join(":");
 
     try {
       decryptAccountToken(tampered, ctx, baseEnv);
@@ -82,7 +87,51 @@ describe("OIDC account token AES-256-GCM encryption (OIDC-R04)", () => {
       }
     }
 
-    // Missing keys
+    // Tampered auth tag and IV fail closed
+    const rawTag = Buffer.from(parts[3], "base64url");
+
+    rawTag[0] ^= 0xff;
+    expect(() =>
+      decryptAccountToken(
+        [
+          parts[0],
+          parts[1],
+          parts[2],
+          rawTag.toString("base64url"),
+          parts[4],
+        ].join(":"),
+        ctx,
+        baseEnv,
+      ),
+    ).toThrow();
+
+    const rawIv = Buffer.from(parts[2], "base64url");
+
+    rawIv[0] ^= 0xff;
+    expect(() =>
+      decryptAccountToken(
+        [
+          parts[0],
+          parts[1],
+          rawIv.toString("base64url"),
+          parts[3],
+          parts[4],
+        ].join(":"),
+        ctx,
+        baseEnv,
+      ),
+    ).toThrow();
+
+    // Plaintext value without enc:v1: prefix fails closed
+    expect(() => decryptAccountToken(token, ctx, baseEnv)).toThrow();
+
+    // Missing or too-short keys fail closed at startup validation and encrypt
     expect(() => encryptAccountToken(token, ctx, {})).toThrow();
+    expect(() =>
+      validateTokenEncryptionKey({
+        MAISTER_OIDC_TOKEN_ENCRYPTION_KEY: "too-short",
+      }),
+    ).toThrow(/at least 32 bytes/);
+    expect(() => validateTokenEncryptionKey(baseEnv)).not.toThrow();
   });
 });

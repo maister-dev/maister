@@ -138,14 +138,16 @@ it("renders IdP provider badges and locks IdP-managed role and OIDC-only passwor
           projects: [],
           hasLocalPassword: false,
           providers: ["keycloak"],
+          providerItems: [{ id: "keycloak", name: "Corporate Keycloak" }],
           roleManagedByProvider: "keycloak",
+          roleManagedByProviderName: "Corporate Keycloak",
           isRoleIdpManaged: true,
         },
       ],
     }),
   );
 
-  expect(document.body.textContent).toContain("keycloak");
+  expect(document.body.textContent).toContain("Corporate Keycloak");
 
   const editBtn = document.querySelector<HTMLButtonElement>(
     'button[aria-label*="Keycloak Member"]',
@@ -157,7 +159,22 @@ it("renders IdP provider badges and locks IdP-managed role and OIDC-only passwor
 
   expect(dialog).not.toBeNull();
   expect(dialog.querySelector('input[name="new-password"]')).toBeNull();
-  expect(
-    dialog.querySelector('[data-testid="role-idp-managed-hint"]'),
-  ).not.toBeNull();
+  const roleHint = dialog.querySelector<HTMLElement>(
+    '[data-testid="role-idp-managed-hint"]',
+  );
+  const passwordHint = dialog.querySelector<HTMLElement>(
+    '[data-testid="password-idp-managed-hint"]',
+  );
+
+  expect(roleHint).not.toBeNull();
+  expect(roleHint?.textContent).toContain("Corporate Keycloak");
+  expect(passwordHint).not.toBeNull();
+
+  const roleSelectTrigger = dialog.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="listbox"]',
+  )!;
+
+  expect(roleSelectTrigger).not.toBeNull();
+  expect(roleSelectTrigger.disabled).toBe(true);
+  expect(roleSelectTrigger.getAttribute("aria-describedby")).toBe(roleHint?.id);
 });

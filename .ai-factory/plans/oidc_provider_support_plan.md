@@ -521,7 +521,8 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
       - `pnpm --filter maister-web lint`
       - `pnpm --filter maister-web test:unit`
       - `pnpm --filter maister-web test:integration` (all auth/users/project-members/scheduler/migration integration suites)
-      - `pnpm --filter maister-web test:e2e -- auth.spec.ts auth-lifecycle.spec.ts oidc-sso.spec.ts`
+      - From `web`, `node --import tsx e2e/run.ts auth.spec.ts auth-lifecycle.spec.ts oidc-sso.spec.ts --project=chromium`
+  - Authentication, OIDC and both locale scenarios pass together. The comparison run against `104138bd1` reproduces seven browser failures in Company Brain, run costs, agent binding, Product Workspace, branch sync and run/task context. The full browser suite has no green recorded here.
   - **Files:** All Phase 0 spec docs listed above, `AGENTS.md`, `web/CLAUDE.md`.
   - **Logging requirements:** Confirm zero secret/token log leaks across test runs and zero ESLint errors.
 
@@ -531,5 +532,6 @@ Every code task in Phases 1–4 MUST execute in three explicit steps:
     - If `ADR-231` or `0430` collided with concurrent merges on `master`, renumber `docs/decisions/adr-<NNN>.md` + stub/index + all cross-references AND regenerate the migration triple (`SQL` + `_journal.json` + `<NNNN>_snapshot.json`) + `docs/db/erd.dbml`, then re-run `pnpm --filter maister-web db:generate` ("No schema changes"), `pnpm validate:docs:all`, and `pnpm validate:contracts`.
   - **Files:** `docs/decisions/adr-*.md`, `docs/decisions.md`, `web/lib/db/migrations/*`, `docs/db/erd.dbml`, and any doc referencing `ADR-231` or `0430`.
   - **Logging requirements:** Record final confirmed ADR and migration numbers in the verification summary.
+  - Branch rebased onto `104138bd1` with both admin users filtering and OIDC assertions retained. ADR-231 and migrations `0430_oidc_provider_support` and `0431_oidc_logout_hints` do not collide with that base.
 
 <!-- Commit checkpoint 7: tasks T23-T25 -->

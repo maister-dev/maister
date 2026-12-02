@@ -1,10 +1,12 @@
 import type { NextAuthConfig } from "next-auth";
 import type { GlobalRole } from "@/lib/db/schema";
 
-import { sanitizeRelativeRedirect } from "@/lib/auth/safe-redirect";
+import {
+  hasSameAuthOrigin,
+  sanitizeRelativeRedirect,
+} from "@/lib/auth/safe-redirect";
 
 const THIRTY_DAYS_SECONDS = 60 * 60 * 24 * 30;
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
  * Edge-safe Auth.js config shared by the Node `auth.ts` (which adds the
@@ -31,19 +33,7 @@ export const authConfig = {
         const target = new URL(url);
         const base = new URL(baseUrl);
 
-        if (target.origin === base.origin) {
-          return url;
-        }
-
-        // Next.js 16 NextRequest normalizes 127.0.0.1/[::1] to localhost; preserve
-        // the browser's loopback hostname on matching scheme+port so session
-        // cookies set on 127.0.0.1 are not lost across the callback redirect.
-        if (
-          target.protocol === base.protocol &&
-          target.port === base.port &&
-          LOOPBACK_HOSTS.has(target.hostname) &&
-          LOOPBACK_HOSTS.has(base.hostname)
-        ) {
+        if (hasSameAuthOrigin(target, base)) {
           return url;
         }
       } catch {
@@ -92,6 +82,9 @@ export const authConfig = {
         }
         if (typeof token.oidcSid === "string") {
           session.user.oidcSid = token.oidcSid;
+        }
+        if (typeof token.oidcLogoutHintId === "string") {
+          session.user.oidcLogoutHintId = token.oidcLogoutHintId;
         }
         if (typeof token.sessionIssuedAtMs === "number") {
           session.user.sessionIssuedAtMs = token.sessionIssuedAtMs;
