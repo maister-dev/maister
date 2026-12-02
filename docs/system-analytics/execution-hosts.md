@@ -145,9 +145,10 @@ released_at IS NULL`; a released row stays as history) with `kind ∈
 
 ## State machine — host registration
 
-The data-plane activator (`ensureLocalExecutionDataPlane()` at web startup,
-lazy resolution, and every system sweep) runs the registrar and idempotently
-starts canonical event ingestion after a successful registration. The
+Web startup and each system sweep register all configured hosts. Fresh host
+resolution before a launch probes only the selected endpoint. Successful
+registration outside a reservation transaction starts that endpoint's canonical
+event consumer when the host supports streaming. The
 registrar reads `GET /health` and applies this policy under a
 `SELECT … FOR UPDATE` of the single non-retired local row. Transitions carry
 the log marker they emit.
