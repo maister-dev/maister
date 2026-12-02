@@ -11,7 +11,7 @@ import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import { crashActionFor, deriveStage } from "@/lib/board";
@@ -20,7 +20,7 @@ import {
   type PromotedKind,
   type WorkStage,
 } from "@/lib/work/stage";
-import { incomingWorkPredicate } from "@/lib/tasks/qualification-predicates";
+import { boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import {
@@ -360,6 +360,15 @@ function emptyColumn(column: BoardColumn): BoardColumnData {
 
 const boardReadLog = pino({ name: "board-query", level: process.env.LOG_LEVEL ?? "info" });
 
+export async function getBoardTaskCount(projectId: string): Promise<number> {
+  const [row] = await db()
+    .select({ total: count() })
+    .from(tasks)
+    .where(and(eq(tasks.projectId, projectId), boardTaskPredicate()));
+
+  return row.total;
+}
+
 export async function getBoardData(projectId: string): Promise<BoardData> {
   boardReadLog.debug({ projectId }, "full board read");
   const now = new Date();
@@ -396,12 +405,7 @@ export async function getBoardData(projectId: string): Promise<BoardData> {
     .from(tasks)
     .leftJoin(flows, eq(flows.id, tasks.flowId))
     .leftJoin(flowRevisions, eq(flowRevisions.id, flows.enabledRevisionId))
-    .where(
-      and(
-        eq(tasks.projectId, projectId),
-        sql`(${tasks.flowId} IS NOT NULL OR NOT ${incomingWorkPredicate()})`,
-      ),
-    )
+    .where(and(eq(tasks.projectId, projectId), boardTaskPredicate()))
     .orderBy(desc(tasks.createdAt));
 
   const columns: Record<BoardColumn, BoardColumnData> = {

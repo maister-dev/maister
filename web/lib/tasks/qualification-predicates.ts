@@ -49,3 +49,7 @@ export function incomingWorkPredicate(): SQL {
  SELECT 1 FROM runs delivery_run WHERE delivery_run.task_id=${tasks.id}
  AND delivery_run.run_kind='flow' AND delivery_run.status NOT IN ('Failed','Abandoned')))`;
 }
+
+export function boardTaskPredicate(): SQL {
+  return sql`(${tasks.flowId} IS NOT NULL OR NOT ${incomingWorkPredicate()})`;
+}

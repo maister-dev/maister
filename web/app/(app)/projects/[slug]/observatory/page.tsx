@@ -41,7 +41,7 @@ import {
   getNodeObservatoryDetail,
   getProjectObservatory,
 } from "@/lib/queries/observatory";
-import { getBoardData } from "@/lib/queries/board";
+import { getBoardTaskCount } from "@/lib/queries/board";
 import { getProjectBySlug } from "@/lib/queries/project";
 
 interface PageProps {
@@ -85,9 +85,9 @@ export default async function ProjectObservatoryPage({
   const parsed = parseObservatorySearchParams(await searchParams);
   const { filters } = parsed;
   const current = { ...parsed.current, project: undefined };
-  const [observatory, board, brainIndexingAvailable] = await Promise.all([
+  const [observatory, boardCount, brainIndexingAvailable] = await Promise.all([
     getProjectObservatory(project.id, filters),
-    getBoardData(project.id),
+    getBoardTaskCount(project.id),
     isProjectBrainIndexingAvailable(project),
   ]);
   const nodeDetail =
@@ -113,7 +113,7 @@ export default async function ProjectObservatoryPage({
 
       <ProjectTabs
         active="observatory"
-        boardCount={board.totalTasks}
+        boardCount={boardCount}
         showBrain={brainIndexingAvailable}
         slug={slug}
       />

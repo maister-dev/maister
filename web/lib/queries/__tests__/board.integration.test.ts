@@ -15,11 +15,22 @@
 import { randomUUID } from "node:crypto";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Client } from "pg";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 // FIXME(any): drizzle-orm dual peer-dep variants — runtime works, cast silences
 // the type-only clash (matches board-takeover.integration.test.ts).
 import * as fullSchema from "@/lib/db/schema";
+import { seedAcceptedAutomaticQualification } from "@/test-support/automatic-qualification";
+import { seedProjectRow } from "@/test-support/execution-host-seed";
 import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
@@ -34,6 +45,13 @@ const schema = fullSchema as unknown as Record<string, any>;
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase;
 
+const authenticated = vi.hoisted(() => ({ id: "board-tab-reader" }));
+
+vi.mock("@/auth", () => ({ auth: () => ({ user: authenticated }) }));
+vi.mock("next-intl/server", () => ({
+  getTranslations: async () => (key: string) => key,
+  getLocale: async () => "en",
+}));
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 let getBoardData: typeof import("@/lib/queries/board").getBoardData;
@@ -226,6 +244,139 @@ async function seedReviewRun(opts: {
 
   return { projectId, runId };
 }
+
+describe("project board tab count", () => {
+  it("counts exactly the board-visible tasks with one statement for a populated or empty project", async () => {
+    const { projectId } = await seedReviewRun({});
+    const other = await seedProjectRow(db);
+    const accepted = randomUUID();
+    const incoming = randomUUID();
+
+    await testDatabase.pool.query(
+      `INSERT INTO tasks(id, project_id, number, title, prompt, qualification_mode)
+       SELECT id, $1::text, (SELECT MAX(number) FROM tasks WHERE project_id = $1) + n, id, 'prompt', 'required'
+       FROM (VALUES ($2::text, 1), ($3::text, 2)) task(id,n)`,
+      [projectId, accepted, incoming],
+    );
+    await seedAcceptedAutomaticQualification(testDatabase, projectId, accepted);
+    await testDatabase.pool.query(
+      `INSERT INTO tasks(id, project_id, number, title, prompt, qualification_mode)
+       SELECT gen_random_uuid()::text, $1::text, (SELECT MAX(number) FROM tasks WHERE project_id = $1) + n,
+              'Other backlog work', 'prompt', 'legacy' FROM generate_series(1,64) n`,
+      [projectId],
+    );
+    const board = await import("@/lib/queries/board");
+    const queries = vi.spyOn(Client.prototype, "query");
+
+    onTestFinished(() => queries.mockRestore());
+    const full = await board.getBoardData(projectId);
+
+    expect(full.totalTasks).toBe(66);
+    expect(full.relationCandidates.map((task) => task.taskId)).toContain(
+      accepted,
+    );
+    expect(full.relationCandidates.map((task) => task.taskId)).not.toContain(
+      incoming,
+    );
+    queries.mockClear();
+    expect(await board.getBoardTaskCount(projectId)).toBe(full.totalTasks);
+    expect(queries).toHaveBeenCalledTimes(1);
+    const empty = await board.getBoardData(other.id);
+
+    queries.mockClear();
+    expect(await board.getBoardTaskCount(other.id)).toBe(empty.totalTasks);
+    expect(empty.totalTasks).toBe(0);
+    expect(queries).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads the board, project HITL inbox and host status only on the effective board tab", async () => {
+    const project = await seedProjectRow(db);
+
+    await db.insert(schema.users).values({
+      id: authenticated.id,
+      email: "tab-reader@example.test",
+      role: "member",
+      accountStatus: "active",
+    });
+    await db.insert(schema.projectMembers).values({
+      id: randomUUID(),
+      projectId: project.id,
+      userId: authenticated.id,
+      role: "viewer",
+    });
+    const taskId = randomUUID();
+    const studyId = randomUUID();
+
+    await db.insert(schema.tasks).values({
+      id: taskId,
+      projectId: project.id,
+      number: 1,
+      title: "Study task",
+      prompt: "p",
+    });
+    await db.insert(schema.evaluationStudies).values({
+      id: studyId,
+      projectId: project.id,
+      taskId,
+      title: "Study",
+    });
+    const board = await import("@/lib/queries/board");
+    const hitl = await import("@/lib/queries/hitl");
+    const hosts = await import("@/lib/execution-host");
+    const full = vi.spyOn(board, "getBoardData");
+    const count = vi.spyOn(board, "getBoardTaskCount");
+    const inbox = vi.spyOn(hitl, "getHitlInbox");
+    const status = vi.spyOn(hosts, "getPlatformStatus").mockResolvedValue({
+      kind: "unavailable",
+      reason: "network",
+      message: "No execution host in this fixture",
+    });
+
+    onTestFinished(() => {
+      full.mockRestore();
+      count.mockRestore();
+      inbox.mockRestore();
+      status.mockRestore();
+    });
+    const { default: renderProject } =
+      await import("@/app/(app)/projects/[slug]/page");
+    const render = (tab: string) =>
+      renderProject({
+        params: Promise.resolve({ slug: project.slug }),
+        searchParams: Promise.resolve({ tab }),
+      });
+
+    const params = Promise.resolve({ slug: project.slug, studyId });
+    const { default: observatory } =
+      await import("@/app/(app)/projects/[slug]/observatory/page");
+    const { default: evaluations } =
+      await import("@/app/(app)/projects/[slug]/evaluations/page");
+    const { default: study } =
+      await import("@/app/(app)/projects/[slug]/evaluations/[studyId]/page");
+
+    for (const page of [
+      () => render("incoming"),
+      () => observatory({ params, searchParams: Promise.resolve({}) }),
+      () => evaluations({ params }),
+      () => study({ params }),
+    ]) {
+      await page();
+      expect(count).toHaveBeenCalledExactlyOnceWith(project.id);
+      count.mockClear();
+    }
+    expect(full).not.toHaveBeenCalled();
+    expect(inbox).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+    // An unknown tab routes back to the board with the session-scoped inbox.
+    await render("unknown-tab");
+    expect(count).not.toHaveBeenCalled();
+    expect(full).toHaveBeenCalledExactlyOnceWith(project.id);
+    expect(inbox).toHaveBeenCalledExactlyOnceWith(project.id, {
+      recipient: { kind: "user", userId: authenticated.id },
+    });
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+});
 
 async function flightCard(projectId: string, runId: string) {
   const board = await getBoardData(projectId);
