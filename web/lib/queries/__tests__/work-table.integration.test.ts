@@ -33,11 +33,13 @@ let db: NodePgDatabase;
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 let getWorkTable: typeof import("@/lib/queries/work-table").getWorkTable;
+let getDeskWorkTable: typeof import("@/lib/queries/work-table").getDeskWorkTable;
 
 const fx = {
   admin: randomUUID(),
   member: randomUUID(),
   stranger: randomUUID(),
+  deskReader: randomUUID(),
 };
 
 /** Every statement drizzle sends while `run` executes. */
@@ -179,6 +181,7 @@ beforeAll(async () => {
     [fx.admin, "wt-admin@test.local", "admin"],
     [fx.member, "wt-member@test.local", "member"],
     [fx.stranger, "wt-stranger@test.local", "member"],
+    [fx.deskReader, "wt-desk@test.local", "member"],
   ] as const) {
     await pool.query(
       `insert into users (id, email, role) values ($1, $2, $3)`,
@@ -186,7 +189,8 @@ beforeAll(async () => {
     );
   }
 
-  ({ getWorkTable } = await import("@/lib/queries/work-table"));
+  ({ getWorkTable, getDeskWorkTable } =
+    await import("@/lib/queries/work-table"));
 }, 180_000);
 
 afterAll(async () => {
@@ -389,5 +393,117 @@ describe("STG-01..07 getWorkTable — rows carry a derived stage", () => {
     const prefixes = new Set(rows.map((row) => row.keyRef.split("-")[0]));
 
     expect(prefixes.size).toBeGreaterThan(1);
+  });
+});
+
+describe("getDeskWorkTable", () => {
+  it("counts all visible in-flight work and hydrates the first twelve matching rows", async () => {
+    const project = await seedProject("desk");
+    const reader = { id: fx.deskReader, role: "member" } as const;
+
+    await addMember(project.projectId, reader.id);
+    const oldest = await seedTask({ ...project, number: 1, withRun: true });
+
+    await pool.query("UPDATE node_attempts SET started_at=$1 WHERE run_id=$2", [
+      "2026-09-08T10:00:00Z",
+      oldest.runId,
+    ]);
+    // The middle rows share an activity timestamp, so KEY-N breaks ties.
+    for (let number = 2; number <= 12; number += 1) {
+      await seedTask({ ...project, number, withRun: true });
+    }
+    const newest = await seedTask({ ...project, number: 13, withRun: true });
+
+    await db.insert(schema.nodeAttempts).values({
+      id: randomUUID(),
+      runId: newest.runId,
+      nodeId: "next",
+      nodeType: "ai_coding",
+      attempt: 1,
+      status: "Running",
+      startedAt: new Date("2026-09-11T10:00:00Z"),
+    });
+    const crashed = await seedTask({
+      ...project,
+      number: 90,
+      withRun: true,
+      runStatus: "Crashed",
+    });
+    const removed = await seedTask({
+      ...project,
+      number: 91,
+      withRun: true,
+      runStatus: "Review",
+    });
+
+    await pool.query(
+      "UPDATE workspaces SET removed_at=now(), removal_kind='discard' WHERE run_id IN ($1, $2)",
+      [removed.runId, crashed.runId],
+    );
+    // A repaired Run may have both an old removed workspace and a retained one.
+    await db.insert(schema.workspaces).values({
+      id: randomUUID(),
+      projectId: project.projectId,
+      runId: crashed.runId,
+      branch: "maister/desk-retained",
+      worktreePath: `/tmp/retained-${crashed.taskId}`,
+      parentRepoPath: "/tmp/parent",
+    });
+    // A newer Run without a workspace does not replace the latest linked Run.
+    await db.insert(schema.runs).values({
+      id: randomUUID(),
+      taskId: crashed.taskId,
+      projectId: project.projectId,
+      flowId: project.flowId,
+      status: "Done",
+      flowVersion: "v1.0.0",
+      startedAt: new Date("2099-01-01T00:00:00Z"),
+    });
+
+    const full = await getWorkTable(reader);
+    const expectedCounts = {
+      Queued: 0,
+      Executing: 13,
+      WaitingOnHuman: 0,
+      Review: 0,
+      Crashed: 1,
+    };
+    const desk = await getDeskWorkTable(reader, null);
+
+    expect(desk.stageCounts).toEqual(expectedCounts);
+    expect(desk.projectCount).toBe(1);
+    expect(desk.visibleCount).toBe(14);
+    expect(desk.rows.map((row) => row.number)).toEqual([
+      13, 10, 11, 12, 2, 3, 4, 5, 6, 7, 8, 9,
+    ]);
+    expect(desk.rows).toEqual(
+      full.rows.filter((row) => row.stage === "Executing").slice(0, 12),
+    );
+
+    const filtered = await getDeskWorkTable(reader, "Crashed");
+
+    expect(filtered).toEqual({
+      rows: full.rows.filter((row) => row.taskId === crashed.taskId),
+      projectCount: 1,
+      stageCounts: expectedCounts,
+      visibleCount: 1,
+    });
+  });
+
+  it("returns zero for every stage when the reader has no projects", async () => {
+    expect(
+      await getDeskWorkTable({ id: randomUUID(), role: "member" }, null),
+    ).toEqual({
+      rows: [],
+      projectCount: 0,
+      stageCounts: {
+        Queued: 0,
+        Executing: 0,
+        WaitingOnHuman: 0,
+        Review: 0,
+        Crashed: 0,
+      },
+      visibleCount: 0,
+    });
   });
 });

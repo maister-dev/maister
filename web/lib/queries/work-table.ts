@@ -17,10 +17,26 @@ import "server-only";
 
 import type { GlobalRole, RunStatus } from "@/lib/db/schema";
 import type { ReadinessState } from "@/lib/flows/graph/readiness-core";
-import type { PromotedKind, WorkProgress, WorkStage } from "@/lib/work/stage";
+import type {
+  PromotedKind,
+  WorkInFlightStage,
+  WorkProgress,
+  WorkStage,
+} from "@/lib/work/stage";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  max,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import pino from "pino";
 
 import { boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
@@ -36,7 +52,16 @@ import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { queryTokensByTaskIds } from "@/lib/runs/cost-rollups";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
-import { deriveWorkStage } from "@/lib/work/stage";
+import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
+import {
+  deriveWorkStage,
+  isWorkInFlight,
+  workStageForRun,
+} from "@/lib/work/stage";
+import {
+  countWorkInFlightByStage,
+  type WorkInFlightCounts,
+} from "@/lib/work/stage-counts";
 
 const {
   actorIdentities,
@@ -121,15 +146,158 @@ function progressOfSpine(
   };
 }
 
+type WorkDb = NodePgDatabase<typeof schema>;
+
+const DESK_WORK_ROWS = 12;
+const inFlightStatuses = RUN_STATUS_VALUES.filter((status) =>
+  isWorkInFlight(workStageForRun(status, false)),
+);
+
+// A Run can have multiple workspace records after orphan reconciliation.
+const latestWorkRunOrder = [
+  runs.taskId,
+  desc(runs.startedAt),
+  desc(runs.id),
+  desc(isNull(workspaces.removedAt)),
+  workspaces.id,
+];
+
+function compareWorkActivity(
+  a: Pick<WorkTableRow, "lastActivityAt" | "keyRef">,
+  b: Pick<WorkTableRow, "lastActivityAt" | "keyRef">,
+): number {
+  return (
+    b.lastActivityAt.getTime() - a.lastActivityAt.getTime() ||
+    a.keyRef.localeCompare(b.keyRef)
+  );
+}
+
+interface DeskWorkTable extends WorkTableResult {
+  stageCounts: WorkInFlightCounts;
+  visibleCount: number;
+}
+
+/** Count the full in-flight population, then hydrate only the visible Desk rows. */
+export async function getDeskWorkTable(
+  user: WorkTableUser,
+  activeStage: WorkInFlightStage | null,
+): Promise<DeskWorkTable> {
+  return getDb().transaction(
+    async (tx) => {
+      const projectIds = await getVisibleProjectIds(user.id, user.role, tx);
+      const candidates = projectIds.length
+        ? await deskWorkCandidates(tx, projectIds)
+        : [];
+      const visible = candidates.filter(
+        ({ stage }) => activeStage === null || stage === activeStage,
+      );
+      const selected = visible
+        .sort(compareWorkActivity)
+        .slice(0, DESK_WORK_ROWS);
+      const rows = selected.length
+        ? await readWorkRows(
+            tx,
+            user,
+            [...new Set(selected.map((row) => row.projectId))],
+            inArray(
+              tasks.id,
+              selected.map((row) => row.taskId),
+            ),
+          )
+        : [];
+
+      return {
+        rows,
+        projectCount: projectIds.length,
+        stageCounts: countWorkInFlightByStage(candidates),
+        visibleCount: visible.length,
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
+async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
+  // Apply the status filter outside DISTINCT ON: a settled retry supersedes
+  // an earlier in-flight Run. A task without a workspace-backed Flow is backlog or settled.
+  const latest = client
+    .selectDistinctOn([runs.taskId], {
+      taskId: sql<string>`${tasks.id}`.as("work_task_id"),
+      runId: runs.id,
+      projectId: tasks.projectId,
+      number: tasks.number,
+      taskKey: projects.taskKey,
+      status: runs.status,
+      endedAt: runs.endedAt,
+      startedAt: runs.startedAt,
+      removedAt: workspaces.removedAt,
+    })
+    .from(tasks)
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .innerJoin(runs, eq(runs.taskId, tasks.id))
+    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+    .where(
+      and(
+        inArray(tasks.projectId, projectIds),
+        boardTaskPredicate(),
+        eq(runs.runKind, "flow"),
+      ),
+    )
+    .orderBy(...latestWorkRunOrder)
+    .as("latest");
+  const lastAttempt = client
+    .select({ startedAt: max(nodeAttempts.startedAt) })
+    .from(nodeAttempts)
+    .where(eq(nodeAttempts.runId, latest.runId));
+  const candidates = await client
+    .select({
+      taskId: latest.taskId,
+      projectId: latest.projectId,
+      number: latest.number,
+      taskKey: latest.taskKey,
+      status: latest.status,
+      removedAt: latest.removedAt,
+      lastActivityAt:
+        sql`coalesce(${lastAttempt}, ${latest.endedAt}, ${latest.startedAt})`.mapWith(
+          runs.startedAt,
+        ),
+    })
+    .from(latest)
+    .where(inArray(latest.status, inFlightStatuses));
+
+  return candidates.flatMap((row) => {
+    const stage = workStageForRun(row.status, row.removedAt !== null);
+
+    return isWorkInFlight(stage)
+      ? [{ ...row, stage, keyRef: `${row.taskKey}-${row.number}` }]
+      : [];
+  });
+}
+
 export async function getWorkTable(
   user: WorkTableUser,
 ): Promise<WorkTableResult> {
-  const startedAt = Date.now();
-  const client = getDb() as NodePgDatabase<typeof schema>;
+  const client = getDb();
   const projectIds = await getVisibleProjectIds(user.id, user.role, client);
+  const rows = projectIds.length
+    ? await readWorkRows(
+        client,
+        user,
+        projectIds,
+        inArray(tasks.projectId, projectIds),
+      )
+    : [];
 
-  if (projectIds.length === 0) return { rows: [], projectCount: 0 };
+  return { rows, projectCount: projectIds.length };
+}
 
+async function readWorkRows(
+  client: WorkDb,
+  user: WorkTableUser,
+  projectIds: string[],
+  taskScope: SQL,
+): Promise<WorkTableRow[]> {
+  const startedAt = Date.now();
   const projectRows = await client
     .select({
       id: projects.id,
@@ -157,15 +325,15 @@ export async function getWorkTable(
     })
     .from(tasks)
     .leftJoin(flows, eq(flows.id, tasks.flowId))
-    .where(and(inArray(tasks.projectId, projectIds), boardTaskPredicate()));
+    .where(and(taskScope, boardTaskPredicate()));
 
   if (taskRows.length === 0) {
-    return { rows: [], projectCount: projectIds.length };
+    return [];
   }
 
   const taskIds = taskRows.map((row) => row.taskId);
   const runRows = await client
-    .select({
+    .selectDistinctOn([runs.taskId], {
       runId: runs.id,
       taskId: runs.taskId,
       status: runs.status,
@@ -179,16 +347,10 @@ export async function getWorkTable(
     .from(runs)
     .innerJoin(workspaces, eq(workspaces.runId, runs.id))
     .where(and(eq(runs.runKind, "flow"), inArray(runs.taskId, taskIds)))
-    .orderBy(desc(runs.startedAt));
+    .orderBy(...latestWorkRunOrder);
 
-  const latestRunByTask = new Map<string, (typeof runRows)[number]>();
-
-  for (const row of runRows) {
-    if (!row.taskId || latestRunByTask.has(row.taskId)) continue;
-    latestRunByTask.set(row.taskId, row);
-  }
-
-  const latestRunIds = [...latestRunByTask.values()].map((row) => row.runId);
+  const latestRunByTask = new Map(runRows.map((row) => [row.taskId, row]));
+  const latestRunIds = runRows.map((row) => row.runId);
   const attemptsByRun = new Map<string, ProgressNodeAttempt[]>();
   const latestAttemptAtByRun = new Map<string, Date>();
   const waitingByRun = new Map<string, WorkTableWaitingOn>();
@@ -372,11 +534,7 @@ export async function getWorkTable(
     });
   }
 
-  rows.sort(
-    (a, b) =>
-      b.lastActivityAt.getTime() - a.lastActivityAt.getTime() ||
-      a.keyRef.localeCompare(b.keyRef),
-  );
+  rows.sort(compareWorkActivity);
 
   log.debug(
     {
@@ -388,5 +546,5 @@ export async function getWorkTable(
     "work table",
   );
 
-  return { rows, projectCount: projectIds.length };
+  return rows;
 }

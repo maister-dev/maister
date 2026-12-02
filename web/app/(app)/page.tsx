@@ -33,7 +33,6 @@ import {
 } from "@/lib/queries/autonomous-completion";
 import { getOpenWaitLabels } from "@/lib/waits/attention";
 import { buildWorkRowsLabels } from "@/lib/work/work-row-labels";
-import { countWorkInFlightByStage } from "@/lib/work/stage-counts";
 import { getActivityCursor } from "@/lib/queries/activity-cursor";
 import { getDeskSpaceSummaries } from "@/lib/spaces/overview";
 import {
@@ -41,12 +40,12 @@ import {
   getDecisionsQueue,
 } from "@/lib/queries/decisions";
 import { derivePortfolioOnboarding } from "@/lib/portfolio-onboarding";
-import { getWorkTable } from "@/lib/queries/work-table";
+import { getDeskWorkTable } from "@/lib/queries/work-table";
 import {
   groupWorkTableRows,
   normalizeDeskStageFilter,
 } from "@/lib/work/work-table-view";
-import { isWorkInFlight, WORK_IN_FLIGHT_STAGES } from "@/lib/work/stage";
+import { WORK_IN_FLIGHT_STAGES } from "@/lib/work/stage";
 import { requireActiveSession } from "@/lib/authz";
 import { runReviewHref } from "@/lib/runs/run-query-state";
 import { splitAtCursor } from "@/lib/activity/activity-view";
@@ -69,7 +68,6 @@ import { splitAtCursor } from "@/lib/activity/activity-view";
  */
 
 /** How much of each region the Desk shows before deferring to its full surface. */
-const DESK_WORK_ROWS = 12;
 const DESK_ACTIVITY_ROWS = 12;
 const DESK_ENGINE_DECISIONS = 5;
 /** How much of a running row's history its panel shows before deferring. */
@@ -114,9 +112,10 @@ export default async function DeskPage({
   // ADR-169 D8/ATN-05: `getDecisionsQueue` is the ONE canonical queue, and it is
   // React-`cache`d — so the rail badge, `/inbox` and this page are the same
   // computation rather than three free to disagree.
+  const activeStage = normalizeDeskStageFilter(params);
   const [queue, table, feed, cursor, deskSpaces] = await Promise.all([
     getDecisionsQueue(user.id, user.role),
-    getWorkTable({ id: user.id, role: user.role }),
+    getDeskWorkTable({ id: user.id, role: user.role }, activeStage),
     getCrossProjectActivityFeed({ id: user.id, role: user.role }),
     getActivityCursor(user.id),
     getDeskSpaceSummaries(getDb(), user),
@@ -127,19 +126,7 @@ export default async function DeskPage({
   const heldItems = queue.items.filter(
     (item) => item.kind === "flagged" || item.kind === "clarification",
   );
-  const inFlight = table.rows.filter((row) => isWorkInFlight(row.stage));
-  // REQ-D2: counted over EVERY in-flight row, before the filter and before the
-  // slice. A strip counted later would answer "what is on this page" while
-  // claiming to answer "what is in flight".
-  const stageCounts = countWorkInFlightByStage(inFlight);
-  const activeStage = normalizeDeskStageFilter(params);
-  // REQ-D3: the filter narrows BEFORE the slice, so `?stage=Crashed` shows the
-  // first 12 crashed rows rather than the crashed rows among the first 12.
-  const visible =
-    activeStage === null
-      ? inFlight
-      : inFlight.filter((row) => row.stage === activeStage);
-  const shownRows = visible.slice(0, DESK_WORK_ROWS);
+  const { rows: shownRows, stageCounts, visibleCount } = table;
   const [reviewRefusals, waitConditions, tAutonomy, tWait, engineDecisions] =
     await Promise.all([
       getCurrentReviewRefusals(
@@ -160,8 +147,7 @@ export default async function DeskPage({
     ]);
   const workGroups = groupWorkTableRows(shownRows, "project");
   // REQ-D15: the row -> decision join, on `runId`, built from the queue this
-  // page ALREADY loads. `getWorkTable` is untouched — a read-model change here
-  // would have been the tell that the merge was really a rewrite.
+  // page already loads.
   const decisionByRunId = new Map<string, DecisionItem>(
     queue.items.flatMap((item) =>
       item.runId === null ? [] : [[item.runId, item] as const],
@@ -294,13 +280,13 @@ export default async function DeskPage({
       <DeskRegion
         action={{ href: "/work", label: t("workAll") }}
         count={{
-          value: visible.length,
-          label: t("workCount").replace("$count", String(visible.length)),
+          value: visibleCount,
+          label: t("workCount").replace("$count", String(visibleCount)),
         }}
         testid="desk-work"
         title={t("workTitle")}
       >
-        {visible.length === 0 ? (
+        {visibleCount === 0 ? (
           <DeskEmpty
             testid={
               activeStage === null ? "desk-work-empty" : "desk-work-filtered"

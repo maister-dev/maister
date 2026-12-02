@@ -66,11 +66,10 @@ One column at **every** width, top to bottom (`REQ-D21`, ADR-174 D1) — **(Impl
 5. **Activity** — the cross-project feed, chronological. Repeated events are never
    collapsed, grouped or reordered (ADR-174 D4).
 
-**The strip's sum is total work in flight, not the number of visible rows.** The
-table slices to 12; the counts are derived from the full row array before the slice,
-so the strip stays truthful about work the reader cannot see (`REQ-D2`). Both come
-from the same array, so strip and table are one population by construction rather
-than by agreement.
+**The strip counts all visible work in flight.** The Desk classifies each task by
+its latest workspace-backed Flow. From that same snapshot it counts all stages,
+applies the selected stage and loads details for the first 12 tasks in activity
+order (`REQ-D2`).
 
 Gone from the previous cut (ADR-174 supersedes ADR-172 D1 in part): the digest
 sentence, the scratch composer, and the Decisions region. The composer is removed
@@ -92,8 +91,7 @@ each (`lib/work/work-row-labels.ts`, `lib/activity/activity-row-labels.ts`) so a
 column cannot reach `/work` and miss the Desk (Implemented).
 
 **The row carries its own decision** (Implemented). The row→decision join is built in the
-page from the decision queue it **already loads**, keyed on `runId`;
-`getWorkTable` is not modified and the Desk adds no query (`REQ-D2`, `REQ-D15`). Panel
+page from the decision queue it **already loads**, keyed on `runId` (`REQ-D15`). Panel
 content resolves by stage: `WaitingOnHuman` → the HITL panel; `Review` → a **link** to
 the run's review surface, never an inline promote, because the drift-guarded reviewed
 target commit exists only there; `Crashed` → recover/discard; `Executing`/`Queued` →

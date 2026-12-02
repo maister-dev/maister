@@ -38,7 +38,7 @@ const ZERO_COUNTS = {
  * claiming to answer "what is in flight".
  */
 export function countWorkInFlightByStage(
-  rows: readonly WorkTableRow[],
+  rows: readonly Pick<WorkTableRow, "stage">[],
 ): WorkInFlightCounts {
   const counts: WorkInFlightCounts = { ...ZERO_COUNTS };
 
