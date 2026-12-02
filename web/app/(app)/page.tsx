@@ -40,7 +40,7 @@ import {
   decisionQueueReadsRepoFiles,
   getDecisionsQueue,
 } from "@/lib/queries/decisions";
-import { getPortfolio } from "@/lib/queries/portfolio";
+import { derivePortfolioOnboarding } from "@/lib/portfolio-onboarding";
 import { getWorkTable } from "@/lib/queries/work-table";
 import {
   groupWorkTableRows,
@@ -114,23 +114,19 @@ export default async function DeskPage({
   // ADR-169 D8/ATN-05: `getDecisionsQueue` is the ONE canonical queue, and it is
   // React-`cache`d — so the rail badge, `/inbox` and this page are the same
   // computation rather than three free to disagree.
-  const [portfolio, queue, table, feed, cursor, deskSpaces] = await Promise.all(
-    [
-      getPortfolio(user.id, user.role),
-      getDecisionsQueue(user.id, user.role),
-      getWorkTable({ id: user.id, role: user.role }),
-      getCrossProjectActivityFeed({ id: user.id, role: user.role }),
-      getActivityCursor(user.id),
-      getDeskSpaceSummaries(getDb(), user),
-    ],
-  );
+  const [queue, table, feed, cursor, deskSpaces] = await Promise.all([
+    getDecisionsQueue(user.id, user.role),
+    getWorkTable({ id: user.id, role: user.role }),
+    getCrossProjectActivityFeed({ id: user.id, role: user.role }),
+    getActivityCursor(user.id),
+    getDeskSpaceSummaries(getDb(), user),
+  ]);
 
   const now = new Date();
   // Flagged tasks and addressed clarifications retain direct action cards.
   const heldItems = queue.items.filter(
     (item) => item.kind === "flagged" || item.kind === "clarification",
   );
-  const hasProjects = portfolio.projects.length > 0;
   const inFlight = table.rows.filter((row) => isWorkInFlight(row.stage));
   // REQ-D2: counted over EVERY in-flight row, before the filter and before the
   // slice. A strip counted later would answer "what is on this page" while
@@ -266,7 +262,7 @@ export default async function DeskPage({
         locale={locale}
       />
 
-      {hasProjects ? null : (
+      {table.projectCount === 0 ? (
         <div className="flex flex-col gap-5" data-testid="desk-empty">
           <p className="m-0 text-[13.5px] text-mute">{t("emptyLead")}</p>
           <OnboardingChecklist
@@ -276,11 +272,15 @@ export default async function DeskPage({
               taskLaunched: tPortfolio("onboardingTaskLaunched"),
               title: tPortfolio("onboardingTitle"),
             }}
-            progress={portfolio.onboarding}
+            progress={derivePortfolioOnboarding({
+              enabledFlowCount: 0,
+              taskFlowRunCount: 0,
+              visibleProjectCount: 0,
+            })}
           />
           <EmptyState canCreate={user.role === "admin"} />
         </div>
-      )}
+      ) : null}
 
       {/*
         REQ-D21: ONE column at EVERY width, so the rendered order IS the source

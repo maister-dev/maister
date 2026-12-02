@@ -151,6 +151,10 @@ The shared HITL panel uses the standard action buttons and a primary Review code
 
 ## States
 
+The work table's `projectCount` determines whether to show the first-run checklist.
+A visible project with no tasks still counts. The Space strip uses the reader's
+Space memberships independently.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Empty: no projects
