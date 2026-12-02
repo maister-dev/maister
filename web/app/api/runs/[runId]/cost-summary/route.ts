@@ -51,12 +51,8 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   );
 }
 
-// The live token-cost poll for the run inspector (mirrors change-summary): the
-// LiveRunInspector re-fetches this on each SSE tick so the inspector's token /
-// wall-clock facts grow during a live run instead of being frozen at the
-// server-rendered snapshot. getRunCostSummary reconciles canonical usage events → rollup.
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
@@ -77,6 +73,10 @@ export async function GET(
       access.projectId,
       access.runKind === "scratch" ? "readScratchRun" : "readBoard",
     );
+
+    if (new URL(req.url).searchParams.get("scope") === "run") {
+      return NextResponse.json(await getRunCostSummary(runId));
+    }
 
     // ADR-165 (T8.3): the tree roll-up rides the SAME response, and is present
     // ONLY for a tree root that has children — a non-root run yields no tree

@@ -9354,9 +9354,8 @@ paths:
         Returns the token totals used by the live run inspector. For an
         immutable `canonical_events_v1` run, the manager folds bounded
         `usage.recorded` events into Postgres and this route never reads a host
-        runtime file. Cost reconciliation reads only canonical events. The live inspector polls
-        on SSE ticks so token and wall-clock facts grow instead of being frozen
-        at the server-rendered snapshot. Flow/agent runs require `readBoard`;
+        runtime file. The live inspector requests per-run totals when usage changes
+        and on reconnect. Flow/agent runs require `readBoard`;
         scratch runs require `readScratchRun`. A project-less local-package
         assistant run returns 404 (it surfaces its own token-budget meter).
       operationId: getRunCostSummary
@@ -9365,6 +9364,10 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [run] }
+          description: Limit the read to this Run. By default eligible roots also return tree totals.
       responses:
         "200":
           description: Token-cost rollup.
@@ -15810,9 +15813,8 @@ paths:
         emission/close.
 
         Server-Sent Events bridge over manager-owned PostgreSQL event records.
-        Event queries project only scalar metadata booleans (`payloadIsNull` and,
-        only when `?context=1`, safe JSONB `contextUsageOnly`) without selecting
-        or transferring `execution_events.payload` JSONB to Node. An in-process
+        Event queries project scalar metadata. Clients may request the context usage flag
+        and workspace or usage invalidations. The raw payload stays in PostgreSQL. An in-process
         wake is only a latency hint. The browser never reads a supervisor path,
         a runtime event file, or live supervisor state.
 
@@ -15857,6 +15859,11 @@ paths:
           in: query
           required: false
           description: Opt in to id-less context snapshots and the usage-only canonical frame hint with value 1.
+          schema: { type: string, enum: ["1"] }
+        - name: inspector
+          in: query
+          required: false
+          description: Include content-free workspace and billed-usage invalidations for the Run inspector.
           schema: { type: string, enum: ["1"] }
       responses:
         "200":
@@ -21914,6 +21921,11 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: inspector
+          in: query
+          required: false
+          description: Include content-free workspace and billed-usage invalidations for the Run inspector.
+          schema: { type: string, enum: ["1"] }
       responses:
         "200":
           description: Advisory workbench SSE; no content bodies.

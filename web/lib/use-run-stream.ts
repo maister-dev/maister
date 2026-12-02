@@ -29,6 +29,8 @@ export type RunStreamEvent = {
 export type RunStreamStatus = "connecting" | "open" | "closed";
 
 export type UseRunStreamResult = {
+  workspaceTick?: number;
+  usageTick?: number;
   context?: ContextSnapshot | null;
   attemptContext?: ContextSnapshot | null;
   events: RunStreamEvent[];
@@ -48,9 +50,12 @@ export type UseRunStreamOptions = {
   // Default follows `retain`. Tick-only consumers should live-tail instead of
   // replaying the full event log on every reconnect.
   replay?: boolean;
+  inspector?: boolean;
 };
 
 type RunStreamState = {
+  workspaceTick: number;
+  usageTick: number;
   runId: string | null;
   status: RunStreamStatus;
   liveness: RunStreamLifecycleKind;
@@ -63,6 +68,8 @@ type RunStreamState = {
 function initialRunStreamState(runId: string | null): RunStreamState {
   return {
     runId,
+    workspaceTick: 0,
+    usageTick: 0,
     status: runId ? "connecting" : "closed",
     liveness: runId ? "connecting" : "closed",
     events: [],
@@ -76,6 +83,7 @@ export function useRunStream(
   runId: string | null,
   options?: UseRunStreamOptions,
 ): UseRunStreamResult {
+  const inspector = options?.inspector ?? false;
   const retain = options?.retain ?? true;
   const replay = options?.replay ?? retain;
   const [prevRunId, setPrevRunId] = useState<string | null>(runId);
@@ -207,6 +215,7 @@ export function useRunStream(
       );
 
       url.searchParams.set("context", "1");
+      if (inspector) url.searchParams.set("inspector", "1");
       const es = new EventSource(url.toString());
       let bumpedOnVisibilityOpen = false;
 
@@ -230,6 +239,8 @@ export function useRunStream(
           liveness: lifecycleRef.current.kind,
           error: null,
           eventCount: current.eventCount + (shouldCatchUp ? 1 : 0),
+          workspaceTick: current.workspaceTick + (shouldCatchUp ? 1 : 0),
+          usageTick: current.usageTick + (shouldCatchUp ? 1 : 0),
         }));
       };
       es.onmessage = (msg) => {
@@ -281,6 +292,18 @@ export function useRunStream(
             ...current,
             lastEventId: cursor ?? current.lastEventId,
             eventCount: current.eventCount + 1,
+            workspaceTick:
+              current.workspaceTick +
+              (parsed.type === "session.stream_ready" ||
+              parsed.inspector === "workspace"
+                ? 1
+                : 0),
+            usageTick:
+              current.usageTick +
+              (parsed.type === "session.stream_ready" ||
+              parsed.inspector === "usage"
+                ? 1
+                : 0),
             events: retain ? [...current.events, parsed] : current.events,
           }));
         } catch {
@@ -365,7 +388,7 @@ export function useRunStream(
       clearReconnectTimer();
       closeSource();
     };
-  }, [runId, reconnectKey, replay, retain]);
+  }, [runId, reconnectKey, replay, retain, inspector]);
 
   const activeState =
     state.runId === runId ? state : initialRunStreamState(runId);
@@ -375,6 +398,8 @@ export function useRunStream(
     attemptContext: attemptContext?.runId === runId ? attemptContext : null,
     events: activeState.events,
     eventCount: activeState.eventCount,
+    workspaceTick: activeState.workspaceTick,
+    usageTick: activeState.usageTick,
     status: activeState.status,
     liveness: activeState.liveness,
     lastEventId: activeState.lastEventId,

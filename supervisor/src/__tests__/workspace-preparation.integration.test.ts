@@ -1350,7 +1350,38 @@ it("C-06 observes an approved Git ref and replays pinned workspace preparation a
     ]),
   });
   expect(git(workspace.realPath, "ls-files", "--", binaryName)).toBe("");
+  const summaryUrl = `${workspaceQuery}/change-summary?generation=1&base=${commit}`;
+  const summary = await addressedRequest(
+    rebooted,
+    `${summaryUrl}&fingerprint=review`,
+  );
+  expect(summary.status).toBe(200);
+  const sealedReview = JSON.parse(reviewBytes.toString());
+  expect(await summary.json()).toEqual({
+    handle: workspace.id,
+    runId: workspace.runId,
+    generation: 1,
+    baseCommit: commit,
+    sha256: reviewRef.object.sha256,
+    files: sealedReview.files,
+  });
+  const staleSummary = await addressedRequest(
+    rebooted,
+    `${workspaceQuery}/change-summary?generation=2`,
+  );
+  expect(staleSummary.status).toBe(409);
+  expect(await staleSummary.json()).toMatchObject({
+    details: { reason: "stale_workspace_generation" },
+  });
   const newer = git(repository, "rev-parse", "HEAD");
+  const unrelatedSummary = await addressedRequest(
+    rebooted,
+    `${workspaceQuery}/change-summary?generation=1&base=${newer}`,
+  );
+  expect(unrelatedSummary.status).toBe(409);
+  expect(await unrelatedSummary.json()).toMatchObject({
+    details: { reason: "workspace_diff_range_invalid" },
+  });
   const unrelated = await addressedRequest(
     rebooted,
     `${workspaceQuery}/diff?generation=1&base=${newer}`,
@@ -1360,6 +1391,19 @@ it("C-06 observes an approved Git ref and replays pinned workspace preparation a
     details: { reason: "workspace_diff_range_invalid" },
   });
   await writeFile(path, "oversized\n".repeat(15_000));
+  const countsOnly = await addressedRequest(rebooted, summaryUrl);
+  expect(countsOnly.status).toBe(200);
+  expect(await countsOnly.json()).toMatchObject({
+    files: expect.arrayContaining([
+      {
+        path: "input.txt",
+        status: "M",
+        additions: 15_000,
+        deletions: 1,
+        binary: false,
+      },
+    ]),
+  });
   const stalePreview = await addressedRequest(
     rebooted,
     `${previewPath}&mode=file&path=new-file.txt&sourceWitness=${source.sourceWitness}`,

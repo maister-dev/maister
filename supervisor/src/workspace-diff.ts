@@ -1,4 +1,7 @@
 import type {
+  WorkspaceChangeSummary,
+  WorkspaceChangeSummaryQuery,
+  WorkspaceGitReview,
   WorkspaceDiffQuery,
   WorkspaceEvidenceObject,
   WorkspaceReviewFingerprint,
@@ -19,7 +22,10 @@ import { SupervisorError } from "./types";
 import { sealWorkspaceOutput } from "./workspace-output-object";
 import { resolveOwnedCheckpoint } from "./workspace-git-checkpoint";
 import { withPreparedGitIndex } from "./workspace-git-index";
-import { readWorkspaceReviewSnapshot } from "./workspace-review-snapshot";
+import {
+  inspectWorkspaceReview,
+  readWorkspaceReviewSnapshot,
+} from "./workspace-review-snapshot";
 import {
   executeWorkspaceGit,
   executeWorkspaceGitBytes,
@@ -63,9 +69,17 @@ async function readWorkingTreePatch(
   });
 }
 
-async function captureWorkspaceDiff(
+async function readVerifiedWorkspaceDiff<T>(
   state: HostState,
-  query: WorkspaceDiffQuery & Readonly<{ handle: string }>,
+  query: Pick<
+    WorkspaceDiffQuery,
+    "generation" | "base" | "head" | "checkpointId"
+  > & { handle: string },
+  read: (
+    workspace: WorkspaceRow,
+    git: readonly string[],
+    base: string,
+  ) => Promise<T>,
 ) {
   const { handle, generation } = query;
   const owned = loadPreparedWorkspace(state, handle, generation);
@@ -81,7 +95,7 @@ async function captureWorkspaceDiff(
     workspace.realPath,
   ];
   let base: string;
-  let bytes: Buffer;
+  let value: T;
   try {
     if ((await realpath(workspace.realPath)) !== workspace.realPath)
       throw diffRefusal();
@@ -115,28 +129,7 @@ async function captureWorkspaceDiff(
           descendant,
         ]);
     }
-    const args = [
-      ...git,
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-color",
-      "--src-prefix=a/",
-      "--dst-prefix=b/",
-      base,
-      ...(query.head ? [query.head] : []),
-      "--",
-    ];
-    if (query.format === "review") {
-      bytes = Buffer.from(
-        JSON.stringify(await readWorkspaceReviewSnapshot(workspace, git, base)),
-      );
-      if (bytes.byteLength > WORKSPACE_REVIEW_MAX_BYTES) throw oversizedDiff();
-    } else {
-      bytes = query.head
-        ? await executeWorkspaceGitBytes(args)
-        : await readWorkingTreePatch(workspace, git, args);
-    }
+    value = await read(workspace, git, base);
     const verified = await observePreparedGitHead(workspace);
     const currentFence = state.getFence(workspace.runId);
     if (
@@ -161,7 +154,84 @@ async function captureWorkspaceDiff(
     throw diffRefusal();
   }
 
-  return { bytes, base, workspace, fence };
+  return { value, base, workspace, fence };
+}
+
+function encodeReview(review: WorkspaceGitReview): Buffer {
+  const bytes = Buffer.from(JSON.stringify(review));
+  if (bytes.byteLength > WORKSPACE_REVIEW_MAX_BYTES) throw oversizedDiff();
+  return bytes;
+}
+
+async function captureWorkspaceDiff(
+  state: HostState,
+  query: WorkspaceDiffQuery & { handle: string },
+) {
+  return readVerifiedWorkspaceDiff(
+    state,
+    query,
+    async (workspace, git, base) => {
+      if (query.format === "review")
+        return encodeReview(
+          await readWorkspaceReviewSnapshot(workspace, git, base),
+        );
+      const args = [
+        ...git,
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        base,
+        ...(query.head ? [query.head] : []),
+        "--",
+      ];
+      return query.head
+        ? executeWorkspaceGitBytes(args)
+        : readWorkingTreePatch(workspace, git, args);
+    },
+  );
+}
+
+/** Inspect file metadata without publishing a review object into the Run's event stream. */
+export async function readWorkspaceChangeSummary(
+  state: HostState,
+  query: WorkspaceChangeSummaryQuery & { handle: string },
+): Promise<WorkspaceChangeSummary | null> {
+  const captured = await readVerifiedWorkspaceDiff(
+    state,
+    query,
+    async (workspace, git, baseCommit) => {
+      const { files, review } = await inspectWorkspaceReview(
+        workspace,
+        git,
+        baseCommit,
+        query.fingerprint,
+      );
+      const result: WorkspaceChangeSummary = {
+        handle: query.handle,
+        runId: workspace.runId,
+        generation: query.generation,
+        baseCommit,
+        ...(query.checkpointId ? { checkpointId: query.checkpointId } : {}),
+        ...(review
+          ? {
+              sha256: createHash("sha256")
+                .update(encodeReview(review))
+                .digest("hex"),
+            }
+          : {}),
+        files,
+      };
+      if (
+        Buffer.byteLength(JSON.stringify(result)) > WORKSPACE_REVIEW_MAX_BYTES
+      )
+        throw oversizedDiff();
+      return result;
+    },
+  );
+  return captured?.value ?? null;
 }
 
 /** Return the same digest as the sealed Review object without adding an object or event. */
@@ -178,7 +248,7 @@ export async function readWorkspaceReviewFingerprint(
   return {
     generation: input.generation,
     baseCommit: captured.base,
-    sha256: createHash("sha256").update(captured.bytes).digest("hex"),
+    sha256: createHash("sha256").update(captured.value).digest("hex"),
   };
 }
 
@@ -193,7 +263,7 @@ export async function sealWorkspaceDiff(
 ): Promise<WorkspaceEvidenceObject | null> {
   const captured = await captureWorkspaceDiff(services.state, query);
   if (!captured) return null;
-  const { bytes, base, workspace, fence } = captured;
+  const { value: bytes, base, workspace, fence } = captured;
   const { handle, generation } = query;
   const object = await sealWorkspaceOutput(
     services,

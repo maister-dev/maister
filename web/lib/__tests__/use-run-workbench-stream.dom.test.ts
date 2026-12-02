@@ -7,13 +7,23 @@ import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { LiveRunInspector } from "@/components/runs/live-run-inspector";
+import { RunShell } from "@/components/runs/run-shell";
 import { RunLiveRefresh } from "@/components/runs/run-live-refresh";
 import { RunWorkbenchStreamProvider } from "@/components/runs/run-workbench-stream-provider";
 import { useRunWorkbenchStream } from "@/lib/use-run-workbench-stream";
 
 const router = vi.hoisted(() => ({ refresh: vi.fn() }));
 
-vi.mock("next/navigation", () => ({ useRouter: () => router }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => router,
+  usePathname: () => "/runs/run-1",
+  useSearchParams: () => new URLSearchParams(window.location.search),
+}));
+
+vi.mock("@/components/runs/context-usage-meter", () => ({
+  ContextUsageMeter: () => null,
+}));
 
 class MockWorkbenchEventSource {
   static instances: MockWorkbenchEventSource[] = [];
@@ -124,6 +134,136 @@ afterEach(() => {
 });
 
 describe("useRunWorkbenchStream", () => {
+  it("refreshes only visible inspector data affected by live events", async () => {
+    const cost = {
+      inputTokens: 1,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      resumeTokens: 0,
+      totalTokens: 1,
+      byModel: {},
+    };
+    const summary = { fileCount: 0, additions: 0, deletions: 0, files: [] };
+    const read = vi.fn(async (url: string) =>
+      Response.json(url.includes("/cost-summary") ? cost : summary),
+    );
+
+    vi.stubGlobal("fetch", read);
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+
+    const inspector = createElement(LiveRunInspector, {
+      runId: "run-1",
+      runStatus: "Running",
+      changeSummary: summary,
+      facts: [],
+      actions: [],
+      labels: {
+        overview: "Overview",
+        changes: "Changes",
+        flow: "Flow",
+        actions: "Actions",
+        noChanges: "No changes",
+        unavailable: "Unavailable",
+        viewDiff: "Diff",
+        viewSource: "Source",
+        binary: "Binary",
+        disabled: "Disabled",
+        stale: "Stale",
+      },
+      liveCost: {
+        initial: cost,
+        locale: "en",
+        labels: {
+          tokenTotal: "Total",
+          inputTokens: "Input",
+          outputTokens: "Output",
+          cacheReadTokens: "Read",
+          cacheCreationTokens: "Create",
+          resumeTax: "Resume",
+        },
+      },
+    });
+
+    function renderShell(query: string): void {
+      window.history.replaceState(null, "", "/runs/run-1" + query);
+      const shell = createElement(RunShell, {
+        title: "Run",
+        status: "Running",
+        hasFullscreenGraph: true,
+        inspector,
+        labels: {
+          runStatus: "Status",
+          branch: "Branch",
+          changes: "Changes",
+          changesUnavailable: "Unavailable",
+          task: "Task",
+          changedFiles: "Files",
+          openInspector: "Open",
+          closeInspector: "Close",
+          review: "Review",
+        },
+      });
+      const providerProps = {
+        anchorRunId: "run-1",
+        selectedRunId: null,
+        children: shell,
+      };
+
+      act(() =>
+        root.render(createElement(RunWorkbenchStreamProvider, providerProps)),
+      );
+    }
+    async function emit(frame: Record<string, unknown>): Promise<void> {
+      act(() => MockWorkbenchEventSource.instances.at(-1)!.emit(frame));
+      await act(async () => vi.advanceTimersByTimeAsync(800));
+    }
+    const ready = {
+      type: "peek.ready",
+      anchorRunId: "run-1",
+      selectedRunId: null,
+      selectionState: "none",
+    };
+    const changes = "/api/runs/run-1/change-summary?scope=run";
+    const usage = "/api/runs/run-1/cost-summary?scope=run";
+    const urls = (): string[] => read.mock.calls.map(([url]) => url);
+
+    renderShell("");
+    await emit(ready);
+    expect(urls()).toEqual([]);
+    renderShell("?inspector=open");
+    await emit(ready);
+    expect(urls().sort()).toEqual([changes, usage].sort());
+    read.mockClear();
+    for (const kind of ["transcript", "execution", "execution"]) {
+      await emit({ type: "run.changed", runId: "run-1", kind });
+    }
+    expect(urls()).toEqual([]);
+    await emit({ type: "inspector.changed", runId: "run-1", kind: "usage" });
+    await emit({
+      type: "inspector.changed",
+      runId: "run-1",
+      kind: "workspace",
+    });
+    expect(urls()).toEqual([usage, changes]);
+    read.mockClear();
+    renderShell("?inspector=open&flow=fullscreen");
+    await emit({
+      type: "inspector.changed",
+      runId: "run-1",
+      kind: "workspace",
+    });
+    expect(urls()).toEqual([]);
+    renderShell("?inspector=open");
+    await emit(ready);
+    expect(urls().sort()).toEqual([changes, usage].sort());
+    window.history.replaceState(null, "", "/");
+  });
+
   it("refreshes the Run header on summary, reconnect and terminal execution without reading graph history on output", async () => {
     const fetchGraph = vi.fn(async () =>
       Response.json({ runStatus: "Running", currentStepId: "intake" }),
@@ -195,7 +335,7 @@ describe("useRunWorkbenchStream", () => {
     act(() => transitionVisibility("visible"));
     expect(MockWorkbenchEventSource.instances).toHaveLength(1);
     expect(MockWorkbenchEventSource.instances[0].url).toBe(
-      "/api/runs/run-1/peek/stream",
+      "/api/runs/run-1/peek/stream?inspector=1",
     );
   });
 
@@ -229,7 +369,7 @@ describe("useRunWorkbenchStream", () => {
     act(() => transitionVisibility("visible"));
     expect(MockWorkbenchEventSource.instances).toHaveLength(2);
     expect(MockWorkbenchEventSource.instances[1].url).toBe(
-      "/api/runs/run-1/peek/stream?selected=child-1",
+      "/api/runs/run-1/peek/stream?selected=child-1&inspector=1",
     );
   });
 

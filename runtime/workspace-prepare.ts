@@ -68,6 +68,21 @@ export type WorkspaceGitReview = Readonly<{
   patch: string;
   files: WorkspaceGitReviewFile[];
 }>;
+export type WorkspaceChangeSummaryQuery = Readonly<{
+  generation: number;
+  base?: string;
+  checkpointId?: string;
+  fingerprint?: "review";
+}>;
+export type WorkspaceChangeSummary = Readonly<{
+  handle: string;
+  runId: string;
+  generation: number;
+  baseCommit: string;
+  checkpointId?: string;
+  sha256?: string;
+  files: WorkspaceGitReviewFile[];
+}>;
 export type WorkspaceReviewFingerprint = Readonly<{
   generation: number;
   baseCommit: string;

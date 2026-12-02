@@ -280,6 +280,23 @@ operationCases:
     invalidRequest:
       generation: 1
       hostUrl: http://localhost:9999
+  stageCGetWorkspaceChangeSummary:
+    request: { generation: 1, base: "0123456789abcdef0123456789abcdef01234567", fingerprint: review }
+    invalidRequest: { generation: 1, fingerprint: review }
+    response:
+      handle: ws_0123456789abcdef0123456789abcdef
+      runId: run-42
+      generation: 1
+      baseCommit: "0123456789abcdef0123456789abcdef01234567"
+      sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      files: [{ path: src/app.ts, status: M, additions: 2, deletions: 1, binary: false }]
+    refusal:
+      status: 409
+      body:
+        code: FENCED
+        message: Workspace generation has changed.
+        details: { reason: stale_workspace_generation }
+      newEffects: 0
   stageCGetReviewFingerprint:
     request: { generation: 1, base: "0123456789abcdef0123456789abcdef01234567" }
     invalidRequest: { generation: 1, base: "main" }

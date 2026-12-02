@@ -569,6 +569,52 @@ paths:
               schema: { type: string }
         "400": { description: "Invalid publication request, owner, or workspace generation." }
         "409": { description: "Different host, command digest, or retained owner." }
+  /v1/workspaces/{id}/change-summary:
+    get:
+      tags: [execution-host]
+      operationId: stageCGetWorkspaceChangeSummary
+      summary: Read bounded per-file Git statistics from the retained working tree
+      description: Compares one captured working tree with its observed HEAD, a reachable base, or its own checkpoint. The optional review fingerprint hashes the same canonical review bytes used by sealed evidence. The inline response is limited to 64 KiB.
+      x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/WorkspaceChangeSummaryQuery
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^ws_[a-f0-9]{32}$' } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+        - { name: generation, in: query, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: base, in: query, schema: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' } }
+        - { name: checkpointId, in: query, schema: { type: string, format: uuid }, description: Exclusive of base. }
+        - { name: fingerprint, in: query, schema: { type: string, enum: [review] }, description: Requires an explicit base. The canonical review must fit the 64 KiB evidence limit. }
+      responses:
+        "200":
+          description: Run, workspace, generation, verified base and per-file statistics. Fingerprinted reads include sha256 and checkpoint reads include the checkpoint ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [handle, runId, generation, baseCommit, files]
+                properties:
+                  handle: { type: string, pattern: '^ws_[a-f0-9]{32}$' }
+                  runId: { type: string, minLength: 1, maxLength: 128 }
+                  generation: { type: integer, minimum: 1 }
+                  baseCommit: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                  checkpointId: { type: string, format: uuid }
+                  sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [path, status, additions, deletions, binary]
+                      properties:
+                        path: { type: string, minLength: 1 }
+                        oldPath: { type: string, minLength: 1 }
+                        status: { type: string, enum: [A, C, D, M, R, T] }
+                        additions: { type: integer, minimum: 0 }
+                        deletions: { type: integer, minimum: 0 }
+                        binary: { type: boolean }
+        "400": { description: Invalid handle or query. }
+        "404": { description: No retained workspace on this host. }
+        "409": { description: "Workspace generation, Git range or size limit check failed." }
   /v1/workspaces/{id}/review-fingerprint:
     get:
       tags: [execution-host]

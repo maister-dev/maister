@@ -10,7 +10,7 @@ import { requireActiveSession } from "@/lib/authz";
 import { runDisclosureGovernedSql } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { parsePeekRunId, peekFailure, peekQuery } from "@/lib/runs/peek-http";
 import { authorizePeekRun, peekPath } from "@/lib/runs/peek-read-model";
 import { subscribePeekChanges } from "@/lib/runs/peek-wake";
@@ -112,7 +112,13 @@ export async function GET(
   try {
     const user = await requireActiveSession();
     const anchor = parsePeekRunId((await params).runId);
-    const query = peekQuery(request, ["selected"]);
+    const query = peekQuery(request, ["selected", "inspector"]);
+
+    if (query.inspector !== undefined && query.inspector !== "1")
+      throw new MaisterError("CONFIG", "Invalid inspector subscription", {
+        details: { reason: "invalid_query" },
+      });
+    const inspector = query.inspector === "1";
     const requested =
       query.selected === undefined ? null : parsePeekRunId(query.selected);
     const anchorAccess = await authorizePeekRun(user.id, anchor);
@@ -176,6 +182,15 @@ export async function GET(
     };
     const abort = (): void => finish();
     const shouldSkipHint = (hint: PeekHint): boolean => {
+      if (hint.source === "inspector") {
+        const sharedWorkspace =
+          hint.topic === "workspace" &&
+          hint.rootRunId === anchorRoot &&
+          (anchor === anchorRoot ||
+            anchorAccess.run.workspaceMode === "shared");
+
+        return hint.runId !== anchor && !sharedWorkspace;
+      }
       const skipReason = peekHintSkipReason(hint, {
         anchor,
         selected,
@@ -255,6 +270,15 @@ export async function GET(
             await recheckAccess();
             checkedAccess = true;
           }
+          if (hint.source === "inspector") {
+            await ensurePreEmitDisclosure(checkedAccess);
+            send({
+              type: "inspector.changed",
+              runId: anchor,
+              kind: hint.topic,
+            });
+            continue;
+          }
           // Messages affect only the conversation that owns them. Neither the
           // hierarchy nor titles, status, workspace or results depend on them.
           if (hint.topic === "transcript") {
@@ -294,6 +318,19 @@ export async function GET(
             send({ type: "run.changed", runId: anchor, kind: hint.topic });
           if (selected && (hint.runId === selected || shared))
             send({ type: "run.changed", runId: selected, kind: hint.topic });
+          if (
+            inspector &&
+            (hint.source === "workspaces" ||
+              hint.source === "node_attempts" ||
+              hint.source === "run_sync_attempts") &&
+            (hint.runId === anchor || shared)
+          ) {
+            send({
+              type: "inspector.changed",
+              runId: anchor,
+              kind: "workspace",
+            });
+          }
           send({ type: "peek.changed" });
         }
       } catch (error) {
@@ -330,6 +367,7 @@ export async function GET(
         send({ type: "peek.resync", reason: "transport" });
         finish();
       },
+      { inspector },
     );
     if (request.signal.aborted || lost) {
       const owned = release;

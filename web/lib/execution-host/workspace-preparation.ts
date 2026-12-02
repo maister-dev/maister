@@ -3,6 +3,8 @@ import "server-only";
 import type {
   WorkspacePrepareInput,
   WorkspaceStatus,
+  WorkspaceChangeSummary,
+  WorkspaceChangeSummaryQuery,
   WorkspaceDiffQuery,
   WorkspaceLogQuery,
   WorkspaceEvidenceObject,
@@ -214,6 +216,39 @@ export async function readAddressedWorkspaceDiff(
     );
 
   return transport.getWorkspaceDiff(handle, { ...range, generation });
+}
+
+export async function readAddressedWorkspaceChangeSummary(
+  db: Db,
+  workspace: RetainedWorkspaceRead & { runId: string },
+  range: Omit<WorkspaceChangeSummaryQuery, "generation">,
+  signal: AbortSignal,
+): Promise<WorkspaceChangeSummary> {
+  signal.throwIfAborted();
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultTransport(),
+  );
+  if (!transport.getWorkspaceChangeSummary)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot inspect workspace changes",
+      {
+        details: { reason: "workspace_protocol_unsupported" },
+      },
+    );
+  const summary = await transport.getWorkspaceChangeSummary(
+    handle,
+    { ...range, generation },
+    signal,
+  );
+  if (summary.runId !== workspace.runId)
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned a different workspace owner",
+    );
+  return summary;
 }
 
 export async function readAddressedWorkspaceReviewFingerprint(

@@ -7,7 +7,17 @@ import type {
   AddressedPackageSkill,
   PackageSkillView,
 } from "../../runtime/package-skill-tree";
-import type { WorkspaceCheckpointRequest, WorkspaceRestoreRequest, WorkspaceRetainedRequest, WorkspacePublicationTarget, WorkspaceReviewFingerprint, WorkspaceRevisionObservation, WorkspaceSourceRefPage } from "../../runtime/workspace-prepare";
+import type {
+  WorkspaceChangeSummary,
+  WorkspaceChangeSummaryQuery,
+  WorkspaceCheckpointRequest,
+  WorkspaceRestoreRequest,
+  WorkspaceRetainedRequest,
+  WorkspacePublicationTarget,
+  WorkspaceReviewFingerprint,
+  WorkspaceRevisionObservation,
+  WorkspaceSourceRefPage,
+} from "../../runtime/workspace-prepare";
 import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
 import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
@@ -83,6 +93,7 @@ import {
   WorkspaceEvidenceObjectSchema,
   WorkspacePublicationTargetSchema,
   WorkspacePullRequestStatusSchema,
+  WorkspaceChangeSummarySchema,
   WorkspaceReviewFingerprintSchema,
   WorkspaceStatusSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
@@ -2143,6 +2154,41 @@ export async function getWorkspaceLog(handle: string, input: WorkspaceLogQuery):
   });
 
   return getWorkspaceEvidence(handle, "log", query, input.generation);
+}
+
+export async function getWorkspaceChangeSummary(
+  handle: string,
+  input: WorkspaceChangeSummaryQuery,
+  signal: AbortSignal,
+): Promise<WorkspaceChangeSummary> {
+  const query = new URLSearchParams({ generation: String(input.generation) });
+  if (input.base) query.set("base", input.base);
+  if (input.checkpointId) query.set("checkpointId", input.checkpointId);
+  if (input.fingerprint) query.set("fingerprint", input.fingerprint);
+  const res = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/change-summary?${query}`,
+    ctx: "getWorkspaceChangeSummary",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+    signal,
+  });
+  const parsed = WorkspaceChangeSummarySchema.safeParse(res.body);
+  if (
+    res.status !== 200 ||
+    !parsed.success ||
+    parsed.data.handle !== handle ||
+    parsed.data.generation !== input.generation ||
+    parsed.data.checkpointId !== input.checkpointId ||
+    (input.base !== undefined && parsed.data.baseCommit !== input.base) ||
+    (parsed.data.sha256 !== undefined) !== (input.fingerprint === "review")
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned a different workspace summary range",
+    );
+
+  return parsed.data;
 }
 
 export async function getWorkspaceReviewFingerprint(

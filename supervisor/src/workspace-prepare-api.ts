@@ -68,7 +68,11 @@ import { REPLAYED_HEADER } from "./command-receipts";
 import { isUnconfirmedWorkspaceReceipt } from "./host-state";
 import { materializeWorkspaceInputs } from "./workspace-input-materialization";
 import { inspectWorkspace, loadPreparedWorkspace } from "./workspace-status";
-import { readWorkspaceReviewFingerprint, sealWorkspaceDiff } from "./workspace-diff";
+import {
+  readWorkspaceChangeSummary,
+  readWorkspaceReviewFingerprint,
+  sealWorkspaceDiff,
+} from "./workspace-diff";
 import { sealWorkspaceLog } from "./workspace-log";
 import { checkpointOwnedWorkspace, restoreOwnedWorkspace, WorkspaceGitEffectUnconfirmed } from "./workspace-git-checkpoint";
 import { openRetainedWorkspacePullRequest, publishOwnedWorkspace, readOwnedPublicationTarget, readOwnedWorkspacePullRequest } from "./workspace-publish";
@@ -152,6 +156,16 @@ const logQuery = workspaceQuery.extend({
   base: z.string().regex(GIT_OBJECT_ID).optional(),
   head: z.string().regex(GIT_OBJECT_ID).optional(),
 }).refine(({ base, head, cursor, limit }) => (!base && !head) || Boolean(base && head && cursor === undefined && limit === undefined));
+const summaryQuery = workspaceQuery
+  .extend({
+    base: z.string().regex(GIT_OBJECT_ID).optional(),
+    checkpointId: z.uuid().optional(),
+    fingerprint: z.literal("review").optional(),
+  })
+  .refine(
+    ({ base, checkpointId, fingerprint }) =>
+      !(base && checkpointId) && (!fingerprint || Boolean(base)),
+  );
 const reviewFingerprintQuery = workspaceQuery.extend({ base: z.string().regex(GIT_OBJECT_ID) });
 const changePreviewQuery = workspaceQuery
   .extend({
@@ -777,6 +791,28 @@ export function registerWorkspacePreparation(args: {
 
     return result ?? reply.status(404).send(missingWorkspace);
   });
+  app.get<StatusRequest>(
+    "/v1/workspaces/:id/change-summary",
+    async (req, reply) => {
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = summaryQuery.safeParse(req.query);
+      if (!handle.success || !parsed.success)
+        return reply
+          .status(400)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "invalid_request",
+              "Invalid workspace summary range",
+            ),
+          );
+      const result = await readWorkspaceChangeSummary(state, {
+        ...parsed.data,
+        handle: handle.data,
+      });
+      return result ?? reply.status(404).send(missingWorkspace);
+    },
+  );
   app.get<StatusRequest>("/v1/workspaces/:id/review-fingerprint", async (req, reply) => {
     const handle = workspaceHandle.safeParse(req.params.id);
     const parsed = reviewFingerprintQuery.safeParse(req.query);

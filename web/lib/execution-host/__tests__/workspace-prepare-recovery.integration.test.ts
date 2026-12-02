@@ -815,15 +815,80 @@ it.each([
       const { reviewSourceFingerprint } = await review.json() as { reviewSourceFingerprint: string };
       expect(reviewSourceFingerprint).toMatch(/^sha256:[a-f0-9]{64}$/);
       const { GET: getSummary } = await import("@/app/api/runs/[runId]/change-summary/route");
-      const summary = await getSummary(
-        new Request(`http://localhost/api/runs/${runId}/change-summary?scope=review`),
-        { params: Promise.resolve({ runId }) },
+      const readSummary = async (scope: string) => {
+        const response = await getSummary(
+          new Request(
+            `http://localhost/api/runs/${runId}/change-summary?scope=${scope}`,
+          ),
+          { params: Promise.resolve({ runId }) },
+        );
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      const hostState = new DatabaseSync(
+        join(supervisor.stateDir, "state.sqlite"),
+        { readOnly: true },
       );
-      expect(summary.status).toBe(200);
-      expect(await summary.json()).toMatchObject({
-        reviewSourceFingerprint,
-        files: expect.arrayContaining([{ path: "acp-marker", status: "A", additions: 1, deletions: 0, binary: false }]),
-      });
+      try {
+        const evidenceCount = () =>
+          hostState
+            .prepare(
+              `
+          SELECT (SELECT count(*) FROM runtime_objects WHERE run_id=?) AS objects,
+                 (SELECT count(*) FROM runtime_event_outbox WHERE envelope_json LIKE '%"workspaceGitDiff"%') AS events
+        `,
+            )
+            .get(runId);
+        const before = evidenceCount();
+        const summary = await readSummary("review");
+        expect(summary).toMatchObject({
+          reviewSourceFingerprint,
+          files: expect.arrayContaining([
+            {
+              path: "acp-marker",
+              status: "A",
+              additions: 1,
+              deletions: 0,
+              binary: false,
+            },
+          ]),
+        });
+        expect(await readSummary("review")).toEqual(summary);
+        expect(await readSummary("last-node")).toMatchObject({
+          baseCommit: expect.stringMatching(/^[0-9a-f]{40}$/),
+        });
+        const owned = hostState
+          .prepare("SELECT real_path AS path FROM workspaces WHERE run_id=?")
+          .get(runId);
+        if (typeof owned?.path !== "string")
+          throw new Error("missing owned checkout for the summary");
+        await writeFile(
+          join(owned.path, "inspector-edit.txt"),
+          "first line\nsecond line\n",
+        );
+        expect(await readSummary("uncommitted")).toMatchObject({
+          reviewSourceFingerprint: null,
+          files: expect.arrayContaining([
+            {
+              path: "inspector-edit.txt",
+              status: "A",
+              additions: 2,
+              deletions: 0,
+              binary: false,
+            },
+          ]),
+        });
+        const changed = await readSummary("review");
+        expect(changed.reviewSourceFingerprint).toMatch(
+          /^sha256:[a-f0-9]{64}$/,
+        );
+        expect(changed.reviewSourceFingerprint).not.toBe(
+          reviewSourceFingerprint,
+        );
+        expect(evidenceCount()).toEqual(before);
+      } finally {
+        hostState.close();
+      }
     } finally {
       stopProjecting = true;
       await projection;

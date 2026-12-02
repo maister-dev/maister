@@ -23,6 +23,7 @@ import {
   WORKSPACE_REVIEW_OBJECT_NAME,
 } from "../../../runtime/workspace-prepare";
 
+import { WorkspaceGitReviewFileSchema } from "./workspace-prepare-schema";
 import { runEventWakeBus } from "./events/run-wake";
 import {
   getRuntimeObjectForRun,
@@ -64,16 +65,7 @@ const reviewSnapshot = z.strictObject({
   baseCommit: z.string().regex(GIT_OBJECT_ID),
   worktreeTree: z.string().regex(GIT_OBJECT_ID),
   patch: z.string(),
-  files: z.array(
-    z.strictObject({
-      path: z.string().min(1),
-      oldPath: z.string().min(1).optional(),
-      status: z.enum(["A", "C", "D", "M", "R", "T"]),
-      additions: z.number().int().min(0),
-      deletions: z.number().int().min(0),
-      binary: z.boolean(),
-    }),
-  ),
+  files: z.array(WorkspaceGitReviewFileSchema),
 });
 
 export function addressedCheckpointId(

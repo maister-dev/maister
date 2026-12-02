@@ -42,7 +42,17 @@ import type {
   WorkspaceKind,
 } from "./types";
 import type { RuntimeEventWireEnvelope } from "./runtime-events";
-import type { WorkspaceCheckpointRequest, WorkspaceRestoreRequest, WorkspaceRetainedRequest, WorkspacePublicationTarget, WorkspaceReviewFingerprint, WorkspaceRevisionObservation, WorkspaceSourceRefPage } from "../../../runtime/workspace-prepare";
+import type {
+  WorkspaceChangeSummary,
+  WorkspaceChangeSummaryQuery,
+  WorkspaceCheckpointRequest,
+  WorkspaceRestoreRequest,
+  WorkspaceRetainedRequest,
+  WorkspacePublicationTarget,
+  WorkspaceReviewFingerprint,
+  WorkspaceRevisionObservation,
+  WorkspaceSourceRefPage,
+} from "../../../runtime/workspace-prepare";
 import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../../runtime/workspace-prepare";
 
@@ -321,6 +331,11 @@ export interface ExecutionHostTransport {
   cancelWorkspaceWorkload?(handle: string, targetCommandId: string, request: WorkspaceCancelWorkloadRequest): Promise<void>;
   getWorkspaceCommandReceipt?(commandId: string, eventId?: string): Promise<WorkspaceCommandReceipt | null>;
   getWorkspaceStatus?(handle: string, generation: number): Promise<WorkspaceStatus>;
+  getWorkspaceChangeSummary?(
+    handle: string,
+    query: WorkspaceChangeSummaryQuery,
+    signal: AbortSignal,
+  ): Promise<WorkspaceChangeSummary>;
   getWorkspaceDiff?(handle: string, query: WorkspaceDiffQuery): Promise<WorkspaceEvidenceObject>;
   getWorkspaceReviewFingerprint?(handle: string, input: { generation: number; base: string }): Promise<WorkspaceReviewFingerprint>;
   getWorkspaceLog?(handle: string, query: WorkspaceLogQuery): Promise<WorkspaceEvidenceObject>;

@@ -325,6 +325,9 @@ export function createLocalDirectTransport(
     getWorkspaceStatus(...args) {
       return call(wire.getWorkspaceStatus, ...args);
     },
+    getWorkspaceChangeSummary(...args) {
+      return call(wire.getWorkspaceChangeSummary, ...args);
+    },
     getWorkspaceDiff(...args) {
       return call(wire.getWorkspaceDiff, ...args);
     },

@@ -140,6 +140,7 @@ const validateFrame = new Ajv({
     "RunPeekReady",
     "RunPeekChanged",
     "RunPeekRunChanged",
+    "RunInspectorChanged",
     "RunPeekResync",
     "RunPeekSelectionUnavailable",
   ].map((name) => ({ $ref: `#/components/schemas/${name}` })),
@@ -350,6 +351,93 @@ it("IT-PKD-09: request abort and database shutdown terminate owned streams and a
 
   expect(await frame(fresh)).toMatchObject({ type: "peek.ready" });
   await fresh.cancel();
+});
+
+it("sends projection-specific inspector wakes for the anchor and shared tree after commit", async () => {
+  await database.pool.query(
+    "UPDATE runs SET workspace_mode='shared' WHERE id=$1",
+    [child],
+  );
+  const response = await streamGet(
+    new NextRequest(
+      `http://localhost/api/runs/${root}/peek/stream?inspector=1`,
+    ),
+    { params: Promise.resolve({ runId: root }) },
+  );
+  const reader = response.body!.getReader();
+
+  try {
+    expect(await frame(reader)).toMatchObject({ type: "peek.ready" });
+    const rows: [string, string, object][] = [
+      [
+        root,
+        "session.update",
+        {
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { text: "delta" },
+          },
+        },
+      ],
+      [
+        root,
+        "runtime_object.available",
+        { workspaceGitDiff: { format: "review" } },
+      ],
+      [
+        root,
+        "session.update",
+        {
+          update: {
+            sessionUpdate: "tool_call_update",
+            kind: "read",
+            status: "completed",
+          },
+        },
+      ],
+      [root, "usage.recorded", {}],
+      [child, "usage.recorded", {}],
+      [
+        child,
+        "session.update",
+        {
+          update: {
+            sessionUpdate: "tool_call_update",
+            kind: "edit",
+            status: "completed",
+          },
+        },
+      ],
+      [root, "session.command", { kind: "session.prompt", phase: "completed" }],
+    ];
+    const observed: unknown[] = [];
+
+    for (const [index, [runId, eventType, payload]] of rows.entries()) {
+      await database.pool.query(
+        "INSERT INTO execution_events(id,source,source_key,run_id,run_sequence,event_type,payload_schema,payload,occurred_at,received_at,ingest_disposition) VALUES($1,'manager',$1,$2,$3,$4,'fixture',$5,now(),now(),'accepted')",
+        [randomUUID(), runId, index + 1, eventType, JSON.stringify(payload)],
+      );
+      // A later committed transcript notification is a FIFO barrier, so silence is observable.
+      await database.pool.query(
+        "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,$3,'assistant','barrier')",
+        [randomUUID(), root, index + 1],
+      );
+      let next = await frame(reader);
+
+      while (next.kind !== "transcript") {
+        if (next.type === "inspector.changed")
+          observed.push([eventType, next.runId, next.kind]);
+        next = await frame(reader);
+      }
+    }
+    expect(observed).toEqual([
+      ["usage.recorded", root, "usage"],
+      ["session.update", root, "workspace"],
+      ["session.command", root, "workspace"],
+    ]);
+  } finally {
+    await reader.cancel();
+  }
 });
 
 it("unrelated transcript, execution_events, top-level root and foreign-root hints emit 0 frames and 0 DB auth/ancestry calls", async () => {

@@ -7,6 +7,7 @@ import { useRef, useSyncExternalStore } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import clsx from "clsx";
 
+import { InspectorVisibilityContext } from "@/components/runs/run-stream-provider";
 import { useModalA11y } from "@/components/use-modal-a11y";
 import {
   buildRunHref,
@@ -224,7 +225,11 @@ export function RunShell({
                   {labels.closeInspector}
                 </button>
               ) : null}
-              {inspector}
+              <InspectorVisibilityContext.Provider
+                value={!peeking && !fullscreen}
+              >
+                {inspector}
+              </InspectorVisibilityContext.Provider>
             </div>
           </aside>
         ) : null}

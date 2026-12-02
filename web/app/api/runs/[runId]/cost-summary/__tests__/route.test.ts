@@ -45,10 +45,10 @@ const COST = {
   byModel: {},
 };
 
-async function invokeGet(runId: string) {
+async function invokeGet(runId: string, query = "") {
   const { GET } = await import("../route");
   const req = new NextRequest(
-    new Request(`http://localhost/api/runs/${runId}/cost-summary`, {
+    new Request(`http://localhost/api/runs/${runId}/cost-summary${query}`, {
       method: "GET",
     }),
   );
@@ -172,6 +172,20 @@ describe("GET /api/runs/[runId]/cost-summary", () => {
     expect(res.status).toBe(200);
     expect(body).not.toHaveProperty("tree");
     expect(body.totalTokens).toBe(10);
+  });
+
+  it("skips the tree read when the inspector requests only this run", async () => {
+    vi.mocked(loadRunChangeSummaryAccess).mockResolvedValue({
+      runId: "run-1",
+      projectId: "project-1",
+      runKind: "flow",
+    });
+
+    const response = await invokeGet("run-1", "?scope=run");
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(COST);
+    expect(getRunTreeCostSummary).not.toHaveBeenCalled();
   });
 
   it("includes `tree` alongside the per-run fields for a tree root", async () => {

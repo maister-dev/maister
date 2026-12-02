@@ -400,6 +400,7 @@ describe("GET /api/runs/[runId]/stream", () => {
       /"execution_events"\."payload"\s+IS\s+NULL/i,
     );
     expect(noCtxCols).not.toHaveProperty("contextUsageOnly");
+    expect(noCtxCols).not.toHaveProperty("inspector");
 
     // Part B: context=1 projects safe JSONB equality without ::boolean casts
     const ctxRunId = "run-proj-2";
@@ -420,13 +421,16 @@ describe("GET /api/runs/[runId]/stream", () => {
       }),
       makeEventRow(3n, {
         eventType: "session.update",
+        inspector: "workspace",
         payloadIsNull: false,
         contextUsageOnly: false,
       }),
     ]);
 
     const resCtx = await route.GET(
-      createRequest(`http://localhost/api/runs/${ctxRunId}/stream?context=1`),
+      createRequest(
+        `http://localhost/api/runs/${ctxRunId}/stream?context=1&inspector=1`,
+      ),
       { params: Promise.resolve({ runId: ctxRunId }) },
     );
 
@@ -447,6 +451,11 @@ describe("GET /api/runs/[runId]/stream", () => {
     expect(ctxCols).toBeDefined();
     expect(ctxCols).not.toHaveProperty("payload");
     expect(ctxCols).toHaveProperty("payloadIsNull");
+    expect(dialect.sqlToQuery(ctxCols.inspector as SQL).sql).toContain(
+      "maister_run_inspector_event_kind(",
+    );
+    expect(ctxFrames[2].data.inspector).toBe("workspace");
+    expect(ctxFrames[0].data).not.toHaveProperty("inspector");
     expect(ctxCols).toHaveProperty("contextUsageOnly");
     expect(is(ctxCols.contextUsageOnly, SQL)).toBe(true);
 

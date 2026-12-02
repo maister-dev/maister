@@ -832,7 +832,7 @@ function validateCompanyBrainExamples() {
 const STAGE_C_REQUIRED_OPERATIONS = [
   "stageCHostCapabilities", "stageCRepositoryRefs", "stageCResolveRevision",
   "stageCPrepare", "stageCMaterialize", "stageCRunWorkload", "stageCCancelWorkload",
-  "stageCGetWorkspace", "stageCGetWorkspaceStatus", "stageCGetWorkspaceDiff", "stageCGetReviewFingerprint", "stageCGetWorkspaceRepositoryFiles", "stageCGetWorkspaceChangePreview",
+  "stageCGetWorkspace", "stageCGetWorkspaceStatus", "stageCGetWorkspaceDiff", "stageCGetWorkspaceChangeSummary", "stageCGetReviewFingerprint", "stageCGetWorkspaceRepositoryFiles", "stageCGetWorkspaceChangePreview",
   "stageCGetWorkspaceLog", "stageCCheckpoint", "stageCRestore", "stageCSync",
   "stageCPublish", "stageCGetPublicationTarget", "stageCGetWorkspacePullRequest", "stageCPreserve", "stageCRelease", "stageCGetCommandReceipt",
   "stageCGetRuntimeObjectContent", "stageCTaskHostOptions", "stageCFlowHostOptions",

@@ -9,10 +9,19 @@ import type { RunCostSummary } from "@/lib/queries/run";
 import type { CostSummaryFactLabels } from "@/lib/runs/cost-summary-facts";
 import type { ReactElement } from "react";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { RunInspector } from "@/components/runs/run-inspector";
-import { useRunPageStream } from "@/components/runs/run-stream-provider";
+import {
+  InspectorVisibilityContext,
+  useRunPageStream,
+} from "@/components/runs/run-stream-provider";
 import { ContextUsageMeter } from "@/components/runs/context-usage-meter";
 import { buildCostSummaryFacts } from "@/lib/runs/cost-summary-facts";
 import {
@@ -51,14 +60,12 @@ export interface LiveRunInspectorProps extends RunInspectorProps {
   liveWallClock?: LiveWallClockConfig;
 }
 
-// T5.4: live-refreshing wrapper over the server-rendered RunInspector. While a
-// run is live it subscribes to the run SSE stream (change-tick only, retain:
-// false) and re-fetches the change summary, debounced. A failed re-fetch shows
-// the stale badge over the last good snapshot. Terminal runs never subscribe.
-// It also keeps the token-cost facts and the wall-clock fact live: cost is
-// re-fetched on each SSE tick (canonical usage grows mid-turn), and elapsed time
-// ticks on a 1s client interval — both spliced into `facts` by label so the
-// fact order rendered by RunInspector is unchanged.
+function subscribeVisibility(notify: () => void): () => void {
+  return subscribeDocumentVisibility({ onHide: notify, onShow: notify });
+}
+const initiallyHidden = (): boolean => false;
+
+/** Reconcile the visible projection after a matching change or stream catch-up. */
 export function LiveRunInspector({
   runStatus,
   changeScope = "run",
@@ -69,6 +76,13 @@ export function LiveRunInspector({
   ...rest
 }: LiveRunInspectorProps): ReactElement {
   const live = isLiveRunStatus(runStatus);
+  const hidden = useSyncExternalStore(
+    subscribeVisibility,
+    isDocumentHidden,
+    initiallyHidden,
+  );
+  const shown = useContext(InspectorVisibilityContext);
+  const active = live && shown && !hidden;
   const summaryKey = `${rest.runId}:${changeScope}`;
   const [liveSummaryOverride, setLiveSummaryOverride] = useState<{
     key: string;
@@ -80,7 +94,11 @@ export function LiveRunInspector({
     value: RunCostSummary;
   } | null>(null);
   const [nowMs, setNowMs] = useState<number | null>(null);
-  const { eventCount, context } = useRunPageStream(rest.runId, live);
+  const { workspaceTick, usageTick, context } = useRunPageStream(
+    rest.runId,
+    active,
+    { inspector: true },
+  );
 
   const changeSummary =
     live && liveSummaryOverride?.key === summaryKey
@@ -117,18 +135,15 @@ export function LiveRunInspector({
       }
     },
     CHANGE_SUMMARY_REFRESH_COALESCE_MS,
-    live ? summaryKey : null,
+    active ? summaryKey : null,
   );
 
   useEffect(() => {
-    if (!live || eventCount === 0) return;
+    if (!active || !workspaceTick) return;
 
     triggerChangeSummaryRefresh();
-  }, [eventCount, live, triggerChangeSummaryRefresh]);
+  }, [workspaceTick, active, summaryKey, triggerChangeSummaryRefresh]);
 
-  // Re-poll cost on the same SSE tick (separate coalesced refresher): canonical
-  // usage is appended per event during the turn. A failed poll keeps the last
-  // good snapshot (no stale badge — cost is advisory).
   const hasLiveCost = Boolean(liveCost);
   const triggerCostRefresh = useCoalescedRefresh(
     async (signal) => {
@@ -147,14 +162,14 @@ export function LiveRunInspector({
       }
     },
     CHANGE_SUMMARY_REFRESH_COALESCE_MS,
-    live && hasLiveCost ? rest.runId : null,
+    active && hasLiveCost ? rest.runId : null,
   );
 
   useEffect(() => {
-    if (!live || !hasLiveCost || eventCount === 0) return;
+    if (!active || !hasLiveCost || !usageTick) return;
 
     triggerCostRefresh();
-  }, [eventCount, live, hasLiveCost, triggerCostRefresh]);
+  }, [usageTick, active, hasLiveCost, rest.runId, triggerCostRefresh]);
 
   const wallClockStartedAtMs = liveWallClock?.startedAtMs;
   const wallClockEndedAtMs = liveWallClock?.endedAtMs;
@@ -163,44 +178,21 @@ export function LiveRunInspector({
   // and the tab is visible.
   useEffect(() => {
     if (
-      !live ||
+      !active ||
       wallClockStartedAtMs === undefined ||
       wallClockEndedAtMs !== null
     )
       return;
 
-    let first: ReturnType<typeof setTimeout> | null = null;
-    let interval: ReturnType<typeof setInterval> | null = null;
-
     const tick = (): void => setNowMs(Date.now());
-    const stop = (): void => {
-      if (first !== null) {
-        clearTimeout(first);
-        first = null;
-      }
-      if (interval !== null) {
-        clearInterval(interval);
-        interval = null;
-      }
-    };
-    const start = (immediate: boolean): void => {
-      if (interval !== null || isDocumentHidden()) return;
-      if (immediate) tick();
-      else first = setTimeout(tick, 0);
-      interval = setInterval(tick, 1000);
-    };
-
-    start(false);
-    const unsubscribeVisibility = subscribeDocumentVisibility({
-      onHide: stop,
-      onShow: () => start(true),
-    });
+    const first = setTimeout(tick, 0);
+    const interval = setInterval(tick, 1000);
 
     return () => {
-      unsubscribeVisibility();
-      stop();
+      clearTimeout(first);
+      clearInterval(interval);
     };
-  }, [live, wallClockStartedAtMs, wallClockEndedAtMs]);
+  }, [active, wallClockStartedAtMs, wallClockEndedAtMs]);
 
   const liveFacts = useMemo<RunInspectorFact[]>(() => {
     const overrides = new Map<string, string>();

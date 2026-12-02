@@ -71,6 +71,7 @@ x-operations:
   stageCGetWorkspaceRepositoryFiles: { method: GET, path: "/v1/workspaces/{id}/repository-files", request: ReviewFingerprintQuery, response: WorkspaceRepositoryFiles, status: 200 }
   stageCGetWorkspaceChangePreview: { method: GET, path: "/v1/workspaces/{id}/change-preview", request: ChangePreviewQuery, response: ChangePreview, status: 200 }
   stageCGetWorkspaceDiff: { method: GET, path: "/v1/workspaces/{id}/diff", request: DiffQuery, response: ObjectReference, status: 200 }
+  stageCGetWorkspaceChangeSummary: { method: GET, path: "/v1/workspaces/{id}/change-summary", request: WorkspaceChangeSummaryQuery, response: WorkspaceChangeSummary, status: 200 }
   stageCGetReviewFingerprint: { method: GET, path: "/v1/workspaces/{id}/review-fingerprint", request: ReviewFingerprintQuery, response: ReviewFingerprint, status: 200 }
   stageCGetWorkspaceLog: { method: GET, path: "/v1/workspaces/{id}/log", request: LogQuery, response: ObjectReference, status: 200 }
   stageCCheckpoint:
@@ -356,6 +357,30 @@ definitions:
     required: [ generation ]
     properties:
       generation: *a1
+  WorkspaceChangeSummaryQuery:
+    type: object
+    additionalProperties: false
+    required: [generation]
+    properties:
+      generation: *a1
+      base: { $ref: "#/definitions/GitObjectId" }
+      checkpointId: { type: string, format: uuid }
+      fingerprint: { const: review }
+    not: { required: [base, checkpointId] }
+    dependencies:
+      fingerprint: [base]
+  WorkspaceChangeSummary:
+    type: object
+    additionalProperties: false
+    required: [handle, runId, generation, baseCommit, files]
+    properties:
+      handle: *a5
+      runId: { $ref: "#/definitions/OpaqueId" }
+      generation: *a1
+      baseCommit: { $ref: "#/definitions/GitObjectId" }
+      checkpointId: { type: string, format: uuid }
+      sha256: { $ref: "#/definitions/Digest" }
+      files: { $ref: "#/definitions/WorkspaceGitReview/properties/files" }
   ReviewFingerprintQuery:
     type: object
     additionalProperties: false

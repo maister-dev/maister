@@ -160,6 +160,23 @@ export const WorkspaceEvidenceObjectSchema = z
     headCommit: z.string().regex(GIT_OBJECT_ID).optional(),
   })
   .strict();
+export const WorkspaceGitReviewFileSchema = z.strictObject({
+  path: z.string().min(1),
+  oldPath: z.string().min(1).optional(),
+  status: z.enum(["A", "C", "D", "M", "R", "T"]),
+  additions: z.int().nonnegative(),
+  deletions: z.int().nonnegative(),
+  binary: z.boolean(),
+});
+export const WorkspaceChangeSummarySchema = z.strictObject({
+  handle,
+  runId: opaqueId,
+  generation,
+  baseCommit: gitObject,
+  checkpointId: z.uuid().optional(),
+  sha256: digest.optional(),
+  files: z.array(WorkspaceGitReviewFileSchema),
+});
 export const WorkspaceReviewFingerprintSchema = z.object({ generation, baseCommit: gitObject, sha256: digest }).strict();
 const mode = z.enum([
   "ownWorktree",

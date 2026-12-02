@@ -76,9 +76,9 @@ channels:
         2,500 ms after the previous check) and before terminal batch
         emission/close without re-invoking NextAuth `auth()` inside the stream
         loop (Implemented).
-        Event reads project only scalar metadata booleans (`payloadIsNull` and,
-        when `?context=1`, safe JSONB `contextUsageOnly`) without selecting or
-        transferring `execution_events.payload` JSONB to Node (Implemented).
+        Event reads project scalar metadata. A context subscription includes the usage-only flag.
+        With `?inspector=1`, a qualifying frame carries a workspace or usage invalidation.
+        The payload stays in PostgreSQL.
         Consumer cancellation releases wake waiters. No database locks span a
         network wait.
 
@@ -126,12 +126,15 @@ channels:
         including mid-stream vault enrollment. Relevant `summary` hints and governed/company scopes
         re-verify immediately before emitting, while ordinary non-governed `transcript`/`execution`
         bursts coalesce auth rechecks to 2,500 ms (Implemented).
+        With `?inspector=1` the anchor also receives `inspector.changed` for its workspace
+        or billed usage. Shared workspace updates use the anchor identity.
         HTTP heartbeats are transport-only and perform no data polling.
       message:
         oneOf:
           - $ref: "#/components/messages/RunPeekReady"
           - $ref: "#/components/messages/RunPeekChanged"
           - $ref: "#/components/messages/RunPeekRunChanged"
+          - $ref: "#/components/messages/RunInspectorChanged"
           - $ref: "#/components/messages/RunPeekResync"
           - $ref: "#/components/messages/RunPeekSelectionUnavailable"
 
@@ -154,6 +157,10 @@ components:
       name: RunPeekRunChanged
       payload:
         $ref: "#/components/schemas/RunPeekRunChanged"
+    RunInspectorChanged:
+      name: RunInspectorChanged
+      payload:
+        $ref: "#/components/schemas/RunInspectorChanged"
     RunPeekResync:
       name: RunPeekResync
       payload:
@@ -299,6 +306,17 @@ components:
             - execution
             - summary
             - transcript
+    RunInspectorChanged:
+      type: object
+      additionalProperties: false
+      required: [type, runId, kind]
+      properties:
+        type:
+          const: inspector.changed
+        runId:
+          type: string
+        kind:
+          enum: [workspace, usage]
     RunPeekResync:
       type: object
       additionalProperties: false
@@ -348,6 +366,9 @@ components:
         hostSessionId:
           type: string
           nullable: true
+        inspector:
+          enum: [workspace, usage]
+          description: Present on matching events when the client requests inspector invalidations.
         contextUsageOnly:
           type: boolean
           enum: [true]

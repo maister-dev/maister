@@ -96,7 +96,7 @@ inspector must not repeat branch/worktree facts already visible there.
    [run timing](../../system-analytics/runs.md#run-timing), ADR-208; scratch Runs keep a
    single wall-clock fact), delivery policy, settings
    count, capability count, and resolved capability-set count. While the run is
-   live the token facts re-poll on each SSE tick and the wall-clock fact ticks
+   live the token facts refresh on billed usage and the wall-clock fact ticks
    client-side, so spend and elapsed time advance without a reload. Branch,
    target branch, base branch, and worktree path stay in the header or dedicated
    action dialogs instead of being duplicated here; the scratch inspector keeps
@@ -180,8 +180,8 @@ The live session inspector shows the latest physical session reading. The select
 ## Data & APIs
 
 - Overview uses `getRunDetail`, `getRunCostSummary`, `getRunTimeline`, and
-  workspace metadata; the live token facts re-poll `GET /api/runs/{runId}/cost-summary`
-  on each SSE tick while the run is live.
+  workspace metadata. A visible live inspector reads `GET /api/runs/{runId}/cost-summary?scope=run` after billed usage.
+- Changes refreshes after a tool reports a possible write, a prompt completes, or the workspace or node lifecycle changes. Reopening the inspector, returning to the tab, or reconnecting reconciles out-of-band edits. The initial server snapshot remains visible during catch-up.
 - Changes uses lightweight change-summary data when available, plus the same
   scope model as `GET /api/runs/{runId}/diff` and
   [`workbench.md`](workbench.md).

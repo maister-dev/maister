@@ -2,6 +2,7 @@ import "server-only";
 
 import type { ExecutionEvent } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
+import type { InspectorProjection } from "@/lib/runs/peek-stream-contract";
 import type { ContextSnapshot } from "@/lib/runs/context-snapshot";
 
 import { and, asc, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
@@ -209,12 +210,13 @@ type CanonicalRunEvent = Pick<
 > & {
   payloadIsNull: boolean;
   contextUsageOnly?: boolean;
+  inspector?: InspectorProjection | null;
 };
 
 async function readCanonicalRunEvents(
   runId: string,
   afterSequence: bigint,
-  context: boolean,
+  options: { context: boolean; inspector: boolean },
 ): Promise<CanonicalRunEvent[]> {
   const db = getDb() as unknown as Db;
   const baseColumns = {
@@ -225,7 +227,7 @@ async function readCanonicalRunEvents(
     hostSessionId: executionEvents.hostSessionId,
     payloadIsNull: sql<boolean>`${executionEvents.payload} IS NULL`,
   };
-  const columns = context
+  const columns = options.context
     ? {
         ...baseColumns,
         contextUsageOnly: contextUsageOnlySql({
@@ -236,7 +238,14 @@ async function readCanonicalRunEvents(
     : baseColumns;
 
   return db
-    .select(columns)
+    .select(
+      options.inspector
+        ? {
+            ...columns,
+            inspector: sql<InspectorProjection | null>`public.maister_run_inspector_event_kind(${executionEvents.eventType}, ${executionEvents.payload})`,
+          }
+        : columns,
+    )
     .from(executionEvents)
     .where(
       and(
@@ -265,6 +274,7 @@ function buildCanonicalBrowserEvent(
         : String(event.occurredAt),
     hostSessionId: event.hostSessionId ?? null,
     ...(contextUsageOnly ? { contextUsageOnly: true } : {}),
+    ...(event.inspector ? { inspector: event.inspector } : {}),
   };
 }
 
@@ -288,6 +298,7 @@ function canonicalRunEventStream(input: {
   replayCursor: bigint | null;
   startedAt: number;
   context: boolean;
+  inspector: boolean;
 }): Response {
   const cancellation = new AbortController();
   const signal = AbortSignal.any([input.req.signal, cancellation.signal]);
@@ -364,7 +375,7 @@ function canonicalRunEventStream(input: {
           const events = await readCanonicalRunEvents(
             input.run.id,
             cursor,
-            input.context,
+            input,
           );
           let context: ContextSnapshot | null = null;
           let attemptContext: ContextSnapshot | null = null;
@@ -726,6 +737,7 @@ export async function GET(
     replayEvents,
     replayCursor,
     startedAt,
-    context: new URL(req.url).searchParams.get("context") === "1",
+    context: req.nextUrl.searchParams.get("context") === "1",
+    inspector: req.nextUrl.searchParams.get("inspector") === "1",
   });
 }
