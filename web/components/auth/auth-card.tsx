@@ -1,5 +1,6 @@
 "use client";
 
+import type { PublicAuthProvider } from "@/lib/auth/config";
 import type { ReactElement, SubmitEvent } from "react";
 
 import {
@@ -7,14 +8,20 @@ import {
   EnvelopeIcon,
   EyeIcon,
   EyeSlashIcon,
+  GlobeAltIcon,
+  KeyIcon,
   LockClosedIcon,
   UserIcon,
 } from "@heroicons/react/24/outline";
-import { useActionState, useState } from "react";
+import { useActionState, useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
-import { authenticate, register } from "@/app/(auth)/actions";
+import {
+  authenticate,
+  authenticateWithProvider,
+  register,
+} from "@/app/(auth)/actions";
 import { LogoMark } from "@/components/logo";
 import { Tabs } from "@/components/navigation/tabs";
 import { Button } from "@/components/ui/button";
@@ -50,6 +57,36 @@ const STRENGTH_TONE = [
 
 const FIELD_ICON_CLASS = "h-4 w-4 shrink-0 text-mute";
 
+const AUTH_ERROR_KEYS = {
+  invalid: "errorInvalid",
+  weak: "errorWeak",
+  duplicate: "errorDuplicate",
+  registration_disabled: "errorRegistrationDisabled",
+  generic: "errorGeneric",
+  pending: "errorPending",
+  disabled: "errorDisabled",
+  domain_not_allowed: "errorDomainNotAllowed",
+  group_required: "errorGroupRequired",
+  role_required: "errorRoleRequired",
+  account_not_provisioned: "errorAccountNotProvisioned",
+  link_conflict: "errorLinkConflict",
+  email_unverified: "errorEmailUnverified",
+  email_conflict: "errorEmailConflict",
+  email_missing: "errorEmailMissing",
+  session_revoked: "errorSessionRevoked",
+  oidc_error: "errorOidcGeneric",
+} as const;
+
+type AuthErrorCode = keyof typeof AUTH_ERROR_KEYS;
+
+function resolveAuthErrorKey(code: string): string {
+  if (Object.hasOwn(AUTH_ERROR_KEYS, code)) {
+    return AUTH_ERROR_KEYS[code as AuthErrorCode];
+  }
+
+  return "errorOidcGeneric";
+}
+
 function PasswordVisibility({
   label,
   onToggle,
@@ -76,21 +113,37 @@ function PasswordVisibility({
 
 export interface AuthCardProps {
   redirectTo: string;
+  localLoginEnabled?: boolean;
+  localRegistrationEnabled?: boolean;
+  providers?: PublicAuthProvider[];
+  initialError?: string;
 }
 
-export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
+export function AuthCard({
+  redirectTo,
+  localLoginEnabled = true,
+  localRegistrationEnabled = true,
+  providers = [],
+  initialError,
+}: AuthCardProps): ReactElement {
   const t = useTranslations("auth");
 
+  const canRegister = localLoginEnabled && localRegistrationEnabled;
   const [mode, setMode] = useState<Mode>("login");
   const [showLoginPwd, setShowLoginPwd] = useState(false);
   const [showRegPwd, setShowRegPwd] = useState(false);
   const [pwdValue, setPwdValue] = useState("");
   const [forgotOpen, setForgotOpen] = useState(false);
-  const [regError, setRegError] = useState<
-    "duplicate" | "weak" | "invalid" | "generic" | undefined
-  >(undefined);
+  const [regError, setRegError] = useState<AuthErrorCode | undefined>(
+    undefined,
+  );
   const [registeredPending, setRegisteredPending] = useState(false);
   const [regPending, setRegPending] = useState(false);
+  const [ssoPendingId, setSsoPendingId] = useState<string | null>(null);
+  const [ssoError, setSsoError] = useState<AuthErrorCode | undefined>(
+    undefined,
+  );
+  const [isSsoTransitioning, startSsoTransition] = useTransition();
 
   const [loginState, loginAction, loginPending] = useActionState(
     authenticate,
@@ -98,21 +151,35 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
   );
 
   const strength = strengthOf(pwdValue);
-  const isLogin = mode === "login";
+  const isLogin = !canRegister || mode === "login";
+  const hasProviders = providers.length > 0;
+  const authBusy = isSsoTransitioning || loginPending;
+  const bannerError =
+    ssoError ?? (!loginState?.error ? initialError : undefined);
 
-  const errorKey = (
-    code: "invalid" | "weak" | "duplicate" | "generic" | "pending" | "disabled",
-  ): string => {
-    const map = {
-      invalid: "errorInvalid",
-      weak: "errorWeak",
-      duplicate: "errorDuplicate",
-      generic: "errorGeneric",
-      pending: "errorPending",
-      disabled: "errorDisabled",
-    } as const;
-
-    return t(map[code]);
+  const handleSsoClick = (providerId: string) => {
+    setSsoError(undefined);
+    setSsoPendingId(providerId);
+    startSsoTransition(async () => {
+      try {
+        await authenticateWithProvider(providerId, redirectTo);
+      } catch (err) {
+        // Next.js redirect() throws a framework error carrying a NEXT_REDIRECT
+        // digest — rethrow so navigation completes; surface genuine failures.
+        if (
+          err &&
+          typeof err === "object" &&
+          "digest" in err &&
+          typeof (err as { digest?: unknown }).digest === "string" &&
+          (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
+        ) {
+          throw err;
+        }
+        setSsoError("oidc_error");
+      } finally {
+        setSsoPendingId(null);
+      }
+    });
   };
 
   const handleRegisterSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
@@ -127,19 +194,23 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
     const email = String(data.get("email") ?? "");
     const password = String(data.get("password") ?? "");
 
-    const result = await register({ name, email, password });
+    try {
+      const result = await register({ name, email, password });
 
-    if (!result.ok) {
-      setRegError(result.error);
+      if (!result.ok) {
+        setRegError(result.error);
+
+        return;
+      }
+
+      form.reset();
+      setPwdValue("");
+      setRegisteredPending(true);
+    } catch {
+      setRegError("generic");
+    } finally {
       setRegPending(false);
-
-      return;
     }
-
-    form.reset();
-    setPwdValue("");
-    setRegPending(false);
-    setRegisteredPending(true);
   };
 
   return (
@@ -168,20 +239,77 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
         {isLogin ? t("subLogin") : t("subRegister")}
       </p>
 
-      <Tabs
-        activeKey={mode}
-        className="mb-[22px]"
-        items={[
-          { key: "login", label: t("tabLogin") },
-          { key: "register", label: t("tabRegister") },
-        ]}
-        layout="fill"
-        mode="tabs"
-        tone="sans"
-        onSelect={(key) => setMode(key as Mode)}
-      />
+      {isLogin && bannerError ? (
+        <p
+          className="mb-4 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] leading-[1.5] text-danger"
+          role="alert"
+        >
+          {t(resolveAuthErrorKey(bannerError))}
+        </p>
+      ) : null}
 
-      {isLogin ? (
+      {canRegister ? (
+        <Tabs
+          activeKey={mode}
+          className="mb-[22px]"
+          items={[
+            { key: "login", label: t("tabLogin") },
+            { key: "register", label: t("tabRegister") },
+          ]}
+          layout="fill"
+          mode="tabs"
+          tone="sans"
+          onSelect={(key) => setMode(key as Mode)}
+        />
+      ) : null}
+
+      {isLogin && hasProviders ? (
+        <div
+          aria-busy={isSsoTransitioning}
+          className="flex flex-col gap-2.5"
+          data-testid="sso-providers"
+        >
+          {providers.map((provider) => {
+            const isProviderPending =
+              isSsoTransitioning && ssoPendingId === provider.id;
+
+            return (
+              <Button
+                key={provider.id}
+                fullWidth
+                data-busy={isProviderPending ? "true" : undefined}
+                data-provider-id={provider.id}
+                disabled={authBusy}
+                isPending={isProviderPending}
+                size="lg"
+                type="button"
+                variant={localLoginEnabled ? "secondary" : "primary"}
+                onClick={() => handleSsoClick(provider.id)}
+              >
+                {provider.kind === "github" ? (
+                  <GlobeAltIcon
+                    aria-hidden="true"
+                    className="h-4 w-4 opacity-80"
+                  />
+                ) : (
+                  <KeyIcon aria-hidden="true" className="h-4 w-4 opacity-80" />
+                )}
+                <span>{t("ssoContinueWith", { provider: provider.name })}</span>
+              </Button>
+            );
+          })}
+
+          {localLoginEnabled ? (
+            <div className="my-3 flex items-center gap-3 text-[11px] font-mono uppercase tracking-[0.08em] text-mute">
+              <span className="h-px flex-1 bg-line" />
+              <span>{t("ssoDivider")}</span>
+              <span className="h-px flex-1 bg-line" />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {isLogin && localLoginEnabled ? (
         <form
           key="auth-login"
           action={loginAction}
@@ -252,14 +380,15 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
 
           {loginState?.error ? (
             <p className="text-[11.5px] leading-[1.5] text-danger" role="alert">
-              {errorKey(loginState.error)}
+              {t(resolveAuthErrorKey(loginState.error))}
             </p>
           ) : null}
 
           <Button
             fullWidth
             className="mt-2"
-            disabled={loginPending}
+            disabled={authBusy}
+            isPending={loginPending}
             size="lg"
             type="submit"
             variant="primary"
@@ -268,7 +397,9 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             <ArrowRightIcon aria-hidden="true" className="h-4 w-4 opacity-85" />
           </Button>
         </form>
-      ) : (
+      ) : null}
+
+      {!isLogin && canRegister ? (
         <form
           key="auth-register"
           aria-busy={regPending}
@@ -363,7 +494,7 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
 
           {regError ? (
             <p className="text-[11.5px] leading-[1.5] text-danger" role="alert">
-              {errorKey(regError)}
+              {t(resolveAuthErrorKey(regError))}
             </p>
           ) : null}
 
@@ -379,23 +510,25 @@ export function AuthCard({ redirectTo }: AuthCardProps): ReactElement {
             <ArrowRightIcon aria-hidden="true" className="h-4 w-4 opacity-85" />
           </Button>
         </form>
-      )}
+      ) : null}
 
-      <div className="-mx-9 mt-6 border-t border-line-soft px-9 pt-[18px] text-center text-[13px] text-mute">
-        <span>{isLogin ? t("swapToRegister") : t("swapToLogin")}</span>
-        <Button
-          className="group ml-1 text-amber"
-          size="sm"
-          variant="ghost"
-          onClick={() => setMode(isLogin ? "register" : "login")}
-        >
-          <span>{isLogin ? t("swapSignup") : t("swapSignin")}</span>
-          <ArrowRightIcon
-            aria-hidden="true"
-            className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1"
-          />
-        </Button>
-      </div>
+      {canRegister ? (
+        <div className="-mx-9 mt-6 border-t border-line-soft px-9 pt-[18px] text-center text-[13px] text-mute">
+          <span>{isLogin ? t("swapToRegister") : t("swapToLogin")}</span>
+          <Button
+            className="group ml-1 text-amber"
+            size="sm"
+            variant="ghost"
+            onClick={() => setMode(isLogin ? "register" : "login")}
+          >
+            <span>{isLogin ? t("swapSignup") : t("swapSignin")}</span>
+            <ArrowRightIcon
+              aria-hidden="true"
+              className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1"
+            />
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

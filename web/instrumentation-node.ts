@@ -54,6 +54,19 @@ export async function registerNodeRuntime(): Promise<void> {
   // resolved numbers are logged once.
   librarianConfig();
 
+  // ADR-231: validate external auth provider configuration and token encryption
+  // key at boot so conflicting or malformed OIDC/OAuth2 env fails closed before
+  // serving traffic.
+  const { loadAuthConfig } = await import("@/lib/auth/config");
+  const authConfig = loadAuthConfig();
+
+  if (authConfig.providers.length > 0) {
+    const { validateTokenEncryptionKey } =
+      await import("@/lib/auth/token-crypto");
+
+    validateTokenEncryptionKey();
+  }
+
   // Migration-drift guard (2026-06-25 Studio crash): a journal migration that
   // never reached this DB — silently skipped by db:migrate on an out-of-order
   // `when`, never run, or partially applied — otherwise surfaces as a confusing

@@ -1,27 +1,17 @@
 "use server";
 
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-
-import { eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import pino from "pino";
 import { z } from "zod";
 
-import { getSessionUser } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import * as schema from "@/lib/db/schema";
-import { hashPassword } from "@/lib/password";
+import { getSessionUser, isPasswordChangeEnforced } from "@/lib/authz";
+import { isMaisterError } from "@/lib/errors";
+import { changeOwnLocalPassword } from "@/lib/users";
 
 const log = pino({
   name: "action-change-password",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-const { users } = schema;
-
-function db(): NodePgDatabase<typeof schema> {
-  return getDb();
-}
 
 const passwordSchema = z.string().min(12);
 
@@ -34,11 +24,16 @@ export async function changePassword(
 ): Promise<ChangePasswordState> {
   const user = await getSessionUser();
 
-  if (!user) {
+  if (!user || user.accountStatus !== "active") {
     return { error: "unauthenticated" };
   }
 
-  if (user.accountStatus !== "active") {
+  if (!isPasswordChangeEnforced(user)) {
+    log.warn(
+      { userId: user.id },
+      "[FIX:change-password-guard] no local password rotation is currently required",
+    );
+
     return { error: "unauthenticated" };
   }
 
@@ -53,12 +48,19 @@ export async function changePassword(
     return { error: "weak" };
   }
 
-  const passwordHash = await hashPassword(password);
+  try {
+    await changeOwnLocalPassword(user.id, password);
+  } catch (err) {
+    if (isMaisterError(err) && err.code === "PRECONDITION") {
+      log.warn(
+        { userId: user.id, reason: err.details?.reason },
+        "[FIX:change-password-guard] refused forced password change for OIDC-only or local-auth-disabled account",
+      );
 
-  await db()
-    .update(users)
-    .set({ passwordHash, mustChangePassword: false })
-    .where(eq(users.id, user.id));
+      return { error: "unauthenticated" };
+    }
+    throw err;
+  }
 
   log.info({ userId: user.id }, "password changed; must_change cleared");
 

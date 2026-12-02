@@ -4,6 +4,11 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { typedErrorResponse } from "@/lib/api/admin-error-response";
+import {
+  isLocalLoginEnabled,
+  isLocalRegistrationEnabled,
+} from "@/lib/auth/config";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { registerPendingUser } from "@/lib/users";
 
@@ -18,19 +23,16 @@ const registerBodySchema = z.object({
   password: z.string().min(12),
 });
 
-function statusForCode(code: string): number {
-  if (code === "CONFLICT") return 409;
-  if (code === "CONFIG") return 422;
-
-  return 500;
+function isRegisterErrorReason(
+  code: string,
+  reason: unknown,
+): reason is "local_registration_disabled" {
+  return code === "UNAUTHORIZED" && reason === "local_registration_disabled";
 }
 
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: statusForCode(err.code) },
-    );
+    return typedErrorResponse(err, isRegisterErrorReason);
   }
 
   log.error(
@@ -55,6 +57,16 @@ async function parseJson(req: NextRequest): Promise<unknown> {
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  if (!isLocalLoginEnabled() || !isLocalRegistrationEnabled()) {
+    log.warn("local registration rejected: disabled by auth configuration");
+
+    return errorResponse(
+      new MaisterError("UNAUTHORIZED", "Local registration is disabled", {
+        details: { reason: "local_registration_disabled" },
+      }),
+    );
+  }
+
   const body = await parseJson(req).catch(errorResponse);
 
   if (body instanceof NextResponse) {

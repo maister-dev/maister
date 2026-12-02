@@ -2,12 +2,19 @@ import "server-only";
 
 import type { ProjectRole } from "@/lib/db/schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { ProjectMemberErrorReason } from "@/lib/project-member-error";
 
 import { randomUUID } from "node:crypto";
 
 import { and, asc, eq, ilike, notInArray, or } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  findProviderById,
+  isActiveSyncOnLoginProvider,
+  isSyncOnLoginProvider,
+  loadAuthConfig,
+} from "@/lib/auth/config";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -33,6 +40,9 @@ export interface ProjectMemberRow {
   role: ProjectRole;
   createdAt: Date;
   addedBy: string | null;
+  managedByProvider: string | null;
+  managedByProviderName: string | null;
+  isIdpManaged: boolean;
 }
 
 export interface MemberCandidate {
@@ -75,13 +85,26 @@ export async function listProjectMembers(
       role: projectMembers.role,
       createdAt: projectMembers.createdAt,
       addedBy: projectMembers.addedBy,
+      managedByProvider: projectMembers.managedByProvider,
     })
     .from(projectMembers)
     .innerJoin(users, eq(users.id, projectMembers.userId))
     .where(eq(projectMembers.projectId, projectId))
     .orderBy(asc(projectMembers.createdAt));
 
-  return rows;
+  const authConfig = loadAuthConfig();
+
+  return rows.map((row) => {
+    const provider = row.managedByProvider
+      ? findProviderById(authConfig, row.managedByProvider)
+      : undefined;
+
+    return {
+      ...row,
+      managedByProviderName: provider?.name ?? row.managedByProvider,
+      isIdpManaged: isSyncOnLoginProvider(authConfig, row.managedByProvider),
+    };
+  });
 }
 
 export async function searchMemberCandidates(
@@ -165,9 +188,53 @@ export async function changeProjectMemberRole(
   // the row off `expectedRole`, so this matches 0 rows and surfaces as CONFLICT
   // instead of silently clobbering the other admin's write.
   await db().transaction(async (tx) => {
+    const existing = await tx
+      .select({
+        id: projectMembers.id,
+        managedByProvider: projectMembers.managedByProvider,
+      })
+      .from(projectMembers)
+      .where(
+        and(
+          eq(projectMembers.id, memberId),
+          eq(projectMembers.projectId, projectId),
+        ),
+      )
+      .for("update");
+
+    if (
+      existing[0] &&
+      isActiveSyncOnLoginProvider(existing[0].managedByProvider)
+    ) {
+      log.warn(
+        {
+          projectId,
+          memberId,
+          managedByProvider: existing[0].managedByProvider,
+          reason: "project_member_idp_managed",
+        },
+        "[project-members.changeProjectMemberRole] refused IdP-managed membership edit",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        "Project membership is managed by an active identity provider",
+        {
+          details: {
+            reason:
+              "project_member_idp_managed" satisfies ProjectMemberErrorReason,
+          },
+        },
+      );
+    }
+
     const updated = await tx
       .update(projectMembers)
-      .set({ role, updatedBy: actorId, updatedAt: new Date() })
+      .set({
+        role,
+        managedByProvider: null,
+        updatedBy: actorId,
+        updatedAt: new Date(),
+      })
       .where(
         and(
           eq(projectMembers.id, memberId),
@@ -208,6 +275,45 @@ export async function removeProjectMember(
   // re-roled or removed it first, the role predicate matches 0 rows and we
   // surface CONFLICT rather than silently dropping a row that changed underneath.
   await db().transaction(async (tx) => {
+    const existing = await tx
+      .select({
+        id: projectMembers.id,
+        managedByProvider: projectMembers.managedByProvider,
+      })
+      .from(projectMembers)
+      .where(
+        and(
+          eq(projectMembers.id, memberId),
+          eq(projectMembers.projectId, projectId),
+        ),
+      )
+      .for("update");
+
+    if (
+      existing[0] &&
+      isActiveSyncOnLoginProvider(existing[0].managedByProvider)
+    ) {
+      log.warn(
+        {
+          projectId,
+          memberId,
+          managedByProvider: existing[0].managedByProvider,
+          reason: "project_member_idp_managed",
+        },
+        "[project-members.removeProjectMember] refused IdP-managed membership removal",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        "Project membership is managed by an active identity provider",
+        {
+          details: {
+            reason:
+              "project_member_idp_managed" satisfies ProjectMemberErrorReason,
+          },
+        },
+      );
+    }
+
     const removed = await tx
       .delete(projectMembers)
       .where(

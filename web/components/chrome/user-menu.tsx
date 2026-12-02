@@ -7,6 +7,7 @@ import { UserMenuPopover } from "@/components/chrome/user-menu-popover";
 import { signOutUser } from "@/app/(app)/account/actions";
 
 export interface NavUser {
+  canChangePassword?: boolean;
   email: string;
   initials: string;
   name: string;

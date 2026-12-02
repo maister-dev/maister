@@ -21,7 +21,7 @@ account actions (change password, sign out); admin destinations live in the
 
 - **Logo** → `/` (the Desk — "home"; ADR-172 D3).
 - **Breadcrumb** → `~/projects` plus the per-screen crumb.
-- **User menu** opens a labeled account popover with settings, password, and
+- **User menu** opens a labeled account popover with settings, password (hidden for OIDC-only accounts or when local login is disabled; Implemented — [ADR-231](../../decisions/adr-231.md)), and
   sign-out actions. Escape closes it and restores focus to the trigger.
 - **Locale / theme** toggles act in place (cookie / class), no navigation.
 - **Mobile rail trigger (Implemented):** below `md`, an icon button opens the
@@ -92,8 +92,10 @@ mount.
 
 ## States
 
-Authenticated only (the `(app)` group redirects unauthenticated requests to
-`/login`); the user menu is omitted when no session user is present.
+Authenticated only (`web/proxy.ts` redirects unauthenticated requests to
+`/login`, and the `(app)` layout routes revoked/inactive/missing sessions
+through `/api/auth/session-invalidated?reason=...`); the user menu is omitted
+when no session user is present.
 
 ## Data & APIs
 

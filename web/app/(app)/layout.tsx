@@ -23,7 +23,12 @@ import { ProjectRail } from "@/components/product-workspace/project-rail";
 import { WorkspaceRail } from "@/components/product-workspace/workspace-rail";
 import { summarizeAdapterReadiness } from "@/lib/acp-runners/readiness-summary";
 import { loadRunnerReadinessRows } from "@/lib/acp-runners/runner-readiness-rows";
-import { getSessionUser } from "@/lib/authz";
+import { getPublicAuthConfig } from "@/lib/auth/config";
+import {
+  canChangeLocalPassword,
+  getSessionUser,
+  isPasswordChangeEnforced,
+} from "@/lib/authz";
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { readLibrarianIndicator } from "@/lib/librarian/view";
@@ -61,13 +66,22 @@ export default async function AppLayout({
   // here misses nothing the page could be stale about.
   const renderedAt = readServerClockMs();
   const sessionUser = await getSessionUser();
+  const publicAuth = getPublicAuthConfig();
 
-  if (sessionUser && sessionUser.accountStatus !== "active") {
-    redirect("/login");
+  if (!sessionUser) {
+    const reason = publicAuth.providers.length > 0 ? "session_revoked" : "none";
+
+    redirect(`/api/auth/session-invalidated?reason=${reason}`);
   }
 
-  // Force a password change before any app access (seeded admin / admin-reset).
-  if (sessionUser?.mustChangePassword) {
+  if (sessionUser.accountStatus !== "active") {
+    const reason =
+      sessionUser.accountStatus === "disabled" ? "disabled" : "pending";
+
+    redirect(`/api/auth/session-invalidated?reason=${reason}`);
+  }
+
+  if (isPasswordChangeEnforced(sessionUser)) {
     redirect("/change-password");
   }
   const mode = sessionUser ? await getWorkspaceMode(sessionUser.id) : undefined;
@@ -136,6 +150,7 @@ export default async function AppLayout({
         name: sessionUser.name ?? sessionUser.email ?? "you",
         email: sessionUser.email ?? "",
         role: sessionUser.role,
+        canChangePassword: canChangeLocalPassword(sessionUser),
         initials: initialsOf(
           sessionUser.name ?? null,
           sessionUser.email ?? null,

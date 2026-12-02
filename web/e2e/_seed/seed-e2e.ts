@@ -51,6 +51,7 @@ type SeedAdapterId = "claude" | "codex" | "gemini" | "opencode" | "mimo";
 const ADMIN_EMAIL = "e2e-admin@maister.local";
 const ADMIN_PASSWORD = "E2eReview!pass1";
 const MUST_CHANGE_EMAIL = "e2e-must-change@maister.local";
+const MUST_CHANGE_I18N_EMAIL = "e2e-must-change-i18n@maister.local";
 const MUST_CHANGE_PASSWORD = "E2eMustChange!pass1";
 const PENDING_EMAIL = "e2e-pending@maister.local";
 const PENDING_PASSWORD = "E2ePending!pass1";
@@ -7464,6 +7465,16 @@ async function seedPlatformAgentsFixture(
   // page's "Run agent" picker. `resolveEffectiveAgentDefinition` then reads
   // the definition through the consuming project's attachment.
   const agentsPkgInstallId = randomUUID();
+  const agentsPkgManifest = {
+    spec: { schemaVersion: 1, name: "e2e-agents-pkg" },
+    inventory: {
+      skills: [],
+      agents: [],
+      platformAgents: [helperPath, auditorPath].map((file) =>
+        path.basename(file, ".md"),
+      ),
+    },
+  };
 
   await pool.query(
     `DELETE FROM project_package_attachments WHERE package_name = 'e2e-agents-pkg'`,
@@ -7476,9 +7487,9 @@ async function seedPlatformAgentsFixture(
        (id, source_url, name, version_label, resolved_revision, manifest,
         manifest_digest, installed_path, package_status, trust_status)
      VALUES ($1, 'github.com/maister/e2e-agents-pkg', 'e2e-agents-pkg',
-             'v1.0.0', 'rev-e2e-agents', '{}'::jsonb, 'digest', $2,
+             'v1.0.0', 'rev-e2e-agents', $2::jsonb, 'digest', $3,
              'Installed', 'trusted')`,
-    [agentsPkgInstallId, agentsRoot],
+    [agentsPkgInstallId, JSON.stringify(agentsPkgManifest), agentsRoot],
   );
 
   const pinAgentsPkg = async (projectId: string): Promise<void> => {
@@ -8726,6 +8737,7 @@ async function main(): Promise<void> {
       [
         ADMIN_EMAIL,
         MUST_CHANGE_EMAIL,
+        MUST_CHANGE_I18N_EMAIL,
         PENDING_EMAIL,
         DISABLED_EMAIL,
         MEMBER_EMAIL,
@@ -8749,6 +8761,14 @@ async function main(): Promise<void> {
       email: MUST_CHANGE_EMAIL,
       password: MUST_CHANGE_PASSWORD,
       name: "E2E Must Change",
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: true,
+    });
+    const mustChangeI18n = await insertUser(pool, {
+      email: MUST_CHANGE_I18N_EMAIL,
+      password: MUST_CHANGE_PASSWORD,
+      name: "E2E Must Change I18n",
       role: "member",
       accountStatus: "active",
       mustChangePassword: true,
@@ -8832,6 +8852,22 @@ async function main(): Promise<void> {
       task: {
         title: "Acceptance backlog launch",
         prompt: "Exercise supervisor readiness gating.",
+        status: "Backlog",
+        stage: "Backlog",
+      },
+      hitl: true,
+    });
+    // The artifact browser scenario archives its source project. Give it a
+    // separate project so concurrent board reads keep their normal authority.
+    const productArtifactSlug = "e2e-product-artifact-review";
+    const productArtifactReview = await seedLaunchableProjectFixture(pool, {
+      slug: productArtifactSlug,
+      projectName: "E2E Product Artifact Review",
+      userId: admin.id,
+      repoPath: path.join(RUNTIME_ROOT, "repos", productArtifactSlug),
+      task: {
+        title: "Artifact review source",
+        prompt: "Exercise product artifact sharing and access.",
         status: "Backlog",
         stage: "Backlog",
       },
@@ -9054,6 +9090,7 @@ You answer when summoned by an @mention.
       users: {
         admin,
         mustChange,
+        mustChangeI18n,
         pending,
         disabled,
         member,
@@ -9071,6 +9108,7 @@ You answer when summoned by an @mention.
         workbenchGit,
         m12,
         board,
+        productArtifactReview,
         humanAsk,
         scratch,
         registration,

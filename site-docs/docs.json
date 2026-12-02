@@ -83,6 +83,8 @@
             "pages": [
               "administration/runners-and-models",
               "administration/users-tokens-and-access",
+              "administration/oidc-and-sso",
+              "administration/oidc-providers",
               "administration/mcp-and-secrets",
               "administration/scheduler-and-platform-agents",
               "administration/project-platform-agents",
@@ -179,6 +181,8 @@
             "pages": [
               "ru/administration/runners-and-models",
               "ru/administration/users-tokens-and-access",
+              "ru/administration/oidc-and-sso",
+              "ru/administration/oidc-providers",
               "ru/administration/mcp-and-secrets",
               "ru/administration/scheduler-and-platform-agents",
               "ru/administration/project-platform-agents",

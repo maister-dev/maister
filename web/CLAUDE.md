@@ -12,7 +12,7 @@ Read the [root operating rules](../CLAUDE.md) and the [Next.js instructions](AGE
 
 - Use [lib/authz.ts](lib/authz.ts) for the current account and named project/global actions. Auth.js provides the user ID. The guard reads the current account, role and password-change state from Postgres. A page redirect or hidden navigation item is insufficient authorization for a server operation.
 - Derive a resource's owning project from server records before checking the action. `readBoard` and `readRepoFiles` grant different access. Company-owned work uses the corresponding company action and current source-access checks. Check the owning service for the authority required to disclose content or perform a mutation. [Identity and access](../docs/system-analytics/identity-access.md)
-- Keep shared Auth.js configuration in `auth.config.ts`. The Node integration in `auth.ts` owns the credentials provider, adapter and DB-backed token refresh. [Auth.js configuration](auth.config.ts)
+- Keep the shared Auth.js JWT configuration in `auth.config.ts`. The Node integration in `auth.ts` owns credentials and configured OIDC and GitHub providers, identity reconciliation, and DB-backed session refresh. The browser session carries an opaque reference when federated logout needs a provider token. [Auth.js configuration](auth.config.ts) · [Federation contract](../docs/system-analytics/oidc-federation.md)
 
 ## Localization and theme
 

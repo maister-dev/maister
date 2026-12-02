@@ -12,12 +12,18 @@ import { XMarkIcon } from "@heroicons/react/24/outline";
 import { Button } from "@/components/ui/button";
 import { ModalSurface } from "@/components/ui/modal";
 import { SelectField } from "@/components/ui/select-field";
+import { StatusChip } from "@/components/ui/status-chip";
 import { TextField } from "@/components/ui/text-field";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
+import { isProjectMemberErrorReason } from "@/lib/project-member-error";
 
 export interface ProjectMemberSerialised {
   addedBy: string | null;
   createdAt: string;
   email: string;
+  isIdpManaged?: boolean;
+  managedByProvider?: string | null;
+  managedByProviderName?: string | null;
   memberId: string;
   name: string | null;
   role: ProjectRole;
@@ -61,6 +67,7 @@ function RemoveDialog({
   onSaved,
 }: RemoveDialogProps): ReactElement {
   const t = useTranslations("projectMembers");
+  const tErrors = useTranslations("apiErrors");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,16 +82,14 @@ function RemoveDialog({
       );
 
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as {
-          code?: string;
-          message?: string;
-        } | null;
-        const code = body?.code;
+        const body = await readApiErrorBody(res);
 
-        if (code === "CONFLICT") {
+        if (isProjectMemberErrorReason(body?.code, body?.details?.reason)) {
+          setError(t("idpManagedError"));
+        } else if (body?.code === "CONFLICT") {
           setError(t("staleConflict"));
         } else {
-          setError(body?.message ?? t("lastError"));
+          setError(apiErrorText(body, tErrors));
         }
 
         return;
@@ -92,8 +97,8 @@ function RemoveDialog({
 
       onSaved();
       onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("lastError"));
+    } catch {
+      setError(t("lastError"));
     } finally {
       setBusy(false);
     }
@@ -168,6 +173,7 @@ function RoleDialog({
   onSaved,
 }: RoleDialogProps): ReactElement {
   const t = useTranslations("projectMembers");
+  const tErrors = useTranslations("apiErrors");
   const [role, setRole] = useState<ProjectRole>(member.role);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -193,16 +199,14 @@ function RoleDialog({
       );
 
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as {
-          code?: string;
-          message?: string;
-        } | null;
-        const code = body?.code;
+        const body = await readApiErrorBody(res);
 
-        if (code === "CONFLICT") {
+        if (isProjectMemberErrorReason(body?.code, body?.details?.reason)) {
+          setError(t("idpManagedError"));
+        } else if (body?.code === "CONFLICT") {
           setError(t("staleConflict"));
         } else {
-          setError(body?.message ?? t("lastError"));
+          setError(apiErrorText(body, tErrors));
         }
 
         return;
@@ -210,8 +214,8 @@ function RoleDialog({
 
       onSaved();
       onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("lastError"));
+    } catch {
+      setError(t("lastError"));
     } finally {
       setBusy(false);
     }
@@ -309,6 +313,7 @@ interface AddDialogProps {
 
 function AddDialog({ slug, onClose, onSaved }: AddDialogProps): ReactElement {
   const t = useTranslations("projectMembers");
+  const tErrors = useTranslations("apiErrors");
   const [q, setQ] = useState("");
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [selected, setSelected] = useState<Candidate | null>(null);
@@ -357,18 +362,12 @@ function AddDialog({ slug, onClose, onSaved }: AddDialogProps): ReactElement {
       });
 
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as {
-          code?: string;
-          message?: string;
-        } | null;
-        const code = body?.code;
+        const body = await readApiErrorBody(res);
 
-        if (code === "CONFLICT") {
+        if (body?.code === "CONFLICT") {
           setError(t("alreadyMember"));
-        } else if (code === "PRECONDITION") {
-          setError(body?.message ?? t("lastError"));
         } else {
-          setError(body?.message ?? t("lastError"));
+          setError(apiErrorText(body, tErrors));
         }
 
         return;
@@ -376,8 +375,8 @@ function AddDialog({ slug, onClose, onSaved }: AddDialogProps): ReactElement {
 
       onSaved();
       onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("lastError"));
+    } catch {
+      setError(t("lastError"));
     } finally {
       setBusy(false);
     }
@@ -590,14 +589,43 @@ export function ProjectMembersPanel({
                     </div>
                   </td>
                   <td className="px-4 py-3.5">
-                    <span
-                      className={clsx(
-                        badgeBase,
-                        "border-line bg-ivory text-ink-2",
-                      )}
-                    >
-                      {roleLabel(t, m.role)}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={clsx(
+                          badgeBase,
+                          "border-line bg-ivory text-ink-2",
+                        )}
+                      >
+                        {roleLabel(t, m.role)}
+                      </span>
+                      {m.isIdpManaged && m.managedByProvider
+                        ? (() => {
+                            const providerLabel =
+                              m.managedByProviderName ?? m.managedByProvider;
+                            const hintText = t("idpManagedHint", {
+                              provider: providerLabel,
+                            });
+
+                            return (
+                              <>
+                                <StatusChip
+                                  data-testid="idp-managed-badge"
+                                  title={hintText}
+                                  tone="info"
+                                >
+                                  {t("idpSynced", { provider: providerLabel })}
+                                </StatusChip>
+                                <span
+                                  className="sr-only"
+                                  id={`idp-hint-${m.memberId}`}
+                                >
+                                  {hintText}
+                                </span>
+                              </>
+                            );
+                          })()
+                        : null}
+                    </div>
                   </td>
                   <td
                     suppressHydrationWarning
@@ -611,8 +639,23 @@ export function ProjectMembersPanel({
                     <td className="px-5 py-3.5 text-right">
                       <div className="flex items-center justify-end gap-2">
                         <Button
+                          aria-describedby={
+                            m.isIdpManaged && m.managedByProvider
+                              ? `idp-hint-${m.memberId}`
+                              : undefined
+                          }
                           aria-label={`${t("changeRole")} · ${m.name ?? m.email}`}
+                          disabled={Boolean(m.isIdpManaged)}
                           size="sm"
+                          title={
+                            m.isIdpManaged && m.managedByProvider
+                              ? t("idpManagedHint", {
+                                  provider:
+                                    m.managedByProviderName ??
+                                    m.managedByProvider,
+                                })
+                              : undefined
+                          }
                           type="button"
                           variant="secondary"
                           onClick={() => setEditingRole(m)}
@@ -620,8 +663,23 @@ export function ProjectMembersPanel({
                           {t("changeRole")}
                         </Button>
                         <Button
+                          aria-describedby={
+                            m.isIdpManaged && m.managedByProvider
+                              ? `idp-hint-${m.memberId}`
+                              : undefined
+                          }
                           aria-label={`${t("remove")} · ${m.name ?? m.email}`}
+                          disabled={Boolean(m.isIdpManaged)}
                           size="sm"
+                          title={
+                            m.isIdpManaged && m.managedByProvider
+                              ? t("idpManagedHint", {
+                                  provider:
+                                    m.managedByProviderName ??
+                                    m.managedByProvider,
+                                })
+                              : undefined
+                          }
                           type="button"
                           variant="danger-soft"
                           onClick={() => setRemoving(m)}

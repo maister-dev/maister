@@ -139,7 +139,9 @@ Migration `web/lib/db/migrations/0004_petite_gamora.sql` added `users`,
 | Table                                  | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Cascades from                                                                                                                                     |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `users`                                | Authenticated users. `email` UNIQUE. `role` global: `admin\|member\|viewer`; `account_status` controls login eligibility.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | (root)                                                                                                                                            |
-| `accounts`                             | Auth.js OAuth account links (Drizzle adapter contract).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `users.id`                                                                                                                                        |
+| `accounts`                             | External OIDC/OAuth2 provider account links managed by `oidc-sync.ts` with AES-256-GCM encrypted tokens (`0430`, ADR-231).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `users.id`                                                                                                                                        |
+| `oidc_logout_revocations`              | Durable OIDC Back-Channel Logout 1.0 session revocation ledger pruned by `system_sweep` (`0430`, ADR-231).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | (root)                                                                                                                                            |
+| `oidc_logout_jti_cache`                | Single-use `(provider, jti)` replay guard for Back-Channel Logout tokens pruned by `system_sweep` (`0430`, ADR-231).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | (root)                                                                                                                                            |
 | `sessions`                             | Auth.js session tokens.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `users.id`                                                                                                                                        |
 | `verification_tokens`                  | Auth.js email-verification tokens. PK `(identifier, token)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | (root)                                                                                                                                            |
 | `project_members`                      | Per-project role assignments. UNIQUE `(project_id, user_id)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `projects.id`, `users.id`                                                                                                                         |
@@ -284,6 +286,9 @@ preparation evidence and the supervisor owns the verified cache files.
   accountStatusUpdatedAt?,
   accountStatusUpdatedBy?,
   mustChangePassword: boolean,    // DEFAULT false; true forces a password change
+  lastLoginAt?,                   // last successful sign-in timestamp
+  roleManagedByProvider?,         // (Implemented, 0430, ADR-231) nullable provider id owning global role under sync_on_login
+  lastAuthProvider?,              // (Implemented, 0430, ADR-231) "credentials" or external provider id
   createdAt,
   createdBy?,                     // audit (M-admin-surface, ADR-062) web-tier identity that created the row
   updatedAt?,                     // audit (M-admin-surface, ADR-062) last admin edit timestamp
@@ -299,8 +304,8 @@ all edit surfaces (Implemented, ADR-062).
 
 **(Implemented, ADR-062 — hard-delete policy.)** Hard-delete of a `users` row is
 permitted only when ALL of the following hold: `accountStatus = 'pending'`, the
-user has never completed a sign-in (no `sessions` row and `emailVerified IS
-NULL`), and there are no referencing rows in `runs` (`created_by_user_id`),
+user has never completed a sign-in (`lastLoginAt IS NULL` and no `sessions`
+row), and there are no referencing rows in `runs` (`created_by_user_id`),
 `scratch_runs` (`created_by_user_id`), `node_attempts` (`owner_user_id`),
 `actor_identities` (`user_id`), `project_tokens` (`created_by`,
 `owner_user_id`), `tasks` (`created_by_user_id`),
@@ -326,19 +331,73 @@ the user to `/change-password` until they set a new password (cleared by the
 
 ## `accounts`
 
-(Introduced with the auth layer — Drizzle adapter contract for Auth.js v5.)
+(Introduced with the auth layer; upgraded in `0430_oidc_provider_support`, **Implemented — ADR-231**.)
 
 ```ts
 {
-  userId,                         // FK -> users.id (cascade)
+  userId,                         // FK -> users.id (cascade); indexed (accounts_user_id_idx)
   type, provider, providerAccountId,   // PK (provider, providerAccountId)
-  refresh_token?, access_token?, expires_at?,
-  token_type?, scope?, id_token?, session_state?
+  refresh_token?, access_token?, expires_at?, // tokens stored as AES-256-GCM enc:v1:... ciphertext
+  token_type?, scope?, id_token?, session_state?,
+  issuer?,                        // canonical OIDC issuer URL (null for GitHub OAuth2)
+  providerEmail?,                 // last lowercase email asserted by provider
+  providerUsername?,              // preferred_username / GitHub login
+  lastSyncedAt?,                  // last OIDC/OAuth2 reconciliation timestamp
+  syncedClaimsSummary?            // bounded jsonb {globalRoles, projectMappings, groups}
 }
 ```
 
-Stores OAuth provider account links. MAIster ships credentials-only auth;
-this table is populated by Auth.js when OAuth providers are added (Phase 2).
+Stores external OIDC/OAuth2 provider account links managed transactionally by `web/lib/auth/oidc-sync.ts`. Raw provider tokens are encrypted at rest with AES-256-GCM and row+field AAD (`web/lib/auth/token-crypto.ts`).
+
+## `oidc_logout_revocations`
+
+**(Implemented — migration `0430_oidc_provider_support`, ADR-231.)** Durable OIDC Back-Channel Logout 1.0 revocation ledger checked on live OIDC sessions and pruned past `expires_at` by `system_sweep`.
+
+```ts
+{
+  id,                             // PK UUID
+  provider,                       // configured OIDC provider id
+  providerAccountId?,             // OIDC sub (nullable if sid set)
+  oidcSid?,                       // OIDC sid (nullable if sub set)
+  revokedBefore,                  // timestamptz cutoff compared against sessionIssuedAtMs
+  expiresAt,                      // now() + 31 days (> 30d JWT maxAge; set by oidc-backchannel-logout.ts)
+  createdAt
+}
+```
+
+CHECK `oidc_logout_revocations_target_check` enforces `(provider_account_id IS NOT NULL OR oidc_sid IS NOT NULL)`.
+
+## `oidc_logout_jti_cache`
+
+**(Implemented — migration `0430_oidc_provider_support`, ADR-231.)** Single-use `(provider, jti)` replay guard for OIDC Back-Channel Logout tokens; pruned past `expires_at` by `system_sweep`.
+
+```ts
+{
+  provider,                       // PK (provider, jti)
+  jti,
+  expiresAt
+}
+```
+
+## `oidc_logout_hints`
+
+Migration `0431_oidc_logout_hints` adds per-session encrypted ID-token hints for
+RP-Initiated Logout. The composite account foreign key cascades when the
+account is removed. The sign-out handler consumes an unexpired hint only when
+its session handle and owner match. `system_sweep` prunes expired rows using
+`oidc_logout_hints_expires_idx`.
+
+```ts
+{
+  id,                             // UUID primary key, opaque session handle
+  userId,
+  provider,
+  providerAccountId,              // (provider, providerAccountId) -> accounts
+  issuer,
+  encryptedIdToken,               // AES-256-GCM, bound to handle and owner
+  expiresAt                       // 31 days after sign-in
+}
+```
 
 ## `sessions`
 
@@ -374,6 +433,7 @@ this table is populated by Auth.js when OAuth providers are added (Phase 2).
   projectId,                      // FK -> projects.id (cascade)
   userId,                         // FK -> users.id (cascade)
   role: 'owner' | 'admin' | 'member' | 'viewer',
+  managedByProvider?,             // (Implemented, 0430, ADR-231) NULL = manual, providerId = OIDC-synced
   createdAt,
   addedBy?,                       // audit (M-admin-surface, ADR-062) web-tier identity that added the member
   updatedAt?,                     // audit (M-admin-surface, ADR-062) last role-change timestamp
@@ -5509,7 +5569,13 @@ Created via Drizzle:
 
 | Table                       | Index                                            | Columns                                                                              | Purpose                                                                                                                                                                          |
 | -----                       | -----                                            | -------                                                                              | -------                                                                                                                                                                          |
+| `accounts`                  | `accounts_user_id_idx`                           | `(userId)`                                                                           | **(ADR-231, migration 0430)** Fast lookup of linked external identity providers per user.                                                                                        |
 | `project_members`           | `project_members_user_idx`                       | `(userId)`                                                                           | Per-user project listing / authz lookups                                                                                                                                         |
+| `project_members`           | `project_members_managed_by_provider_idx`        | `(userId, managedByProvider)` PARTIAL WHERE `managed_by_provider IS NOT NULL`        | **(ADR-231, migration 0430)** Scoped OIDC project-membership sync and ownership release.                                                                                         |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_sid_idx`                | `(provider, oidcSid)` PARTIAL WHERE `oidc_sid IS NOT NULL`                           | **(ADR-231, migration 0430)** Per-session OIDC Back-Channel Logout revocation lookup.                                                                                            |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_sub_idx`                | `(provider, providerAccountId, revokedBefore)` PARTIAL WHERE `oidc_sid IS NULL`      | **(ADR-231, migration 0430)** Subject-wide (`sub`-only) Back-Channel Logout revocation lookup.                                                                                   |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_expires_idx`            | `(expiresAt)`                                                                        | **(ADR-231, migration 0430)** Bounded expiry pruning in `system_sweep`.                                                                                                          |
+| `oidc_logout_jti_cache`     | `oidc_logout_jti_cache_expires_idx`              | `(expiresAt)`                                                                        | **(ADR-231, migration 0430)** Bounded `jti` replay-cache pruning in `system_sweep`.                                                                                              |
 | `users`                     | `users_account_status_idx`                       | `(accountStatus)`                                                                    | Admin queue and status-filtered user management                                                                                                                                  |
 | `tasks`                     | `tasks_project_status_idx`                       | `(projectId, status)`                                                                | Board queries                                                                                                                                                                    |
 | `capability_records`        | `capability_records_project_kind_idx`            | `(projectId, kind, selectable)`                                                      | Scratch launch-options catalog lookup                                                                                                                                            |
@@ -5573,7 +5639,13 @@ Created via Drizzle:
 | `inbox_items`               | `inbox_items_recipient_idx`                      | `(recipientType, recipientId, readAt, createdAt DESC)`                               | **(ADR-083, Implemented)** Unread badge + inbox panel                                                                                                                            |
 | Table                       | Index                                            | Columns                                                                              | Purpose                                                                                                                                                                          |
 | -----                       | -----                                            | -------                                                                              | -------                                                                                                                                                                          |
+| `accounts`                  | `accounts_user_id_idx`                           | `(userId)`                                                                           | **(ADR-231, migration 0430)** Fast lookup of linked external identity providers per user.                                                                                        |
 | `project_members`           | `project_members_user_idx`                       | `(userId)`                                                                           | Per-user project listing / authz lookups                                                                                                                                         |
+| `project_members`           | `project_members_managed_by_provider_idx`        | `(userId, managedByProvider)` PARTIAL WHERE `managed_by_provider IS NOT NULL`        | **(ADR-231, migration 0430)** Scoped OIDC project-membership sync and ownership release.                                                                                         |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_sid_idx`                | `(provider, oidcSid)` PARTIAL WHERE `oidc_sid IS NOT NULL`                           | **(ADR-231, migration 0430)** Per-session OIDC Back-Channel Logout revocation lookup.                                                                                            |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_sub_idx`                | `(provider, providerAccountId, revokedBefore)` PARTIAL WHERE `oidc_sid IS NULL`      | **(ADR-231, migration 0430)** Subject-wide (`sub`-only) Back-Channel Logout revocation lookup.                                                                                   |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_expires_idx`            | `(expiresAt)`                                                                        | **(ADR-231, migration 0430)** Bounded expiry pruning in `system_sweep`.                                                                                                          |
+| `oidc_logout_jti_cache`     | `oidc_logout_jti_cache_expires_idx`              | `(expiresAt)`                                                                        | **(ADR-231, migration 0430)** Bounded `jti` replay-cache pruning in `system_sweep`.                                                                                              |
 | `users`                     | `users_account_status_idx`                       | `(accountStatus)`                                                                    | Admin queue and status-filtered user management                                                                                                                                  |
 | `tasks`                     | `tasks_project_status_idx`                       | `(projectId, status)`                                                                | Board queries                                                                                                                                                                    |
 | `capability_records`        | `capability_records_project_kind_idx`            | `(projectId, kind, selectable)`                                                      | Scratch launch-options catalog lookup                                                                                                                                            |

@@ -20,9 +20,13 @@ the project Members tab are shipped and covered by unit + integration tests.
 - **`project_members.role`** — `owner | admin | member | viewer`. `owner` confers
   no capability beyond `admin` in the current implementation; global admins are
   implicit owners of every project and are not required to have an explicit row.
-- **Audit columns (migration 0029)** — nullable `added_by` (FK to `users.id`,
+- **Audit columns (migration 0029)** — nullable `added_by` (text actor identity,
   set on insert), `updated_at` (timestamp, set on role change), `updated_by`
-  (FK to `users.id`, set on role change).
+  (text actor identity, set on role change).
+- **Provider-managed rows (Implemented — [ADR-231](../decisions/adr-231.md))** —
+  nullable `managed_by_provider` identifies OIDC-synced memberships; see
+  [`oidc-federation.md`](oidc-federation.md) for ownership isolation and
+  `project_member_idp_managed` refusal rules.
 - **`manageMembers` action** — the `PROJECT_ACTION_MIN` value is `admin`,
   meaning any member with `project_members.role >= admin` or a global admin
   may mutate the roster. Reads (`GET` list) require `viewer+`.
@@ -60,7 +64,7 @@ sequenceDiagram
         API-->>U: 403 UNAUTHORIZED
     end
     API->>DB: SELECT project_members JOIN users WHERE project_id=?<br/>no password_hash
-    API-->>U: 200 [{memberId, userId, name, email, role, addedAt, addedBy, updatedAt}]
+    API-->>U: 200 {members: [{memberId, userId, name, email, role, createdAt, addedBy, managedByProvider, managedByProviderName, isIdpManaged}]}
 ```
 
 ### Search add candidates (Implemented)
@@ -124,20 +128,20 @@ sequenceDiagram
     participant AZ as requireProjectAction(manageMembers)
     participant DB as Postgres
 
-    A->>API: PATCH {role}
+    A->>API: PATCH {role, expectedRole}
     API->>AZ: check active session + manageMembers
     alt unauthorized
         API-->>A: 403 UNAUTHORIZED
     end
-    API->>DB: SELECT project_members WHERE id=memberId AND project_id=projectId
-    alt not found (wrong project or deleted)
-        API-->>A: 404 not found
+    API->>DB: SELECT project_members WHERE id=memberId AND project_id=projectId FOR UPDATE
+    alt row managed by active sync_on_login IdP
+        API-->>A: 409 PRECONDITION (project_member_idp_managed)
     end
-    alt concurrent stale mutation (row version changed)
+    alt missing or expectedRole mismatch (stale mutation)
         API-->>A: 409 CONFLICT
     end
-    API->>DB: UPDATE project_members SET role=?, updated_by=actorId, updated_at=now()
-    API-->>A: 200
+    API->>DB: UPDATE project_members SET role=?, managed_by_provider=NULL, updated_by=actorId, updated_at=now()
+    API-->>A: 200 {ok: true}
 ```
 
 ### Remove member (Implemented)
@@ -147,24 +151,24 @@ Hard-removes the `project_members` row. No last-owner guard (D8).
 ```mermaid
 sequenceDiagram
     actor A as Admin (manageMembers)
-    participant API as DELETE /api/projects/{slug}/members/{memberId}
+    participant API as DELETE /api/projects/{slug}/members/{memberId}?expectedRole=
     participant AZ as requireProjectAction(manageMembers)
     participant DB as Postgres
 
-    A->>API: DELETE /api/projects/{slug}/members/{memberId}
+    A->>API: DELETE /api/projects/{slug}/members/{memberId}?expectedRole=member
     API->>AZ: check active session + manageMembers
     alt unauthorized
         API-->>A: 403 UNAUTHORIZED
     end
-    API->>DB: SELECT project_members WHERE id=memberId AND project_id=projectId
-    alt not found or wrong project
-        API-->>A: 404 not found
+    API->>DB: SELECT project_members WHERE id=memberId AND project_id=projectId FOR UPDATE
+    alt row managed by active sync_on_login IdP
+        API-->>A: 409 PRECONDITION (project_member_idp_managed)
     end
-    alt raced delete (already removed)
+    alt missing or expectedRole mismatch (raced delete/edit)
         API-->>A: 409 CONFLICT
     end
     API->>DB: DELETE project_members WHERE id=memberId
-    API-->>A: 204
+    API-->>A: 200 {ok: true}
 ```
 
 ## Expectations

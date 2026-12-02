@@ -309,7 +309,7 @@ sequenceDiagram
     API->>AZ: require active global admin
     AZ->>DB: SELECT live admin row
     API->>API: refuse self-disable or self-demotion
-    API->>DB: serialize role/status edits and check the active-admin count
+    API->>DB: serialize role/status edits and confirm another admin can sign in
     alt guard fails
         API-->>UI: 409 PRECONDITION
     end
@@ -323,8 +323,9 @@ sequenceDiagram
 ### Admin create user (Implemented)
 
 The admin creates a user account without requiring public registration.
-A temporary password is generated (or supplied), shown once in the response,
-and never logged. The account is forced to change it on first login.
+Local and hybrid deployments return an initial password once and require a
+password change on first sign-in. SSO-only deployments pre-provision the
+account without a local password and return `tempPassword: null`.
 
 ```mermaid
 sequenceDiagram
@@ -338,14 +339,18 @@ sequenceDiagram
     UI->>API: POST {name, email, role, status, password?}
     API->>AZ: require active global admin
     AZ->>DB: SELECT live admin row
+    alt local sign-in enabled
+        API->>API: hash supplied password or generate and hash one
+        API->>DB: INSERT user with password_hash and must_change_password=true
+    else SSO-only
+        API->>DB: INSERT user with password_hash=NULL and must_change_password=false
+    end
     alt duplicate email
         API-->>UI: 409 CONFLICT
+    else created
+        API-->>UI: 201 {id, tempPassword}
+        UI-->>A: show temporary password once when present, otherwise close the form
     end
-    API->>API: password? → use supplied (min 12)<br/>else auto-generate at MAISTER_TEMP_PASSWORD_LENGTH (default 12)
-    API->>API: bcrypt hash tempPassword
-    API->>DB: INSERT users SET password_hash, must_change_password=true,<br/>created_by=adminId, account_status=status
-    API-->>UI: 201 {id, tempPassword}
-    UI-->>A: show tempPassword once (never re-shown, never logged)
 ```
 
 ### Admin edit identity — name and email (Implemented)
@@ -406,7 +411,7 @@ memoized readers below.
 | Reader | Memo key | Bypass |
 | ------ | -------- | ------ |
 | `getDecisionsQueue` / `getDecisionsCount` (`web/lib/queries/decisions.ts`) | `(userId, role, projectId \|\| "", companyKey)` from `decisionsCacheKey`: `companyKey` is `"*"` for an absent `companyIds`, otherwise the JSON of the sorted unique ids (`[]` → `"[]"`) | explicit `client` argument |
-| `getSessionUser` and the Auth.js `jwt` callback (`web/lib/authz.ts`, `web/auth.ts`) | `getSessionUser` takes no argument, so its key is the render itself; the row lookup it shares with the `jwt` callback is keyed by the session user id (`loadUserCached`) | none; outside a render each call reads |
+| `getSessionUser` and the Auth.js `jwt` callback (`web/lib/authz.ts`, `web/auth.ts`, `web/lib/auth/revocation.ts`) | `getSessionUser` takes no argument, so its key is the render itself; the row lookup (`loadUserCached`) is keyed by the session user id and the OIDC Back-Channel Logout revocation check (`isOidcSessionRevokedCached`) is keyed by `(provider, oidcSub, oidcSid, sessionIssuedAtMs)` | none; outside a render each call reads |
 | `getVisibleProjects` / `getActionableProjectIds` (`web/lib/queries/visible-projects.ts`) | the positional arguments on the default-client path | explicit `client` argument |
 
 - **MEMO-01:** Calls whose scopes normalize to the same `decisionsCacheKey` MUST share one computation within a render.
@@ -419,15 +424,15 @@ memoized readers below.
 
 - Every protected app page and route handler MUST re-read the live `users` row before rendering; JWT claims (`role`, `mustChangePassword`) MUST NOT be treated as authority.
 - Role-gated server actions and route handlers MUST call `requireActiveSession()` before reading protected resources; non-active accounts are rejected with `ACCOUNT_INACTIVE`.
-- Public registration MUST create `users.role = 'member'` and `users.account_status = 'pending'`; credentials sign-in MUST reject `pending` and `disabled` accounts with a specific UI message.
-- Admin create (POST `/api/admin/users`) MUST set `must_change_password=true`; the temp password is returned only once in the 201 response body and MUST NEVER be logged or stored plain-text.
+- Public registration MUST be gated by `isLocalLoginEnabled() && isLocalRegistrationEnabled()` (`403 UNAUTHORIZED` `local_registration_disabled` when off); when enabled, it creates `users.role = 'member'` and `users.account_status = 'pending'`; credentials sign-in MUST reject `pending` and `disabled` accounts with a specific UI message.
+- Admin create (POST `/api/admin/users`) MUST set `must_change_password=true` and generate a one-time `tempPassword` when local login is enabled (in SSO-only mode, `password_hash=NULL`, `must_change_password=false`, `tempPassword=null`); `tempPassword` MUST NEVER be logged or stored plain-text.
 - `users.password_hash` MUST NEVER be returned by any API response.
 - `users.email` MUST be stored lowercase; admin edit and public registration both normalize before uniqueness check and upsert.
-- Admin mutations MUST NOT allow self-disable, self-demotion, or removing the last active global admin; each guard returns `PRECONDITION` (409).
+- Admin mutations MUST reject self-disable, self-demotion, and removing the last active global admin with a configured sign-in path. They also refuse active IdP-managed role edits (`admin_user_role_idp_managed`), password or forced rotation for OIDC-only accounts (`admin_user_password_idp_managed`), and local password or rotation edits in SSO-only mode (`local_auth_disabled`). Each guard returns `PRECONDITION` (409).
 - Admin hard-delete is permitted ONLY when `account_status='pending'` AND `last_login_at IS NULL` AND no rows reference the user in `runs`, `scratch_runs`, `node_attempts`, `actor_identities`, `tasks`, `project_tokens.created_by`, `project_tokens.owner_user_id`, or `workspaces`; otherwise return `PRECONDITION`. `(Implemented)`
 - Every admin mutation (create/edit) MUST stamp `created_by` on insert and `updated_by` + `updated_at` on update. `(Implemented)`
-- A user with `users.must_change_password = true` MUST be redirected to `/change-password` by the app layout and blocked from role-gated APIs with `PASSWORD_CHANGE_REQUIRED`; the flag clears only after a valid password update.
-- `/account/password` MUST update only the signed-in user's `users.password_hash`; `/account` MUST update only `users.name`.
+- When local login is enabled (`MAISTER_AUTH_LOCAL_ENABLED=true`) and the user has a local password, `users.must_change_password = true` MUST redirect to `/change-password` from the app layout and `GET /api/auth/post-login` and block role-gated APIs with `PASSWORD_CHANGE_REQUIRED`. SSO-only mode rejects local session JWTs, allows external sessions through the interactive password gate, and preserves the stored rotation requirement so it applies again when local sign-in resumes.
+- `/account/password` MUST update only the signed-in user's `users.password_hash` (refusing `local_auth_disabled` and `oidc_only_account` with `PRECONDITION`); `/account` MUST update only `users.name`.
 - `GET/POST/DELETE /api/account/tokens` MUST operate only on the signed-in
   user's `project_tokens` rows where `project_id IS NULL`; project-bound tokens
   stay under project Integrations. (Implemented)
@@ -495,6 +500,7 @@ memoized readers below.
   [`../database-schema.md#sessions`](../database-schema.md#sessions),
   [`../database-schema.md#project_members`](../database-schema.md#project_members).
 - Project membership management: [`project-membership.md`](project-membership.md).
+- OIDC and OAuth2 federation (Implemented — [ADR-231](../decisions/adr-231.md)): [`oidc-federation.md`](oidc-federation.md).
 - Personal token behavior:
   [`external-operations.md`](external-operations.md),
   [`hitl.md`](hitl.md),

@@ -1983,11 +1983,11 @@ export default async function RunDetailLayout({
             : "outcomeReviewRequired",
       ),
     };
-  } else if (detail.continuation.reworkClaimAvailable) {
+  } else if (canAct && detail.continuation.reworkClaimAvailable) {
     nextAction = {
       label: t("handoff"),
       href: "#run-handoff",
-      reason: t(canAct ? "outcomeReworkClaimAvailable" : "outcomeReadOnly"),
+      reason: t("outcomeReworkClaimAvailable"),
     };
   } else if (detail.status === "Crashed" && !isOperational) {
     nextAction = {

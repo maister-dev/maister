@@ -1,12 +1,17 @@
 import type { NextAuthConfig } from "next-auth";
 import type { GlobalRole } from "@/lib/db/schema";
 
+import {
+  hasSameAuthOrigin,
+  sanitizeRelativeRedirect,
+} from "@/lib/auth/safe-redirect";
+
 const THIRTY_DAYS_SECONDS = 60 * 60 * 24 * 30;
 
 /**
  * Edge-safe Auth.js config shared by the Node `auth.ts` (which adds the
- * Drizzle adapter + Credentials provider) and the request `proxy.ts`.
- * Contains no DB/bcrypt imports so it can run in the proxy runtime.
+ * runtime providers and DB-refreshing JWT callback) and the request `proxy.ts`.
+ * Contains no DB/bcrypt/Node imports so it can run in the proxy runtime.
  */
 export const authConfig = {
   trustHost: true,
@@ -19,20 +24,46 @@ export const authConfig = {
   },
   providers: [],
   callbacks: {
+    redirect({ url, baseUrl }) {
+      if (url.startsWith("/")) {
+        return `${baseUrl}${sanitizeRelativeRedirect(url)}`;
+      }
+
+      try {
+        const target = new URL(url);
+        const base = new URL(baseUrl);
+
+        if (hasSameAuthOrigin(target, base)) {
+          return url;
+        }
+      } catch {
+        // Fall through to baseUrl for malformed targets.
+      }
+
+      return baseUrl;
+    },
     // Edge-safe JWT callback (no DB). Seeds claims from `user` at sign-in.
-    // The Node `auth.ts` overrides this with a DB-refreshing variant so role
-    // and mustChangePassword stay authoritative on every server request.
+    // The Node `auth.ts` overrides this with a DB-refreshing + OIDC revocation
+    // variant so role, status, and revocations stay authoritative on every request.
     jwt({ token, user }) {
       if (user) {
         const u = user as {
           id?: string;
           role?: GlobalRole;
           mustChangePassword?: boolean;
+          authProvider?: string;
+          oidcSub?: string;
+          oidcSid?: string;
+          sessionIssuedAtMs?: number;
         };
 
         token.id = u.id;
         token.role = u.role ?? "member";
         token.mustChangePassword = u.mustChangePassword ?? false;
+        token.authProvider = u.authProvider ?? "credentials";
+        token.oidcSub = u.oidcSub;
+        token.oidcSid = u.oidcSid;
+        token.sessionIssuedAtMs = u.sessionIssuedAtMs ?? Date.now();
       }
 
       return token;
@@ -42,6 +73,22 @@ export const authConfig = {
         session.user.id = (token.id as string) ?? session.user.id;
         session.user.role = (token.role as GlobalRole) ?? "member";
         session.user.mustChangePassword = Boolean(token.mustChangePassword);
+        session.user.authProvider =
+          typeof token.authProvider === "string"
+            ? token.authProvider
+            : "credentials";
+        if (typeof token.oidcSub === "string") {
+          session.user.oidcSub = token.oidcSub;
+        }
+        if (typeof token.oidcSid === "string") {
+          session.user.oidcSid = token.oidcSid;
+        }
+        if (typeof token.oidcLogoutHintId === "string") {
+          session.user.oidcLogoutHintId = token.oidcLogoutHintId;
+        }
+        if (typeof token.sessionIssuedAtMs === "number") {
+          session.user.sessionIssuedAtMs = token.sessionIssuedAtMs;
+        }
       }
 
       return session;

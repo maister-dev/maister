@@ -1081,3 +1081,17 @@ Rework claim on `Failed` and `Crashed` Flow nodes introduces **no new `MaisterEr
 | `422 CONFIG` | Invalid body or cursor, unsupported release topology, or a repository-source request outside the supported bounds. |
 
 The full preconditions and recovery actions are defined in [Spaces analytics](system-analytics/multi-project-spaces.md#authority-lock-order-and-refusal-contract), [discussion analytics](system-analytics/space-discussions.md#refusal-reason-taxonomy), and [coordinated release analytics](system-analytics/coordinated-release.md#refusal-reason-taxonomy).
+
+## OIDC and OAuth2 federation reasons (Implemented — ADR-231)
+
+OIDC/OAuth2 federation introduces **no new `MaisterError` code** (ADR-008 closed union). Route refusals reuse `UNAUTHORIZED` (403), `PRECONDITION` (409), and `CONFIG` (422/boot) with allow-listed `details.reason` tokens:
+
+| `details.reason` | Code / HTTP | Raised when | UI / Recovery action |
+| --- | --- | --- | --- |
+| `local_registration_disabled` | `UNAUTHORIZED` / 403 | `POST /api/auth/register` called while `MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED` resolves to `false`. | Sign in with a configured SSO provider or ask an administrator to enable local registration. |
+| `admin_user_role_idp_managed` | `PRECONDITION` / 409 | `PATCH /api/admin/users/{userId}` attempts to edit `role` while `users.role_managed_by_provider` names an active `sync_on_login` provider. | Update the user's role in the identity provider; admin role selector stays locked. |
+| `admin_user_password_idp_managed` | `PRECONDITION` / 409 | `PATCH /api/admin/users/{userId}` attempts to set `password` or `mustChangePassword` on an OIDC-only account (`password_hash IS NULL`). | Credentials are managed by the identity provider; password reset controls are hidden. |
+| `local_auth_disabled` | `PRECONDITION` / 409 | `PATCH /api/admin/users/{userId}` attempts a password or rotation edit for an account with a local password while local sign-in is disabled. | Password controls become available when local sign-in resumes. |
+| `project_member_idp_managed` | `PRECONDITION` / 409 | `PATCH` or `DELETE /api/projects/{slug}/members/{memberId}` targets a membership whose `managed_by_provider` names an active `sync_on_login` provider. | Update the user's group/role mapping in the identity provider; manual edit/remove controls are locked. |
+
+Full login-error vocabulary (`pending`, `disabled`, `domain_not_allowed`, `group_required`, `role_required`, `account_not_provisioned`, `link_conflict`, `email_unverified`, `email_conflict`, `email_missing`, `session_revoked`, `oidc_error`) and Back-Channel Logout `400`/`404` responses are defined in [OIDC federation analytics](system-analytics/oidc-federation.md#refusal-and-precondition-allow-list-implemented).

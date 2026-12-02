@@ -53,6 +53,7 @@ const promoteNextPendingMock = vi.hoisted(() => vi.fn());
 const runLibrarianTurnSweepMock = vi.hoisted(() => vi.fn());
 const runLibrarianRetentionMock = vi.hoisted(() => vi.fn());
 const reconcileAssignmentCancellationsMock = vi.hoisted(() => vi.fn());
+const pruneExpiredOidcLogoutRowsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/spaces/release-recovery", () => ({
   recoverExpiredReleaseClaims: vi.fn(async () => ({ scanned: 0, errors: [] })),
@@ -229,6 +230,9 @@ vi.mock("@/lib/notifications/digest-trigger", () => ({
 vi.mock("@/lib/gc/plain-agent-directory-gc", () => ({
   runPlainAgentDirectoryGcSweep: runPlainAgentDirectoryGcSweepMock,
 }));
+vi.mock("@/lib/auth/revocation", () => ({
+  pruneExpiredOidcLogoutRows: pruneExpiredOidcLogoutRowsMock,
+}));
 
 const workspaceSummary = {
   scanned: 0,
@@ -343,6 +347,11 @@ describe("scheduler system sweeps", () => {
     runPlainAgentDirectoryGcSweepMock
       .mockReset()
       .mockResolvedValue({ scanned: 0, removed: 0, missing: 0, failed: 0 });
+    pruneExpiredOidcLogoutRowsMock.mockReset().mockResolvedValue({
+      revocationsRemoved: 0,
+      jtisRemoved: 0,
+      hintsRemoved: 0,
+    });
     ensureLocalExecutionDataPlaneMock.mockReset().mockResolvedValue({
       status: "registered",
       host: { id: "11111111-1111-4111-8111-111111111111" },
@@ -526,6 +535,7 @@ describe("scheduler system sweeps", () => {
     expect(runAgentMaterializationCleanupSweepMock).toHaveBeenCalledTimes(1);
     expect(sweepEvaluationEvidenceMock).toHaveBeenCalledTimes(1);
     expect(runPlainAgentDirectoryGcSweepMock).toHaveBeenCalledTimes(1);
+    expect(pruneExpiredOidcLogoutRowsMock).toHaveBeenCalledWith(500);
     expect(runSweepTickMock).toHaveBeenCalledTimes(1);
     expect(runReconcileSweepMock).toHaveBeenCalledTimes(1);
     expect(ensureLocalExecutionDataPlaneMock).toHaveBeenCalledTimes(1);
@@ -841,5 +851,38 @@ describe("scheduler system sweeps", () => {
 
     expect(reconcileTerminalCostRollupsMock).toHaveBeenCalledTimes(1);
     expect(runMemoryIndexSweepMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("ADR-231: invokes pruneExpiredOidcLogoutRows and reports oidcLogoutCleanup in summary", async () => {
+    pruneExpiredOidcLogoutRowsMock.mockResolvedValueOnce({
+      revocationsRemoved: 4,
+      jtisRemoved: 2,
+      hintsRemoved: 3,
+    });
+
+    const { runSystemSweep } = await import("../system-sweeps");
+    const summary = await runSystemSweep();
+
+    expect(pruneExpiredOidcLogoutRowsMock).toHaveBeenCalledWith(500);
+    expect(summary.oidcLogoutCleanup).toEqual({
+      revocationsRemoved: 4,
+      jtisRemoved: 2,
+      hintsRemoved: 3,
+    });
+    expect(summary.errors).toEqual([]);
+  });
+
+  it("ADR-231: isolates pruneExpiredOidcLogoutRows errors into summary.errors without aborting the sweep", async () => {
+    pruneExpiredOidcLogoutRowsMock.mockRejectedValueOnce(
+      new Error("oidc prune boom"),
+    );
+
+    const { runSystemSweep } = await import("../system-sweeps");
+    const summary = await runSystemSweep();
+
+    expect(summary.oidcLogoutCleanup).toBeNull();
+    expect(summary.errors).toContainEqual(
+      expect.stringContaining("oidc prune boom"),
+    );
   });
 });

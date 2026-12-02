@@ -48,6 +48,7 @@ guide](docs/deployment.md) for service layout and selected-supervisor setup.
 | Host behavior, ACP adapters or readiness | [Supervisor entry](supervisor/src/main.ts), [HTTP routes](supervisor/src/http-api.ts), [adapter registry](supervisor/src/adapter-registry.ts) and [supervisor reference](docs/supervisor.md) |
 | Task admission, agents, specialist assignments or results | [Tasks](web/lib/tasks/), [agents](web/lib/agents/), [assignment store](web/lib/specialist-assignments/store.ts) and [result ledger](web/lib/run-results/) |
 | Knowledge, access or cross-project coordination | [Brain](web/lib/brain/), [company authority](web/lib/company/), [Librarian](web/lib/librarian/) and [Spaces](web/lib/spaces/) |
+| Sign-in, identity providers or federated logout | [Authentication](web/lib/auth/), [identity and access](docs/system-analytics/identity-access.md) and [federation contract](docs/system-analytics/oidc-federation.md) |
 | Database changes | [Drizzle schema](web/lib/db/schema.ts), [migration guide](web/lib/db/README.md) and [data model index](docs/db/README.md) |
 | User surfaces or API contracts | [Screen index](docs/screens/README.md), [domain index](docs/system-analytics/README.md) and [API schemas](docs/api/) |
 

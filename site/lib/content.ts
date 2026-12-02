@@ -211,6 +211,7 @@ type LandingContent = {
       hitl: string;
       hosts: string;
       costs: string;
+      oidcSso: string;
     };
     platform: {
       title: string;
@@ -519,6 +520,12 @@ const CONTENT = {
           body: "Project Brain indexes repository docs and lessons from past tasks. Company Brain tracks shared company and project records linked to source evidence, with separate publication and fact confirmation.",
           meta: "Project Brain · Company Brain · sources",
         },
+        {
+          number: "10",
+          title: "Enterprise OIDC, SSO, and RBAC sync",
+          body: "Start with built-in local Postgres accounts or connect Keycloak, Okta, Microsoft Entra ID, Auth0, Authentik, generic OIDC, and GitHub OAuth. Provision users just in time, map IdP claims and groups to global and project roles, encrypt OAuth tokens at rest, and revoke sessions via RP-Initiated and Back-Channel Logout.",
+          meta: "OIDC & GitHub SSO · role sync · local or SSO-only",
+        },
       ],
     },
     autonomy: {
@@ -752,6 +759,11 @@ const CONTENT = {
             "Start from ready-made packages (AI Factory, Spec Kit, OpenSpec, BMAD, Superpowers) or create a local package in Flow Studio. Author Flows and agents, import skills from skills.sh or approved GitHub repos and servers from the official MCP Registry, review commits and SHA-256 digests, cut a pinned version, and attach it to your project.",
         },
         {
+          question: "Can MAIster connect to our corporate SSO / OIDC identity provider?",
+          answer:
+            "Yes. Out of the box, MAIster works with simple local Postgres accounts and no external identity dependencies. When you need corporate SSO, configure Keycloak, Okta, Microsoft Entra ID, Auth0, Authentik, GitHub OAuth, or any standard OIDC provider via environment variables—running either alongside local accounts (hybrid) or in SSO-only mode. MAIster supports just-in-time user provisioning, automatic global and per-project role sync from IdP claims or groups, encrypted token storage, RP-Initiated Logout, and OIDC Back-Channel Logout.",
+        },
+        {
           question: "Does my code leave our infrastructure?",
           answer:
             "No. Repositories, prompts, diffs, secrets, and artifacts stay on your own servers. MAIster ships no analytics and no telemetry. Outbound traffic goes only to the model providers, Git remotes, registries, and MCP servers you configure.",
@@ -789,6 +801,7 @@ const CONTENT = {
         hitl: "Human in the loop",
         hosts: "Execution hosts",
         costs: "Costs and budgets",
+        oidcSso: "OIDC & SSO",
       },
       platform: {
         title: "Platform",
@@ -1095,6 +1108,12 @@ const CONTENT = {
           body: "Мозг проекта индексирует документы репозитория и уроки из прошлых задач. База знаний компании хранит общие записи со ссылками на источники, разделяя публикацию и подтверждение фактов.",
           meta: "Мозг проекта · База знаний компании · источники",
         },
+        {
+          number: "10",
+          title: "Корпоративный OIDC, SSO и синхронизация ролей",
+          body: "Начните со встроенных локальных учётных записей в Postgres или подключите Keycloak, Okta, Microsoft Entra ID, Auth0, Authentik, любой OIDC-провайдер и GitHub OAuth. Поддерживаются JIT-создание пользователей, синхронизация глобальных и проектных ролей из claims и групп, шифрование токенов в БД, RP-Initiated и Back-Channel Logout.",
+          meta: "OIDC и GitHub SSO · синхронизация ролей · локально или SSO-only",
+        },
       ],
     },
     autonomy: {
@@ -1325,6 +1344,11 @@ const CONTENT = {
             "Возьмите готовый пакет (AI Factory, Spec Kit, OpenSpec, BMAD, Superpowers) или создайте локальный пакет во Флоу-студии. Опишите Flow и агентов, импортируйте скиллы из skills.sh и разрешённых репозиториев GitHub, а серверы MCP из официального реестра, проверьте коммиты и хеш SHA-256, зафиксируйте версию и подключите к проекту.",
         },
         {
+          question: "Можно ли подключить корпоративный SSO / OIDC-провайдер?",
+          answer:
+            "Да. Из коробки MAIster работает с простыми локальными учётными записями в Postgres без внешних сервисов авторизации. Когда нужен корпоративный SSO, подключите Keycloak, Okta, Microsoft Entra ID, Auth0, Authentik, GitHub OAuth или любой стандартный OIDC-провайдер через переменные окружения — в гибридном режиме вместе с локальным входом или полностью в режиме SSO-only. Поддерживаются JIT-провижининг, автоматическая синхронизация глобальных и проектных ролей из claims и групп, шифрование токенов в БД, RP-Initiated Logout и OIDC Back-Channel Logout.",
+        },
+        {
           question: "Код покидает нашу инфраструктуру?",
           answer:
             "Нет. Репозитории, запросы, изменения кода, секреты и отчёты остаются на ваших серверах. В MAIster нет аналитики и телеметрии: внешние запросы уходят только к тем сервисам моделей, Git-репозиториям, каталогам и серверам MCP, которые вы настроили сами.",
@@ -1362,6 +1386,7 @@ const CONTENT = {
         hitl: "Участие человека",
         hosts: "Хосты исполнения",
         costs: "Расходы и бюджеты",
+        oidcSso: "OIDC и SSO",
       },
       platform: {
         title: "Платформа",

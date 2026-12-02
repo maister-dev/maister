@@ -7614,7 +7614,11 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Project not found or archived (`PRECONDITION`), or concurrent update race (`CONFLICT`).
+          description: |
+            Project not found or archived (`PRECONDITION`), IdP-managed row
+            cannot be edited manually (`PRECONDITION` with `details.reason:
+            project_member_idp_managed`; Implemented — ADR-231), or concurrent
+            update race (`CONFLICT`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7663,7 +7667,11 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Project not found or archived (`PRECONDITION`), or concurrent race (`CONFLICT`).
+          description: |
+            Project not found or archived (`PRECONDITION`), IdP-managed row
+            cannot be removed manually (`PRECONDITION` with `details.reason:
+            project_member_idp_managed`; Implemented — ADR-231), or concurrent
+            race (`CONFLICT`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -7806,21 +7814,22 @@ paths:
   /api/auth/{nextauth}:
     get:
       tags: [auth]
-      summary: Auth.js v5 credentials handler (GET)
+      summary: Auth.js v5 authentication handler (GET)
       description: |
         Auth.js v5 catch-all handler at `/api/auth/[...nextauth]`. Handles
         the standard Auth.js sub-paths: `session`, `csrf`, `providers`,
-        `signout` (GET form), and callback redirects.
+        `signout` (GET form), and OIDC/OAuth2 callback redirects.
 
-        Implemented by `auth()` exported from `web/auth.ts` (the full
-        Node.js runtime config with the Drizzle adapter). The edge-safe
-        split config lives in `web/auth.config.ts` (credentials provider
-        definition + `authorized` callback for middleware).
+        Implemented by `auth()` exported from `web/auth.ts` (full Node.js
+        runtime config in pure JWT mode). The edge-safe split config lives in
+        `web/auth.config.ts` (cookie/page/redirect configuration for edge
+        proxy).
 
-        MAIster ships **credentials-only** authentication. OAuth providers
-        are not configured. The `accounts`, `sessions`, and
-        `verification_tokens` tables exist for the Drizzle adapter
-        contract.
+        MAIster supports local credentials (default) plus optional env-configured
+        OIDC (`kind: "oidc"`) and GitHub OAuth 2.0 (`kind: "github"`) providers
+        in pure JWT mode (Implemented — ADR-231; `reconcileOidcSignIn` owns
+        transactional `users`/`accounts`/`project_members` writes with AES-256-GCM
+        encrypted tokens).
 
         Do not enumerate sub-paths here — see the Auth.js v5 docs for the
         canonical path list. Source: `web/auth.ts`, `web/auth.config.ts`.
@@ -7835,15 +7844,18 @@ paths:
         "200":
           description: Auth.js response (session JSON, CSRF token, etc.).
         "302":
-          description: Redirect (sign-in / sign-out flow).
+          description: |
+            Sign-in or sign-out redirect. External callback refusals may
+            preserve the validated destination in `/login?callbackUrl=...`.
     post:
       tags: [auth]
-      summary: Auth.js v5 credentials handler (POST)
+      summary: Auth.js v5 authentication handler (POST)
       description: |
-        Handles `signIn` (credentials), `signOut`, and callback POSTs.
-        Sign-in validates `email` + `password` against the `users` table
-        (`bcrypt` hash comparison). On success the session is persisted via
-        the Drizzle adapter and the session cookie is set.
+        Handles `signIn` (credentials and external OIDC/OAuth2), `signOut`,
+        and callback POSTs. Request bodies are bounded to 64 KiB (`413` on
+        oversized bodies). Local sign-in validates `email` + `password` against
+        the `users` table (`bcrypt` hash comparison). On success a signed JWT
+        session cookie is set (pure JWT mode; ADR-231).
 
         `users.role` (global role: `admin | member | viewer`) is surfaced
         on the session, but `lib/authz.ts` re-reads the live role from the DB
@@ -7876,6 +7888,8 @@ paths:
           description: Redirect after sign-in / sign-out.
         "401":
           description: Invalid credentials.
+        "413":
+          description: Request body exceeded the 64 KiB cap.
 
   /api/auth/register:
     post:
@@ -7900,6 +7914,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/RegisterUserResponse" }
+        "403":
+          description: |
+            Local user registration is disabled (`UNAUTHORIZED` with
+            `details.reason: local_registration_disabled`; Implemented — ADR-231).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "409":
           description: Email already registered (`CONFLICT`).
           content:
@@ -7911,15 +7932,161 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
 
+  /api/auth/post-login:
+    get:
+      tags: [auth]
+      summary: Resolve NAV-02 post-login landing redirect (Implemented — ADR-231)
+      description: |
+        Resolves the signed-in user's role-appropriate landing route (`/` for
+        global admins, `/work` for members/viewers, or a validated same-origin
+        relative `next` path) after external OIDC/OAuth2 sign-in. Rejects
+        absolute/external or scheme-relative `next` values. Unauthenticated
+        requests redirect to `/api/auth/session-invalidated?reason=none`,
+        non-active accounts redirect to
+        `/api/auth/session-invalidated?reason=disabled|pending`, and local
+        accounts with `mustChangePassword=true` (when `localLoginEnabled=true`
+        and `hasLocalPassword=true`) redirect to `/change-password`.
+      operationId: authPostLogin
+      parameters:
+        - name: next
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "302":
+          description: Redirect to resolved same-origin destination (or invalidation/change-password route).
+          headers:
+            Location:
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, enum: ["no-store"] }
+
+  /api/auth/session-invalidated:
+    get:
+      tags: [auth]
+      summary: Clear stale Auth.js session cookies and redirect to login (Implemented — ADR-231)
+      description: |
+        Expires Auth.js session cookies (including chunked cookies) on revoked,
+        disabled, or unauthenticated browser sessions and redirects to
+        `/login?error=<reason>` (or `/login` when `reason=none`; unrecognized
+        values default to `session_revoked`) so edge `proxy.ts` does not bounce
+        stale cookies back into `(app)`.
+      operationId: authSessionInvalidated
+      parameters:
+        - name: reason
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              [
+                none,
+                session_revoked,
+                disabled,
+                pending,
+                domain_not_allowed,
+                group_required,
+                role_required,
+                account_not_provisioned,
+                link_conflict,
+                email_unverified,
+                email_conflict,
+                email_missing,
+                oidc_error,
+              ]
+      responses:
+        "302":
+          description: Session cookies expired; redirects to `/login` (for `reason=none`) or `/login?error=<reason>`.
+          headers:
+            Location:
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, enum: ["no-store"] }
+            Set-Cookie:
+              schema: { type: string }
+
+  /api/auth/oidc/backchannel-logout/{providerId}:
+    post:
+      tags: [auth]
+      summary: OIDC Back-Channel Logout 1.0 receiver (Implemented — ADR-231)
+      description: |
+        Accepts `application/x-www-form-urlencoded` `logout_token` (body capped
+        at 16 KiB) from a configured `kind: "oidc"` provider with
+        `backchannelLogout: true`. Verifies asymmetric JWKS signature and OIDC
+        BCL 1.0 §2.4 claims including `exp`, records single-use `(provider, jti)` in
+        `oidc_logout_jti_cache`, and persists a revocation row in
+        `oidc_logout_revocations` atomically. Always responds with
+        `Cache-Control: no-store`.
+      operationId: oidcBackchannelLogout
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9][a-z0-9_-]{0,31}$"
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [logout_token]
+              properties:
+                logout_token: { type: string }
+      responses:
+        "200":
+          description: "Logout token accepted and revocation persisted (`Cache-Control: no-store`)."
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["no-store"] }
+        "400":
+          description: "Malformed, oversized, untrusted, invalid-claims, or replayed `logout_token` (`Cache-Control: no-store`)."
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["no-store"] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request] }
+        "404":
+          description: "Unknown provider or Back-Channel Logout disabled (`Cache-Control: no-store`)."
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["no-store"] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string, enum: [not_found] }
+        "500":
+          description: "Discovery, JWKS, or unexpected server failure (`Cache-Control: no-store`)."
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["no-store"] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string, enum: [server_error] }
+
   /api/admin/users:
     post:
       tags: [admin]
       summary: Create a user account
       description: |
         Admin-only (`requireGlobalRole("admin")`). Creates a new user account.
-        When `password` is omitted the server generates a secure temporary
-        password. The `tempPassword` in the response is shown once in
-        plaintext and is never re-readable — store or convey it immediately.
+        When local sign-in is enabled, the server uses the supplied `password`
+        or generates a temporary one and returns it once as `tempPassword`.
+        In SSO-only mode, the server creates the user without a local password
+        and returns `tempPassword: null`.
       operationId: createAdminUser
       requestBody:
         required: true
@@ -7929,8 +8096,8 @@ paths:
       responses:
         "201":
           description: |
-            User created. `tempPassword` is the plaintext credential shown
-            once — the server stores only its bcrypt hash.
+            User created. `tempPassword` is the one-time plaintext credential
+            in local or hybrid mode and `null` in SSO-only mode.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AdminCreateUserResponse" }
@@ -7955,7 +8122,7 @@ paths:
         Admin-only (`requireGlobalRole("admin")`). Aggregating PATCH — supply
         any combination of `role`, `status`, `password`, `mustChangePassword`,
         `name`, or `email`; at least one field is required. The route prevents
-        self-disable, self-demotion, and removing the last active admin
+        self-disable, self-demotion, and removing the last active admin with a configured sign-in path
         (`PRECONDITION`). A duplicate `email` returns `CONFLICT` (409).
       operationId: updateAdminUser
       parameters:
@@ -7985,7 +8152,10 @@ paths:
             Duplicate email returns `CONFLICT` with `admin_user_email_in_use`
             in `details.reason`. The `PRECONDITION` reasons are
             `admin_user_self_disable`, `admin_user_self_demote`,
-            `admin_user_last_active_admin`, and `admin_user_missing`.
+            `admin_user_last_active_admin`, `admin_user_missing`,
+            `admin_user_role_idp_managed`, `admin_user_password_idp_managed`,
+            and `local_auth_disabled` (local password or rotation edits while
+            local sign-in is disabled).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -34172,20 +34342,23 @@ components:
           type: string
           minLength: 12
           description: |
-            Optional explicit initial password. When omitted the server
-            generates a secure temporary password returned in `tempPassword`.
+            Optional initial password for local or hybrid mode. Omitting it in
+            either mode generates a temporary password. SSO-only mode ignores
+            this field after request validation.
     AdminCreateUserResponse:
       type: object
       required: [id, tempPassword]
       description: |
-        Created user id and the one-time plaintext credential. `tempPassword`
-        is never re-readable — the server stores only the bcrypt hash.
+        Created user ID and nullable one-time credential. When a credential is
+        present, the server stores its bcrypt hash.
       properties:
         id: { type: string }
         tempPassword:
           type: string
+          nullable: true
           description: |
-            Plaintext initial password shown once. Convey to the user
+            Plaintext initial password shown once when local sign-in is enabled
+            (`null` when `MAISTER_AUTH_LOCAL_ENABLED=false`). Convey to the user
             immediately; the server cannot re-derive it.
     AdminUpdateUserBody:
       type: object
@@ -34216,7 +34389,7 @@ components:
       enum: [owner, admin, member, viewer]
     ProjectMember:
       type: object
-      required: [memberId, userId, email, role, createdAt]
+      required: [memberId, userId, email, role, createdAt, isIdpManaged]
       properties:
         memberId: { type: string }
         userId: { type: string }
@@ -34225,6 +34398,9 @@ components:
         role: { $ref: "#/components/schemas/ProjectMemberRole" }
         createdAt: { type: string, format: date-time }
         addedBy: { type: string, nullable: true }
+        managedByProvider: { type: string, nullable: true }
+        managedByProviderName: { type: string, nullable: true }
+        isIdpManaged: { type: boolean }
     MemberCandidate:
       type: object
       required: [id, email]

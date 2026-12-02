@@ -7,7 +7,7 @@ import { getTranslations } from "next-intl/server";
 import { AccountPasswordForm } from "@/components/account/password-form";
 import { PageHeader } from "@/components/ui/page-header";
 import { buttonRecipe } from "@/components/ui/primitives";
-import { requireActiveSession } from "@/lib/authz";
+import { canChangeLocalPassword, requireActiveSession } from "@/lib/authz";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("account");
@@ -16,8 +16,12 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function AccountPasswordPage(): Promise<ReactElement> {
-  await requireActiveSession();
+  const user = await requireActiveSession();
   const t = await getTranslations("account");
+  const canChangePassword = canChangeLocalPassword(user);
+  const noticeKey = !user.hasLocalPassword
+    ? "passwordProviderManaged"
+    : "passwordLocalDisabled";
 
   return (
     <div className="mx-auto flex w-full max-w-[560px] flex-col gap-6">
@@ -38,7 +42,16 @@ export default async function AccountPasswordPage(): Promise<ReactElement> {
       />
 
       <section className="rounded-[14px] border border-line bg-paper p-6 shadow-[var(--shadow-sm)]">
-        <AccountPasswordForm />
+        {canChangePassword ? (
+          <AccountPasswordForm />
+        ) : (
+          <p
+            className="m-0 text-[13px] leading-[1.6] text-mute"
+            data-testid="password-provider-managed-notice"
+          >
+            {t(noticeKey)}
+          </p>
+        )}
       </section>
     </div>
   );
