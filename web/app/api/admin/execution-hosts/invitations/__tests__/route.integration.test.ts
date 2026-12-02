@@ -22,7 +22,13 @@ import { canonicalCommandJson } from "../../../../../../../runtime/command-json"
 import { executionCommands } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { storePromptRequest } from "@/lib/execution-host/command-request";
-import { asAssignmentId, asCommandId } from "@/lib/execution-host/types";
+import { storeCreateIntent } from "@/lib/execution-host/create-intent";
+import { redactPayload } from "@/lib/execution-host/redact";
+import {
+  asAssignmentId,
+  asCommandId,
+  asExecutionWorkspaceId,
+} from "@/lib/execution-host/types";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
@@ -277,6 +283,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const promptId = randomUUID();
     const hostSessionId = randomUUID();
     const cancellationFrames: unknown[] = [];
+    const createFrames: unknown[] = [];
     const promptFrames: unknown[] = [];
     let promptReplyId = randomUUID();
     let receiptReads = 0;
@@ -309,6 +316,22 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
         response.end(JSON.stringify({ commandId, phase: "completed" }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/sessions") {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          createFrames.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          response.writeHead(201);
+          response.end(
+            JSON.stringify({
+              sessionId: hostSessionId,
+              pid: 1001,
+              acpSessionId: "acp-session",
+            }),
+          );
+        });
         return;
       }
       if (
@@ -511,17 +534,48 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         prompt: "use the original snapshot",
       },
     };
+    const createEnvelope = {
+      command: {
+        id: asCommandId(commandId),
+        kind: "session.create" as const,
+        issuedAt: createdAt.toISOString(),
+      },
+      fence: promptEnvelope.fence,
+      payload: {
+        executionWorkspaceId: asExecutionWorkspaceId(
+          "ws_" + randomUUID().replaceAll("-", ""),
+        ),
+        stepId: "outbound-prompt",
+        nodeAttemptId,
+        executor: { agent: "claude" as const, model: "claude-sonnet-4-6" },
+      },
+    };
     await database.db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       await tx.execute(sql`
         insert into execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason)
         values (${assignmentId}, ${runId}, ${receipt.hostId}, 1, 'active', 'launch')
       `);
-      await tx.execute(sql`
-        insert into execution_commands (id, run_id, execution_assignment_id, execution_host_id,
-          assignment_epoch, kind, state, attempts, max_attempts)
-        values (${commandId}, ${runId}, ${assignmentId}, ${receipt.hostId}, 1, 'session.create', 'delivering', 1, 2)
-      `);
+      await tx.insert(executionCommands).values({
+        id: commandId,
+        runId,
+        executionAssignmentId: assignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "session.create",
+        state: "delivering",
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+        payload: redactPayload("session.create", createEnvelope.payload),
+        createIntent: storeCreateIntent({
+          owner: { variant: "node", nodeAttemptId, promptOrdinal: 0 },
+          generation: 0,
+          supersedesCommandId: null,
+          sessionFallback: false,
+          envelope: createEnvelope,
+        }),
+      });
       await tx.execute(sql`
         insert into execution_commands (id, run_id, execution_assignment_id, execution_host_id,
           assignment_epoch, kind, target_session_id, state, attempts, max_attempts)
@@ -559,6 +613,14 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         }),
       });
     });
+    await expect(
+      requestingGateway.createSession(receipt.hostId, commandId),
+    ).resolves.toEqual({
+      sessionId: hostSessionId,
+      pid: 1001,
+      acpSessionId: "acp-session",
+    });
+    expect(createFrames).toEqual([createEnvelope]);
     await expect(
       requestingGateway.startPrompt(receipt.hostId, promptId),
     ).rejects.toMatchObject({ details: { reason: "invalid_prompt_reply" } });

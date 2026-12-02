@@ -215,9 +215,10 @@ describe("execution host admin status", () => {
       await tx.execute(sql`
         INSERT INTO execution_host_delivery
         (host_id,generation,credential_generation,session_id,boot_id,gateway_id,mode,attempt_id,
-          attempt_digest,successor_public_key,last_contact_at,expires_at)
+          attempt_digest,successor_public_key,last_contact_at,expires_at,effective_operations)
         VALUES (${hostId},1,1,${randomUUID()},'boot','https-poll-fixture','httpsPoll',${randomUUID()},
-          ${"c".repeat(64)},'key',${observedAt},now()+interval '5 minutes');
+          ${"c".repeat(64)},'key',${observedAt},now()+interval '5 minutes',
+          '["createSession", "startPrompt"]'::jsonb);
       `);
     });
     const read = async () => availablePanel((await getAdminExecutionHostStatus({ db: database.db })).hosts)
@@ -227,6 +228,7 @@ describe("execution host admin status", () => {
       outbound: {
         connected: true, transport: "httpsPoll", observedAt: observedAt.toISOString(),
         descriptor, occupiedSlots: 0, totalSlots: 2,
+        connectionReason: "missing_run_operations",
       },
     });
     await database.pool.query("UPDATE execution_host_delivery SET closed_at=now() WHERE host_id=$1", [hostId]);

@@ -236,7 +236,10 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
       e.credential_revoked_at IS NOT NULL AS credential_revoked,
       e.owner_user_id IS NOT NULL AND owner.account_status IS DISTINCT FROM 'active' AS owner_inactive,
       e.drain_requested_at IS NOT NULL AS draining,
-      (d.effective_operations ?& ARRAY['createSession', 'startPrompt']) IS TRUE AS supports_run,
+      (d.effective_operations ?& ARRAY['sendWorkspacePreparation', 'sendWorkspaceMaterialization',
+        'createSession', 'startPrompt', 'deliverInput', 'cancelPrompt', 'getCommandReceipt',
+        'getWorkspaceDiff', 'openRuntimeObjectContent', 'streamRuntimeEvents',
+        'acknowledgeRuntimeEvents']) IS TRUE AS supports_run,
       d.mode, d.session_id, e.store_id, o.descriptor, o.observed_at,
       CASE WHEN o.owner_slots IS NOT NULL THEN least(o.owner_slots, e.slot_ceiling) END AS total_slots,
       CASE WHEN e.host_id IS NOT NULL THEN (

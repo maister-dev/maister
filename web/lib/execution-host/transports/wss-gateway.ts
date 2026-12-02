@@ -6,7 +6,10 @@ import type {
   WssAttachment,
 } from "@/lib/execution-host/enrollment/session-lease";
 import type { Client } from "pg";
-import type { PromptAccepted } from "@/lib/supervisor-client";
+import type {
+  CreateSessionResult,
+  PromptAccepted,
+} from "@/lib/supervisor-client";
 import type {
   ExecutionHostControl,
   ExecutionHostControlCommand,
@@ -30,6 +33,7 @@ import {
   HOST_CONTROL_MAX_BYTES,
 } from "../../../../runtime/execution-host-reads";
 import {
+  executionHostControlTimeoutMs,
   readWssCommand,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
@@ -40,6 +44,7 @@ import {
   executionHosts,
 } from "@/lib/db/schema";
 import { readPromptRequest } from "@/lib/execution-host/command-request";
+import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import {
@@ -63,6 +68,11 @@ const maxSockets = 256;
 const maxReadsPerSocket = 16;
 const controlProtocol = "maister.execution-host.v1";
 const attachmentHeader = "X-Maister-Attachment-Id";
+const sessionCommandKinds = {
+  cancelPrompt: "session.cancel",
+  createSession: "session.create",
+  startPrompt: "session.prompt",
+} as const;
 
 type PendingRead = {
   command: ExecutionHostControlCommand;
@@ -359,18 +369,15 @@ export function createExecutionHostWssGateway(
       );
     }
     return new Promise((resolve, reject) => {
-      const deadline = setTimeout(
-        () => {
-          reader.pending.delete(correlationId);
-          reject(
-            unavailable(
-              "execution_host_read_timeout",
-              "Execution host read timed out",
-            ),
-          );
-        },
-        request.operation === "diagnostics" ? 15_000 : 5_000,
-      );
+      const deadline = setTimeout(() => {
+        reader.pending.delete(correlationId);
+        reject(
+          unavailable(
+            "execution_host_read_timeout",
+            "Execution host read timed out",
+          ),
+        );
+      }, executionHostControlTimeoutMs(request.operation));
       reader.pending.set(correlationId, { command, resolve, reject, deadline });
       reader.socket.send(encoded, (error) => {
         if (!error || !reader.pending.delete(correlationId)) return;
@@ -390,10 +397,7 @@ export function createExecutionHostWssGateway(
     request: ExecutionHostSessionRelay,
   ) {
     const [commandId] = request.arguments;
-    const kind =
-      request.operation === "cancelPrompt"
-        ? "session.cancel"
-        : "session.prompt";
+    const kind = sessionCommandKinds[request.operation];
     const [owner] = await db
       .select({ command: executionCommands, hostKey: executionHosts.hostKey })
       .from(executionCommands)
@@ -424,7 +428,7 @@ export function createExecutionHostWssGateway(
         ),
       );
     const target = owner?.command.targetSessionId;
-    if (!owner || !target) {
+    if (!owner || (!target && request.operation !== "createSession")) {
       log.debug(
         { hostId, commandId, kind },
         "execution host session command has no committed owner",
@@ -466,6 +470,23 @@ export function createExecutionHostWssGateway(
       },
       "sending fenced execution host session command",
     );
+    if (request.operation === "createSession") {
+      const { envelope } = readCreateIntent(command, hostKey);
+      return dispatchLocal(current, {
+        operation: "createSession",
+        arguments: [
+          {
+            ...envelope,
+            command: { ...envelope.command, kind: "session.create" },
+          },
+        ],
+      });
+    }
+    if (!target)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The command has no recorded session",
+      );
     if (request.operation === "startPrompt") {
       const {
         command: identity,
@@ -522,6 +543,8 @@ export function createExecutionHostWssGateway(
     // Validate the stored snapshot before asking a peer to deliver it.
     if (request.operation === "startPrompt")
       readPromptRequest(owner.command, owner.hostKey);
+    if (request.operation === "createSession")
+      readCreateIntent(owner.command, owner.hostKey);
     const lease = await readActiveDeliveryLease(db, hostId);
     if (
       !lease ||
@@ -593,6 +616,47 @@ export function createExecutionHostWssGateway(
       throw unknownSessionOutcome("startPrompt", "invalid_prompt_reply");
     }
     return { commandId, state: "accepted" };
+  }
+
+  async function createSession(
+    hostId: string,
+    commandId: string,
+  ): Promise<CreateSessionResult> {
+    const { result } = await sendSessionCommand(hostId, {
+      operation: "createSession",
+      arguments: [commandId],
+    });
+    const body = result.body;
+    if (
+      result.status !== 201 ||
+      !body ||
+      typeof body !== "object" ||
+      !("sessionId" in body) ||
+      typeof body.sessionId !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/u.test(body.sessionId) ||
+      !("pid" in body) ||
+      typeof body.pid !== "number" ||
+      !Number.isSafeInteger(body.pid) ||
+      body.pid < 1 ||
+      !("acpSessionId" in body) ||
+      typeof body.acpSessionId !== "string" ||
+      body.acpSessionId.length === 0 ||
+      ("steeringSupported" in body &&
+        typeof body.steeringSupported !== "boolean")
+    )
+      throw unknownSessionOutcome(
+        "createSession",
+        "invalid_session_create_reply",
+      );
+    return {
+      sessionId: body.sessionId,
+      pid: body.pid,
+      acpSessionId: body.acpSessionId,
+      ...("steeringSupported" in body &&
+      typeof body.steeringSupported === "boolean"
+        ? { steeringSupported: body.steeringSupported }
+        : {}),
+    };
   }
 
   const relay = createWssReadRelay({
@@ -708,6 +772,7 @@ export function createExecutionHostWssGateway(
     shutdown,
     read,
     cancelPrompt,
+    createSession,
     startPrompt,
     subscribeReceive: relay.subscribeReceive,
   };

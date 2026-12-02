@@ -17,7 +17,11 @@ import {
   decodeControlJson,
   HOST_CONTROL_MAX_BYTES,
 } from "../../../runtime/execution-host-reads";
-import { readWssCommand } from "../../../runtime/execution-host-control";
+import {
+  executionHostControlTimeoutMs,
+  executionHostSessionOperations,
+  readWssCommand,
+} from "../../../runtime/execution-host-control";
 
 const log = pino({ name: "execution-host-read-dispatch" });
 const maxReads = 16;
@@ -50,15 +54,12 @@ function privateControl(
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
-  const effect =
-    request.operation === "cancelPrompt" || request.operation === "startPrompt";
-  const path = effect
-    ? `/sessions/${encodeURIComponent(request.arguments[0])}/${request.operation === "cancelPrompt" ? "cancel" : "prompts"}`
-    : workloadReadPath(request);
-  const body = effect ? JSON.stringify(request.arguments[1]) : undefined;
+  const { path, body } = workloadRequest(request);
   const signal = AbortSignal.any([
     connection,
-    AbortSignal.timeout(request.operation === "diagnostics" ? 14_000 : 4_000),
+    AbortSignal.timeout(
+      executionHostControlTimeoutMs(request.operation) - 1_000,
+    ),
   ]);
   return new Promise((resolve, reject) => {
     const query = httpRequest(
@@ -67,7 +68,7 @@ function privateControl(
         path,
         agent: false,
         signal,
-        method: effect ? "POST" : "GET",
+        method: body === undefined ? "GET" : "POST",
         ...(body === undefined
           ? {}
           : {
@@ -114,6 +115,29 @@ function privateControl(
     query.once("error", reject);
     query.end(body);
   });
+}
+
+function workloadRequest(request: ExecutionHostControl): {
+  path: string;
+  body?: string;
+} {
+  switch (request.operation) {
+    case "createSession":
+      return { path: "/sessions", body: JSON.stringify(request.arguments[0]) };
+    case "cancelPrompt":
+    case "startPrompt": {
+      const [target, envelope] = request.arguments;
+      const action =
+        request.operation === "cancelPrompt" ? "cancel" : "prompts";
+
+      return {
+        path: `/sessions/${encodeURIComponent(target)}/${action}`,
+        body: JSON.stringify(envelope),
+      };
+    }
+    default:
+      return { path: workloadReadPath(request) };
+  }
 }
 
 export function bindWorkloadControl(
@@ -164,8 +188,9 @@ export function bindWorkloadControl(
           result = await privateControl(command.payload, disconnected.signal);
         } catch (error) {
           if (
-            command.payload.operation === "cancelPrompt" ||
-            command.payload.operation === "startPrompt"
+            executionHostSessionOperations.some(
+              (operation) => operation === command.payload.operation,
+            )
           ) {
             // A lost IPC response can follow a committed SQLite receipt.
             socket.close(1011, "Workload command reply unavailable");

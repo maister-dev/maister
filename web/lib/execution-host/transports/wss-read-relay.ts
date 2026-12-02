@@ -18,7 +18,10 @@ import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { executionHostSessionOperations } from "../../../../runtime/execution-host-control";
+import {
+  executionHostControlTimeoutMs,
+  executionHostSessionOperations,
+} from "../../../../runtime/execution-host-control";
 import { readCommand } from "../../../../runtime/execution-host-reads";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import {
@@ -291,7 +294,7 @@ export function createWssReadRelay(
         "Execution host gateway is shutting down",
       );
     const id = randomUUID();
-    const duration = read.operation === "diagnostics" ? 15_000 : 5_000;
+    const duration = executionHostControlTimeoutMs(read.operation);
     const end = performance.now() + duration;
     await db.transaction(async (tx) => {
       await tx

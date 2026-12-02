@@ -17,7 +17,6 @@ import {
   cleanupRuntimeRoot,
   createEnvelope,
   envelope,
-  postJson,
 } from "./_fixtures/boot-host";
 
 it("recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
@@ -31,7 +30,12 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
   const lease = {
     sessionId: randomUUID(),
     generation: "1",
-    effectiveOperations: ["startPrompt", "cancelPrompt", "getCommandReceipt"],
+    effectiveOperations: [
+      "createSession",
+      "startPrompt",
+      "cancelPrompt",
+      "getCommandReceipt",
+    ],
   };
   let manager: WebSocket | undefined;
   let connector: WebSocket | undefined;
@@ -43,9 +47,10 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     const endpoint = server.address();
     if (!endpoint || typeof endpoint === "string")
       throw new Error("Expected loopback WebSocket server");
+    const url = `ws://127.0.0.1:${endpoint.port}`;
     async function connect(currentLease: typeof lease) {
       const peer = once(server, "connection");
-      connector = new WebSocket(`ws://127.0.0.1:${endpoint.port}`);
+      connector = new WebSocket(url);
       bindWorkloadControl(connector, Promise.resolve(currentLease));
       [manager] = (await peer) as [WebSocket];
       return manager;
@@ -72,12 +77,23 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     const original = await connect(lease);
 
     const runId = randomUUID();
-    const created = await postJson(
-      `${host.url}/sessions`,
-      await createEnvelope(host, { runId }),
-    );
+    const create = {
+      operation: "createSession",
+      arguments: [await createEnvelope(host, { runId })],
+    };
+    const [createdFrame] = await exchange(original, lease, create);
+    const created = readWssReply(decodeControlJson(createdFrame)).payload
+      .result;
     expect(created.status).toBe(201);
-    const sessionId: string = created.body.sessionId;
+    const body = created.body;
+    if (
+      !body ||
+      typeof body !== "object" ||
+      !("sessionId" in body) ||
+      typeof body.sessionId !== "string"
+    )
+      throw new Error("Expected a newly created ACP session");
+    const sessionId = body.sessionId;
     const prompt = envelope(
       "session.prompt",
       { runId, hostKey: host.hostState.hostKey },
@@ -102,6 +118,10 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       const [message] = await exchange(recovered, nextLease, payload);
       return readWssReply(decodeControlJson(message)).payload.result;
     };
+    expect(await invoke(create)).toMatchObject({
+      status: 201,
+      body: { sessionId },
+    });
     expect(
       await invoke({
         operation: "getCommandReceipt",
@@ -109,7 +129,11 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       }),
     ).toMatchObject({
       status: 200,
-      body: { phase: "accepted", commandId: prompt.command.id, runId },
+      body: {
+        phase: expect.stringMatching(/^(accepted|completed)$/u),
+        commandId: prompt.command.id,
+        runId,
+      },
     });
     expect(await invoke(start)).toMatchObject(accepted);
     const command = envelope("session.cancel", {

@@ -13,7 +13,8 @@ import {
   readReply,
 } from "./execution-host-reads";
 
-type SessionControlKind = "session.cancel" | "session.prompt";
+type SessionControlKind =
+  "session.cancel" | "session.create" | "session.prompt";
 type SessionControlEnvelope<
   Kind extends SessionControlKind,
   Payload,
@@ -124,6 +125,24 @@ function parseStartPrompt(
   };
 }
 
+function parseSessionCreate(
+  value: unknown,
+): SessionControlEnvelope<"session.create", Record<string, unknown>> {
+  const envelope = parseSessionControl(value, "session.create");
+  const payload = envelope.payload;
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    Array.isArray(payload) ||
+    !("executionWorkspaceId" in payload) ||
+    typeof payload.executionWorkspaceId !== "string" ||
+    !/^ws_[0-9a-f]{32}$/u.test(payload.executionWorkspaceId)
+  )
+    throw new Error("Invalid execution-host session workspace");
+  // The workload validates the full payload and resolves the owned workspace.
+  return { ...envelope, payload: { ...payload } };
+}
+
 type CancelPromptControl = Readonly<{
   operation: "cancelPrompt";
   arguments: [
@@ -138,14 +157,24 @@ type StartPromptControl = Readonly<{
     envelope: SessionControlEnvelope<"session.prompt", StartPromptPayload>,
   ];
 }>;
+type CreateSessionControl = Readonly<{
+  operation: "createSession";
+  arguments: [
+    envelope: SessionControlEnvelope<"session.create", Record<string, unknown>>,
+  ];
+}>;
 export const executionHostSessionOperations = [
   "cancelPrompt",
+  "createSession",
   "startPrompt",
 ] as const;
 export type ExecutionHostSessionOperation =
   (typeof executionHostSessionOperations)[number];
 export type ExecutionHostControl =
-  ExecutionHostRead | CancelPromptControl | StartPromptControl;
+  | ExecutionHostRead
+  | CancelPromptControl
+  | CreateSessionControl
+  | StartPromptControl;
 export type ExecutionHostSessionRelay = Readonly<{
   operation: ExecutionHostSessionOperation;
   arguments: [commandId: string];
@@ -175,9 +204,30 @@ export const executionHostWssOperations = [
   ...executionHostSessionOperations,
 ] as const;
 
+export function executionHostControlTimeoutMs(
+  operation: ExecutionHostControl["operation"],
+): number {
+  if (operation === "createSession") return 30_000;
+  if (operation === "diagnostics") return 15_000;
+  return 5_000;
+}
+
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "createSession") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error("Invalid execution-host session create arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "createSession",
+        arguments: [parseSessionCreate(args[0])],
+      },
+    };
+  }
   if (
     payload?.operation !== "cancelPrompt" &&
     payload?.operation !== "startPrompt"
@@ -212,6 +262,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   const payload = exactRecord(body, ["operation", "result"]);
   if (
     payload?.operation !== "cancelPrompt" &&
+    payload?.operation !== "createSession" &&
     payload?.operation !== "startPrompt"
   )
     return readReply(value);

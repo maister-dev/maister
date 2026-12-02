@@ -23,6 +23,15 @@ export type ApplicationLifecycle = Readonly<{
     hostId: string,
     commandId: string,
   ) => Promise<{ cancelled: boolean }>;
+  createExecutionHostSession?: (
+    hostId: string,
+    commandId: string,
+  ) => Promise<{
+    sessionId: string;
+    pid: number;
+    acpSessionId: string;
+    steeringSupported?: boolean;
+  }>;
   startExecutionHostPrompt?: (
     hostId: string,
     commandId: string,
