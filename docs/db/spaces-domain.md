@@ -182,3 +182,7 @@ readiness and review use the named checks from the active generation.
 - [Librarian domain ERD](librarian-domain.md)
 - [Integrations domain ERD](integrations-domain.md)
 - [Domain-event outbox ERD](domain-events.md)
+
+### Discussion question and follow-up (Designed)
+
+See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).

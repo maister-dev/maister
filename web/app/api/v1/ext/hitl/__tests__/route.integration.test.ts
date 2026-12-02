@@ -14,7 +14,9 @@ import {
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as schemaModule from "@/lib/db/schema";
+import { historicalLargeAsk } from "@/test-support/structured-ask-fixture";
 import { issueToken } from "@/lib/tokens/issue";
+import { createHitlRequest } from "@/lib/runs/hitl-create";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -24,6 +26,7 @@ const schema = schemaModule as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase;
+let getRunHitl: typeof import("@/app/api/v1/ext/runs/[runId]/hitl/route").GET;
 let GET: typeof import("@/app/api/v1/ext/hitl/route").GET;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -38,6 +41,7 @@ beforeAll(async () => {
   const routeModule = await import("@/app/api/v1/ext/hitl/route");
 
   GET = routeModule.GET;
+  getRunHitl = (await import("@/app/api/v1/ext/runs/[runId]/hitl/route")).GET;
 }, 180_000);
 
 afterAll(async () => {
@@ -122,6 +126,8 @@ async function seedPendingHitl(args: {
   runnerId: string;
   title: string;
   kind?: "permission" | "form" | "human";
+  declaration?: unknown;
+  createdAt?: Date;
 }): Promise<{ runId: string; hitlRequestId: string }> {
   const taskId = randomUUID();
   const runId = randomUUID();
@@ -182,7 +188,8 @@ async function seedPendingHitl(args: {
     stepId: "review",
     kind: args.kind ?? "human",
     prompt: "Review deployment plan",
-    schema: null,
+    schema: args.declaration ?? null,
+    ...(args.createdAt ? { createdAt: args.createdAt } : {}),
   });
 
   return { runId, hitlRequestId };
@@ -212,6 +219,66 @@ function makeRequest(token: string): NextRequest {
 }
 
 describe("GET /api/v1/ext/hitl", () => {
+  it("R1-09 pages past a retained oversized declaration and returns its authorized chunks", async () => {
+    const owner = await seedUser("large-ask");
+    const project = await seedProject("large-ask-" + randomUUID());
+    await seedProjectMember(project.projectId, owner);
+    const historical = await seedPendingHitl({
+      ...project, title: "Historical", kind: "form",
+      declaration: historicalLargeAsk, createdAt: new Date("2026-01-01"),
+    });
+    const later = await seedPendingHitl({
+      ...project, title: "Later", createdAt: new Date("2026-01-02"),
+    });
+    const token = await issueGlobalUserToken(owner, ["hitl:inbox:read", "hitl:read"]);
+    const request = (path: string) => new NextRequest("http://localhost" + path, {
+      headers: { authorization: "Bearer " + token.secret },
+    });
+    const inbox = await GET(request("/api/v1/ext/hitl?limit=1"));
+    expect(inbox.status).toBe(200);
+    const page = await inbox.json();
+    expect(page.items).toMatchObject([{
+      hitlRequestId: historical.hitlRequestId,
+      schemaTruncated: "structured_ask_schema_too_large",
+      links: { schema: expect.any(String) },
+    }]);
+    expect(page.items[0]).not.toHaveProperty("structuredAsk");
+    expect(await (await GET(request("/api/v1/ext/hitl?cursor=" + page.nextCursor))).json())
+      .toMatchObject({ items: [{ hitlRequestId: later.hitlRequestId }] });
+
+    const run = (path: string) => getRunHitl(request(path), {
+      params: Promise.resolve({ runId: historical.runId }),
+    });
+    const runPage = await run("/api/v1/ext/runs/" + historical.runId + "/hitl");
+    expect(await runPage.json()).toMatchObject({ hitl: [{
+      hitlRequestId: historical.hitlRequestId,
+      schemaTruncated: "structured_ask_schema_too_large",
+    }] });
+    const href = page.items[0].links.schema as string;
+    const parts: Buffer[] = [];
+    let cursor: string | null = null;
+
+    do {
+      const reply = await run(href + (cursor ? "&schemaCursor=" + cursor : ""));
+      expect(reply.status).toBe(200);
+      const { schemaChunk } = await reply.json();
+      expect(schemaChunk).toMatchObject({ hitlRequestId: historical.hitlRequestId, encoding: "base64" });
+      const bytes = Buffer.from(schemaChunk.chunk, "base64");
+      expect(bytes.length).toBeLessThanOrEqual(65536);
+      parts.push(bytes);
+      cursor = schemaChunk.nextCursor;
+    } while (cursor);
+
+    expect((await run(href + "&limit=1")).status).toBe(422);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(JSON.parse(Buffer.concat(parts).toString("utf8"))).toEqual(historicalLargeAsk);
+    await expect((db as unknown as import("@/lib/execution-host/db").Db)
+      .transaction((tx) => createHitlRequest(tx, {
+        id: randomUUID(), runId: later.runId, stepId: "new", kind: "form",
+        schema: historicalLargeAsk, prompt: "New oversized form",
+      }))).rejects.toThrow("Structured Ask declaration exceeds 64 KiB");
+  });
+
   it("lists pending HITL across owner-visible projects and audits project_id NULL", async () => {
     const ownerUserId = await seedUser("hitl-inbox-owner");
     const firstProject = await seedProject(

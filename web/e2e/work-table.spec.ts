@@ -49,8 +49,10 @@ test("E2E-STG-09 admin reads rows from every visible project; a member only thei
 }) => {
   const fx = loadFixtures().byKey.workTable;
 
-  await page.goto("/work");
+  // The suite can fill the unfiltered first page before this test runs.
+  await page.goto(`/work?project=${fx.alphaSlug}`);
   await expect(keyCell(page, fx.alphaKeyRef)).toBeVisible();
+  await page.goto(`/work?project=${fx.betaSlug}`);
   await expect(keyCell(page, fx.betaKeyRef)).toBeVisible();
 
   const memberPage = await pageAs(browser, fx.member);
@@ -190,14 +192,16 @@ test("a saved view restores its filters", async ({ page }) => {
   await work(page).getByLabel("Name this view").fill("Alpha ready");
   await page.getByRole("button", { name: "Save this view" }).click();
 
-  await page.goto("/work");
+  await page.goto(`/work?project=${fx.betaSlug}`);
   await expect(keyCell(page, fx.betaKeyRef)).toBeVisible();
 
   await page.getByRole("link", { name: "Alpha ready", exact: true }).click();
-  await page.waitForURL(/project=/);
-
-  expect(new URL(page.url()).searchParams.get("project")).toBe(fx.alphaSlug);
-  expect(new URL(page.url()).searchParams.get("stage")).toBe("Ready");
+  await page.waitForURL(
+    (url) =>
+      url.pathname === "/work" &&
+      url.searchParams.get("project") === fx.alphaSlug &&
+      url.searchParams.get("stage") === "Ready",
+  );
   await expect(keyCell(page, fx.alphaKeyRef)).toBeVisible();
   await expect(keyCell(page, fx.betaKeyRef)).toHaveCount(0);
 });

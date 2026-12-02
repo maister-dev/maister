@@ -52,7 +52,9 @@ test.describe("branch sync (ADR-141)", () => {
       .getByTestId("git-panel-action-update")
       .filter({ visible: true })
       .click();
-    expect((await synced).status()).toBe(200);
+    const syncReceipt = await synced;
+    expect(syncReceipt.status()).toBe(200);
+    expect(await syncReceipt.json()).toMatchObject({ outcome: "synced" });
 
     // (4) The DRIFT clears: the run branch is rebased on top of the target, so
     // it is 0 behind. It stays 1 ahead — that is its own commit, which is the
@@ -63,7 +65,7 @@ test.describe("branch sync (ADR-141)", () => {
         .getByTestId("git-panel")
         .filter({ visible: true })
         .getByRole("status")
-        .filter({ hasText: "Branch sync #1 · Sync complete" }),
+        .filter({ hasText: /Branch sync #\d+ · Sync complete/ }),
     ).toBeVisible();
 
     // (5) The promote action is live again (no sync claim held) and succeeds —

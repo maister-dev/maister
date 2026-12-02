@@ -313,6 +313,13 @@ export interface SpaceDiscussionMessageDTO {
   restricted: boolean;
   citations: SpaceDiscussionCitation[];
   createdAt: string;
+  structuredAsk?: import("./structured-ask-contract").SpaceQuestion & {
+    canAnswer: boolean;
+    answer: (import("./structured-ask-contract").SpaceQuestionAnswer & {
+      lookupLabels?: Record<string, Record<string, string>>;
+    }) | null;
+  };
+  askResponseToId?: string;
 }
 
 export interface SpaceDiscussionMessagePage {

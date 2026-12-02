@@ -13,7 +13,7 @@ import { atomicWriteJson } from "@/lib/atomic";
  * T4 increment 2: form-collect graph node runtime handler `runFormCollect`.
  * RED — runFormCollect is not exported yet, so the import yields undefined and
  * every call throws. Mirrors the runReviewHuman (m17) harness; adds a partial
- * mock of @/lib/config so readAndValidateFormSchemaDoc returns a canned schema
+ * mock of @/lib/config so readHitlFormSchemaDoc returns a canned schema
  * without touching disk.
  */
 
@@ -93,18 +93,17 @@ vi.mock("@/lib/atomic", () => ({
   atomicWriteJson: vi.fn(async () => {}),
 }));
 
-// Partial-mock @/lib/config so readAndValidateFormSchemaDoc returns a canned
+// Partial-mock @/lib/config so readHitlFormSchemaDoc returns a canned
 // schema without touching disk, WITHOUT dropping the module's other exports.
 vi.mock("@/lib/config", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/config")>();
 
   return {
     ...real,
-    readAndValidateFormSchemaDoc: vi.fn(async () => ({
+    readHitlFormSchemaDoc: vi.fn(async () => ({
       schemaVersion: 1,
-      fields: [{ name: "tests", type: "select", options: ["yes", "no"] }],
+      fields: [{ name: "tests", type: "enum", options: ["yes", "no"] }],
     })),
-    validateFormSchemaVersion: vi.fn(() => {}),
   };
 });
 
@@ -154,6 +153,7 @@ const makeLoaded = (runId = "run-1"): any => ({
   run: { ...fixtureRun, id: runId },
   projectSlug: "test-project",
   flowInstallPath: "/tmp/flow",
+  manifest: { compat: { engine_min: "3.16.0" } },
 });
 
 const baseCtx = {

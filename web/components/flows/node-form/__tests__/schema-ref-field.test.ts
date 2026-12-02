@@ -40,6 +40,7 @@ function field(
     value: "./schemas/review.json",
     label: "Form schema",
     testid: "node-form-schema",
+    purpose: "hitl",
     labels: LABELS,
     readOnly: false,
     schemaFiles: [

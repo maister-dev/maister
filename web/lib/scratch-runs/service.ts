@@ -39,6 +39,7 @@ import {
   completeOwnedScratchCreate,
   ScratchCreateHandoffPending,
 } from "./create-continuation";
+import { scratchQuestionFacade } from "./question-facade";
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { readProductArtifactTarget } from "@/lib/product-workspace/artifact-target";
@@ -1507,6 +1508,7 @@ export async function* launchScratchRunStaged(
         const facade = launchKey
           ? await productScratchFacade(db, client)
           : null;
+        const questions = await scratchQuestionFacade(db, client);
 
         return {
           stepId: scratchStepId(),
@@ -1520,7 +1522,11 @@ export async function* launchScratchRunStaged(
             runnerResolution.runnerSnapshot,
             adapterLaunch,
           ),
-          mcpServers: [...gated.mcpServers, ...(facade ? [facade] : [])],
+          mcpServers: [
+            ...gated.mcpServers,
+            ...(facade ? [facade] : []),
+            ...(questions ? [questions] : []),
+          ],
         };
       },
       {
@@ -2763,7 +2769,10 @@ export async function dispatchQueuedScratchMessages(
     .where(
       and(eq(runMessages.runId, runId), eq(runMessages.delivery, "queued")),
     )
-    .orderBy(asc(runMessages.sequence))
+    .orderBy(
+      sql`CASE WHEN ${runMessages.viaOperationId} LIKE 'scratch-ask:%' THEN 0 ELSE 1 END`,
+      asc(runMessages.sequence),
+    )
     .limit(1);
 
   if (!queued) return { dispatched: false, skipped: "nothing_queued" };
@@ -2822,7 +2831,10 @@ export async function dispatchQueuedScratchMessages(
       .where(
         and(eq(runMessages.runId, runId), eq(runMessages.delivery, "queued")),
       )
-      .orderBy(asc(runMessages.sequence))
+      .orderBy(
+        sql`CASE WHEN ${runMessages.viaOperationId} LIKE 'scratch-ask:%' THEN 0 ELSE 1 END`,
+        asc(runMessages.sequence),
+      )
       .limit(1);
 
     if (!oldest) return { skipped: "nothing_queued" as const };

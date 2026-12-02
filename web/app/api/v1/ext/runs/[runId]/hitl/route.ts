@@ -6,7 +6,7 @@ import type {
   HitlStoredResponse,
 } from "@/lib/hitl-response-contract";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -21,6 +21,15 @@ import {
 } from "@/lib/queries/hitl";
 import { runProjectResolver } from "@/lib/tokens/run-project";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import {
+  externalHitlDetails,
+  pageExternalHitl,
+  readExternalHitlQuery,
+  readExternalStructuredAskChunk,
+} from "@/lib/runs/external-hitl-view";
+import { admitCompanyHitlRun, personalHitlReader } from "@/lib/runs/personal-hitl-reader";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
+import { privateJson } from "@/lib/api/private-json";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs } = schemaModule as unknown as Record<string, any>;
@@ -46,7 +55,17 @@ type ExtHitlRequestDTO = {
 
 function toExtHitlDTO(
   row: HitlRequest & { responseIsNotNull: boolean },
+  personal: boolean,
 ): ExtHitlRequestDTO {
+  const hiddenStructuredAsk = !personal && structuredAskDeclaration(row.schema) !== undefined;
+  const answer = projectHitlAnswer({
+    kind: row.kind,
+    schema: row.schema,
+    response: row.response,
+    responseIsNotNull: row.responseIsNotNull,
+    respondedAt: row.respondedAt,
+    confidence: row.humanConfidence,
+  });
   return {
     hitlRequestId: row.id,
     stepId: row.stepId,
@@ -57,20 +76,14 @@ function toExtHitlDTO(
     // external trust boundary. The OpenAPI contract documents schema=null for
     // permission; the actionable surface is `options` (projected below).
     schema:
-      row.kind === "permission"
+      row.kind === "permission" || hiddenStructuredAsk
         ? null
         : projectQuestionForm(row.kind, row.schema ?? null),
     options: extractOptions(row.kind, row.schema),
     criticality: row.criticality ?? null,
     requestedAt: row.createdAt.toISOString(),
-    ...projectHitlAnswer({
-      kind: row.kind,
-      schema: row.schema,
-      response: row.response,
-      responseIsNotNull: row.responseIsNotNull,
-      respondedAt: row.respondedAt,
-      confidence: row.humanConfidence,
-    }),
+    ...answer,
+    storedResponse: hiddenStructuredAsk ? null : answer.storedResponse,
   };
 }
 
@@ -88,6 +101,8 @@ export async function GET(
     {
       scopeLabel: SCOPE,
       admitLibrarian: true,
+      allowGlobalActorWithoutProject: true,
+      admitProjectlessResource: admitCompanyHitlRun(runId),
       resolveProjectId: runProjectResolver(runId),
       endpoint: ENDPOINT,
       method: "GET",
@@ -99,9 +114,16 @@ export async function GET(
         // Existence-hide: a run outside the token's project is indistinguishable
         // from a missing run (both 404).
         const runRows = await db
-          .select({ id: runs.id })
+          .select({ id: runs.id, companyId: runs.companyId })
           .from(runs)
-          .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
+          .where(
+            and(
+              eq(runs.id, runId),
+              ctx.projectId
+                ? eq(runs.projectId, ctx.projectId)
+                : and(isNull(runs.projectId), isNotNull(runs.companyId)),
+            ),
+          );
 
         if (runRows.length === 0) {
           return NextResponse.json(
@@ -116,23 +138,77 @@ export async function GET(
         };
 
         await assertRunKnowledgeDisclosure(db, recipient, runId);
-        const rows = await getHitlRequestsForRun(runId, ctx.projectId, { db });
+        const query = readExternalHitlQuery(req, false);
+        const rows = await getHitlRequestsForRun(runId, ctx.projectId || null, {
+          db,
+          hitlRequestId: query.schemaRequestId,
+        });
 
         const externallyVisible = rows.filter(
           (row) => row.kind !== "decision_request",
         );
 
+        if (query.schemaRequestId) {
+          const row = personalHitlReader(ctx.actor) ? externallyVisible[0] : undefined;
+          if (!row)
+            return privateJson({ code: "NOT_FOUND", message: "Structured Ask unavailable" }, 404);
+          const details = await externalHitlDetails(db, ctx.actor, {
+            runId,
+            hitlRequestId: row.id,
+            projectId: ctx.projectId || null,
+            companyId: runRows[0].companyId,
+            schema: row.schema,
+          });
+
+          if (!details?.structuredAsk)
+            return privateJson({ code: "NOT_FOUND", message: "Structured Ask unavailable" }, 404);
+          const schemaChunk = readExternalStructuredAskChunk(
+            ctx.actor, runId, row.id, details.structuredAsk, query.schemaCursor,
+          );
+          await assertRunKnowledgeDisclosure(db, recipient, runId);
+
+          return privateJson({ schemaChunk });
+        }
+        const result = await pageExternalHitl({
+          items: externallyVisible.map((row) => ({
+            ...row,
+            hitlRequestId: row.id,
+            createdAt: row.createdAt.toISOString(),
+            row,
+          })),
+          query,
+          tokenId: ctx.actor.tokenId,
+          scope: runId,
+          allowSchemaDetail: true,
+          project: async ({ row }) => ({
+            ...toExtHitlDTO(row, personalHitlReader(ctx.actor)),
+            ...(await externalHitlDetails(db, ctx.actor, {
+              runId,
+              projectId: ctx.projectId || null,
+              companyId: runRows[0].companyId,
+              hitlRequestId: row.id,
+              schema: row.schema,
+              attribution: row.answerAttribution,
+              additionalNote: row.additionalNote ?? undefined,
+            })),
+          }),
+        });
+
         await assertRunKnowledgeDisclosure(db, recipient, runId);
 
-        return NextResponse.json(
-          { hitl: externallyVisible.map(toExtHitlDTO) },
-          { status: 200 },
-        );
+        return privateJson({
+          hitl: result.items,
+          nextCursor: result.nextCursor,
+        });
       } catch (error) {
         if (!isMaisterError(error)) throw error;
 
         return NextResponse.json(
-          { code: error.code, message: error.message },
+          {
+            code: error.code,
+            message: error.message,
+            ...(error.details?.reason === "stale_source" ? { details: { reason: "stale_source" } } : {}),
+          },
           { status: httpStatusForExtCode(error.code) },
         );
       }

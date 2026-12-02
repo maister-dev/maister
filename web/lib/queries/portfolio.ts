@@ -12,6 +12,7 @@ import type { ReadinessState } from "@/lib/flows/graph/readiness-core";
 import type { HitlItem } from "@/lib/queries/hitl";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
 import {
   and,
   asc,
@@ -705,7 +706,7 @@ export async function getPortfolio(
         claimOwnerUserId: null,
         viewerUserId: null,
         worktreePresent: row.worktreePath
-          ? (row.worktreePath !== null && presence.get(row.worktreePath) === true)
+          ? row.worktreePath !== null && presence.get(row.worktreePath) === true
           : null,
         publishedBranch: row.workspaceId ? row.publishedBranch : undefined,
         prUrl: row.workspaceId ? row.prUrl : undefined,
@@ -1185,7 +1186,8 @@ export async function getRailWorkspaceGroups(
         archivedBranch: row.archivedBranch,
         claimOwnerUserId: null,
         viewerUserId: null,
-        worktreePresent: row.worktreePath !== null && presence.get(row.worktreePath) === true,
+        worktreePresent:
+          row.worktreePath !== null && presence.get(row.worktreePath) === true,
         publishedBranch: row.publishedBranch,
         prUrl: row.prUrl,
         prState: row.prState ?? null,
@@ -1384,6 +1386,10 @@ export async function getCrossProjectHitlInbox(
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      flowNodeAttemptId: hitlRequests.flowNodeAttemptId,
+      scratchQuestionSource: hitlRequests.scratchQuestionSource,
+      answerAttribution: hitlRequests.answerAttribution,
+      additionalNote: hitlRequests.additionalNote,
       storedResponse: hitlRequests.response,
       responseIsNotNull: sql<boolean>`${hitlRequests.response} is not null`,
       humanConfidence: hitlRequests.humanConfidence,
@@ -1508,8 +1514,12 @@ export async function getCrossProjectHitlInbox(
     nodeInterruptByHitlId,
   );
 
-  const items: CrossProjectHitlItem[] = baseItems.map((item, idx) => {
+  const items: CrossProjectHitlItem[] = await Promise.all(baseItems.map(async (base, idx) => {
     const row = visibleRows[idx];
+    const projection = recipient.kind === "user"
+      ? await projectSessionRunStructuredAsk(client, userId, row, row.rawSchema, row.storedResponse)
+      : undefined;
+    const item = { ...base, ...projection };
 
     if (row.projectId === null) {
       if (row.companyId === null)
@@ -1540,7 +1550,7 @@ export async function getCrossProjectHitlInbox(
       projectName: proj.name,
       taskId: visibleRows[idx].taskId ?? null,
     };
-  });
+  }));
 
   // Sort: criticality DESC (critical>high>medium>low>null), then createdAt ASC (already asc from DB).
   items.sort((a, b) => {

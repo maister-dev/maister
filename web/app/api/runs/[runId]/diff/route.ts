@@ -1,6 +1,9 @@
 import "server-only";
 
+import type { workspaces as workspaceTable } from "@/lib/db/schema";
+
 import { createHash } from "node:crypto";
+
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
@@ -9,7 +12,6 @@ import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import * as schemaModule from "@/lib/db/schema";
-import type { workspaces as workspaceTable } from "@/lib/db/schema";
 import {
   buildPreparedDiffCacheEntry,
   type CachedDiffFile,
@@ -38,6 +40,10 @@ import {
   RUN_DIFF_SCOPES,
   type RunDiffScope,
 } from "@/lib/runs/diff-scopes";
+import {
+  readSharedRunWorktrees,
+  usesSharedRunWorktree,
+} from "@/lib/runs/shared-run-workspace";
 import {
   readAddressedReviewSource,
   readReviewSource,
@@ -377,6 +383,7 @@ async function addressedDiffResponse(
 ): Promise<NextResponse> {
   const { runId, workspace, scope, priorReviewTipSha, signal } = input;
   const { projectId } = workspace;
+
   await requireProjectAction(projectId, "readRepoFiles");
   const checkpoint = addressedCheckpointId(input.lastNodeRef);
   const scopes: ScopeAvailability = {
@@ -388,6 +395,7 @@ async function addressedDiffResponse(
       ? { available: true }
       : { available: false, reason: "workspace_checkpoint_unavailable" },
   };
+
   if (!scopes[scope].available)
     throw new MaisterError(
       "PRECONDITION",
@@ -407,6 +415,7 @@ async function addressedDiffResponse(
         ? priorReviewTipSha
         : workspace.baseCommit;
   const checkpointId = scope === "last-node" ? checkpoint : null;
+
   if (!base && !checkpointId)
     throw new MaisterError(
       "PRECONDITION",
@@ -436,6 +445,7 @@ async function addressedDiffResponse(
     diff,
     truncated: false,
   });
+
   await requireProjectAction(projectId, "readRepoFiles");
   await assertRunKnowledgeDisclosure(
     db,
@@ -466,38 +476,6 @@ async function addressedDiffResponse(
   });
 }
 
-// M37 (ADR-102): resolve the shared TREE workspace for a writable shared child
-// (READ path). A shared writable tree is ONE git worktree owned by the ALLOCATOR
-// child's `workspaces` row; a REUSER child of the same tree (`root_run_id`)
-// carries NO row of its own. Find the allocator's row by joining `runs` on
-// `(root_run_id, workspace_mode='shared', agent_workspace='worktree')` so every
-// shared child renders the one shared diff. No FOR UPDATE — read-only.
-async function resolveSharedTreeWorkspaceForRead(
-  db: Db,
-  run: { rootRunId?: string | null },
-) {
-  if (!run.rootRunId) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "shared-tree diff: run has no root_run_id",
-    );
-  }
-
-  const rows = await db
-    .select()
-    .from(workspaces)
-    .innerJoin(runs, eq(runs.id, workspaces.runId))
-    .where(
-      and(
-        eq(runs.rootRunId, run.rootRunId),
-        eq(runs.workspaceMode, "shared"),
-        eq(runs.agentWorkspace, "worktree"),
-      ),
-    );
-
-  return rows[0]?.workspaces ?? null;
-}
-
 // The run is already loaded + authorized by the caller; this only fetches the
 // workspace + project (no redundant run round-trip).
 async function loadFlowDiffRows(
@@ -511,15 +489,13 @@ async function loadFlowDiffRows(
     rootRunId?: string | null;
   },
 ) {
-  const isSharedTreeChild =
-    run.runKind === "agent" &&
-    run.workspaceMode === "shared" &&
-    run.agentWorkspace === "worktree" &&
-    run.rootRunId != null;
+  const isSharedTreeChild = usesSharedRunWorktree(run);
 
   const [workspace, projectRows] = await Promise.all([
     isSharedTreeChild
-      ? resolveSharedTreeWorkspaceForRead(db, run)
+      ? readSharedRunWorktrees(db, run.rootRunId).then(
+          (rows) => rows[0]?.workspaces ?? null,
+        )
       : db
           .select()
           .from(workspaces)
@@ -591,6 +567,7 @@ export async function GET(
       const { scratch, workspace } = await loadScratchDiffRows(db, runId);
 
       const targetBranch = scratch.targetBranch ?? scratch.baseBranch;
+
       if (workspace.ownershipKind === "host_owned")
         return await addressedDiffResponse({
           runId,
@@ -680,6 +657,7 @@ export async function GET(
     // precondition once; the UI disables unavailable scopes with the reason.
     const priorReviewTipSha = await loadPriorReviewTipSha(db, runId);
     const lastNodeRef = await loadLastNodeCheckpointRef(db, runId);
+
     if (workspace.ownershipKind === "host_owned")
       return await addressedDiffResponse({
         runId,

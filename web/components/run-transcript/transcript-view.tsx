@@ -3,6 +3,7 @@
 import type { ReactElement } from "react";
 import type { CompactionMarker } from "@/lib/run-transcript/compaction";
 import type { Components } from "react-markdown";
+import type { TranscriptStructuredAsk } from "@/lib/runs/structured-ask-transcript";
 import type {
   ScratchFlowActionResultPayload,
   ScratchToolPayload,
@@ -15,12 +16,17 @@ import { useTranslations } from "next-intl";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { ProductArtifactSelection, productArtifactReference } from "@/components/product-workspace/artifact-selection";
 import { UserMessage } from "./user-message";
 import { isLongUserText, repeatedUserIds } from "./user-message-presentation";
 
+import {
+  ProductArtifactSelection,
+  productArtifactReference,
+} from "@/components/product-workspace/artifact-selection";
 import { isScratchTranscriptClearCommand } from "@/lib/scratch-runs/commands";
 import { parseScratchMessageContent } from "@/lib/run-transcript/transcript";
+import { StructuredAskCard } from "@/components/hitl/structured-ask-card";
+import { RunStructuredAskCard } from "@/components/hitl/run-structured-ask-card";
 
 export type TranscriptRole = "user" | "assistant" | "tool" | "system";
 
@@ -31,6 +37,7 @@ export type TranscriptMessage = {
   createdAt: string;
   delivery?: "queued" | "prompted" | "steered" | null;
   preview?: { originalBytes: number; fullContentHref: string };
+  structuredAsk?: TranscriptStructuredAsk;
 };
 
 export type TranscriptAttachmentBadge = {
@@ -57,18 +64,27 @@ export type TranscriptLabels = {
   deliveryBadge?: (delivery: "queued" | "steered") => string;
 };
 
-function TranscriptLink({ children, href }: { children: React.ReactNode; href?: string }) {
+function TranscriptLink({
+  children,
+  href,
+}: {
+  children: React.ReactNode;
+  href?: string;
+}) {
   const selectArtifact = useContext(ProductArtifactSelection);
   const revisionId = productArtifactReference(href);
-  if (revisionId && selectArtifact) return (
-    <button
-      type="button"
-      className="rounded border border-line bg-ivory px-2 py-0.5 text-xs font-semibold text-ink"
-      onClick={(event) => selectArtifact(revisionId, event.currentTarget)}
-    >
-      {children}
-    </button>
-  );
+
+  if (revisionId && selectArtifact)
+    return (
+      <button
+        className="rounded border border-line bg-ivory px-2 py-0.5 text-xs font-semibold text-ink"
+        type="button"
+        onClick={(event) => selectArtifact(revisionId, event.currentTarget)}
+      >
+        {children}
+      </button>
+    );
+
   return (
     <a
       className="text-amber underline decoration-amber-line underline-offset-2 hover:text-amber-2"
@@ -82,7 +98,9 @@ function TranscriptLink({ children, href }: { children: React.ReactNode; href?: 
 }
 
 const markdownComponents: Components = {
-  a: ({ children, href }) => <TranscriptLink href={href}>{children}</TranscriptLink>,
+  a: ({ children, href }) => (
+    <TranscriptLink href={href}>{children}</TranscriptLink>
+  ),
   code: ({ className, children }) => {
     const isBlock = (className ?? "").includes("language-");
 
@@ -568,6 +586,7 @@ export function TranscriptView({
   renderAttachments,
   renderCustomMessage,
   renderFlowActionResult,
+  structuredAskActor,
 }: {
   messages: TranscriptMessage[];
   labels: TranscriptLabels;
@@ -580,6 +599,12 @@ export function TranscriptView({
   renderFlowActionResult?: (
     payload: ScratchFlowActionResultPayload,
   ) => ReactElement | null;
+  structuredAskActor?: {
+    userId: string;
+    runId: string;
+    canAct: boolean;
+    refresh: () => void;
+  };
 }): ReactElement {
   const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -674,6 +699,37 @@ export function TranscriptView({
     }
 
     const message = block.message;
+    const ask = message.structuredAsk;
+
+    if (ask) {
+      if (structuredAskActor && !ask.closed)
+        return (
+          <RunStructuredAskCard
+            key={message.id}
+            answer={ask.answer}
+            canAct={structuredAskActor.canAct}
+            pendingDelivery={ask.pendingDelivery}
+            requestId={ask.id}
+            runId={structuredAskActor.runId}
+            schema={ask.schema}
+            title={ask.prompt}
+            userId={structuredAskActor.userId}
+            onRespond={structuredAskActor.refresh}
+          />
+        );
+
+      return (
+        <StructuredAskCard
+          key={message.id}
+          answer={ask.answer}
+          closed={ask.closed}
+          requestKey={ask.id}
+          schema={ask.schema}
+          title={ask.prompt}
+          userId={structuredAskActor?.userId ?? ""}
+        />
+      );
+    }
     const customMessage = renderCustomMessage?.(message.id);
 
     if (customMessage) return <div key={message.id}>{customMessage}</div>;

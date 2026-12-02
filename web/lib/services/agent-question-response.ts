@@ -2,6 +2,10 @@ import "server-only";
 
 import type { FormFieldItems } from "@/lib/config.schema";
 
+import {
+  structuredAskDeclaration,
+  validateStructuredAskResponse,
+} from "@/lib/structured-ask";
 import { formSchemaSchema } from "@/lib/config.schema";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -68,6 +72,16 @@ export function assertAgentQuestionResponse(
   response: unknown,
   schema: unknown,
 ): void {
+  const declaration = structuredAskDeclaration(schema);
+
+  if (declaration !== undefined) {
+    const result = validateStructuredAskResponse(declaration, response);
+
+    if (!result.ok) throw new MaisterError("NEEDS_INPUT", result.message);
+
+    return;
+  }
+
   const parsed = formSchemaSchema.safeParse(schema);
 
   if (!parsed.success)

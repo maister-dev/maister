@@ -1,6 +1,51 @@
+import type { FormSchema } from "@/lib/config.schema";
+import type { StructuredAsk } from "@/lib/structured-ask";
+
 import { z } from "zod";
 
 import { formSchemaSchema } from "@/lib/config.schema";
+import { structuredAskSchema } from "@/lib/structured-ask";
+
+const legacyHumanAskFormSchema = formSchemaSchema
+  .extend({ schemaVersion: z.literal(1) })
+  .refine(
+    (form) =>
+      form.kind !== "structured_ask" && !Object.hasOwn(form, "structuredAsk"),
+    {
+      message: "A tagged form must use the Structured Ask schema",
+    },
+  );
+
+export const humanAskFormSchema = z.union([
+  structuredAskSchema,
+  legacyHumanAskFormSchema,
+]);
+export type HumanAskForm = FormSchema | StructuredAsk;
+
+export function isStructuredAskForm(
+  form: HumanAskForm,
+): form is z.infer<typeof structuredAskSchema> {
+  return form.kind === "structured_ask";
+}
+
+export function storeHumanAskForm(form: HumanAskForm): Record<string, unknown> {
+  return isStructuredAskForm(form) ? { structuredAsk: form } : form;
+}
+
+export function humanAskSchemaIssues(
+  error: z.ZodError,
+): readonly z.core.$ZodIssue[] {
+  return error.issues.flatMap((issue) => {
+    if (issue.code !== "invalid_union" || issue.path[0] !== "schema")
+      return [issue];
+    const legacy = issue.errors[1] ?? [];
+
+    return legacy.map((detail) => ({
+      ...detail,
+      path: [...issue.path, ...detail.path],
+    }));
+  });
+}
 
 export const SCOPED_HUMAN_ASK_MAX_BYTES = 64 * 1024;
 
@@ -8,11 +53,9 @@ export const SCOPED_HUMAN_ASK_MAX_BYTES = 64 * 1024;
 export const humanAskBodySchema = z
   .object({
     question: z.string().min(1).max(10_000),
-    schema: formSchemaSchema
-      .extend({ schemaVersion: z.literal(1) })
-      .describe(
-        "MAIster form schema: {schemaVersion:1,fields:[{name,type,required?,label?,options?}]}. This is not JSON Schema. For open questions use string fields with optional suggested options. Nested object fields use fields; arrays use items.",
-      ),
+    schema: humanAskFormSchema.describe(
+      "Use Structured Ask v1 with kind, version, and ordered sections for a flat round. Existing schemaVersion:1 forms are supported. Ask dependent questions in separate rounds.",
+    ),
     reTriggerMode: z.enum(["agent", "triage"]).default("agent"),
   })
   .strict();

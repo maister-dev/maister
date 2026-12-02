@@ -2,6 +2,11 @@
 
 Wait resolution and signal delivery require an available outcome. The first available outcome is selected when the form opens. An unavailable outcome shows an error beside the selector before the request is sent.
 
+Structured Ask appears at the originating point in the Flow node or agent
+transcript. The active decision surface uses the same request and draft. An
+accepted answer stays in the transcript with its note and recorded response
+channel. [Structured Ask lifecycle](../../system-analytics/structured-ask.md)
+
 ## ADR-140 target state (Designed)
 
 An explicitly removed workspace preserves flow-run history but disables

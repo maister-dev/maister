@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { FormSchema } from "@/lib/config.schema";
+import type { HumanAskForm } from "./agent-question-contract";
 import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
@@ -8,6 +8,11 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
+
+import {
+  isStructuredAskForm,
+  storeHumanAskForm,
+} from "./agent-question-contract";
 
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import {
@@ -72,7 +77,7 @@ export type CreateAgentQuestionInput = {
   sourceRunId: string;
   sourceAgentId: string;
   question: string;
-  schema: FormSchema;
+  schema: HumanAskForm;
   reTriggerMode: AgentQuestionReTriggerMode;
 };
 
@@ -121,6 +126,8 @@ function stableJson(value: unknown): string {
 }
 
 function questionFormSchema(value: unknown): unknown {
+  if (value && typeof value === "object" && "structuredAsk" in value)
+    return value.structuredAsk;
   if (
     value &&
     typeof value === "object" &&
@@ -310,8 +317,12 @@ async function persistPendingQuestion(
       activationState: "pending_termination",
       reTriggerMode: input.reTriggerMode,
       schema: operationalSource
-        ? { ...input.schema, kind: "agent_question", ...operationalSource }
-        : input.schema,
+        ? {
+            ...storeHumanAskForm(input.schema),
+            kind: "agent_question",
+            ...operationalSource,
+          }
+        : storeHumanAskForm(input.schema),
       prompt: input.question,
     });
     if (operationalSource)
@@ -339,8 +350,15 @@ async function persistPendingQuestion(
         sourceRunId: input.sourceRunId,
         sourceAgentId: input.sourceAgentId,
         activationState: "pending_termination",
-        schemaVersion: input.schema.schemaVersion,
-        fieldCount: input.schema.fields.length,
+        schemaVersion: isStructuredAskForm(input.schema)
+          ? input.schema.version
+          : input.schema.schemaVersion,
+        fieldCount: isStructuredAskForm(input.schema)
+          ? input.schema.sections.reduce(
+              (count, section) => count + section.questions.length,
+              0,
+            )
+          : input.schema.fields.length,
       },
       "agent human ask persisted pending source termination",
     );

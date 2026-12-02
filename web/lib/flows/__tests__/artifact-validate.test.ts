@@ -682,3 +682,50 @@ describe("validatePackageArtifactContent — json/items engine floor (ADR-162)",
     });
   });
 });
+
+it("R1-02 requires the Structured Ask engine floor and keeps result references on the legacy grammar", () => {
+  const form = file(
+    "schemas/ask.json",
+    JSON.stringify({
+      kind: "structured_ask",
+      version: 1,
+      sections: [
+        {
+          title: "Review",
+          questions: [
+            { id: "accept", type: "boolean", label: "Accept?", required: true },
+          ],
+        },
+      ],
+    }),
+  );
+  const formManifest = (floor: string) =>
+    file(
+      "flows/review/flow.yaml",
+      [
+        `compat: { engine_min: "${floor}" }`,
+        "nodes:",
+        "  - id: confirm",
+        "    type: form",
+        "    settings: { form_schema: ./schemas/ask.json }",
+      ].join("\n"),
+    );
+
+  expect(
+    validatePackageArtifactContent([formManifest("3.16.0"), form]),
+  ).toEqual([]);
+  expect(
+    validatePackageArtifactContent([formManifest("3.15.0"), form]),
+  ).toContainEqual(
+    expect.objectContaining({ code: "form_schema_invalid", severity: "block" }),
+  );
+  expect(
+    validatePackageArtifactContent([
+      file("flows/export/flow.yaml", manifestAt("3.16.0", "schemas/ask.json")),
+      formManifest("3.16.0"),
+      form,
+    ]),
+  ).toContainEqual(
+    expect.objectContaining({ code: "form_schema_invalid", severity: "block" }),
+  );
+});

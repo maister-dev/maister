@@ -196,6 +196,8 @@ export const PROJECT_ACTION_BY_SCOPE: Partial<Record<string, ProjectAction>> = {
   "runs:message": "launchRun",
   "runs:cancel": "recoverRun",
   "runs:read": "readBoard",
+  "runs:changes:read": "readRepoFiles",
+  "runs:artifacts:read": "readRepoFiles",
   // ADR-141: sync + reopen are promote-class — a user token acting cross-project
   // must clear the SAME bar as internal promote, never the `readBoard` fallback.
   "runs:sync": "promoteRun",
@@ -517,6 +519,8 @@ export async function handleExt(
     // SKIPS its success after-audit on a <400 response, but STILL writes the
     // failure audit on >=400 (work never reaches its in-tx audit on failure).
     successAuditInWork?: boolean;
+    /** True after work committed an acceptance audit even if delivery later fails. */
+    hasCommittedWorkAudit?: () => boolean;
     // Scope enforcement is default-on. A route can explicitly pass
     // requireScope:false only while preserving an older compatibility contract.
     // The 403 body never reveals which scopes the token holds.
@@ -525,6 +529,7 @@ export async function handleExt(
     allowCompanyActorWithoutProject?: boolean;
     auditProjectId?: string | null;
     resolveProjectId?: (ctx: ResolveProjectCtx) => Promise<string | null>;
+    admitProjectlessResource?: (ctx: ResolveProjectCtx) => Promise<boolean>;
     resolveScopeLabel?: (ctx: ResolveScopeCtx) => Promise<string>;
     // ADR-186: a librarian token is refused unless the route opts in. Opting in
     // is a statement that the route is part of the owner's business-work
@@ -743,7 +748,10 @@ export async function handleExt(
       );
     }
 
-    if (resolvedProjectId === null) {
+    if (
+      resolvedProjectId === null &&
+      !(await opts.admitProjectlessResource?.({ actor, db: d }))
+    ) {
       await recordRequiredTokenAudit(
         {
           ...tokenAuditIdentity(actor),
@@ -768,6 +776,7 @@ export async function handleExt(
 
     if (
       actor.projectId !== null &&
+      resolvedProjectId !== null &&
       actor.projectId !== resolvedProjectId &&
       !(await agentMayReach(actor, resolvedProjectId, opts.scopeLabel, d))
     ) {
@@ -790,7 +799,7 @@ export async function handleExt(
       );
     }
 
-    if (actor.projectId === null) {
+    if (actor.projectId === null && resolvedProjectId !== null) {
       const refused = await refuseGlobalOwnerAction(
         actor,
         resolvedProjectId,
@@ -1131,7 +1140,8 @@ export async function handleExt(
 
   // 5. Audit the result AFTER work resolves. When `successAuditInWork` is set,
   // `work` already wrote the success audit inside its own transaction — skip the
-  // duplicate here on <400, but still write the failure audit on >=400.
+  // duplicate here on <400. An acceptance recorded before an attempted delivery
+  // also suppresses fallback auditing once the acceptance transaction commits.
   const statusCode = response.status;
 
   if (operationId && statusCode >= 400) {
@@ -1152,7 +1162,10 @@ export async function handleExt(
     }
   }
 
-  if (!(opts.successAuditInWork && statusCode < 400)) {
+  if (
+    !(opts.successAuditInWork && statusCode < 400) &&
+    !opts.hasCommittedWorkAudit?.()
+  ) {
     await recordRequiredTokenAudit(
       {
         ...tokenAuditIdentity(actor),

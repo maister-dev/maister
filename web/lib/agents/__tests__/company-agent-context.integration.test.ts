@@ -3694,15 +3694,23 @@ describe("company and project intake through the real supervisor and ACP", () =>
           ]);
           const { POST: respondExternal } =
             await import("@/app/api/v1/ext/specialist-assignments/[assignmentId]/questions/[questionId]/respond/route");
+          const answerOnlyToken = await issueUserAccessToken(
+            {
+              ownerUserId: userId,
+              name: "human-answer-without-source-read",
+              scopes: ["assignments:answer", "hitl:respond:human"],
+            },
+            db,
+          );
           const answerToken = await issueUserAccessToken(
             {
               ownerUserId: userId,
               name: "native-human-answer",
-              scopes: ["assignments:answer"],
+              scopes: ["assignments:answer", "hitl:respond:human", "knowledge:read"],
             },
             db,
           );
-          const externalAnswer = (value: unknown) =>
+          const externalAnswer = (value: unknown, secret = answerToken.secret) =>
             respondExternal(
               new NextRequest(
                 `http://localhost/api/v1/ext/specialist-assignments/${assignment.id}/questions/${first.hitlRequestId}/respond`,
@@ -3710,7 +3718,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
                   method: "POST",
                   headers: {
                     "content-type": "application/json",
-                    authorization: `Bearer ${answerToken.secret}`,
+                    authorization: `Bearer ${secret}`,
                   },
                   body: JSON.stringify(value),
                 },
@@ -3723,6 +3731,9 @@ describe("company and project intake through the real supervisor and ACP", () =>
               },
             );
 
+          expect(
+            (await externalAnswer(answerInput, answerOnlyToken.secret)).status,
+          ).toBe(403);
           expect((await externalAnswer(answerInput)).status).toBe(200);
           expect(
             (

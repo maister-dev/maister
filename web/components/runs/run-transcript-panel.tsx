@@ -29,6 +29,8 @@ export type RunTranscriptPanelProps = {
   labels: RunTranscriptPanelLabels;
   defaultOpen: boolean;
   live: boolean;
+  readerId?: string;
+  canAnswerStructuredAsk?: boolean;
   initialMessages?: TranscriptMessage[];
 };
 
@@ -38,6 +40,8 @@ export function RunTranscriptPanel({
   labels,
   defaultOpen,
   live,
+  readerId,
+  canAnswerStructuredAsk,
   initialMessages,
 }: RunTranscriptPanelProps): ReactElement {
   const [open, setOpen] = useState(defaultOpen);
@@ -70,9 +74,11 @@ export function RunTranscriptPanel({
           {initialMessages === undefined ? (
             <RunTranscriptHistory
               key={`${runId}:${nodeId ?? ""}`}
+              canAnswerStructuredAsk={canAnswerStructuredAsk}
               labels={transcriptLabels}
               live={live}
               nodeId={nodeId}
+              readerId={readerId}
               runId={runId}
             />
           ) : initialMessages.length > 0 ? (

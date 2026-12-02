@@ -240,6 +240,11 @@ The `ask_human` tool records a private question under the running librarian cred
 
 The signed-in owner submits `POST /api/librarian/cards/{cardId}/answer`. The server checks the source grants and stored form, records one answer and queues the same turn. Durable acceptance returns `202` even when immediate admission is unavailable. An exact replay after proved delivery returns `200`. A different answer returns `409`. Unavailability before acceptance can return `503`. Admission records a new context snapshot and assignment. Temporary unavailability before successor prompt dispatch retries the accepted answer within the start budget. Terminal continuation failure retains the answer and shows delivery unconfirmed. Completion of the owning prompt marks the answer delivered. A context reset closes any undelivered question and subsequent submission returns `410`. Conversation messages drive the existing private SSE refresh. Task clarifications addressed to a teammate continue through their assignment.
 
+### Private Structured Ask (Implemented)
+
+Private question cards use the shared grammar and form UI with their existing owner, checkpoint and exact turn delivery. [R1 contract](structured-ask.md).
+
+
 ## Expectations
 
 - **LCV-01:** Exactly one `librarian_conversations` row MUST exist per user and no route or tool may create a second, enforced by UNIQUE `librarian_conversations_user_uq` behind `getOrCreateConversation` (Implemented).

@@ -21,7 +21,7 @@ import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import {
   FORM_FIELD_TYPES,
   applyFieldEdit,
-  parseFormSchemaJson,
+  parseHitlSchemaJson,
   serializeFormSchema,
 } from "@/lib/flows/editor/form-schema-edit";
 
@@ -286,7 +286,9 @@ export function FormSchemaBuilder({
   // thereafter (mirrors CodeEditor's controlled-buffer contract). A parent that
   // swaps to a different document remounts via a per-file key.
   const [raw, setRaw] = useState(content);
-  const parsed = parseFormSchemaJson(raw);
+  const parsed = parseHitlSchemaJson(raw);
+  const legacySchema =
+    parsed.ok && "schemaVersion" in parsed.schema ? parsed.schema : null;
 
   const emit = (text: string): void => {
     setRaw(text);
@@ -298,17 +300,17 @@ export function FormSchemaBuilder({
   };
 
   const handleEdit = (edit: Parameters<typeof applyFieldEdit>[1]): void => {
-    if (!parsed.ok) return;
-    emit(serializeFormSchema(applyFieldEdit(parsed.schema, edit)));
+    if (!legacySchema) return;
+    emit(serializeFormSchema(applyFieldEdit(legacySchema, edit)));
   };
 
-  const fields = parsed.ok ? parsed.schema.fields : [];
+  const fields = legacySchema?.fields ?? [];
 
   return (
     <div className="flex flex-col gap-4" data-testid="form-schema-builder">
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="flex flex-col gap-3">
-          {parsed.ok ? (
+          {legacySchema ? (
             <>
               {fields.length === 0 ? (
                 <p className="text-[12px] text-mute">{labels.noFields}</p>
@@ -337,7 +339,7 @@ export function FormSchemaBuilder({
                 {labels.addField}
               </Button>
             </>
-          ) : (
+          ) : !parsed.ok ? (
             <p
               className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] font-semibold text-amber"
               data-testid="form-schema-invalid-banner"
@@ -345,11 +347,11 @@ export function FormSchemaBuilder({
             >
               {labels.invalidJson}
             </p>
-          )}
+          ) : null}
         </div>
 
-        {parsed.ok ? (
-          <PreviewPane labels={labels} schema={parsed.schema} />
+        {legacySchema ? (
+          <PreviewPane labels={labels} schema={legacySchema} />
         ) : null}
       </div>
 

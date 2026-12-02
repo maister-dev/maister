@@ -11,14 +11,21 @@ import {
   isPlainObject,
   validateStructuredOutput,
 } from "@/lib/flows/output-schema";
+import {
+  structuredAskDeclaration,
+  validateStructuredAskResponse,
+} from "@/lib/structured-ask";
 
-// M26 (ADR-063): HITL form validation delegates to the single shared
-// structured-output validator (same `formSchemaSchema` grammar). Verdict is
-// unchanged; the grammar now also accepts nested `object` fields.
+// Legacy HITL forms and node results share their original FormSchema grammar.
 export function validateHitlResponse(
   response: unknown,
   schema: unknown,
 ): { ok: true } | { ok: false; message: string } {
+  const declaration = structuredAskDeclaration(schema);
+
+  if (declaration !== undefined)
+    return validateStructuredAskResponse(declaration, response);
+
   return validateStructuredOutput(response, schema);
 }
 

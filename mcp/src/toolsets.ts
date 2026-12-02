@@ -81,6 +81,13 @@ export const LIBRARIAN_TOOLSET = [
 export { SPACE_LIBRARIAN_TOOLSET };
 
 const projectRunExcluded = [
+  "hitl_lookup_options",
+  "hitl_review_preview",
+  "run_diff",
+  "run_changes",
+  "run_changed_file",
+  "run_artifacts",
+  "run_artifact_text",
   "project_list",
   "project_get",
   "project_members_list",
@@ -90,9 +97,12 @@ const projectRunExcluded = [
 export const TOOLSETS = {
   // Project Run tokens use the flow and runner catalogs for routing. The
   // project directory and membership tools require projects:read.
-  "project-run": { exclude: [...projectRunExcluded, "product_artifact_publish"] },
+  "project-run": {
+    exclude: [...projectRunExcluded, "product_artifact_publish"],
+  },
   "product-flow": { exclude: projectRunExcluded },
   "flow-node": ["ask_human"],
+  "scratch-ask": ["ask_human"],
   "product-artifact": ["product_artifact_publish"],
   company: COMPANY_FLOW_TOOL_CONTRACT.map((tool) => tool.name),
   librarian: LIBRARIAN_TOOLSET,
@@ -100,9 +110,16 @@ export const TOOLSETS = {
   installation: installationToolNames(Object.keys(INSTALLATION_SCOPE_TOOLS)),
   "personal-knowledge": [
     ...PERSONAL_KNOWLEDGE_TOOLS,
-    "knowledge_search", "knowledge_get", "knowledge_evidence", "knowledge_conflicts",
-    "knowledge_witness_get", "knowledge_propose", "knowledge_proposals_list", "knowledge_proposal_get",
-    "knowledge_decide", "knowledge_confirm",
+    "knowledge_search",
+    "knowledge_get",
+    "knowledge_evidence",
+    "knowledge_conflicts",
+    "knowledge_witness_get",
+    "knowledge_propose",
+    "knowledge_proposals_list",
+    "knowledge_proposal_get",
+    "knowledge_decide",
+    "knowledge_confirm",
   ],
   vault: [
     "memory",

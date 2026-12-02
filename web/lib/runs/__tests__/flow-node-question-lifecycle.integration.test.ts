@@ -117,7 +117,7 @@ async function seedParkedQuestion(
       resumeSessionId: "fixture-acp-session",
     },
   });
-  await db.insert(hitlRequests).values({
+  const question: typeof hitlRequests.$inferInsert = {
     id: questionId,
     runId,
     stepId: "design",
@@ -140,7 +140,16 @@ async function seedParkedQuestion(
       tokenId: "fixture-token",
       requestDigest: "a".repeat(64),
     },
-  });
+  };
+  if (writeWorkspace === seedLegacyWorkspace) {
+    await db.execute(sql`
+      INSERT INTO hitl_requests(id,run_id,step_id,kind,prompt,activation_state,flow_node_attempt_id,flow_request_key,schema)
+      VALUES(${question.id},${question.runId},${question.stepId},${question.kind},${question.prompt},${question.activationState},
+        ${question.flowNodeAttemptId},${question.flowRequestKey},${JSON.stringify(question.schema)}::jsonb)
+    `);
+  } else {
+    await db.insert(hitlRequests).values(question);
+  }
   const work = await createHitlAssignmentForRun({
     db,
     runId,

@@ -5,11 +5,16 @@ import { z } from "zod";
 
 import { requireActiveSession } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { structuredAskNoteSchema } from "@/lib/structured-ask";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
 import { answerClarification } from "@/lib/tasks/clarification-requests";
 
 const bodySchema = z
-  .object({ answer: z.union([z.string(), z.boolean()]) })
+  .object({
+    answer: z.union([z.string(), z.boolean()]),
+    additionalNote: structuredAskNoteSchema,
+  })
   .strict();
 
 type RouteParams = {
@@ -37,12 +42,15 @@ export async function POST(
         { code: "NOT_FOUND", message: "task not found" },
         { status: 404 },
       );
-    const { answer } = bodySchema.parse(await req.json());
+    const { answer, additionalNote } = bodySchema.parse(
+      await readBoundedJson(req, 32_768),
+    );
     const receipt = await answerClarification({
       taskId: resolved.task.id,
       clarificationId: id,
       recipientUserId: user.id,
       answer,
+      additionalNote,
     });
 
     return NextResponse.json(receipt);
@@ -56,7 +64,9 @@ export async function POST(
     if (!isMaisterError(err)) throw err;
 
     const status =
-      err.code === "UNAUTHENTICATED"
+      err.details?.reason === "json_body_too_large"
+        ? 413
+        : err.code === "UNAUTHENTICATED"
         ? 401
         : err.code === "UNAUTHORIZED"
           ? 403

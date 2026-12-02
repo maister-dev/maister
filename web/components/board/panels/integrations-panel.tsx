@@ -78,9 +78,12 @@ export interface TokenLabels {
   scopeTasksComplete: string;
   scopeRunsLaunch: string;
   scopeRunsRead: string;
+  scopeRunsChangesRead: string;
+  scopeRunsArtifactsRead: string;
   scopeReadinessRead: string;
   scopeGatesReport: string;
   scopeHitlRead: string;
+  scopeHitlLookupRepo: string;
   scopeHitlRequest: string;
   scopeHitlRespond: string;
   scopeHitlInboxRead: string;
@@ -170,12 +173,18 @@ function scopeLabel(labels: TokenLabels, scope: string): string {
       return labels.scopeRunsLaunch;
     case "runs:read":
       return labels.scopeRunsRead;
+    case "runs:changes:read":
+      return labels.scopeRunsChangesRead;
+    case "runs:artifacts:read":
+      return labels.scopeRunsArtifactsRead;
     case "readiness:read":
       return labels.scopeReadinessRead;
     case "gates:report":
       return labels.scopeGatesReport;
     case "hitl:read":
       return labels.scopeHitlRead;
+    case "hitl:lookup:repo":
+      return labels.scopeHitlLookupRepo;
     case "hitl:request":
       return labels.scopeHitlRequest;
     case "hitl:respond":
@@ -480,9 +489,12 @@ export async function IntegrationsPanel({
     scopeTasksComplete: t("scopeTasksComplete"),
     scopeRunsLaunch: t("scopeRunsLaunch"),
     scopeRunsRead: t("scopeRunsRead"),
+    scopeRunsChangesRead: t("scopeRunsChangesRead"),
+    scopeRunsArtifactsRead: t("scopeRunsArtifactsRead"),
     scopeReadinessRead: t("scopeReadinessRead"),
     scopeGatesReport: t("scopeGatesReport"),
     scopeHitlRead: t("scopeHitlRead"),
+    scopeHitlLookupRepo: t("scopeHitlLookupRepo"),
     scopeHitlRequest: t("scopeHitlRequest"),
     scopeHitlRespond: t("scopeHitlRespond"),
     scopeHitlInboxRead: t("scopeHitlInboxRead"),

@@ -53,6 +53,7 @@ export const CLIENT_NAMESPACES = [
   "settingsEvaluations",
   "spaces",
   "specialistAssignments",
+  "structuredAsk",
   "studio",
   "taskDetail",
   "taskQualification",

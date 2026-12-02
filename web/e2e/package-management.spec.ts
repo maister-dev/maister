@@ -546,7 +546,7 @@ test("AC10 registers a clone, repairs its failed dependency and reviews the corr
     .getByRole("textbox", { name: "Git URL", exact: true })
     .fill(`file://${repo}`);
   await page
-    .locator('input[name="taskKey"]')
+    .getByRole("textbox", { name: "Task key (optional)", exact: true })
     .fill(`R${unique.slice(0, 6).toUpperCase()}`);
   const created = page.waitForResponse(
     (r) => r.url().endsWith("/api/projects") && r.request().method() === "POST",

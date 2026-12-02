@@ -1615,7 +1615,7 @@ test("AV-07 confirms a Librarian Project Brain proposal as the owner", async ({
   await expect(card).toHaveCount(0);
 });
 
-test("E2E-ASK-02 private MCP question resumes the same conversation after a supervisor and Web restart", async ({
+test("E2E-ASK-02 R1-11 private Structured Ask resumes the same conversation after a supervisor and Web restart", async ({
   page,
   context,
 }) => {
@@ -1623,6 +1623,7 @@ test("E2E-ASK-02 private MCP question resumes the same conversation after a supe
   const key = randomUUID();
   const title = `Which journey ${key.slice(0, 8)}?`;
   const answer = "Custom mobile checkout";
+  const note = "Start with the narrow beta.";
   const expectedReply = `Journey continued ${key.slice(0, 8)}`;
 
   await page.goto("/");
@@ -1638,16 +1639,12 @@ test("E2E-ASK-02 private MCP question resumes the same conversation after a supe
             requestKey: key,
             question: title,
             schema: {
-              schemaVersion: 1,
-              fields: [
-                {
-                  name: "journey",
-                  type: "string",
-                  label: "Journey",
-                  required: true,
-                  options: ["Browse", "Cart"],
-                },
-              ],
+              kind: "structured_ask",
+              version: 1,
+              sections: [{
+                title: "Customer journey",
+                questions: [{ id: "journey", type: "text", label: "Journey", required: true, recommended: "Cart" }],
+              }],
             },
           },
         },
@@ -1657,47 +1654,51 @@ test("E2E-ASK-02 private MCP question resumes the same conversation after a supe
   );
   await composer.press("Enter");
   const card = page
-    .getByTestId("librarian-private-question")
+    .getByTestId("structured-ask-card")
     .filter({ hasText: title });
 
   await expect(card).toBeVisible({ timeout: 90_000 });
   await restartProcesses();
   await page.reload();
   await page.getByTestId("librarian-trigger").click();
-  await expect(card.getByRole("button", { name: "Cart" })).toBeEnabled();
+  await expect(card.getByRole("button", { name: "Accept recommendations" })).toBeEnabled();
   const other = await context.newPage();
 
   try {
     await other.goto("/inbox");
     await other.getByTestId("librarian-trigger").click();
     const second = other
-      .getByTestId("librarian-private-question")
+      .getByTestId("structured-ask-card")
       .filter({ hasText: title });
 
     await expect(second).toBeVisible();
-    const id = (await card.getAttribute("aria-labelledby"))!.slice(
-      "private-question-".length,
-    );
+    const id = await withE2EDb(async (pool) => (
+      await pool.query<{ id: string }>("SELECT id FROM librarian_cards WHERE question_key=$1", [key])
+    ).rows[0].id);
     const path = `/api/librarian/cards/${id}/answer`;
     const invalid = await other.request.post(path, {
-      data: { answer: { journey: 123 } },
+      data: { answer: { answers: { journey: 123 } } },
     });
 
     expect(invalid.status()).toBe(422);
     await card.getByRole("textbox", { name: /Journey/ }).fill(answer);
-    await card.getByRole("button", { name: "Send answer" }).press("Enter");
-    await expect(card).toContainText(answer);
+    await card.getByRole("textbox", { name: "Additional note" }).fill(note);
+    await card.getByRole("button", { name: "Submit answer" }).press("Enter");
+    const summary = page.getByTestId("structured-ask-answered").filter({ hasText: title });
+    await expect(summary).toContainText(answer);
+    await expect(summary).toContainText(note);
     const repeated = await other.request.post(path, {
-      data: { answer: { journey: answer } },
+      data: { answer: { answers: { journey: answer } }, additionalNote: note },
     });
 
     expect([200, 202]).toContain(repeated.status());
     const conflict = await other.request.post(path, {
-      data: { answer: { journey: "Other" } },
+      data: { answer: { answers: { journey: "Other" } }, additionalNote: note },
     });
 
     expect(conflict.status()).toBe(409);
-    await expect(second).toContainText("Answer delivered", { timeout: 90_000 });
+    await expect(other.getByTestId("structured-ask-answered").filter({ hasText: title }))
+      .toContainText(note, { timeout: 90_000 });
     await expect(
       librarianReplies(page).filter({ hasText: expectedReply }),
     ).toHaveCount(1);

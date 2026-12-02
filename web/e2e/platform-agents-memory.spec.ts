@@ -173,7 +173,7 @@ test("C13 keeps independent vault index pages across both Memory entries", async
 
     await create(
       `/memories/paged-${suffix}.md`,
-      `---\ntags: [witness-${suffix}]\n---\nCursorwitness links to [[paging-anchor]].`,
+      `---\ntags: [e2e-witness-${suffix}]\n---\nCursorwitness links to [[paging-anchor]].`,
     );
   }
 
@@ -181,7 +181,7 @@ test("C13 keeps independent vault index pages across both Memory entries", async
     `${href}&${new URLSearchParams({ memoryPath: source, memorySearch: "cursorwitness" })}`,
   );
   const vault = page.getByRole("region", { name: "Memory vault", exact: true });
-  const tags = vault.getByRole("link", { name: /^witness-\d+ \(1\)$/u });
+  const tags = vault.getByRole("link", { name: /^e2e-witness-\d+ \(1\)$/u });
   const backlinks = vault
     .getByRole("region", { name: "Backlinks", exact: true })
     .getByRole("link");
@@ -197,12 +197,12 @@ test("C13 keeps independent vault index pages across both Memory entries", async
   await expect(backlinks).toHaveCount(20);
   await expect(results).toHaveCount(20);
   await vault.getByRole("link", { name: "More tags", exact: true }).click();
-  await expect(tags).toHaveText(["witness-20 (1)"]);
+  await expect(tags).toHaveText(["e2e-witness-20 (1)"]);
   await vault
     .getByRole("link", { name: "More backlinks", exact: true })
     .click();
   await expect(backlinks).toHaveCount(1);
-  await expect(tags).toHaveText(["witness-20 (1)"]);
+  await expect(tags).toHaveText(["e2e-witness-20 (1)"]);
   await vault.getByRole("link", { name: "More results", exact: true }).click();
   await expect(results).toHaveCount(1);
   await expect(backlinks).toHaveCount(1);
@@ -217,7 +217,7 @@ test("C13 keeps independent vault index pages across both Memory entries", async
   for (const [key, value] of selection)
     alternateUrl.searchParams.set(key, value);
   await page.goto(alternateUrl.href);
-  await expect(tags).toHaveText(["witness-20 (1)"]);
+  await expect(tags).toHaveText(["e2e-witness-20 (1)"]);
   await expect(backlinks).toHaveCount(1);
   await expect(results).toHaveCount(1);
 

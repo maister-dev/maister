@@ -20,6 +20,32 @@ type CapturedRequest = {
   body: Record<string, unknown>;
 };
 
+const r1Api = "/api/v1/ext";
+const r1Run = `${r1Api}/runs/run-r1`;
+const r1Question = `${r1Run}/hitl/ask-r1`;
+const r1Source = "a".repeat(64);
+const r1Ask = {
+  kind: "structured_ask",
+  version: 1,
+  sections: [{
+    id: "review",
+    questions: [{
+      id: "task",
+      type: "lookup",
+      label: "Which task owns the change?",
+      required: true,
+      mode: "single",
+      source: { kind: "server", catalog: "tasks" },
+    }],
+  }],
+};
+const r1Choices = { items: [{ id: "task-r1", label: "Review deployment" }], nextCursor: null };
+const r1Answer = { answerState: "delivered", answeredVia: "personal_token" };
+const r1Review = {
+  reviewSourceFingerprint: `sha256:${r1Source}`,
+  reviewFeedbackFingerprint: `sha256:${"b".repeat(64)}`,
+};
+
 describe("MCP stdio wire contract", () => {
   let api: Server;
   let baseUrl: string;
@@ -65,6 +91,30 @@ describe("MCP stdio wire contract", () => {
           ? JSON.parse(Buffer.concat(chunks).toString("utf8"))
           : {},
       });
+      if (req.headers.authorization === "Bearer mai_r1_wire") {
+        const question = {
+          runId: "run-r1",
+          hitlRequestId: "ask-r1",
+          structuredAsk: r1Ask,
+          links: { lookupOptions: `${r1Question}/lookup/{questionId}`, changes: `${r1Run}/changes` },
+        };
+        const responses = new Map<string, object>([
+          [`${r1Api}/hitl?limit=10&includeCompany=true`, { items: [question], nextCursor: null }],
+          [`${r1Run}/hitl`, { hitl: [question], nextCursor: null }],
+          [`${r1Question}/lookup/task?q=deploy`, r1Choices],
+          [`${r1Run}/changes`, { sourceWitness: r1Source, items: [{ path: "notes.md" }] }],
+          [`${r1Run}/changes?sourceWitness=${r1Source}&path=notes.md`, { preview: { text: "Deployment review" } }],
+          [`${r1Question}/respond`, r1Answer],
+          [`${r1Run}/hitl/review-r1/review-feedback-preview`, r1Review],
+          [`${r1Run}/hitl/review-r1/respond`, r1Answer],
+        ]);
+        const response = responses.get(req.url ?? "");
+
+        res.writeHead(response ? 200 : 404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(response ?? { code: "NOT_FOUND" }));
+
+        return;
+      }
       if (req.url?.startsWith("/api/v1/ext/task-launch-intents")) {
         const refused = requests.at(-1)?.body.taskId === "unqualified-task";
 
@@ -160,6 +210,49 @@ describe("MCP stdio wire contract", () => {
       await new Promise<void>((resolve, reject) => {
         api.close((error) => (error ? reject(error) : resolve()));
       });
+    }
+  });
+
+  it("R1-03 passes the personal discovery, lookup, source witness and response through compiled stdio", async () => {
+    const personal = await connectClient({ token: "mai_r1_wire" });
+    const runId = "run-r1";
+    const hitlRequestId = "ask-r1";
+    const first = requests.length;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await personal.callTool({ name, arguments: args });
+
+      expect(result.isError, name).not.toBe(true);
+      const content = result.content as { type: string; text: string }[];
+      expect(content).toHaveLength(1);
+
+      return JSON.parse(content[0]!.text);
+    };
+
+    try {
+      const inbox = await call("hitl_inbox", { limit: 10, includeCompany: true });
+      const run = await call("hitl_list", { runId });
+
+      expect(inbox.items).toEqual(run.hitl);
+      expect(run.hitl[0].structuredAsk).toEqual(r1Ask);
+      const choices = await call("hitl_lookup_options", { runId, hitlRequestId, questionId: "task", q: "deploy" });
+      expect(choices).toEqual(r1Choices);
+      const changes = await call("run_changes", { runId });
+      expect(await call("run_changed_file", { runId, path: changes.items[0].path, sourceWitness: changes.sourceWitness }))
+        .toEqual({ preview: { text: "Deployment review" } });
+
+      const response = { answers: { task: choices.items[0].id } };
+      const additionalNote = "Checked the originating file";
+      expect(await call("hitl_respond", { runId, hitlRequestId, response, additionalNote })).toEqual(r1Answer);
+      expect(requests.at(-1)).toMatchObject({ method: "POST", body: { response, additionalNote } });
+
+      const rework = { optionId: "rework" };
+      const preview = await call("hitl_review_preview", { runId, hitlRequestId: "review-r1", response: rework });
+      expect(preview).toEqual(r1Review);
+      expect(await call("hitl_respond", { runId, hitlRequestId: "review-r1", response: rework, ...preview })).toEqual(r1Answer);
+      expect(requests.at(-1)).toMatchObject({ method: "POST", body: { response: rework, ...r1Review } });
+      expect(requests.slice(first).every((request) => request.authorization === "Bearer mai_r1_wire")).toBe(true);
+    } finally {
+      await closeClient(personal);
     }
   });
 
@@ -1058,15 +1151,17 @@ describe("MCP stdio wire contract", () => {
         "project_members_list",
       ];
 
-      expect(names).toEqual(
-        toolNamesForToolset(undefined).filter(
-          (name) => !directoryTools.includes(name),
-        ),
-      );
+      const personalTools = [
+        "run_diff", "run_changes", "run_changed_file", "run_artifacts",
+        "run_artifact_text", "hitl_lookup_options", "hitl_review_preview",
+      ];
+      const unavailableTools = [...directoryTools, ...personalTools];
+      expect(names).toEqual(toolNamesForToolset(undefined).filter((name) =>
+        !unavailableTools.includes(name)));
 
       const count = requests.length;
 
-      for (const name of directoryTools) {
+      for (const name of unavailableTools) {
         const refused = await projectRun.callTool({
           name,
           arguments: name === "project_list" ? {} : { slug: "work" },

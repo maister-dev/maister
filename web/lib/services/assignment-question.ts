@@ -74,6 +74,8 @@ import { queryErrorDiagnostics, redactQueryError } from "@/lib/db/pg-error";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
+import { storeHumanAskForm } from "./agent-question-contract";
+
 const log = pino({
   name: "assignment-question",
   level: process.env.LOG_LEVEL ?? "info",
@@ -356,24 +358,28 @@ async function persistAssignmentQuestion(
       { details: { reason: "assignment_question_input_exhausted" } },
     );
   await recordKnowledgeDisclosure(tx, consumer, subject.sourceRestrictions);
-  await createHitlRequest(tx, {
-    id,
-    runId,
-    stepId: flowSource === null ? "agent" : String(source.current_step_id),
-    kind: "agent_question",
-    taskId: null,
-    specialistAssignmentId: assignmentId,
-    specialistInputRevision: input.inputRevision,
-    activationState: "pending_termination",
-    reTriggerMode: "agent",
-    schema: {
-      ...input.schema,
+  await createHitlRequest(
+    tx,
+    {
+      id,
+      runId,
+      stepId: flowSource === null ? "agent" : String(source.current_step_id),
       kind: "agent_question",
-      ...pause,
-      assignmentQuestion: subject,
+      taskId: null,
+      specialistAssignmentId: assignmentId,
+      specialistInputRevision: input.inputRevision,
+      activationState: "pending_termination",
+      reTriggerMode: "agent",
+      schema: {
+        ...storeHumanAskForm(input.schema),
+        kind: "agent_question",
+        ...pause,
+        assignmentQuestion: subject,
+      },
+      prompt: input.question,
     },
-    prompt: input.question,
-  });
+    { transcriptNodeAttemptId: flowSource?.flowQuestion.nodeAttemptId },
+  );
   if (flowSource !== null) await pauseAssignmentQuestionNode(tx, flowSource);
   await tx.execute(
     sql`UPDATE runs SET status='NeedsInput' WHERE id=${runId} AND status='Running'`,

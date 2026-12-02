@@ -833,6 +833,18 @@ export function ScratchConversation({
           renderAttachments={renderMessageAttachments}
           renderFlowActionResult={renderFlowActionResult}
           running={status === "Running" || status === "Starting"}
+          structuredAskActor={
+            detail.structuredAskViewer
+              ? {
+                  ...detail.structuredAskViewer,
+                  runId,
+                  canAct: canAct && detail.structuredAskViewer.canAct,
+                  refresh: () => {
+                    void loadDetail();
+                  },
+                }
+              : undefined
+          }
           userLabel={detail.run.createdByDisplayName}
         />
       )}

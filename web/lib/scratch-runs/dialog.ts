@@ -60,6 +60,7 @@ export type HitlOption = {
 };
 
 export type ScratchDetail = {
+  structuredAskViewer?: { userId: string; canAct: boolean };
   context?: import("@/lib/runs/context-snapshot").ContextSnapshot;
   run: {
     id: string;

@@ -2,6 +2,11 @@
 
 The launch form uses shared runner, branch, and reasoning selectors. Its file picker sends attachments with the selected configuration.
 
+Structured Ask appears inline at the agent turn that opened the question.
+After the answer is accepted, the card shows the recorded decision while the
+original turn resumes. A later question starts a new round.
+[Scratch question lifecycle](../../system-analytics/scratch-runs.md#scratch-structured-ask-implemented)
+
 ## ADR-140 target state (Designed)
 
 After Discard removes the workspace, the scratch detail remains a retained

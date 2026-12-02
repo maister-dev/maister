@@ -20,14 +20,23 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
+import {
+  projectUnresolvedStructuredAsk,
+  structuredAskDeclaration,
+  structuredAskSchema,
+} from "@/lib/structured-ask";
 import {
   readableKnowledgeRunIds,
   assertRunsKnowledgeDisclosure,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
-import { projectHitlAnswer } from "@/lib/hitl-answer-view";
+import {
+  projectHitlAnswer,
+  projectStoredStructuredAskDisplay,
+} from "@/lib/hitl-answer-view";
 import {
   activeSessionCapabilityAgent,
   activeSessionRunnerSnapshot,
@@ -82,8 +91,8 @@ function db(): NodePgDatabase<typeof schema> {
  */
 export async function getHitlRequestsForRun(
   runId: string,
-  projectId: string,
-  deps?: { db?: NodePgDatabase<typeof schema> },
+  projectId: string | null,
+  deps?: { db?: NodePgDatabase<typeof schema>; hitlRequestId?: string },
 ): Promise<(HitlRequest & { responseIsNotNull: boolean })[]> {
   const client = deps?.db ?? db();
 
@@ -94,7 +103,14 @@ export async function getHitlRequestsForRun(
   const runRows = await client
     .select({ id: runs.id, status: runs.status })
     .from(runs)
-    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)));
+    .where(
+      and(
+        eq(runs.id, runId),
+        projectId === null
+          ? and(isNull(runs.projectId), isNotNull(runs.companyId))
+          : eq(runs.projectId, projectId),
+      ),
+    );
 
   const run = runRows[0];
 
@@ -112,6 +128,7 @@ export async function getHitlRequestsForRun(
       .where(
         and(
           eq(hitlRequests.runId, runId),
+          deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
           isNull(hitlRequests.respondedAt),
           visibleFlowNodeQuestion(),
         ),
@@ -128,6 +145,7 @@ export async function getHitlRequestsForRun(
     .where(
       and(
         eq(hitlRequests.runId, runId),
+          deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
         or(
@@ -162,7 +180,12 @@ export interface HitlItem {
   runKind: BudgetBreachAvailabilityContext["runKind"];
   kind: HitlRequest["kind"];
   answerState: HitlAnswerState;
+  canRetryDelivery?: boolean;
+  displayedAskResponse?: { answers: Record<string, unknown> };
+  lookupLabels?: Record<string, Record<string, string>>;
   storedResponse: HitlStoredResponse | null;
+  answerAttribution?: HitlRequest["answerAttribution"];
+  additionalNote?: string;
   assignmentId: string | null;
   assignmentStatus: Assignment["status"] | null;
   assignmentActionKind: Assignment["actionKind"] | null;
@@ -279,6 +302,10 @@ export type HitlRowBase = {
   kind: HitlRequest["kind"];
   prompt: string;
   rawSchema: unknown;
+  flowNodeAttemptId?: string | null;
+  scratchQuestionSource?: unknown;
+  answerAttribution?: HitlRequest["answerAttribution"];
+  additionalNote?: string | null;
   storedResponse: unknown;
   responseIsNotNull: boolean;
   humanConfidence?: number | null;
@@ -347,6 +374,8 @@ export function mapRowsToHitlItems(
       responseIsNotNull: row.responseIsNotNull,
       respondedAt: null,
       confidence: row.humanConfidence,
+      answerAttribution: row.answerAttribution,
+      additionalNote: row.additionalNote,
     });
     const budgetAvailableOptions =
       row.kind === "budget_breach"
@@ -372,6 +401,15 @@ export function mapRowsToHitlItems(
       runId: row.runId,
       kind: row.kind,
       ...answer,
+      displayedAskResponse: projectStoredStructuredAskDisplay(
+        row.rawSchema,
+        row.storedResponse,
+      ),
+      canRetryDelivery: ownsStructuredAskFileDelivery({
+        kind: row.kind,
+        flowNodeAttemptId: row.flowNodeAttemptId,
+        scratchQuestionSource: row.scratchQuestionSource,
+      }),
       assignmentId: assignment?.id ?? null,
       assignmentStatus: assignment?.status ?? null,
       assignmentActionKind: assignment?.actionKind ?? null,
@@ -427,6 +465,14 @@ export function mapRowsToHitlItems(
 
 /** Browser form data excludes the native question's server-owned execution witnesses. */
 export function projectQuestionForm(kind: string, schema: unknown): unknown {
+  const declaration = structuredAskDeclaration(schema);
+
+  if (declaration !== undefined) {
+    const parsed = structuredAskSchema.safeParse(declaration);
+
+    return parsed.success ? projectUnresolvedStructuredAsk(parsed.data) : null;
+  }
+
   if (
     kind !== "agent_question" ||
     schema === null ||
@@ -483,6 +529,10 @@ export async function getHitlInbox(
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      flowNodeAttemptId: hitlRequests.flowNodeAttemptId,
+      scratchQuestionSource: hitlRequests.scratchQuestionSource,
+      answerAttribution: hitlRequests.answerAttribution,
+      additionalNote: hitlRequests.additionalNote,
       storedResponse: hitlRequests.response,
       responseIsNotNull: sql<boolean>`${hitlRequests.response} is not null`,
       humanConfidence: hitlRequests.humanConfidence,
@@ -580,7 +630,7 @@ export async function getHitlInbox(
     client,
     visibleRows,
   );
-  const items = mapRowsToHitlItems(
+  const baseItems = mapRowsToHitlItems(
     visibleRows,
     assignmentsByHitlId,
     actorsById,
@@ -588,6 +638,14 @@ export async function getHitlInbox(
     now,
     nodeInterruptByHitlId,
   );
+
+  const userId = deps?.recipient?.kind === "user" ? deps.recipient.userId : undefined;
+  const items = userId ? await Promise.all(baseItems.map(async (item, index) => {
+    const row = visibleRows[index];
+    const projection = await projectSessionRunStructuredAsk(client, userId, { runId: row.runId, projectId }, row.rawSchema, row.storedResponse);
+
+    return { ...item, ...projection };
+  })) : baseItems;
 
   if (deps?.recipient)
     await assertRunsKnowledgeDisclosure(

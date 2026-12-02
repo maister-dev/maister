@@ -337,6 +337,10 @@ vi.mock("@/lib/execution-host", async () => {
 
 // The transcript allocator locks and inserts, which this predicate-blind fake
 // cannot model; record the rows instead. Recover persists its own text (A4).
+vi.mock("@/lib/scratch-runs/question-facade", () => ({
+  scratchQuestionFacade: async () => null,
+}));
+
 vi.mock("@/lib/scratch-runs/messages", () => ({
   appendScratchMessage: vi.fn(
     async (

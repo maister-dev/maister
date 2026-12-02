@@ -25,6 +25,13 @@ info:
     current Run authority. Question and answer content stay in the authorized
     read model.
 
+
+    Structured Ask (ADR-232) uses Run change wakes to refetch the authorized transcript
+    and question after persistence, acceptance or delivery. On first acceptance, the
+    owner transaction appends a `hitl.responded` event with the HITL ID and
+    `state: accepted`. A Flow owner includes the node ID. Reconnecting clients read
+    the authoritative owner to distinguish acceptance from delivery.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster

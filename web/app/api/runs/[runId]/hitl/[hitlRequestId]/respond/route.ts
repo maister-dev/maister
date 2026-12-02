@@ -1,14 +1,20 @@
 import "server-only";
 
+import { and, eq } from "drizzle-orm";
 import { after, NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
-import { requireActiveSession } from "@/lib/authz";
+import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
+import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
+import { hitlRequests, runs } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { publicHitlRespondError } from "@/lib/hitl-response-error";
+import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
 import { respondToHitl } from "@/lib/services/hitl";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
@@ -25,6 +31,8 @@ const bodySchema = z
     // M17 ADR-054: responder self-reported confidence in [0,1].
     // Validation happens in the service layer (resolveConfidence → 422 NEEDS_INPUT).
     confidence: z.unknown().optional(),
+    additionalNote: z.string().optional(),
+    retryDelivery: z.literal(true).optional(),
     // Cost-budget governance (ADR-101): raised token ceiling for a budget_breach
     // "raise" decision. Transport-only — re-validated fail-closed (positive int >
     // breached limit) in handleBudgetBreachResponse. Omitting it here lets
@@ -48,7 +56,10 @@ function errorResponse(
   ctx: { runId: string; hitlRequestId: string },
 ): NextResponse {
   if (isMaisterError(err)) {
-    const status = httpStatusForCode(err.code);
+    const status =
+      err.details?.reason === "json_body_too_large"
+        ? 413
+        : httpStatusForCode(err.code);
     const body = publicHitlRespondError(err);
 
     log.warn(
@@ -120,11 +131,33 @@ export async function POST(
     // membership is enforced below, once projectId is derived from the run row.
     const sessionUser = await requireActiveSession();
 
+    // FIXME(any): narrow the HITL service injection seam to its operations.
+    const db = getDb() as any;
+    const [owner] = await db
+      .select({
+        schema: hitlRequests.schema,
+        projectId: runs.projectId,
+        companyId: runs.companyId,
+      })
+      .from(hitlRequests)
+      .innerJoin(runs, eq(runs.id, hitlRequests.runId))
+      .where(and(eq(hitlRequests.id, hitlRequestId), eq(runs.id, runId)));
+    const structured = structuredAskDeclaration(owner?.schema) !== undefined;
+
+    if (structured) {
+      if (owner.projectId)
+        await requireProjectAction(owner.projectId, "answerHitl");
+      else if (owner.companyId)
+        await assertCompanyRunReadAccess(db, sessionUser.id, runId);
+    }
+
     let body: z.infer<typeof bodySchema>;
     let bodyKeys: string[];
 
     try {
-      const rawBody: unknown = await req.json();
+      const rawBody: unknown = structured
+        ? await readBoundedJson(req, STRUCTURED_ASK_RESPONSE_MAX_BYTES)
+        : await req.json();
 
       body = bodySchema.parse(rawBody);
       bodyKeys =
@@ -134,6 +167,7 @@ export async function POST(
           ? Object.keys(rawBody)
           : [];
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       return errorResponse(
         new MaisterError(
           "CONFIG",
@@ -143,8 +177,6 @@ export async function POST(
       );
     }
 
-    // FIXME(any): narrow the HITL service injection seam to its operations.
-    const db = getDb() as any;
     const label = sessionUser.name ?? sessionUser.email ?? sessionUser.id;
     const isRestart = body.optionId === "restart";
 

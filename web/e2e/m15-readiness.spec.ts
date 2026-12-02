@@ -386,10 +386,13 @@ test("UX-07 Running operational work and historical executor failure stay separa
     );
     await page.reload();
     await expect(
-      page.getByText(
-        "Results and checks could not be loaded. Reload this run to retry.",
-        { exact: true },
-      ),
+      page
+        .getByTestId("evidence-pane")
+        .getByText(
+          "Results and checks could not be loaded. Reload this run to retry.",
+          { exact: true },
+        )
+        .filter({ visible: true }),
     ).toBeVisible();
     await verification.locator("summary").press("Enter");
     await expect(verification).toContainText(
@@ -401,6 +404,10 @@ test("UX-07 Running operational work and historical executor failure stay separa
     await expect(verification).toContainText("No blocking checks configured");
   } finally {
     await withE2EDb(async (pool) => {
+      await pool.query(
+        "UPDATE runs SET status='Done', ended_at=now() WHERE id=ANY($1::text[])",
+        [[scratch, flow, noChecksRun]],
+      );
       await pool.query("DELETE FROM runs WHERE id=ANY($1::text[])", [
         [operational, scratch, flow, noChecksRun],
       ]);

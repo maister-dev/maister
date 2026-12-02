@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
-import { readBoundedJson } from "@/lib/http/bounded-json";
+import { readBoundedJsonEnvelope } from "@/lib/http/bounded-json";
 import { requireActiveSession } from "@/lib/authz";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
@@ -10,9 +10,11 @@ import { admitNextLibrarianTurn } from "@/lib/librarian/admission";
 import { invalidBody, librarianErrorResponse } from "@/lib/librarian/http";
 import { SCOPED_HUMAN_ASK_MAX_BYTES } from "@/lib/services/agent-question-contract";
 import { answerPrivateQuestion } from "@/lib/librarian/questions";
+import { structuredAskNoteSchema } from "@/lib/structured-ask";
 
 const bodySchema = z.strictObject({
   answer: z.record(z.string(), z.unknown()),
+  additionalNote: structuredAskNoteSchema,
 });
 
 const log = pino({
@@ -27,15 +29,17 @@ export async function POST(
   try {
     const owner = await requireActiveSession();
     const { cardId } = await params;
-    const input = bodySchema.safeParse(
-      await readBoundedJson(request, SCOPED_HUMAN_ASK_MAX_BYTES),
-    );
+    const envelope = await readBoundedJsonEnvelope(request, SCOPED_HUMAN_ASK_MAX_BYTES);
+    const input = bodySchema.safeParse(envelope.value);
 
     if (!input.success) return invalidBody("Invalid answer");
     const result = await answerPrivateQuestion(
       owner.id,
       cardId,
       input.data.answer,
+      undefined,
+      input.data.additionalNote,
+      envelope.bytesRead,
     );
 
     if (result.state === "accepted") {

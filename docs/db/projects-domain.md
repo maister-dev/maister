@@ -482,3 +482,7 @@ Account mode and the unique task material receipt are defined in the [schema con
 ## Multi-project Spaces (Implemented — ADR-229, ADR-230)
 
 Migrations `0420` and `0425` allow one native project (`1 repo = 1 project`) to enroll in `0..N` Spaces via `space_projects` and declare enrolled release targets via `space_release_targets` (`ON DELETE CASCADE` on project deletion). See [`spaces-domain.md`](spaces-domain.md).
+
+### Personal-token Human answer audit correlation (Designed)
+
+See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).

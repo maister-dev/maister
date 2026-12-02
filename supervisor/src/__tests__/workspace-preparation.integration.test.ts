@@ -1277,6 +1277,58 @@ it("C-06 observes an approved Git ref and replays pinned workspace preparation a
   expect(bytes.toString()).toContain("+new untracked work\n");
   expect(git(workspace.realPath, "ls-files", "--", "new-file.txt")).toBe("");
   expect(bytes.toString()).not.toContain(root);
+  const files = await addressedRequest(
+    rebooted,
+    `${workspaceQuery}/repository-files?generation=1&base=${commit}`,
+  );
+
+  expect(files.status).toBe(200);
+  const repositoryCatalog = (await files.json()) as {
+    generation: number;
+    baseCommit: string;
+    paths: string[];
+  };
+
+  expect(repositoryCatalog).toMatchObject({
+    generation: 1,
+    baseCommit: commit,
+  });
+  expect(repositoryCatalog.paths.length).toBeGreaterThan(0);
+  expect(repositoryCatalog.paths).not.toContain("new-file.txt");
+  const staleFiles = await addressedRequest(
+    rebooted,
+    `${workspaceQuery}/repository-files?generation=2&base=${commit}`,
+  );
+
+  expect(staleFiles.status).toBe(409);
+  expect(await staleFiles.json()).toMatchObject({
+    details: { reason: "stale_workspace_generation" },
+  });
+  const previewPath = `${workspaceQuery}/change-preview?generation=1&base=${commit}`;
+  const changePage = await addressedRequest(
+    rebooted,
+    `${previewPath}&mode=changes`,
+  );
+
+  expect(changePage.status).toBe(200);
+  const source = (await changePage.json()) as {
+    sourceWitness: string;
+    items: unknown[];
+  };
+
+  expect(source.items).toContainEqual({
+    path: "new-file.txt",
+    status: "added",
+  });
+  const terminal = await addressedRequest(
+    rebooted,
+    `${previewPath}&mode=file&path=new-file.txt&sourceWitness=${source.sourceWitness}`,
+  );
+
+  expect(terminal.status).toBe(200);
+  expect(await terminal.json()).toMatchObject({
+    preview: { text: "new untracked work\n", truncated: false },
+  });
   const binaryName = "binary\tasset.bin";
   await writeFile(join(workspace.realPath, binaryName), Buffer.from([0, 255, 3]));
   const review = await addressedRequest(rebooted,
@@ -1308,6 +1360,24 @@ it("C-06 observes an approved Git ref and replays pinned workspace preparation a
     details: { reason: "workspace_diff_range_invalid" },
   });
   await writeFile(path, "oversized\n".repeat(15_000));
+  const stalePreview = await addressedRequest(
+    rebooted,
+    `${previewPath}&mode=file&path=new-file.txt&sourceWitness=${source.sourceWitness}`,
+  );
+
+  expect(stalePreview.status).toBe(409);
+  expect(await stalePreview.json()).toMatchObject({
+    details: { reason: "stale_source" },
+  });
+  const boundedPreview = await addressedRequest(
+    rebooted,
+    `${previewPath}&mode=diff`,
+  );
+
+  expect(boundedPreview.status).toBe(200);
+  expect(await boundedPreview.json()).toMatchObject({
+    preview: { truncated: true, bytesReturned: 65536 },
+  });
   const oversized = await addressedRequest(
     rebooted,
     `${workspaceQuery}/diff?generation=1&base=${commit}`,

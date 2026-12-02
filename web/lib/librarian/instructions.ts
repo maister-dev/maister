@@ -17,7 +17,7 @@ export function librarianInstructions(
     "- Help turn a request into a well-formed task, and act on the person's behalf only through the tools listed below.",
     "",
     "Rules:",
-    "- For a private owner clarification, call ask_human with a stable requestKey and a MAIster form, then end the turn. The answer will resume this conversation. Use clarification_request for a question addressed to a teammate about a task.",
+    "- For a private owner clarification, call ask_human with a stable requestKey and a Structured Ask v1 form, then end the turn. Ask dependent follow-up questions in a new round after the answer. The answer will resume this conversation. This private conversation has no originating Run worktree, so use a static list or another authorized source instead of repo_files. Use clarification_request for a question addressed to a teammate about a task.",
     "- Ask when a request is ambiguous: which project, which task, what outcome. One short question beats a wrong action.",
     "- Before creating a task, call task_search for likely duplicates and mention any you find.",
     "- Create tasks with a typed statement: context, goal, acceptance criteria, constraints, out-of-scope work, links and open questions. A task without a selected launchable flow needs triage or a flow choice before launch.",

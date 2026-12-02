@@ -1,10 +1,11 @@
+import type { WorkspaceSourceRefPage } from "../../runtime/workspace-prepare";
+import type { GitPreviewObjectEnvironment } from "../../runtime/git-preview-objects";
+
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { promisify } from "node:util";
 
 import { z } from "zod";
-
-import type { WorkspaceSourceRefPage } from "../../runtime/workspace-prepare";
 
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
@@ -55,12 +56,22 @@ export async function executeWorkspaceGit(
 
 export async function executeWorkspaceGitBytes(
   args: readonly string[],
-  options: Readonly<{ timeout?: number; indexFile?: string }> = {},
+  options: Readonly<{
+    timeout?: number;
+    indexFile?: string;
+    maxBuffer?: number;
+    previewObjects?: GitPreviewObjectEnvironment;
+  }> = {},
 ): Promise<Buffer> {
-  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0" };
+  const env: NodeJS.ProcessEnv = {
+    GIT_TERMINAL_PROMPT: "0",
+    ...options.previewObjects,
+  };
+
   if (options.indexFile !== undefined) env.GIT_INDEX_FILE = options.indexFile;
   for (const name of GIT_ENVIRONMENT) {
     const value = process.env[name];
+
     if (value !== undefined) env[name] = value;
   }
   const result = await exec(
@@ -79,7 +90,7 @@ export async function executeWorkspaceGitBytes(
     {
       env,
       timeout: options.timeout ?? WORKSPACE_GIT_TIMEOUT_MS,
-      maxBuffer: 64 * 1024,
+      maxBuffer: options.maxBuffer ?? 64 * 1024,
       encoding: "buffer",
     },
   );
@@ -104,6 +115,7 @@ function isApprovedSourceAddress(value: string): boolean {
 /** Repository addresses are operator configuration and are never taken from a request. */
 export function configuredWorkspaceSources(): ReadonlyMap<string, string> {
   const configured = process.env.MAISTER_WORKSPACE_REPOSITORIES;
+
   if (!configured) return new Map();
 
   try {
@@ -129,6 +141,7 @@ export async function observeWorkspaceSource(
   ref: string,
 ): Promise<string> {
   const commit = await observeWorkspaceTarget(source, ref);
+
   if (commit === null)
     throw new SupervisorError(
       "PRECONDITION",
@@ -145,6 +158,7 @@ export async function observeWorkspaceTarget(
   git: readonly string[] = [],
 ): Promise<string | null> {
   let output: string;
+
   try {
     output = await executeWorkspaceGit(
       [...git, "ls-remote", "--refs", "--heads", "--", source, ref],
@@ -159,6 +173,7 @@ export async function observeWorkspaceTarget(
   }
   if (!output) return null;
   const [commit, advertisedRef] = output.split("\t");
+
   if (!GIT_OBJECT_ID.test(commit) || advertisedRef !== ref)
     throw new SupervisorError(
       "PRECONDITION",
@@ -176,9 +191,11 @@ export async function listWorkspaceSourceRefs(
   const { cursor } = scope;
   const domain = `${workspaceEvidenceDigest([scope.hostKey, scope.repositoryId])}:`;
   let after: string | null = null;
+
   if (cursor !== undefined) {
     const decoded = Buffer.from(cursor, "base64url");
     const position = decoded.toString("utf8");
+
     after = position.slice(domain.length);
     if (
       decoded.toString("base64url") !== cursor ||
@@ -194,6 +211,7 @@ export async function listWorkspaceSourceRefs(
       );
   }
   let advertised: string;
+
   try {
     advertised = await executeWorkspaceGit(
       ["ls-remote", "--symref", "--", source, "HEAD", "refs/heads/*"],
@@ -210,10 +228,13 @@ export async function listWorkspaceSourceRefs(
   }
   const all: string[] = [];
   let defaultRef: string | null = null;
+
   for (const entry of advertised.split("\n")) {
     const [object, ref] = entry.split("\t");
+
     if (ref === "HEAD" && object.startsWith("ref: ")) {
       const parsed = UpstreamRef.safeParse(object.slice(5));
+
       if (parsed.success) defaultRef = parsed.data;
     } else if (
       GIT_OBJECT_ID.test(object) &&

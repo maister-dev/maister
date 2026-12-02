@@ -7,7 +7,7 @@ import type {
   ArtifactLocator,
 } from "@/lib/db/schema";
 
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
@@ -134,7 +134,12 @@ async function insertArtifactRow(
     .onConflictDoUpdate({
       target: artifactInstances.id,
       set: {
-        locator: row.locator,
+        // Replaying a file artifact must never replace its first capture with
+        // bytes from a reused producer path or seal an uncertified old row.
+        locator:
+          row.locator.kind === "file"
+            ? sql`case when ${artifactInstances.locator}->>'kind' = 'file' then ${artifactInstances.locator} else excluded.locator end`
+            : row.locator,
         validity: row.validity ?? "current",
         uri: row.uri,
         hash: row.hash,

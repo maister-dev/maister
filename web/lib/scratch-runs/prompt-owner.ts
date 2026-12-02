@@ -22,6 +22,10 @@ import {
 } from "../../../runtime/acp-context-failure";
 
 import {
+  markScratchQuestionDelivered,
+  settleScratchQuestion,
+} from "./structured-question";
+import {
   applyScratchPromptCompletion,
   lockScratchRunRows,
 } from "./turn-completion";
@@ -303,6 +307,15 @@ export async function prepareScratchPrompt(input: {
         )
           throw new PromptOwnerDeferred("scratch_transcript_pending");
       }
+      if (outcome.state === "succeeded" && ref.variant === "message")
+        await markScratchQuestionDelivered(tx, ref.runId, ref.messageId);
+      await settleScratchQuestion(
+        tx,
+        ref.runId,
+        command.id,
+        outcome.state === "succeeded" &&
+          outcome.response.stopReason === "end_turn",
+      );
       const dialogStatus = await applyScratchPromptCompletion(
         tx,
         ref.runId,

@@ -284,6 +284,59 @@ nodes:
     });
   });
 
+  it("R1-02 installs a Structured Ask as a pinned form node schema", async () => {
+    const dir = join(fixturesDir, "structured-ask-form");
+
+    await mkdir(join(dir, "schemas"), { recursive: true });
+    await writeFile(
+      join(dir, "flow.yaml"),
+      `schemaVersion: 1
+name: Structured Ask form
+compat:
+  engine_min: "3.16.0"
+nodes:
+  - id: clarify
+    type: form
+    settings:
+      form_schema: schemas/ask.json
+    transitions:
+      success: done
+`,
+    );
+    await writeFile(
+      join(dir, "schemas", "ask.json"),
+      JSON.stringify({
+        kind: "structured_ask",
+        version: 1,
+        sections: [
+          {
+            title: "Clarify delivery",
+            questions: [
+              {
+                id: "ship",
+                type: "boolean",
+                label: "Ship?",
+                required: true,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const installed = await installFlowPlugin({
+      source: dir,
+      version: "local-dev",
+      projectId,
+      projectSlug: "demo-app",
+      flowId: "structured-ask-form",
+      workspaceRoot,
+      db,
+    });
+
+    expect(installed.revision).toMatch(/^[a-f0-9]{40}$/);
+  });
+
   // ADR-162 (AC-13): a schema document using the `json` field type or typed
   // array `items` needs compat.engine_min >= 3.6.0. The manifest and the
   // document only meet at install, so that is where the refusal lives.

@@ -28,6 +28,8 @@ type Labels = {
   recipientUnavailable: string;
   yes: string;
   no: string;
+  viaToken?: string;
+  note?: string;
 };
 
 type Props = {
@@ -53,6 +55,7 @@ function UserClarificationRow({
 }: Props & { row: TaskClarificationHistory }): ReactElement {
   const router = useRouter();
   const [answer, setAnswer] = useState("");
+  const [additionalNote, setAdditionalNote] = useState("");
   const [answerError, setAnswerError] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +84,7 @@ function UserClarificationRow({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           answer: row.answerFormat === "yes_no" ? answer === "yes" : answer,
+          ...(additionalNote.trim() ? { additionalNote } : {}),
         }),
       });
 
@@ -139,6 +143,10 @@ function UserClarificationRow({
             : JSON.stringify(row.answer)}
         </pre>
       ) : null}
+      {row.answerAttribution?.answeredVia === "personal_token" ? (
+        <p className="m-0 text-sm text-mute" title={row.answerAttribution.tokenLabel}>{labels.viaToken}</p>
+      ) : null}
+      {row.additionalNote ? <p className="m-0 whitespace-pre-wrap text-sm text-ink-2">{row.additionalNote}</p> : null}
       {row.status === "open" && !recipientAvailable ? (
         <p className="m-0 text-[12px] text-amber">
           {labels.recipientUnavailable}
@@ -174,6 +182,8 @@ function UserClarificationRow({
               onChange={setAnswer}
             />
           )}
+          {labels.note ? <TextareaField label={labels.note} maxLength={2000} value={additionalNote}
+            disabled={pending} onChange={setAdditionalNote} /> : null}
           <Button
             className="self-start"
             disabled={pending}

@@ -92,6 +92,8 @@ export type AppendRunMessageInput = {
    * projector's own untagged inserts unconstrained by it. */
   promptDispatchKey?: string | null;
   supervisorEventId?: string | null;
+  projectionToolKey?: string | null;
+  viaOperationId?: string | null;
   // ADR-182: how a USER row reached the agent (`run_messages_delivery_check`).
   delivery?: "queued" | "prompted" | "steered" | null;
 };
@@ -125,6 +127,8 @@ export async function appendRunMessage(
       role: input.role,
       content: input.content,
       supervisorEventId: input.supervisorEventId ?? null,
+      projectionToolKey: input.projectionToolKey ?? null,
+      viaOperationId: input.viaOperationId ?? null,
       promptDispatchKey,
       delivery: input.delivery ?? null,
     })

@@ -3,6 +3,7 @@ import "server-only";
 import type {
   HitlAnswerState,
   HitlStoredResponse,
+  HumanAnswerAttribution,
 } from "@/lib/hitl-response-contract";
 import type { JsonValue } from "@/lib/hitl-response-contract";
 
@@ -11,10 +12,17 @@ import {
   isReviewSchema,
 } from "@/lib/flows/hitl-validate";
 import { taskLaunchBodySchema } from "@/lib/tasks/launch-schema";
+import {
+  publicStructuredAskAnswers,
+  structuredAskDeclaration,
+  structuredAskSchema,
+} from "@/lib/structured-ask";
 
 export type HitlAnswerView = {
   answerState: HitlAnswerState;
   storedResponse: HitlStoredResponse | null;
+  answerAttribution?: HumanAnswerAttribution;
+  additionalNote?: string;
 };
 
 function containsPrivateKey(value: unknown): boolean {
@@ -27,6 +35,40 @@ function containsPrivateKey(value: unknown): boolean {
 }
 
 export function projectHitlAnswer(input: {
+  kind: string;
+  response: unknown;
+  responseIsNotNull: boolean;
+  respondedAt: Date | null;
+  confidence?: number | null;
+  schema?: unknown;
+  answerAttribution?: HumanAnswerAttribution | null;
+  additionalNote?: string | null;
+}): HitlAnswerView {
+  const view = replayableHitlAnswer(input);
+
+  if (!input.responseIsNotNull) return view;
+
+  return {
+    ...view,
+    ...(input.answerAttribution
+      ? { answerAttribution: input.answerAttribution }
+      : {}),
+    ...(input.additionalNote ? { additionalNote: input.additionalNote } : {}),
+  };
+}
+
+export function projectStoredStructuredAskDisplay(
+  schema: unknown,
+  response: unknown,
+): { answers: Record<string, unknown> } | undefined {
+  const form = structuredAskSchema.safeParse(structuredAskDeclaration(schema));
+
+  return form.success
+    ? publicStructuredAskAnswers(form.data, response)?.response
+    : undefined;
+}
+
+function replayableHitlAnswer(input: {
   kind: string;
   response: unknown;
   responseIsNotNull: boolean;
@@ -88,6 +130,15 @@ export function projectHitlAnswer(input: {
   if (containsPrivateKey(input.response)) {
     return { answerState: "answer_stored", storedResponse: null };
   }
+  const form = structuredAskSchema.safeParse(
+    structuredAskDeclaration(input.schema),
+  );
+
+  if (
+    form.success &&
+    publicStructuredAskAnswers(form.data, input.response)?.hasHiddenValues
+  )
+    return { answerState: "answer_stored", storedResponse: null };
 
   if (
     input.confidence !== undefined &&

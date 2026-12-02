@@ -174,7 +174,7 @@ export async function executeReviewedRepositoryGit(
   }
 }
 
-async function executeRepositoryGitBytes(
+export async function executeRepositoryGitBytes(
   repo: string,
   args: readonly string[],
   options: { timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv },

@@ -1469,3 +1469,40 @@ test("CT-SDS-09 space discussions AsyncAPI enforces pointer-only frames and reje
     /DiscussionHeartbeatFrame must not carry a frame id/,
   );
 });
+
+test("R1-02 Structured Ask declarations use the same public grammar on both HTTP surfaces", () => {
+  const input = {
+    kind: "structured_ask",
+    version: 1,
+    sections: [
+      {
+        title: "Rollout",
+        questions: [
+          {
+            id: "region",
+            type: "lookup",
+            label: "Region",
+            required: true,
+            mode: "single",
+            source: { kind: "static", options: [{ id: "eu", label: "Europe" }] },
+            recommended: "eu",
+          },
+          { id: "notify", type: "boolean", label: "Notify the owner", required: true },
+        ],
+      },
+    ],
+  };
+  for (const filename of [
+    "../docs/api/web.openapi.yaml",
+    "../docs/api/external/operations.openapi.yaml",
+  ]) {
+    const document = readContract(filename);
+    const { StructuredAsk } = document.components.schemas;
+    const ajv = new Ajv({ strict: false, validateFormats: false });
+    const validate = ajv.compile({ ...StructuredAsk, components: document.components });
+    assertValidExample(validate, input);
+    assert.equal(validate({ ...input, version: 2 }), false);
+    assert.equal(validate({ ...input, visibleWhen: true }), false);
+    assert.equal(validate({ ...input, supervisorSessionId: "private" }), false);
+  }
+});

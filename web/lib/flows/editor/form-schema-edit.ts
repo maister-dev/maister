@@ -1,6 +1,11 @@
 import type { FormSchema } from "@/lib/config.schema";
+import type { StructuredAsk } from "@/lib/structured-ask";
 
 import { formSchemaSchema } from "@/lib/config.schema";
+import {
+  structuredAskDeclaration,
+  structuredAskPublicationSchema,
+} from "@/lib/structured-ask";
 
 // A single field of `formSchemaSchema.fields` (recursive `object` fields). The
 // grammar type is local to config.schema, so derive it from the exported
@@ -38,8 +43,8 @@ export type FieldEdit =
       >;
     };
 
-export type ParseResult =
-  { ok: true; schema: FormSchema } | { ok: false; error: string };
+export type ParseResult<T = FormSchema> =
+  { ok: true; schema: T } | { ok: false; error: string };
 
 /**
  * Parse + validate a `schemas/*.json` (or `output.result`) doc against
@@ -47,6 +52,27 @@ export type ParseResult =
  * builder can show a precise reason and stays decoupled from the editing layer.
  */
 export function parseFormSchemaJson(text: string): ParseResult {
+  return parseSchemaJson(text, (raw) => formSchemaSchema.safeParse(raw));
+}
+
+export function parseHitlSchemaJson(
+  text: string,
+): ParseResult<FormSchema | StructuredAsk> {
+  return parseSchemaJson<FormSchema | StructuredAsk>(text, (raw) =>
+    structuredAskDeclaration(raw) === undefined
+      ? formSchemaSchema.safeParse(raw)
+      : structuredAskPublicationSchema.safeParse(raw),
+  );
+}
+
+function parseSchemaJson<T>(
+  text: string,
+  parse: (
+    raw: unknown,
+  ) =>
+    | { success: true; data: T }
+    | { success: false; error: { issues: ReadonlyArray<{ message: string }> } },
+): ParseResult<T> {
   let raw: unknown;
 
   try {
@@ -58,7 +84,7 @@ export function parseFormSchemaJson(text: string): ParseResult {
     };
   }
 
-  const parsed = formSchemaSchema.safeParse(raw);
+  const parsed = parse(raw);
 
   if (!parsed.success) {
     return {
@@ -75,7 +101,9 @@ export function parseFormSchemaJson(text: string): ParseResult {
  * Deterministic (2-space, key order from the schema), so a schema→JSON→schema→
  * JSON round-trip is byte-stable.
  */
-export function serializeFormSchema(schema: FormSchema): string {
+export function serializeFormSchema(
+  schema: FormSchema | StructuredAsk,
+): string {
   return JSON.stringify(schema, null, 2);
 }
 
