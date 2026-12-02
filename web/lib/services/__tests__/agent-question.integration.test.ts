@@ -1208,7 +1208,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         reTriggerMode: mode,
       }, { db, executionHosts: hosts });
       expect(question.activationState).toBe("active");
-      const userId = `media-${mode}-responder`;
+      const userId = `media-${mode}-${randomUUID()}`;
       await seedHumanUser(userId);
       await db.insert(schema.projectMembers).values({
         id: randomUUID(), projectId: seeded.projectId, userId, role: "member",

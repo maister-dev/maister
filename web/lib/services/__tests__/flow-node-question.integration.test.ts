@@ -56,7 +56,6 @@ import { markHostReadiness, retireHost } from "@/lib/execution-host/hosts";
 import { executionHosts as registeredHosts } from "@/lib/db/schema";
 import { runPass2 } from "@/lib/runs/keepalive-sweeper";
 import {
-  seedLocalHost,
   seedProject,
   seedRun,
   seedWorkspace,
@@ -124,7 +123,6 @@ function askRequest(body: unknown, secret?: string): NextRequest {
 it("CT-MQ-01 opens one v2 question with sealed author material on a supporting Flow host", async () => {
   const fake = createFakeExecutionHost();
   const projectId = await seedProject(database.db);
-  await seedLocalHost(database.db, fake.identity);
   const runId = await seedRun(database.db, { projectId, runKind: "flow", status: "Running" });
   await seedWorkspace(database.db, {
     runId, projectId,
@@ -248,7 +246,6 @@ it("IT-ASK-03 / IT-ASK-04 / IT-EDGE-ASK-04 recovers both sibling answers from th
   const fake = createFakeExecutionHost();
   const projectId = await seedProject(database.db);
 
-  await seedLocalHost(database.db, fake.identity);
   const runId = await seedRun(database.db, {
     projectId,
     status: "Running",
@@ -1355,9 +1352,10 @@ it("IT-ASK-MIGRATE preserves live and historical legacy questions and the specia
       );
     const trigger = () =>
       prior.pool.query(
-        "SELECT pg_get_functiondef('guard_specialist_question_subject()'::regprocedure) AS definition",
+        "SELECT pg_get_triggerdef(oid) AS definition FROM pg_trigger WHERE tgname = 'hitl_specialist_question_guard' AND tgrelid = 'hitl_requests'::regclass",
       );
     const [before, guard] = await Promise.all([read(), trigger()]);
+    expect(guard.rowCount).toBe(1);
 
     await upgradeMainTestDb(prior, cutoff);
     expect((await read()).rows).toEqual(before.rows);
