@@ -122,6 +122,10 @@ import {
   lockProjectAutomationSource,
   scratchAutomationTriggerRunId,
 } from "@/lib/domain-events/project-automation";
+import {
+  assertAgentQuestionMedia,
+  prepareAgentQuestionMedia,
+} from "@/lib/services/agent-question-media";
 import { appendSpecialistAssignmentContextPrompt } from "@/lib/specialist-assignments/projection";
 import { withSpecialistExecutor } from "@/lib/specialist-assignments/executor-lease";
 import {
@@ -342,6 +346,7 @@ import {
   runResults,
   executionAssignments,
   executionCommands,
+  specialistRunLinks,
   runSessionIncarnations,
 } from "@/lib/db/schema";
 import { agentMessageText } from "@/lib/run-transcript/agent-text";
@@ -358,6 +363,7 @@ import {
   type SteerSettlement,
 } from "@/lib/execution-host/steer-settlement";
 import { cancelOpenAgentQuestionsForTaskInTransaction } from "@/lib/services/agent-question";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import {
   resolveAgentChainDepth,
   resolveProjectEventChainDepth,
@@ -4843,14 +4849,28 @@ async function dispatchStoredAgentTurn(
       return;
     throw error;
   }
+  const recipient = { turn, client: execution.client };
+  const resources = await prepareAgentQuestionMedia(db, recipient, signal);
   const handle = await execution.client.prompt(
     sessionId,
-    { stepId: "agent", prompt: turn.prompt },
     {
-      admitOwner: (tx) =>
-        draft
+      stepId: "agent", prompt: turn.prompt,
+      ...(resources && {
+        contentBlocks: [
+          { type: "text" as const, text: turn.prompt },
+          ...resources.map(({ objectId, name, mimeType }) => ({
+            type: "runtime_object" as const, objectId, name, mimeType,
+          })),
+        ],
+      }),
+    },
+    {
+      admitOwner: async (tx) => {
+        if (resources) await assertAgentQuestionMedia(tx, recipient, resources);
+        return draft
           ? admitConsensusDraftPrompt(tx, execution.client, sessionId, turn.id)
-          : admitAgentTurnPrompt(tx, execution.client, sessionId, turn.id),
+          : admitAgentTurnPrompt(tx, execution.client, sessionId, turn.id);
+      },
     },
   );
 
@@ -6493,7 +6513,25 @@ async function driveAgentSession(
             `Agent Run ${runId} requires the MAIster MCP facade. Build it with pnpm --filter @maister/mcp build or set MAISTER_MCP_FACADE_COMMAND.`,
           );
 
-        if (!companyContext?.installation) return [facadeServer];
+        if (!companyContext?.installation) {
+          let mediaOwner: "task" | "specialist" | undefined;
+          if (run.projectId && run.taskId && process.env.MAISTER_R3_TASK_FILE_QUESTIONS === "1")
+            mediaOwner = "task";
+          if (run.projectId && !run.taskId && run.agentKind === "operational" &&
+              process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS === "1") {
+            const [appointment] = await _db.select({ runId: specialistRunLinks.runId })
+              .from(specialistRunLinks)
+              .where(and(eq(specialistRunLinks.runId, runId), isNull(specialistRunLinks.workId)))
+              .limit(1);
+            if (appointment) mediaOwner = "specialist";
+          }
+          if (mediaOwner && await readMediaQuestionVersion(_db, execution.client.assignment.id, snapshot))
+            return [{
+              ...facadeServer,
+              env: { ...facadeServer.env, MAISTER_NATIVE_MEDIA_ASK_OWNER: mediaOwner },
+            }];
+          return [facadeServer];
+        }
 
         return [
           {

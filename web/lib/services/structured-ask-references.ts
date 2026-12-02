@@ -3,7 +3,7 @@ import "server-only";
 import type { KnowledgePrincipal } from "@/lib/brain/knowledge-types";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import type { Db } from "@/lib/execution-host/db";
-import type { MediaStructuredAsk, StructuredAsk } from "@/lib/structured-ask";
+import type { MediaStructuredAsk, StructuredAsk, VersionedStructuredAsk } from "@/lib/structured-ask";
 
 import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
@@ -22,6 +22,7 @@ import {
   executionRuntimeObjects,
   hitlRequests,
   mediaPublications,
+  mediaQuestionSubjects,
   productArtifactRevisions,
   projects,
   runs,
@@ -35,6 +36,7 @@ import {
 } from "@/lib/project-action-authority";
 import {
   isUnavailableReferenceSource,
+  captureRunWorktreeReference,
   readExternalWorktree,
 } from "@/lib/runs/external-worktree";
 import {
@@ -47,6 +49,7 @@ import {
   structuredAskResponseSchema,
   versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
+import { authorizeRunMediaReader } from "./workspace-media";
 
 type Reference = NonNullable<StructuredAsk["contextRefs"]>[number];
 type MediaReference = NonNullable<MediaStructuredAsk["contextRefs"]>[number];
@@ -56,6 +59,13 @@ type LiteralReference = Extract<
   { kind: "workspace_file" }
 >;
 type StoredWorktreeReference = WorktreeReference | LiteralReference;
+type ContextSelection = {
+  path?: string;
+  startLine?: string;
+  endLine?: string;
+  representation?: string;
+};
+type ConversationWorktree = NonNullable<(typeof mediaQuestionSubjects.$inferSelect)["referenceWorktree"]>;
 
 const pinnedSource = z.strictObject({
   workspaceId: z.string().min(1).max(192),
@@ -149,10 +159,110 @@ async function pinnedWorktreeReader(
 export async function authorizePinnedWorktreeReferences(
   db: Db,
   input: Parameters<typeof pinnedWorktreeReader>[1],
-): Promise<((ref: WorktreeReference) => Promise<boolean>) | undefined> {
+): Promise<((ref: StoredWorktreeReference) => Promise<boolean>) | undefined> {
   const read = await pinnedWorktreeReader(db, input);
 
   return read && (async (ref) => Boolean(await read(ref)));
+}
+
+function worktreeContext(form: VersionedStructuredAsk): StoredWorktreeReference[] {
+  const fields = form.version === 2
+    ? form.sections.flatMap(({ questions }) => questions.flatMap(({ contextRefs }) => contextRefs ?? []))
+    : [];
+  return [...(form.contextRefs ?? []), ...fields].filter(
+    (value): value is StoredWorktreeReference => "path" in value,
+  );
+}
+
+function selectedContext(form: VersionedStructuredAsk, input: ContextSelection) {
+  return worktreeContext(form).find((ref) => {
+    if (ref.path !== input.path) return false;
+    if (ref.kind === "workspace_file") return input.representation === "file";
+    if (input.representation !== undefined) return false;
+    return ref.kind === "file" ? input.startLine === undefined && input.endLine === undefined
+      : String(ref.startLine) === input.startLine && String(ref.endLine) === input.endLine;
+  });
+}
+
+async function conversationSourceProject(tx: Db, runId: string, userId: string, projectIds: readonly string[]) {
+  const [source] = await tx.select({ projectId: runs.projectId }).from(runs).where(eq(runs.id, runId));
+  if (!source?.projectId || !projectIds.includes(source.projectId)) return null;
+  try {
+    await authorizeRunMediaReader(runId, userId)(tx);
+    return source.projectId;
+  } catch (error) {
+    if (isUnavailableReferenceSource(error) || isRunKnowledgeUnavailable(error)) return null;
+    throw error;
+  }
+}
+
+export async function pinConversationWorktree(
+  tx: Db, form: MediaStructuredAsk, userId: string, projectIds: readonly string[], runId?: string,
+): Promise<ConversationWorktree | null> {
+  if (!runId || !worktreeContext(form).length || !await conversationSourceProject(tx, runId, userId, projectIds))
+    return null;
+  const pin = await captureRunWorktreeReference(tx, runId);
+  return pin && { runId, ...pin };
+}
+
+export async function canOpenConversationWorktree(
+  db: Db, requestId: string, userId: string, projectIds: readonly string[],
+): Promise<boolean> {
+  const [subject] = await db.select({ pin: mediaQuestionSubjects.referenceWorktree })
+    .from(mediaQuestionSubjects).where(eq(mediaQuestionSubjects.id, requestId));
+  const pin = subject?.pin;
+  return !!pin && !!await db.transaction((tx) =>
+    conversationSourceProject(tx, pin.runId, userId, projectIds),
+  );
+}
+
+export async function readConversationWorktreeContext(
+  db: Db, input: ContextSelection, authorize: (tx: Db) => Promise<{
+    requestId: string; userId: string; projectIds: readonly string[]; schema: VersionedStructuredAsk;
+  }>,
+) {
+  const readAuthority = () => db.transaction(async (tx) => {
+    const { requestId, userId, projectIds, schema } = await authorize(tx);
+    const ref = selectedContext(schema, input);
+    if (!ref || schema.version !== 2) return null;
+    const [subject] = await tx.select({ pin: mediaQuestionSubjects.referenceWorktree })
+      .from(mediaQuestionSubjects).where(eq(mediaQuestionSubjects.id, requestId));
+    if (!subject?.pin) return null;
+    const { runId, workspaceId, sourceWitness } = subject.pin;
+    const projectId = await conversationSourceProject(tx, runId, userId, projectIds);
+    return projectId ? {
+      runId, projectId, userId, ref,
+      storedSchema: { referenceWorktree: { workspaceId, sourceWitness } },
+    } : null;
+  });
+  const source = await readAuthority();
+  if (!source) return null;
+  const reader = await pinnedWorktreeReader(db, {
+    ...source, principal: { kind: "user", userId: source.userId },
+  });
+  const patch = await reader?.(source.ref);
+  if (patch == null || !await readAuthority()) return null;
+  return { ref: source.ref, patch };
+}
+
+export async function serveConversationWorktreeContext(
+  db: Db, request: Request, authorize: Parameters<typeof readConversationWorktreeContext>[2],
+): Promise<Response> {
+  const query = new URL(request.url).searchParams;
+  const context = await readConversationWorktreeContext(db, {
+    path: query.get("path") ?? undefined,
+    startLine: query.get("startLine") ?? undefined,
+    endLine: query.get("endLine") ?? undefined,
+    representation: query.get("representation") ?? undefined,
+  }, authorize);
+  const headers = {
+    "Cache-Control": "private, no-store",
+    Vary: "Cookie, Authorization",
+    "Content-Type": "text/plain; charset=utf-8",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+  };
+  return context ? new Response(context.patch, { headers }) : new Response(null, { status: 404, headers });
 }
 
 /** Session navigation resolves the original declaration and pin before reading any bytes. */
@@ -161,12 +271,7 @@ export async function readPinnedStructuredAskContext(
   userId: string,
   runId: string,
   requestId: string,
-  input: {
-    path?: string;
-    startLine?: string;
-    endLine?: string;
-    representation?: string;
-  },
+  input: ContextSelection,
 ): Promise<{ ref: StoredWorktreeReference; patch: string } | null> {
   const [row] = await db
     .select({
@@ -192,25 +297,7 @@ export async function readPinnedStructuredAskContext(
   );
 
   if (!form.success) return null;
-  const fieldRefs =
-    form.data.version === 2
-      ? form.data.sections.flatMap((section) =>
-          section.questions.flatMap((question) => question.contextRefs ?? []),
-        )
-      : [];
-  const ref = [...(form.data.contextRefs ?? []), ...fieldRefs].find(
-    (value): value is StoredWorktreeReference => {
-      if (!("path" in value) || value.path !== input.path) return false;
-      if (value.kind === "workspace_file")
-        return input.representation === "file";
-      if (input.representation !== undefined) return false;
-
-      return value.kind === "file"
-        ? input.startLine === undefined && input.endLine === undefined
-        : String(value.startLine) === input.startLine &&
-            String(value.endLine) === input.endLine;
-    },
-  );
+  const ref = selectedContext(form.data, input);
   if (!ref) return null;
   const read = await pinnedWorktreeReader(db, {
     runId,
@@ -237,13 +324,34 @@ type ReferenceAuthority = {
   allowBrain: boolean;
 };
 
+type ConversationReferenceAuthority = ReferenceAuthority & {
+  allowWorktree?: (ref: StoredWorktreeReference) => Promise<boolean>;
+};
+
+export async function projectStructuredAskReferences(
+  db: Db, form: StructuredAsk, authority: ConversationReferenceAuthority,
+): Promise<StructuredAsk>;
+export async function projectStructuredAskReferences(
+  db: Db, form: VersionedStructuredAsk, authority: ConversationReferenceAuthority,
+): Promise<VersionedStructuredAsk>;
 export async function projectStructuredAskReferences(
   db: Db,
-  form: StructuredAsk,
-  authority: ReferenceAuthority & {
-    allowWorktree?: (ref: WorktreeReference) => Promise<boolean>;
-  },
-): Promise<StructuredAsk> {
+  form: VersionedStructuredAsk,
+  authority: ConversationReferenceAuthority,
+): Promise<VersionedStructuredAsk> {
+  if (form.version === 2) {
+    const definition = projectUnresolvedStructuredAsk(form) as MediaStructuredAsk;
+    const contextRefs = await visibleReferences(db, form.contextRefs, authority);
+    const sections = await Promise.all(definition.sections.map(async (section, index) => ({
+      ...section,
+      questions: await Promise.all(section.questions.map(async (question, questionIndex) => {
+        const field = form.sections[index].questions[questionIndex];
+        const refs = await visibleReferences(db, field.contextRefs, authority);
+        return refs.length ? { ...question, contextRefs: refs } : question;
+      })),
+    })));
+    return { ...definition, sections, ...(contextRefs.length && { contextRefs }) };
+  }
   const definition = projectUnresolvedStructuredAsk(form);
   const contextRefs = await visibleReferences(db, form.contextRefs, {
     ...authority,

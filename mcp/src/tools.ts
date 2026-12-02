@@ -5,6 +5,8 @@ import { z } from "zod";
 import { installationToolNames } from "../../runtime/installation-agent-tools";
 import taskQualificationSchema from "../../runtime/task-qualification.schema.json";
 import versionedScopedAskHumanInputSchema from "../../runtime/versioned-scoped-ask-human-input.schema.json";
+import versionedPrivateAskHumanInputSchema from "../../runtime/versioned-private-ask-human-input.schema.json";
+import versionedTaskAskHumanInputSchema from "../../runtime/versioned-task-ask-human-input.schema.json";
 import scopedAskHumanInputSchema from "../../runtime/scoped-ask-human-input.schema.json";
 import askHumanInputSchema from "../../runtime/ask-human-input.schema.json";
 import agentMemorySchema from "../../runtime/agent-memory.schema.json";
@@ -35,6 +37,7 @@ import {
   KNOWLEDGE_TOOL_SPECS,
   isKnowledgeTool,
   parseKnowledgeToolArguments,
+  specialistMediaToolSpec,
   knowledgeToolRouting,
 } from "./knowledge-tools";
 import {
@@ -867,6 +870,47 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       },
       required: ["runId", "artifactId"],
       additionalProperties: false,
+    },
+  },
+  run_media_list: {
+    description: "List authorized sealed visual attachments for a Run. Requires exact global personal runs:media:read. Follow nextCursor with after.",
+    inputSchema: {
+      type: "object", properties: { runId: { type: "string", minLength: 1 }, after: { type: "string", minLength: 1 } },
+      required: ["runId"], additionalProperties: false,
+    },
+  },
+  run_media_get: {
+    description: "Inspect one sealed attachment and its authorized HTTP representation paths. Requires exact global personal runs:media:read.",
+    inputSchema: {
+      type: "object", properties: { runId: { type: "string", minLength: 1 }, attachmentId: { type: "string", minLength: 1 } },
+      required: ["runId", "attachmentId"], additionalProperties: false,
+    },
+  },
+  hitl_media_upload_reserve: {
+    description: "Reserve a file for one HITL field. Requires exact global personal hitl:attachments:upload. Send the bytes with authenticated HTTP PUT to contentPath, then submit the sealed attachmentId through the native answer tool.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1 }, hitlRequestId: { type: "string", minLength: 1 },
+        fieldId: { type: "string", minLength: 1 },
+        intentKey: { type: "string", minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
+        expectedDraftVersion: { type: "integer", minimum: 0, maximum: 2147483646 },
+        name: { type: "string", minLength: 1, maxLength: 256 },
+        byteSize: { type: "integer", minimum: 0, maximum: 8388608 },
+        sha256: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        declaredMediaType: { type: "string", minLength: 1, maxLength: 128 },
+      },
+      required: ["runId", "hitlRequestId", "fieldId", "intentKey", "expectedDraftVersion", "name", "byteSize", "sha256", "declaredMediaType"],
+      additionalProperties: false,
+    },
+  },
+  hitl_media_upload_status: {
+    description: "Inspect the current file draft or a specific reservation for one HITL field. Requires exact global personal hitl:attachments:upload.",
+    inputSchema: {
+      type: "object",
+      properties: { runId: { type: "string", minLength: 1 }, hitlRequestId: { type: "string", minLength: 1 },
+        fieldId: { type: "string", minLength: 1 }, uploadId: { type: "string", minLength: 1 } },
+      required: ["runId", "hitlRequestId", "fieldId"], additionalProperties: false,
     },
   },
   run_activity: {
@@ -1758,6 +1802,7 @@ export async function dispatchTool(opts: {
   toolset?: string;
   askHumanOrigin?: string;
   askHumanVersion?: string;
+  nativeAskOwner?: string;
 }): Promise<DispatchResult> {
   const { name, args, ctx, baseUrl, signal } = opts;
 
@@ -1823,7 +1868,7 @@ export async function dispatchTool(opts: {
   }
 
   const nativeArguments = isKnowledgeTool(name)
-    ? parseKnowledgeToolArguments(name, args)
+    ? parseKnowledgeToolArguments(name, args, opts.nativeAskOwner)
     : args;
 
   if (nativeArguments === null) {
@@ -1846,7 +1891,7 @@ export async function dispatchTool(opts: {
   // never the body — the ext routes validate their bodies strictly.
   const { operationKey, ...routedArgs } = nativeArguments;
   const normalizedArgs = coerceNumericArgs(
-    toolSpecForToolset(name, opts.toolset, opts.askHumanOrigin, opts.askHumanVersion)?.inputSchema,
+    toolSpecForToolset(name, opts.toolset, opts.askHumanOrigin, opts.askHumanVersion, opts.nativeAskOwner)?.inputSchema,
     routedArgs,
   );
   const installationPage =
@@ -2621,6 +2666,22 @@ function resolveRouting(
         path: params.size ? pathname + "?" + params : pathname,
       };
     }
+    case "run_media_list":
+    case "run_media_get": {
+      const base = "/api/v1/ext/runs/" + encodeURIComponent(String(args.runId)) + "/attachments";
+      const suffix = name === "run_media_get"
+        ? "/" + encodeURIComponent(String(args.attachmentId))
+        : typeof args.after === "string" ? "?" + new URLSearchParams({ after: args.after }) : "";
+      return { method: "GET", path: base + suffix };
+    }
+    case "hitl_media_upload_reserve":
+    case "hitl_media_upload_status": {
+      const { runId, hitlRequestId, fieldId, uploadId, ...body } = args;
+      const encode = (value: unknown) => encodeURIComponent(String(value));
+      const path = `/api/v1/ext/runs/${encode(runId)}/hitl/${encode(hitlRequestId)}/fields/${encode(fieldId)}/uploads`;
+      return name === "hitl_media_upload_reserve" ? { method: "POST", path, body }
+        : { method: "GET", path: uploadId === undefined ? path : path + "/" + encode(uploadId) };
+    }
     case "run_activity": {
       const { runId, sinceId, limit, salience } = args as {
         runId: string;
@@ -3245,19 +3306,29 @@ export function toolSpecForToolset(
   toolset: string | undefined,
   askHumanOrigin?: string,
   askHumanVersion?: string,
+  nativeAskOwner?: string,
 ): ToolSpec {
   const standard = TOOL_SPECS[name];
   const origin = questionOrigin(toolset, askHumanOrigin);
 
+  if (name === "assignment_question_ask" && nativeAskOwner === "specialist")
+    return specialistMediaToolSpec;
+  if (name === "ask_human" && !origin && nativeAskOwner === "task")
+    return {
+      ...standard,
+      description: "Ask an independent task clarification from this Run. Structured Ask v2 supports per-question sources, published attachments and file or image answers. Preserve the current task and end the turn after opening the question.",
+      inputSchema: { ...versionedTaskAskHumanInputSchema, type: "object" },
+    };
   if (name === "ask_human" && origin) {
-    const media = origin !== "librarian" && askHumanVersion === "2";
+    const media = askHumanVersion === "2";
+    const mediaSchema = origin === "librarian" ? versionedPrivateAskHumanInputSchema : versionedScopedAskHumanInputSchema;
 
     return {
       description: media
         ? "Ask a human about this execution with a stable requestKey and a Structured Ask form. Version 2 supports per-question context, published attachments and optional file or image answers. Use verified publication IDs for author material. Ask one independent round, then end the turn."
         : "Ask a human to clarify this execution. Supply a stable requestKey and Structured Ask v1 (kind structured_ask, version 1, ordered sections). Ask one independent round, then end the turn. After the answer arrives, ask any dependent questions in a new round. Legacy MAIster forms are also accepted.",
       inputSchema: {
-        ...(media ? versionedScopedAskHumanInputSchema : scopedAskHumanInputSchema),
+        ...(media ? mediaSchema : scopedAskHumanInputSchema),
         type: "object",
       },
     };

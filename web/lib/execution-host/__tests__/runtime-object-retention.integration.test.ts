@@ -1075,6 +1075,11 @@ describe("fair runtime object retention (AT-14)", () => {
       stepId: "form",
       kind: "form",
       prompt: "Choose",
+      schema: { structuredAsk: {
+        kind: "structured_ask",
+        version: 2,
+        sections: [{ title: "Review", questions: [{ id: "correction", type: "file", label: "Correction" }] }],
+      } },
     });
     const publication = await reserveMediaPublication(fairDb, {
       runId,

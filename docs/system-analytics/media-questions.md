@@ -16,6 +16,86 @@ A Structured Ask v2 declaration can point to a source, display immutable author 
 
 A question opens after admission and any native checkpoint. First acceptance commits the canonical answer, provenance, use and delivery intent. The winning answer remains accepted while dispatch is pending. A receipt for the intended attempt, prompt or declared downstream consumer settles delivery. A native terminal refusal retains the accepted decision.
 
+### Additional owners
+
+Each owner advertises v2 only after it can retain the answer and materialize
+its file for its native recipient. The browser passes only the stage's
+publication ID as the answer value.
+
+| Owner | Acceptance and recipient fence | Current read authority |
+| --- | --- | --- |
+| Task clarification | The active clarification binds its source Run, task, first answer and next input event. The native triage dispatch or the named agent's unique successor may bind that event to a recipient Run and assignment. An operational clarification continues through the existing checkpointed Run and binds its next prompt ordinal. | The answered clarification and the original publication both remain visible to the authorized task execution. The claimant needs current answer authority in the source project. |
+| Specialist assignment | The native answer transaction binds the retained input revision and answer digest. The exact admitted assignment and attempt can claim the resource for that revision. A different revision or a later replacement cannot reuse its binding. | Current rights to the assignment input and original captured sources. Company authority is checked at the native owner. |
+| Private Librarian card | The answered card and receipt bind the personalized queue, card identity, claim generation and requeued attempt. | The private conversation owner and the current source grants of any project or company reference. |
+| Space discussion | The accepted answer and next turn bind the originating message, human recipient, selected project, scope generation and context epoch. A switch invalidates pending stages and dispatch. | Current access to the discussion and each underlying source. A project-specific file requires an explicit source Run. |
+
+Adopt a file for a different execution only after the native owner has
+bound that recipient. Copy a verified seal into a destination-local runtime
+object with an idempotent key incorporating source generation, source digest,
+recipient Run and assignment epoch. Recheck the original and destination
+authority before registering the binding. A denied or superseded transfer
+leaves acceptance intact and records a typed reason. A staged upload or
+transfer cannot grant a Run access to another owner's files. Private stages
+remain scoped to their native conversation during retention and cleanup.
+
+Personal credentials need the exact read or upload grant as well as the
+underlying owner's current access. Acceptance additionally requires the
+native answer grant. A browser-only decision refuses a new bearer answer,
+and an authorized exact replay preserves the first answer's attribution.
+
+### Personal token transfer
+
+`runs:media:read` grants access to metadata and representations after the
+native Run reader and original-source checks. `hitl:attachments:upload` grants
+draft operations on an eligible project Run. Both grants require a global
+personal credential with the exact scope. A wildcard, an execution token and
+a project-bound token each lack this authority. The token owner still needs
+its current project and source permissions.
+
+A new file answer requires the native human answer grant and the exact upload
+scope. In browser-only mode the existing session policy refuses a new bearer
+decision. An authorized identical replay uses its original accepted receipt,
+including attribution. Personal credentials never gain the producer's
+`run_attachment:publish` identity. MCP returns operation metadata and URLs
+that require the same bearer authorization. Bytes travel over those authorized
+HTTP operations.
+
+### Conversation file answers
+
+A private Librarian card owns its upload through the conversation, current
+segment, responder and exact question turn. A Space message owns its upload
+through the discussion, question message, selected projects, scope generation,
+context epoch and named responder. Each stage also binds the original native
+Run, assignment, field and bytes. The card or message holds the accepted
+publication through reset or scope-change reconciliation. Drafts have no
+authority once their segment or scope is replaced.
+
+Native conversation routes expose the same reserve, upload, status and
+abandon receipts as Run questions under their own URL selectors. They resolve
+the session actor and native question before checking capacity. Reserve
+compares `expectedDraftVersion`, upload requires the reserved length and
+SHA-256, and first acceptance claims all selected seals in the same transaction
+as the native queue transition. Keep a separate media relation from the Run
+HITL request and link each private stage directly to its card or message.
+Only the native reader can reopen retained metadata or bytes.
+
+The Librarian transfers the accepted files to the requeued question turn's
+current assignment before prompt admission. A Space reply transfers into the
+next turn created by the accepted answer. Both recheck the responder, sources,
+owner identity and exact accepted turn before registering recipient-local
+resources. An access change withholds delivery and preserves acceptance.
+The source Run must remain an independently authorized selector for an author
+artifact or repository reference.
+For a private or Space v2 declaration, `sourceRunId` selects one existing
+Run for all file and hunk references in the declaration. The selected Run
+must belong to a project selected for the originating turn and the actor must
+have repository read and Run disclosure grants there. MAIster pins the
+workspace and its witness when it admits the question. The selector and
+witness are internal after admission. Opening a declared reference checks both
+owners again and resolves the pinned representation. A changed or removed
+worktree makes the link unavailable. Repository lookup fields continue to
+require a Run-owned question.
+
 ## Process flows
 
 The owner admits the declaration and its source pins. The reviewer can reserve, upload, reopen or abandon one field draft. First acceptance claims all selected seals in one transaction. The consumer gets the canonical answer and can read the local materialization after digest verification.

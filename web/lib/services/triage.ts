@@ -393,6 +393,7 @@ export type SendTaskToTriageInput = {
   title: string;
   actor: SocialActor;
   launchIntent?: TaskLaunchIntent;
+  clarificationSource?: { runId: string; hitlRequestId: string };
 };
 
 // Shared transaction-level primitive: callers that have already locked and
@@ -429,8 +430,13 @@ export async function sendTaskToTriageInTransaction(
     kind: "task.triage_requeued",
     projectId: input.projectId,
     taskId: input.taskId,
+    ...(input.clarificationSource && { runId: input.clarificationSource.runId }),
     actor: input.actor,
-    payload: { taskKey: input.taskRef, title: input.title },
+    payload: {
+      taskKey: input.taskRef,
+      title: input.title,
+      ...(input.clarificationSource && { hitlRequestId: input.clarificationSource.hitlRequestId }),
+    },
   });
 
   await recordTaskActivity(tx, {

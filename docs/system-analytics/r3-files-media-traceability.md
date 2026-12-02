@@ -12,10 +12,10 @@ All rows are Planned until the named primary test passes at the documented bound
 | MQ-06 | F · [Media questions](media-questions.md#expectations) | T10 | IT-MQ-06 · Flow-node question and supervisor | Implemented |
 | MQ-07 | F · [Media questions](media-questions.md#expectations) | T05, T10 | IT-MQ-07 · real two-node Flow | Implemented |
 | MQ-08 | F · [Media questions](media-questions.md#expectations) | T11, T12 | E2E-MQ-08 · R1/Run browser, mixed grants and two accounts | Implemented |
-| MQ-09 | X · [Media questions](media-questions.md#expectations) | T17 | IT-MQ-09 · task/operational DB dispatch | Planned |
-| MQ-10 | X · [Media questions](media-questions.md#expectations) | T17 | IT-MQ-10 · specialist assignment DB/integration | Planned |
-| MQ-11 | X · [Media questions](media-questions.md#expectations) | T18 | IT-MQ-11 · Librarian and Space native DB suites, separately titled owner cases | Planned |
-| MQ-12 | X · [Media questions](media-questions.md#expectations) | T19 | IT-MQ-12 · external HTTP and stdio MCP backed by the native owner | Planned |
+| MQ-09 | X · [Media questions](media-questions.md#expectations) | T17 | IT-MQ-09 · task/operational DB dispatch | Implemented |
+| MQ-10 | X · [Media questions](media-questions.md#expectations) | T17 | IT-MQ-10 · specialist assignment DB/integration | Implemented |
+| MQ-11 | X · [Media questions](media-questions.md#expectations) | T18 | IT-MQ-11 · Librarian and Space native DB suites, separately titled owner cases | Implemented |
+| MQ-12 | X · [Media questions](media-questions.md#expectations) | T19 | IT-MQ-12 · external HTTP and stdio MCP backed by the native owner | Implemented |
 | EDGE-MQ-01 | F/X · [Media questions](media-questions.md#edge-cases) | T09, T10, T17, T18 | IT-EDGE-MQ-01 · DB with resumed/reallocated supervisor | Planned |
 | MP-01 | F · [Media publications](media-publications.md#expectations) | T06 | IT-MP-01 · Host and Git | Implemented |
 | MP-02 | F · [Media publications](media-publications.md#expectations) | T04, T06 | IT-MP-02 · Host receipt/event replay | Implemented |

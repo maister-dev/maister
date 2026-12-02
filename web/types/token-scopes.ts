@@ -34,6 +34,8 @@ export const TOKEN_SCOPES = [
   // grants reach over one's own rows and nobody else's.
   "notifications:subscriptions",
   "hitl:respond:human",
+  "hitl:attachments:upload",
+  "runs:media:read",
   "comments:read",
   "comments:create",
   "relations:read",
@@ -285,6 +287,8 @@ export const EXACT_ONLY_TOKEN_SCOPES: ReadonlySet<string> = new Set([
   "decisions:review",
   "agent_memory:read",
   "hitl:respond:human",
+  "hitl:attachments:upload",
+  "runs:media:read",
   "hitl:lookup:repo",
   "hitl:scratch:request",
   "runs:changes:read",

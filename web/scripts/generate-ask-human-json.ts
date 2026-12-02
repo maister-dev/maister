@@ -6,9 +6,12 @@ import { z } from "zod";
 
 import {
   askHumanToolInputSchema,
+  privateHumanAskBodySchema,
   scopedHumanAskBodySchema,
   versionedScopedHumanAskBodySchema,
+  versionedTaskAskHumanToolSchema,
 } from "../lib/services/agent-question-contract";
+import { versionedAssignmentQuestionInputSchema } from "../lib/specialist-assignments/question-types";
 import { mediaStructuredAskDeclarationSchema } from "../lib/structured-ask";
 
 const check = process.argv.includes("--check");
@@ -17,12 +20,17 @@ for (const [file, input] of [
   ["ask-human-input.schema.json", askHumanToolInputSchema],
   ["scoped-ask-human-input.schema.json", scopedHumanAskBodySchema],
   ["versioned-scoped-ask-human-input.schema.json", versionedScopedHumanAskBodySchema],
+  ["versioned-private-ask-human-input.schema.json", privateHumanAskBodySchema],
+  ["versioned-task-ask-human-input.schema.json", versionedTaskAskHumanToolSchema],
+  ["versioned-assignment-question-input.schema.json", versionedAssignmentQuestionInputSchema.extend({
+    assignmentId: z.string().min(1).max(128),
+  })],
 ] as const) {
   const schema = z.toJSONSchema(input, {
     target: "draft-07",
     io: "input",
     unrepresentable: "any",
-    ...(file === "versioned-scoped-ask-human-input.schema.json" && { reused: "ref" as const }),
+    ...(file.startsWith("versioned-") && { reused: "ref" as const }),
   });
   const target = resolve(process.cwd(), "../runtime", file);
   const content = JSON.stringify(schema, null, 2) + "\n";

@@ -198,6 +198,7 @@ export const PROJECT_ACTION_BY_SCOPE: Partial<Record<string, ProjectAction>> = {
   "runs:read": "readBoard",
   "runs:changes:read": "readRepoFiles",
   "runs:artifacts:read": "readRepoFiles",
+  "runs:media:read": "readRepoFiles",
   // ADR-141: sync + reopen are promote-class — a user token acting cross-project
   // must clear the SAME bar as internal promote, never the `readBoard` fallback.
   "runs:sync": "promoteRun",
@@ -211,6 +212,7 @@ export const PROJECT_ACTION_BY_SCOPE: Partial<Record<string, ProjectAction>> = {
   "hitl:request": "answerHitl",
   "hitl:respond": "answerHitl",
   "hitl:respond:human": "answerHitl",
+  "hitl:attachments:upload": "answerHitl",
   "memory:read": "readBrain",
   "memory:write": "writeBrain",
   // ADR-152: MUST be mapped — resolveProjectAction ends in `?? "readBoard"`, so

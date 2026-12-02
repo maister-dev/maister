@@ -19,6 +19,7 @@ import {
   runs,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { contentDigest } from "@/lib/evaluations/digest";
 import { latestFlowQuestionAttempt } from "@/lib/execution-host/flow-question-source";
 import {
   deterministicRuntimeObjectId,
@@ -27,6 +28,7 @@ import {
 } from "@/lib/execution-host/runtime-objects";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { assertSpecialistQuestionMediaInput } from "@/lib/specialist-assignments/question-authority";
 import {
   structuredAskDeclaration,
   structuredAskResponseSchema,
@@ -62,9 +64,35 @@ function unavailable(): never {
   );
 }
 
+async function currentSpecialistAnswer(tx: Db, { runId, attemptId }: Recipient) {
+  const [entry] = await tx.select({ attempt: nodeAttempts, run: runs })
+    .from(nodeAttempts).innerJoin(runs, eq(runs.id, nodeAttempts.runId))
+    .where(and(eq(runs.id, runId), eq(nodeAttempts.id, attemptId), latestFlowQuestionAttempt()));
+  const resume = entry?.attempt.actionResume;
+  if (resume?.kind !== "clarification") return null;
+  const [question] = await tx.select().from(hitlRequests).where(eq(hitlRequests.id, resume.questionId));
+  const form = versionedStructuredAskPublicationSchema.safeParse(structuredAskDeclaration(question?.schema));
+  if (!form.success || form.data.version !== 2) return null;
+  if (!entry.run.projectId || entry.run.status !== "Running" ||
+      !question?.respondedAt || question.runId !== runId || question.stepId !== entry.attempt.nodeId ||
+      question.activationState !== "active" || question.supersededAt || !resume.answer ||
+      resume.assignmentId !== entry.attempt.executionAssignmentId || !question.answerAttribution?.ownerUserId)
+    unavailable();
+  const responderId = question.answerAttribution.ownerUserId;
+  if (!(await lockProjectWriteGrant(tx, entry.run.projectId, responderId, ["answerHitl", "readRepoFiles"])))
+    unavailable();
+  await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: responderId }, [runId]);
+  const answer = await assertSpecialistQuestionMediaInput(tx, question, entry.run.projectId, attemptId);
+  if (resume.answer.inputRevision !== answer.answeredInputRevision ||
+      resume.answer.inputSha256 !== answer.inputSha256 ||
+      resume.answer.receiptSha256 !== contentDigest(answer))
+    unavailable();
+  return { question, attempt: entry.attempt };
+}
+
 async function verifiedAnswerMedia(tx: Db, input: Recipient) {
   const { client, runId, attemptId, promptOrdinal } = input;
-  const answer = await currentFlowNodeAnswer(tx, runId, attemptId);
+  const answer = await currentFlowNodeAnswer(tx, runId, attemptId) ?? await currentSpecialistAnswer(tx, input);
   if (!answer) return [];
   const { question, attempt } = answer;
   if (attempt.actionPromptOrdinal !== promptOrdinal) unavailable();

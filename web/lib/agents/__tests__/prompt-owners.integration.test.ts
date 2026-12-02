@@ -5,12 +5,14 @@ import type { ProjectionWorker } from "@/lib/execution-host/events/projection-wo
 import type { Invocation } from "@/test-support/process-invocation";
 
 import { fork, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+
+import { objectDigest } from "../../../../runtime/object-integrity";
 
 import { RUN_SETTLED_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import { operationalSuccessFixture } from "@/test-support/operational-agent";
@@ -27,6 +29,7 @@ import {
   executionAssignments,
   agentTurns,
   hitlRequests,
+  projectMembers,
   users,
 } from "@/lib/db/schema";
 import { startAgentContinuationWorker } from "@/lib/agents/continuation-worker";
@@ -133,9 +136,11 @@ beforeAll(async () => {
   await db.insert(users).values({
     id: "agent-permission-user",
     email: "agent-permission@test.local",
+    accountStatus: "active",
   });
   supervisor = await startRealSupervisor({
     fixtureAdapters: ["claude", "codex"],
+    env: { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" },
     fixtureArgs: [
       "--hang",
       "--lines",
@@ -1471,7 +1476,7 @@ describe("Agent owned prompts through the production launcher", () => {
     120_000 + KILLED_CLAIM_WAIT_MS * 2,
   );
 
-  it("IT-OPL-03 IT-UX-17 an operational business question checkpoints and resumes the same run before structured completion", async () => {
+  it("IT-OPL-03 IT-UX-17 IT-MQ-09 an operational business question delivers an exact file to the same Run before structured completion", async () => {
     const runId = await seedAgent({
       bytes: 0,
       operational: true,
@@ -1479,6 +1484,13 @@ describe("Agent owned prompts through the production launcher", () => {
     });
     const [initial] = await db.select().from(runs).where(eq(runs.id, runId));
     const taskId = randomUUID();
+    const flag = "MAISTER_R3_TASK_FILE_QUESTIONS";
+    const previous = process.env[flag];
+    process.env[flag] = "1";
+    onTestFinished(() => {
+      if (previous === undefined) delete process.env[flag];
+      else process.env[flag] = previous;
+    });
 
     await db.insert(tasks).values({
       id: taskId,
@@ -1488,6 +1500,9 @@ describe("Agent owned prompts through the production launcher", () => {
       prompt: "Perform the scan after the human decision",
     });
     await db.update(runs).set({ taskId }).where(eq(runs.id, runId));
+    await db.insert(projectMembers).values({
+      projectId: initial.projectId!, userId: "agent-permission-user", role: "member",
+    });
     startDriver(runId);
     await expect
       .poll(
@@ -1612,30 +1627,45 @@ describe("Agent owned prompts through the production launcher", () => {
           sourceRunId: runId,
           sourceAgentId: initial.agentId!,
           question: "Which batch size?",
-          schema: {
-            schemaVersion: 1,
-            fields: [
-              {
-                name: "batch",
-                type: "enum",
-                required: true,
-                options: ["small", "large"],
-              },
+          schema: { kind: "structured_ask", version: 2, sections: [{
+            title: "Batch", questions: [
+              { id: "batch", type: "text", label: "Batch size", required: true },
+              { id: "sample", type: "file", label: "Sample input", required: true },
             ],
-          },
+          }] },
           reTriggerMode: "agent",
         },
         { db, executionHosts: createExecutionHosts({ db }) },
       );
 
       expect(followup.hitlRequestId).not.toBe(question.hitlRequestId);
+      const { readStructuredAskUpload, reserveStructuredAskUpload, uploadStructuredAskMedia } =
+        await import("@/lib/services/structured-ask-uploads");
+      const sample = Buffer.from(JSON.stringify({ witness: randomUUID() }));
+      const sha256 = createHash("sha256").update(sample).digest("hex");
+      const draftOwner = {
+        runId, requestId: followup.hitlRequestId, fieldId: "sample", userId: "agent-permission-user",
+      };
+      const draft = await reserveStructuredAskUpload(db, draftOwner, {
+        intentKey: "operational-sample", expectedDraftVersion: 0, name: "sample.json",
+        sha256, byteSize: sample.length, declaredMediaType: "application/json",
+      });
+      await uploadStructuredAskMedia(db, draftOwner, draft.receipt.uploadId,
+        new Request("http://localhost/sample", {
+          method: "PUT", body: new Uint8Array(sample),
+          headers: { "content-type": "application/octet-stream", "content-digest": objectDigest(sha256) },
+        }));
+      await expect.poll(() => readStructuredAskUpload(db, draftOwner))
+        .toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
+      const sealed = await readStructuredAskUpload(db, draftOwner);
+      if (!("attachmentId" in sealed) || !sealed.attachmentId) throw new Error("The sample was not sealed");
       expect(
         (
           await respondToHitl(
             {
               runId,
               hitlRequestId: followup.hitlRequestId,
-              body: { response: { batch: "small" } },
+              body: { response: { answers: { batch: "small", sample: { attachmentId: sealed.attachmentId } } } },
             },
             {
               kind: "user",
@@ -1664,6 +1694,14 @@ describe("Agent owned prompts through the production launcher", () => {
       expect(turns[2]).toMatchObject({ variant: "resume", state: "applied" });
       expect(turns[2].prompt).toContain('"scope":"recent"');
       expect(turns[2].prompt).toContain('"batch":"small"');
+      const [command] = await db.select().from(executionCommands)
+        .where(eq(executionCommands.id, turns[2].commandId!));
+      const payload = readPromptRequest(command, (await localHost({ db })).hostKey).payload;
+      const resources = payload.contentBlocks?.filter((block) => block.type === "runtime_object") ?? [];
+      expect(resources).toHaveLength(1);
+      const { readRuntimeObjectContent } = await import("@/lib/execution-host/runtime-objects");
+      const file = await readRuntimeObjectContent({ db, runId, objectId: resources[0].objectId });
+      expect(Buffer.from(file.content.bytes)).toEqual(sample);
       expect(
         (
           await db.select().from(runResults).where(eq(runResults.runId, runId))

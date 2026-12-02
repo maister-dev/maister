@@ -16786,12 +16786,44 @@ export const productGalleryFeedback = pgTable(
   }),
 );
 
+export const mediaQuestionSubjects = pgTable(
+  "media_question_subjects",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+    hitlRequestId: text("hitl_request_id"),
+    librarianCardId: text("librarian_card_id").references(() => librarianCards.id, { onDelete: "cascade" }),
+    spaceMessageId: text("space_message_id").references(() => spaceDiscussionMessages.id, { onDelete: "cascade" }),
+    referenceWorktree: jsonb("reference_worktree").$type<{ runId: string; workspaceId: string; sourceWitness: string }>(),
+  },
+  (t) => ({
+    scope: unique("media_question_subjects_run_id_uq").on(t.runId, t.id),
+    card: index("media_question_subjects_card_idx").on(t.librarianCardId)
+      .where(sql`${t.librarianCardId} IS NOT NULL`),
+    message: index("media_question_subjects_message_idx").on(t.spaceMessageId)
+      .where(sql`${t.spaceMessageId} IS NOT NULL`),
+    hitl: foreignKey({
+      name: "media_question_subjects_hitl_fk",
+      columns: [t.runId, t.hitlRequestId],
+      foreignColumns: [hitlRequests.runId, hitlRequests.id],
+    }).onDelete("cascade"),
+    nativeOwner: check("media_question_subjects_native_owner_check",
+      sql`num_nonnulls(${t.hitlRequestId},${t.librarianCardId},${t.spaceMessageId})=1
+        AND ${t.id}=coalesce(${t.hitlRequestId},${t.librarianCardId},${t.spaceMessageId})`),
+    conversationWorktree: check("media_question_subjects_reference_worktree_check",
+      sql`${t.referenceWorktree} is null or (${t.hitlRequestId} is null
+        and jsonb_typeof(${t.referenceWorktree}->'runId') = 'string'
+        and jsonb_typeof(${t.referenceWorktree}->'workspaceId') = 'string'
+        and ${t.referenceWorktree}->>'sourceWitness' ~ '^[a-f0-9]{64}$') is true`),
+  }),
+);
+
 export const hitlMediaUses = pgTable(
   "hitl_media_uses",
   {
     requestId: text("request_id")
       .notNull()
-      .references(() => hitlRequests.id, { onDelete: "cascade" }),
+      .references(() => mediaQuestionSubjects.id, { onDelete: "cascade" }),
     fieldId: text("field_id").notNull(),
     role: text("role", { enum: ["author", "answer"] }).notNull(),
     ordinal: integer("ordinal").notNull(),
@@ -16860,7 +16892,7 @@ export const hitlMediaUploads = pgTable(
     owner: foreignKey({
       name: "hitl_media_uploads_request_fk",
       columns: [t.runId, t.requestId],
-      foreignColumns: [hitlRequests.runId, hitlRequests.id],
+      foreignColumns: [mediaQuestionSubjects.runId, mediaQuestionSubjects.id],
     }).onDelete("cascade"),
     publication: foreignKey({
       name: "hitl_media_uploads_publication_fk",
@@ -16902,7 +16934,7 @@ export const hitlMediaDrafts = pgTable(
   {
     requestId: text("request_id")
       .notNull()
-      .references(() => hitlRequests.id, { onDelete: "cascade" }),
+      .references(() => mediaQuestionSubjects.id, { onDelete: "cascade" }),
     fieldId: text("field_id").notNull(),
     responderId: text("responder_id")
       .notNull()

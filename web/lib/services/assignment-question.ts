@@ -13,7 +13,7 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { activatePersistedAgentQuestion } from "./agent-question";
@@ -26,7 +26,7 @@ import {
   assertAnswerableAssignmentQuestionForm,
 } from "@/lib/specialist-assignments/question-form";
 import {
-  assignmentQuestionInputSchema,
+  versionedAssignmentQuestionInputSchema,
   assignmentQuestionSnapshotSchema,
 } from "@/lib/specialist-assignments/question-types";
 import {
@@ -62,6 +62,7 @@ import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { emitSpecialistAssignmentChange } from "@/lib/domain-events/outbox";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
+import { runSessions, runSessionIncarnations } from "@/lib/db/schema";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import {
   captureFlowQuestionSource,
@@ -74,7 +75,8 @@ import { queryErrorDiagnostics, redactQueryError } from "@/lib/db/pg-error";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-import { storeHumanAskForm } from "./agent-question-contract";
+import { isMediaStructuredAsk, storeHumanAskForm, STRUCTURED_ASK_VERSION_UNAVAILABLE } from "./agent-question-contract";
+import { assertMediaQuestionAssignment } from "./structured-ask-media";
 
 const log = pino({
   name: "assignment-question",
@@ -233,6 +235,11 @@ async function persistAssignmentQuestion(
       created: false,
     };
   }
+  const mediaQuestion = isMediaStructuredAsk(input.schema);
+  if (mediaQuestion && (owner.kind !== "project" || process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS !== "1"))
+    throw new MaisterError("PRECONDITION", "Structured Ask v2 is unavailable for this assignment owner", {
+      details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
+    });
   await authorizeAssignmentContextUpdate(tx, resolved, owner, policy);
   await assertAssignmentQuestionCapacity(tx, runId, assignmentId);
   if (
@@ -270,6 +277,13 @@ async function persistAssignmentQuestion(
     source.run_kind === "flow"
       ? await captureFlowQuestionSource(tx, runId)
       : null;
+  if (mediaQuestion && flowSource) {
+    const [session] = await tx.select({ runner: runSessions.runnerSnapshot })
+      .from(runSessions)
+      .innerJoin(runSessionIncarnations, eq(runSessionIncarnations.runSessionId, runSessions.id))
+      .where(eq(runSessionIncarnations.id, flowSource.flowQuestion.incarnationId));
+    await assertMediaQuestionAssignment(tx, flowSource.flowQuestion.assignmentId, session?.runner ?? null);
+  }
   const capture = knowledgeAccessCaptureSchema.safeParse(
     source.knowledge_access,
   );
@@ -323,6 +337,9 @@ async function persistAssignmentQuestion(
           "PRECONDITION",
           "Clarification requires the current dispatched prompt owner",
         );
+
+      if (mediaQuestion)
+        await assertMediaQuestionAssignment(tx, source.execution_assignment_id, session.runnerSnapshot);
 
       return captured;
     })());
@@ -434,7 +451,7 @@ export async function createOrActivateAssignmentQuestion(
       .success
   )
     throw new MaisterError("CONFIG", "Invalid assignment question selector");
-  const parsed = assignmentQuestionInputSchema.safeParse(value);
+  const parsed = versionedAssignmentQuestionInputSchema.safeParse(value);
 
   if (!parsed.success)
     throw new MaisterError("CONFIG", "Invalid structured assignment question");

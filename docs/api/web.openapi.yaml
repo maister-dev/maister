@@ -24817,7 +24817,9 @@ paths:
       summary: Request durable structured assignment clarification
       description: |
         Requires current assignments:read and assignments:update plus complete source access. The 32 KiB
-        closed request uses the existing version-one human FormSchema; unsafe or duplicate field names,
+        closed request accepts the existing human FormSchema and Structured Ask v1. A project
+        appointment whose selected supervisor and runner are qualified may use Structured Ask v2
+        when the specialist owner is enabled. Unsafe or duplicate field names,
         more than 64 fields per object, excessive nesting and a question leaving no retained answer space
         refuse before checkpointing. Server question/prompt/session metadata is not a form extension.
         At most 32 native answers may extend one Run; the next new question refuses before pause,
@@ -30066,6 +30068,307 @@ paths:
         "503":
           $ref: "#/components/responses/R3MediaError503"
 
+  /api/librarian/cards/{cardId}/fields/{fieldId}/uploads:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: librarianQuestionUploadCurrent
+      summary: Inspect the current field upload
+      responses:
+        "200":
+          description: Current draft or empty receipt.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    post:
+      operationId: librarianQuestionUploadReserve
+      summary: Reserve an exact field upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/R3FieldUploadInput' }
+      responses:
+        "201":
+          description: New versioned draft and authorized transfer paths.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "200":
+          description: Exact replay of the prior intent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "400": { description: Invalid upload declaration. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+  /api/librarian/cards/{cardId}/fields/{fieldId}/uploads/{uploadId}:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: librarianQuestionUploadStage
+      summary: Inspect one owned field upload
+      responses:
+        "200":
+          description: The current state of the selected stage.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    delete:
+      operationId: librarianQuestionUploadAbandon
+      summary: Abandon the current owned stage
+      parameters:
+      - { name: expectedDraftVersion, in: query, required: true, schema: { type: integer, minimum: 0, maximum: 2147483647 } }
+      responses:
+        "204": { description: The stage is released. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+  /api/librarian/cards/{cardId}/fields/{fieldId}/uploads/{uploadId}/content:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: librarianQuestionUploadBytes
+      summary: Transfer the exact reserved bytes
+      parameters:
+      - { name: Content-Digest, in: header, required: true, schema: { type: string, minLength: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Stage report; use its attachmentId once sealed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+        "422": { description: File content failed media validation. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/fields/{fieldId}/uploads:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: spaceQuestionUploadCurrent
+      summary: Inspect the current field upload
+      responses:
+        "200":
+          description: Current draft or empty receipt.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    post:
+      operationId: spaceQuestionUploadReserve
+      summary: Reserve an exact field upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/R3FieldUploadInput' }
+      responses:
+        "201":
+          description: New versioned draft and authorized transfer paths.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "200":
+          description: Exact replay of the prior intent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "400": { description: Invalid upload declaration. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/fields/{fieldId}/uploads/{uploadId}:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: spaceQuestionUploadStage
+      summary: Inspect one owned field upload
+      responses:
+        "200":
+          description: The current state of the selected stage.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    delete:
+      operationId: spaceQuestionUploadAbandon
+      summary: Abandon the current owned stage
+      parameters:
+      - { name: expectedDraftVersion, in: query, required: true, schema: { type: integer, minimum: 0, maximum: 2147483647 } }
+      responses:
+        "204": { description: The stage is released. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/fields/{fieldId}/uploads/{uploadId}/content:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: spaceQuestionUploadBytes
+      summary: Transfer the exact reserved bytes
+      parameters:
+      - { name: Content-Digest, in: header, required: true, schema: { type: string, minLength: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Stage report; use its attachmentId once sealed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+        "422": { description: File content failed media validation. }
+  /api/librarian/cards/{cardId}/context:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: librarianQuestionWorktreeContext
+      summary: Open a declared file or hunk from the pinned source Run
+      parameters: &r3QuestionContextParameters
+        - { name: path, in: query, required: true, schema: { type: string, minLength: 1 } }
+        - { name: startLine, in: query, schema: { type: string } }
+        - { name: endLine, in: query, schema: { type: string } }
+        - { name: representation, in: query, schema: { type: string, enum: [file] } }
+      responses: &r3QuestionContextResponses
+        "200":
+          description: Authorized bounded text representing the exact file or diff selection.
+          content:
+            text/plain: { schema: { type: string } }
+        "404": { description: 'The selection is undeclared, stale, missing or inaccessible.' }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/context:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: spaceQuestionWorktreeContext
+      summary: Open a declared file or hunk from the pinned source Run
+      parameters: *r3QuestionContextParameters
+      responses: *r3QuestionContextResponses
+  /api/librarian/cards/{cardId}/attachments/{attachmentId}:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: librarianQuestionMediaMetadata
+      summary: Inspect a currently authorized attachment
+      responses:
+        "200":
+          description: Metadata and available representations of the sealed generation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3AttachmentMetadata' }
+        "404": { description: The attachment is unavailable under current access. }
+  /api/librarian/cards/{cardId}/attachments/{attachmentId}/representations/{kind}:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [original, preview] } }
+    get:
+      operationId: librarianQuestionMediaRepresentation
+      summary: Read a verified attachment representation
+      description: The original is a forced download. Preview content is validated and is subject to the media profile's security policy.
+      responses:
+        "200":
+          description: The immutable original or an authorized preview.
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/json: { schema: { type: string } }
+            text/plain: { schema: { type: string } }
+            text/html: { schema: { type: string } }
+        "404": { description: The attachment is unavailable under current access. }
+        "415": { description: Unsupported representation. }
+        "422": { description: Media validation failed. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/attachments/{attachmentId}:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: spaceQuestionMediaMetadata
+      summary: Inspect a currently authorized attachment
+      responses:
+        "200":
+          description: Metadata and available representations of the sealed generation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3AttachmentMetadata' }
+        "404": { description: The attachment is unavailable under current access. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/attachments/{attachmentId}/representations/{kind}:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [original, preview] } }
+    get:
+      operationId: spaceQuestionMediaRepresentation
+      summary: Read a verified attachment representation
+      description: The original is a forced download. Preview content is validated and is subject to the media profile's security policy.
+      responses:
+        "200":
+          description: The immutable original or an authorized preview.
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/json: { schema: { type: string } }
+            text/plain: { schema: { type: string } }
+            text/html: { schema: { type: string } }
+        "404": { description: The attachment is unavailable under current access. }
+        "415": { description: Unsupported representation. }
+        "422": { description: Media validation failed. }
 
 components:
   securitySchemes:
@@ -30933,6 +31236,49 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    R3FieldUploadInput:
+      type: object
+      additionalProperties: false
+      required: [intentKey, expectedDraftVersion, name, byteSize, sha256, declaredMediaType]
+      properties:
+        intentKey: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+        expectedDraftVersion: { type: integer, minimum: 0, maximum: 2147483646 }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        byteSize: { type: integer, minimum: 0, maximum: 8388608 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        declaredMediaType: { type: string, minLength: 1, maxLength: 128 }
+    R3FieldUploadReceipt:
+      type: object
+      additionalProperties: false
+      required: [uploadId, draftVersion, state]
+      properties:
+        uploadId: { type: string, format: uuid, nullable: true }
+        draftVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+        state: { type: string, enum: [empty, reserved, uploading, sealed, claimed, released, superseded, expired] }
+        attachmentId: { type: string, format: uuid }
+        statusPath: { type: string }
+        contentPath: { type: string }
+    R3AttachmentMetadata:
+      type: object
+      additionalProperties: false
+      required: [attachmentId, name, generation, representations]
+      properties:
+        attachmentId: { type: string, format: uuid }
+        name: { type: string }
+        generation: { type: integer, minimum: 1 }
+        previewMediaType: { type: string }
+        representations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, mediaType, byteSize, sha256]
+            properties:
+              kind: { type: string, enum: [original] }
+              mediaType: { type: string }
+              byteSize: { type: integer, minimum: 0 }
+              sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+              path: { type: string }
     StructuredAsk:
       type: object
       additionalProperties: false
@@ -52969,6 +53315,7 @@ components:
                 not JSON Schema. For open questions use string fields with optional suggested options. Nested object
                 fields use fields; arrays use items."
             - { $ref: "#/components/schemas/StructuredAsk" }
+            - { $ref: "#/components/schemas/StructuredAskMedia" }
         reTriggerMode:
           type: string
           enum:

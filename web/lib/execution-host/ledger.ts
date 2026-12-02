@@ -385,18 +385,55 @@ export async function issueCommand<TPayload>(
     payload.sizeBytes >= 0 &&
     payload.sizeBytes <= 25 * 1024 * 1024
   ) {
-    if (live.releasedReason === "checkpointed" && typeof payload.objectId === "string" &&
+    if (["checkpointed", "run_terminal", "parked", "completed"].includes(live.releasedReason ?? "") &&
+        typeof payload.objectId === "string" &&
         payload.generation === 1 && payload.sizeBytes <= MAX_OBJECT_RESPONSE_BYTES && typeof payload.sha256 === "string") {
       const proof = await db.execute(sql`
         SELECT s.id FROM hitl_media_uploads s
         JOIN media_publications p ON p.id=s.publication_id AND p.run_id=s.run_id
         JOIN hitl_media_drafts d ON d.upload_id=s.id AND d.request_id=s.request_id AND d.responder_id=s.responder_id
-        JOIN hitl_requests q ON q.id=s.request_id AND q.run_id=s.run_id
+        JOIN media_question_subjects subject ON subject.id=s.request_id AND subject.run_id=s.run_id
+        LEFT JOIN hitl_requests q ON q.id=subject.hitl_request_id AND q.run_id=s.run_id
         JOIN execution_runtime_objects o ON o.id=p.reserved_object_id AND o.run_id=s.run_id
         JOIN runs r ON r.id=s.run_id AND r.execution_assignment_id=o.execution_assignment_id
         WHERE s.run_id=${input.assignment.runId} AND s.state='uploading' AND s.expires_at>now()
-          AND q.response IS NULL AND q.superseded_at IS NULL AND r.run_kind='flow'
-          AND r.status IN ('NeedsInput','NeedsInputIdle') AND p.source_kind='responder_upload'
+          AND (
+            (q.id IS NOT NULL AND q.response IS NULL AND q.superseded_at IS NULL AND (
+            (r.run_kind='flow' AND r.status IN ('NeedsInput','NeedsInputIdle') AND ${live.releasedReason}='checkpointed') OR
+            (r.run_kind='agent' AND r.agent_kind='operational' AND r.status='NeedsInputIdle' AND ${live.releasedReason}='checkpointed'
+              AND q.kind='agent_question' AND q.activation_state='active'
+              AND q.schema->'agentPrompt'->>'assignmentId'=o.execution_assignment_id
+              AND (q.task_id=r.task_id OR EXISTS (
+                SELECT 1 FROM specialist_assignments subject
+                JOIN specialist_input_revisions witness
+                  ON witness.assignment_id=subject.id AND witness.revision=subject.input_revision
+                WHERE subject.id=q.specialist_assignment_id AND subject.project_id=r.project_id
+                  AND subject.status='waiting_input' AND q.specialist_input_revision=witness.revision
+                  AND q.schema->'assignmentQuestion'->>'inputSha256'=witness.digest
+                  AND specialist_run_has_input(r.id, subject.id, witness.revision, witness.digest)))) OR
+            (r.run_kind='agent' AND r.agent_kind IS DISTINCT FROM 'operational' AND r.status='Done'
+              AND ${live.releasedReason}='run_terminal' AND q.kind='agent_question'
+              AND q.activation_state='active' AND q.task_id=r.task_id
+              AND q.schema->>'taskQuestionMediaAssignmentId'=o.execution_assignment_id))) OR
+            (r.run_kind='librarian' AND r.status='NeedsInputIdle' AND ${live.releasedReason}='parked' AND EXISTS (
+              SELECT 1 FROM librarian_cards card
+              JOIN librarian_conversations c ON c.id=card.conversation_id AND c.run_id=r.id
+              JOIN librarian_turns t ON t.id=card.question_turn_id AND t.conversation_id=c.id
+              WHERE card.id=subject.librarian_card_id AND card.kind='question'
+                AND c.user_id=s.responder_id AND c.reset_state='none' AND c.current_segment_id=card.segment_id
+                AND t.segment_id=card.segment_id AND t.status='awaiting_answer'
+                AND card.status='pending' AND card.question_checkpoint_at IS NOT NULL AND card.question_answer IS NULL)) OR
+            (r.run_kind='space_librarian' AND r.status='Done' AND ${live.releasedReason}='completed' AND EXISTS (
+              SELECT 1 FROM space_discussion_messages message
+              JOIN space_discussions discussion ON discussion.id=message.discussion_id
+              JOIN space_discussion_turns t ON t.id=message.turn_id AND t.discussion_id=discussion.id
+              WHERE message.id=subject.space_message_id AND t.run_id=r.id AND t.status='completed'
+                AND t.response_message_id=message.id AND message.structured_ask_recipient_id=s.responder_id
+                AND NOT message.restricted_on_bind AND message.structured_ask_answer IS NULL
+                AND discussion.status='open' AND discussion.scope_generation=message.scope_generation
+                AND discussion.context_epoch=message.context_epoch))
+          )
+          AND p.source_kind='responder_upload'
           AND o.id=${payload.objectId} AND o.generation=1 AND o.kind='attachment'
           AND o.logical_name=${STRUCTURED_ASK_UPLOAD_OBJECT_NAME} AND o.retention_class='run'
           AND o.execution_assignment_id=${input.assignment.id} AND o.assignment_epoch=${input.assignment.epoch}

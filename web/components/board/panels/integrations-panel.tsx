@@ -80,6 +80,7 @@ export interface TokenLabels {
   scopeRunsRead: string;
   scopeRunsChangesRead: string;
   scopeRunsArtifactsRead: string;
+  scopeRunsMediaRead: string;
   scopeReadinessRead: string;
   scopeGatesReport: string;
   scopeHitlRead: string;
@@ -90,6 +91,7 @@ export interface TokenLabels {
   scopeDecisionsRead: string;
   scopeNotificationsSubscriptions: string;
   scopeHitlRespondHuman: string;
+  scopeHitlAttachmentsUpload: string;
   scopeCommentsRead: string;
   scopeCommentsCreate: string;
   scopeTasksTriage: string;
@@ -177,6 +179,8 @@ function scopeLabel(labels: TokenLabels, scope: string): string {
       return labels.scopeRunsChangesRead;
     case "runs:artifacts:read":
       return labels.scopeRunsArtifactsRead;
+    case "runs:media:read":
+      return labels.scopeRunsMediaRead;
     case "readiness:read":
       return labels.scopeReadinessRead;
     case "gates:report":
@@ -197,6 +201,8 @@ function scopeLabel(labels: TokenLabels, scope: string): string {
       return labels.scopeNotificationsSubscriptions;
     case "hitl:respond:human":
       return labels.scopeHitlRespondHuman;
+    case "hitl:attachments:upload":
+      return labels.scopeHitlAttachmentsUpload;
     case "comments:read":
       return labels.scopeCommentsRead;
     case "comments:create":
@@ -491,6 +497,7 @@ export async function IntegrationsPanel({
     scopeRunsRead: t("scopeRunsRead"),
     scopeRunsChangesRead: t("scopeRunsChangesRead"),
     scopeRunsArtifactsRead: t("scopeRunsArtifactsRead"),
+    scopeRunsMediaRead: t("scopeRunsMediaRead"),
     scopeReadinessRead: t("scopeReadinessRead"),
     scopeGatesReport: t("scopeGatesReport"),
     scopeHitlRead: t("scopeHitlRead"),
@@ -501,6 +508,7 @@ export async function IntegrationsPanel({
     scopeDecisionsRead: t("scopeDecisionsRead"),
     scopeNotificationsSubscriptions: t("scopeNotificationsSubscriptions"),
     scopeHitlRespondHuman: t("scopeHitlRespondHuman"),
+    scopeHitlAttachmentsUpload: t("scopeHitlAttachmentsUpload"),
     scopeCommentsRead: t("scopeCommentsRead"),
     scopeCommentsCreate: t("scopeCommentsCreate"),
     scopeTasksTriage: t("scopeTasksTriage"),

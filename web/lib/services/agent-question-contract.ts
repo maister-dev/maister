@@ -27,9 +27,9 @@ export const humanAskFormSchema = z.union([
 export type HumanAskForm = FormSchema | StructuredAsk;
 
 export function isStructuredAskForm(
-  form: HumanAskForm,
+  form: HumanAskForm | MediaStructuredAsk,
 ): form is z.infer<typeof structuredAskSchema> {
-  return form.kind === "structured_ask";
+  return form.kind === "structured_ask" && "version" in form && form.version === 1;
 }
 
 export function storeHumanAskForm(
@@ -71,6 +71,14 @@ export const askHumanToolInputSchema = humanAskBodySchema.extend({
   taskId: z.string(),
 });
 
+export const versionedTaskHumanAskBodySchema = humanAskBodySchema.extend({
+  schema: z.union([versionedStructuredAskPublicationSchema, legacyHumanAskFormSchema]),
+});
+export const versionedTaskAskHumanToolSchema = versionedTaskHumanAskBodySchema.extend({
+  slug: z.string(),
+  taskId: z.string(),
+});
+
 export const scopedHumanAskBodySchema = humanAskBodySchema
   .omit({ reTriggerMode: true })
   .extend({ requestKey: z.string().min(1).max(128) });
@@ -78,6 +86,9 @@ export const versionedScopedHumanAskBodySchema =
   scopedHumanAskBodySchema.extend({
     schema: z.union([versionedStructuredAskPublicationSchema, legacyHumanAskFormSchema]),
   });
+export const privateHumanAskBodySchema = versionedScopedHumanAskBodySchema.extend({
+  sourceRunId: z.string().min(1).max(128).optional(),
+});
 export const STRUCTURED_ASK_VERSION_UNAVAILABLE =
   "structured_ask_version_unavailable";
 
@@ -98,6 +109,8 @@ export function parseScopedHumanAsk(
 export type ScopedHumanAskBody =
   | z.infer<typeof scopedHumanAskBodySchema>
   | z.infer<typeof versionedScopedHumanAskBodySchema>;
+
+export type PrivateHumanAskBody = z.infer<typeof privateHumanAskBodySchema>;
 
 export function isMediaStructuredAsk(
   form: HumanAskForm | MediaStructuredAsk,

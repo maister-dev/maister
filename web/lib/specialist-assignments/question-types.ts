@@ -6,7 +6,7 @@ import {
   knowledgeRevisionSchema,
 } from "@/lib/brain/knowledge-types";
 import { knowledgeRestrictionsSchema } from "@/lib/company/types";
-import { humanAskBodySchema } from "@/lib/services/agent-question-contract";
+import { humanAskBodySchema, versionedTaskHumanAskBodySchema } from "@/lib/services/agent-question-contract";
 import { structuredAskNoteSchema } from "@/lib/structured-ask";
 import { postgresTextSchema } from "@/lib/text-schema";
 
@@ -23,8 +23,12 @@ export const assignmentQuestionInputSchema = z
   .strict();
 
 export type AssignmentQuestionInput = z.infer<
-  typeof assignmentQuestionInputSchema
+  typeof versionedAssignmentQuestionInputSchema
 >;
+
+export const versionedAssignmentQuestionInputSchema = assignmentQuestionInputSchema.extend({
+  schema: versionedTaskHumanAskBodySchema.shape.schema,
+});
 
 /** Retained server provenance is distinct from the editable form and the existing owned prompt proof. */
 export const assignmentQuestionSnapshotSchema = z

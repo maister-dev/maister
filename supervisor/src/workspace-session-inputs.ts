@@ -28,6 +28,7 @@ function resolveNativeFacade(server: McpServerInput): McpServerInput {
   const toolset = server.env?.MAISTER_MCP_TOOLSET;
   const askHumanOrigin = server.env?.MAISTER_ASK_HUMAN_ORIGIN;
   const askHumanVersion = server.env?.MAISTER_SCOPED_ASK_VERSION;
+  const nativeAskOwner = server.env?.MAISTER_NATIVE_MEDIA_ASK_OWNER;
   const mediaPublisher = server.env?.MAISTER_RUN_ATTACHMENT_PUBLISH;
   if (
     server.transport !== "stdio" ||
@@ -39,6 +40,10 @@ function resolveNativeFacade(server: McpServerInput): McpServerInput {
     (askHumanOrigin !== undefined &&
       (askHumanOrigin !== "flow-node" || (toolset !== "flow-node" && toolset !== "vault"))) ||
     (askHumanVersion !== undefined && (askHumanVersion !== "2" || askHumanOrigin !== "flow-node")) ||
+    (nativeAskOwner !== undefined && !(
+      (nativeAskOwner === "task" && toolset === "project-run") ||
+      (nativeAskOwner === "specialist" && (toolset === "project-run" || toolset === "flow-node"))
+    )) ||
     (mediaPublisher !== undefined && (mediaPublisher !== "1" || !["product-flow", "product-artifact"].includes(toolset ?? "")))
   )
     throw new SupervisorError(
@@ -69,6 +74,7 @@ function resolveNativeFacade(server: McpServerInput): McpServerInput {
       ...(toolset ? { MAISTER_MCP_TOOLSET: toolset } : {}),
       ...(askHumanOrigin ? { MAISTER_ASK_HUMAN_ORIGIN: askHumanOrigin } : {}),
       ...(askHumanVersion ? { MAISTER_SCOPED_ASK_VERSION: askHumanVersion } : {}),
+      ...(nativeAskOwner ? { MAISTER_NATIVE_MEDIA_ASK_OWNER: nativeAskOwner } : {}),
       ...(mediaPublisher ? { MAISTER_RUN_ATTACHMENT_PUBLISH: mediaPublisher } : {}),
     },
   };

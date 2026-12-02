@@ -15,6 +15,7 @@ import {
   mediaPublications,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { lockPersonalMediaGrant, PERSONAL_ANSWER_UPLOAD_SCOPE } from "./human-hitl-authority";
 import {
   structuredAskDeclaration,
   structuredAskResponseSchema,
@@ -56,7 +57,10 @@ export async function claimStructuredAskMedia(
     }),
   );
   if (!requested.length) return;
-  if (attribution.answeredVia !== "session" || !attribution.ownerUserId)
+  if (!attribution.ownerUserId)
+    unavailable();
+  if (attribution.answeredVia === "personal_token" &&
+      await lockPersonalMediaGrant(tx, attribution.tokenId, PERSONAL_ANSWER_UPLOAD_SCOPE) !== attribution.ownerUserId)
     unavailable();
   const ids = [...new Set(requested.map(({ publicationId }) => publicationId))];
   if (ids.length !== requested.length) unavailable();

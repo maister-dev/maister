@@ -3088,6 +3088,27 @@
       "when": 1796308091586,
       "tag": "0444_r3_visual_feedback",
       "breakpoints": true
+    },
+    {
+      "idx": 445,
+      "version": "7",
+      "when": 1796308091587,
+      "tag": "0445_r3_specialist_question_media",
+      "breakpoints": true
+    },
+    {
+      "idx": 446,
+      "version": "7",
+      "when": 1796308091588,
+      "tag": "0446_r3_conversation_media",
+      "breakpoints": true
+    },
+    {
+      "idx": 447,
+      "version": "7",
+      "when": 1796308091589,
+      "tag": "0447_r3_conversation_worktree",
+      "breakpoints": true
     }
   ]
 }

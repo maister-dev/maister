@@ -2670,6 +2670,24 @@ table media_publications {
   }
 }
 
+table media_question_subjects {
+  id text [pk, not null]
+  run_id text [not null]
+  hitl_request_id text
+  librarian_card_id text
+  space_message_id text
+  reference_worktree jsonb
+
+  indexes {
+    (run_id, id) [name: 'media_question_subjects_run_id_uq', unique]
+    librarian_card_id [name: 'media_question_subjects_card_idx']
+    space_message_id [name: 'media_question_subjects_message_idx']
+
+
+
+  }
+}
+
 table node_attempt_cost_rollups {
   id text [pk, not null]
   run_id text [not null]
@@ -6931,7 +6949,7 @@ ref gate_results_run_id_runs_id_fk: gate_results.run_id > runs.id [delete: casca
 
 ref gate_results_node_attempt_id_node_attempts_id_fk: gate_results.node_attempt_id > node_attempts.id [delete: cascade, update: no action]
 
-ref hitl_media_drafts_request_id_hitl_requests_id_fk: hitl_media_drafts.request_id > hitl_requests.id [delete: cascade, update: no action]
+ref hitl_media_drafts_request_id_media_question_subjects_id_fk: hitl_media_drafts.request_id > media_question_subjects.id [delete: cascade, update: no action]
 
 ref hitl_media_drafts_responder_id_users_id_fk: hitl_media_drafts.responder_id > users.id [delete: cascade, update: no action]
 
@@ -6939,11 +6957,11 @@ ref hitl_media_drafts_upload_fk: hitl_media_drafts.(request_id, field_id, respon
 
 ref hitl_media_uploads_responder_id_users_id_fk: hitl_media_uploads.responder_id > users.id [delete: cascade, update: no action]
 
-ref hitl_media_uploads_request_fk: hitl_media_uploads.(run_id, request_id) > hitl_requests.(run_id, id) [delete: cascade, update: no action]
+ref hitl_media_uploads_request_fk: hitl_media_uploads.(run_id, request_id) > media_question_subjects.(run_id, id) [delete: cascade, update: no action]
 
 ref hitl_media_uploads_publication_fk: hitl_media_uploads.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
 
-ref hitl_media_uses_request_id_hitl_requests_id_fk: hitl_media_uses.request_id > hitl_requests.id [delete: cascade, update: no action]
+ref hitl_media_uses_request_id_media_question_subjects_id_fk: hitl_media_uses.request_id > media_question_subjects.id [delete: cascade, update: no action]
 
 ref hitl_media_uses_publication_id_media_publications_id_fk: hitl_media_uses.publication_id > media_publications.id [delete: set null, update: no action]
 
@@ -7052,6 +7070,14 @@ ref local_packages_project_id_projects_id_fk: local_packages.project_id > projec
 ref media_publications_run_id_runs_id_fk: media_publications.run_id > runs.id [delete: cascade, update: no action]
 
 ref media_publications_object_generation_fk: media_publications.(run_id, object_id, generation) > execution_runtime_objects.(run_id, id, generation) [delete: cascade, update: no action]
+
+ref media_question_subjects_run_id_runs_id_fk: media_question_subjects.run_id > runs.id [delete: cascade, update: no action]
+
+ref media_question_subjects_librarian_card_id_librarian_cards_id_fk: media_question_subjects.librarian_card_id > librarian_cards.id [delete: cascade, update: no action]
+
+ref media_question_subjects_space_message_id_space_discussion_messages_id_fk: media_question_subjects.space_message_id > space_discussion_messages.id [delete: cascade, update: no action]
+
+ref media_question_subjects_hitl_fk: media_question_subjects.(run_id, hitl_request_id) > hitl_requests.(run_id, id) [delete: cascade, update: no action]
 
 ref node_attempt_cost_rollups_run_id_runs_id_fk: node_attempt_cost_rollups.run_id > runs.id [delete: cascade, update: no action]
 

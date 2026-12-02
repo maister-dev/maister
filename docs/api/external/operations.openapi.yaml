@@ -261,6 +261,11 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 10000
+                sourceRunId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: Optional explicit Run for the v2 question's repository references. The Run must be in the originating turn's disclosed projects.
                 schema:
                   oneOf:
                     - { $ref: "#/components/schemas/FormSchemaV1" }
@@ -4968,13 +4973,13 @@ paths:
         verified to belong to it. The source agent and source standalone run are
         derived from token/server state only and are never accepted in the body.
 
-        The body is a strict object with a bounded question, the existing
-        MAIster `FormSchemaV1` grammar, and optional re-trigger mode. The server
-        persists a durable `pending_termination` intent before deleting the
-        source supervisor session. It returns 201 only after activation has
-        terminalized the source run; a same-payload active replay is 200; a
-        durable still-pending or retryable activation is 202. No response,
-        schema, question, or answer body is logged.
+        The body accepts legacy forms and Structured Ask v1. The configured
+        task owner may admit Structured Ask v2 when the selected host and
+        actual runner advertise file delivery. Standalone owners terminate
+        the source session before activation. Operational owners checkpoint
+        the same Run. A same-payload active replay returns 200 and a
+        still-pending activation returns 202.
+        The JSON request is limited to 64 KiB.
       operationId: extCreateTaskHumanAsk
       security:
         - projectToken: []
@@ -5006,7 +5011,7 @@ paths:
                   reTriggerMode: agent
       responses:
         "201":
-          description: Fully active question; source standalone run is terminally Done.
+          description: The standalone owner reached Done or the operational Run reached its checkpoint.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtHumanAskResponse" }
@@ -5028,6 +5033,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: The JSON body exceeds the 64 KiB limit.
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
         "503":
@@ -7719,7 +7726,9 @@ paths:
       summary: Request durable structured assignment clarification
       description: |
         Requires current assignments:read and assignments:update plus complete source access. The 32 KiB
-        closed request uses the existing version-one human FormSchema; unsafe or duplicate field names,
+        closed request accepts the existing human FormSchema and Structured Ask v1. A project
+        appointment whose selected supervisor and runner are qualified may use Structured Ask v2
+        when the specialist owner is enabled. Unsafe or duplicate field names,
         more than 64 fields per object, excessive nesting and a question leaving no retained answer space
         refuse before checkpointing. Server question/prompt/session metadata is not a form extension.
         At most 32 native answers may extend one Run; the next new question refuses before pause,
@@ -10686,6 +10695,37 @@ paths:
           type: string
           minLength: 1
           maxLength: 256
+    get:
+      operationId: listPersonalRunMedia
+      summary: List current accessible Run media
+      x-required-scope: runs:media:read
+      security:
+        - projectToken: []
+      parameters:
+        - { name: after, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Up to fifty authorized sealed publications without private draft metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [attachmentId, name, generation, sha256, byteSize, mediaType]
+                      properties:
+                        attachmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        generation: { type: integer, minimum: 1 }
+                        sha256: { type: string }
+                        byteSize: { type: integer, minimum: 0 }
+                        mediaType: { type: string }
+                  nextCursor: { type: string, format: uuid, nullable: true }
+        "404": { description: The Run is unavailable under current access. }
     post:
       summary: Publish Run material
       description: Only the originating Run-bound producer with run_attachment:publish can publish. Named Flow files resolve through the exact attempt and its pinned output declaration.
@@ -10935,6 +10975,166 @@ paths:
           $ref: "#/components/responses/R3MediaError409"
         "503":
           $ref: "#/components/responses/R3MediaError503"
+
+  /api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: hitlRequestId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: personalHitlUploadCurrent
+      summary: Inspect the current field upload
+      x-required-scope: hitl:attachments:upload
+      security:
+        - projectToken: []
+      responses:
+        "200":
+          description: Current draft or empty receipt.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    post:
+      operationId: personalHitlUploadReserve
+      summary: Reserve an exact field upload
+      x-required-scope: hitl:attachments:upload
+      security:
+        - projectToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/R3FieldUploadInput' }
+      responses:
+        "201":
+          description: New versioned draft and authorized transfer paths.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "200":
+          description: Exact replay of the prior intent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "400": { description: Invalid upload declaration. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+  /api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads/{uploadId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: hitlRequestId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: personalHitlUploadStage
+      summary: Inspect one owned field upload
+      x-required-scope: hitl:attachments:upload
+      security:
+        - projectToken: []
+      responses:
+        "200":
+          description: The current state of the selected stage.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    delete:
+      operationId: personalHitlUploadAbandon
+      summary: Abandon the current owned stage
+      x-required-scope: hitl:attachments:upload
+      security:
+        - projectToken: []
+      parameters:
+      - { name: expectedDraftVersion, in: query, required: true, schema: { type: integer, minimum: 0, maximum: 2147483647 } }
+      responses:
+        "204": { description: The stage is released. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+  /api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads/{uploadId}/content:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: hitlRequestId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: personalHitlUploadBytes
+      summary: Transfer the exact reserved bytes
+      x-required-scope: hitl:attachments:upload
+      security:
+        - projectToken: []
+      parameters:
+      - { name: Content-Digest, in: header, required: true, schema: { type: string, minLength: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Stage report; use its attachmentId once sealed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+        "422": { description: File content failed media validation. }
+  /api/v1/ext/runs/{runId}/attachments/{attachmentId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: personalRunMediaMetadata
+      summary: Inspect a currently authorized attachment
+      x-required-scope: runs:media:read
+      security:
+        - projectToken: []
+      responses:
+        "200":
+          description: Metadata and available representations of the sealed generation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3AttachmentMetadata' }
+        "404": { description: The attachment is unavailable under current access. }
+  /api/v1/ext/runs/{runId}/attachments/{attachmentId}/representations/{kind}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [original, preview] } }
+    get:
+      operationId: personalRunMediaRepresentation
+      summary: Read a verified attachment representation
+      x-required-scope: runs:media:read
+      security:
+        - projectToken: []
+      description: The original is a forced download. Preview content is validated and is subject to the media profile's security policy.
+      responses:
+        "200":
+          description: The immutable original or an authorized preview.
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/json: { schema: { type: string } }
+            text/plain: { schema: { type: string } }
+            text/html: { schema: { type: string } }
+        "404": { description: The attachment is unavailable under current access. }
+        "415": { description: Unsupported representation. }
+        "422": { description: Media validation failed. }
 
 components:
   securitySchemes:
@@ -11525,6 +11725,49 @@ components:
           schema: { $ref: "#/components/schemas/ExtErrorBody" }
 
   schemas:
+    R3FieldUploadInput:
+      type: object
+      additionalProperties: false
+      required: [intentKey, expectedDraftVersion, name, byteSize, sha256, declaredMediaType]
+      properties:
+        intentKey: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+        expectedDraftVersion: { type: integer, minimum: 0, maximum: 2147483646 }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        byteSize: { type: integer, minimum: 0, maximum: 8388608 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        declaredMediaType: { type: string, minLength: 1, maxLength: 128 }
+    R3FieldUploadReceipt:
+      type: object
+      additionalProperties: false
+      required: [uploadId, draftVersion, state]
+      properties:
+        uploadId: { type: string, format: uuid, nullable: true }
+        draftVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+        state: { type: string, enum: [empty, reserved, uploading, sealed, claimed, released, superseded, expired] }
+        attachmentId: { type: string, format: uuid }
+        statusPath: { type: string }
+        contentPath: { type: string }
+    R3AttachmentMetadata:
+      type: object
+      additionalProperties: false
+      required: [attachmentId, name, generation, representations]
+      properties:
+        attachmentId: { type: string, format: uuid }
+        name: { type: string }
+        generation: { type: integer, minimum: 1 }
+        previewMediaType: { type: string }
+        representations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, mediaType, byteSize, sha256]
+            properties:
+              kind: { type: string, enum: [original] }
+              mediaType: { type: string }
+              byteSize: { type: integer, minimum: 0 }
+              sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+              path: { type: string }
     StructuredAsk:
       type: object
       additionalProperties: false
@@ -19197,6 +19440,7 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/FormSchemaV1" }
             - { $ref: "#/components/schemas/StructuredAsk" }
+            - { $ref: "#/components/schemas/StructuredAskMedia" }
 
         reTriggerMode:
           type: string
@@ -25153,6 +25397,7 @@ components:
                 not JSON Schema. For open questions use string fields with optional suggested options. Nested object
                 fields use fields; arrays use items."
             - { $ref: "#/components/schemas/StructuredAsk" }
+            - { $ref: "#/components/schemas/StructuredAskMedia" }
         reTriggerMode:
           type: string
           enum:

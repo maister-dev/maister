@@ -10,7 +10,7 @@ import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 import type { CompanyAgentExecutionSnapshot } from "../company-agent-execution-types";
 import type { PreparedSpecialistAssignment } from "@/lib/specialist-assignments/types";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   cp,
@@ -42,6 +42,8 @@ import {
   vi,
 } from "vitest";
 import { z } from "zod";
+
+import { objectDigest } from "../../../../runtime/object-integrity";
 
 import {
   prepareCompanyAgentContext,
@@ -4220,14 +4222,23 @@ describe("company and project intake through the real supervisor and ACP", () =>
     600000,
   );
 
-  it("IT-CBA-05 resumes a repository-admitted project assignment after its actual specialist clarification under current project membership", async () => {
+  async function verifyProjectSpecialistContinuation(contract: string, useMedia: boolean) {
     const db: Db = database.db;
-    const repo = await initRepo(join(root, "project-question-repo"));
+    const repo = await initRepo(join(root, `project-question-repo-${contract}`));
     const project = await seedProjectRow(database.db, { repoPath: repo });
     const responderId = randomUUID();
     const responderMembershipId = randomUUID();
     const roleId = "rah:question-project-observer";
     const runnerId = randomUUID();
+    if (useMedia) {
+      const name = "MAISTER_R3_SPECIALIST_FILE_QUESTIONS";
+      const prior = process.env[name];
+      process.env[name] = "1";
+      onTestFinished(() => {
+        if (prior === undefined) delete process.env[name];
+        else process.env[name] = prior;
+      });
+    }
 
     await database.pool.query(
       "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
@@ -4272,9 +4283,12 @@ describe("company and project intake through the real supervisor and ACP", () =>
       db,
     );
     const supervisor = await startRealSupervisor({
-      runtimeRoot: join(root, "project-question-host"),
+      runtimeRoot: join(root, `project-question-host-${contract}`),
       workspaceRoots: [join(root, "worktrees"), repo],
       fixtureArgs: ["--hang", "--controlled-prompt", "--supports-resume"],
+      ...(useMedia && {
+        env: { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:project-question-fixture" },
+      }),
     });
     const restoreUrl = useRealSupervisorUrl(supervisor.url);
     const worker = startProjectionWorker({
@@ -4286,6 +4300,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
     let driver: Promise<unknown> | undefined;
     let continuation:
       ReturnType<typeof startAgentContinuationWorker> | undefined;
+    let resumed = false;
 
     setDefaultTransportForTests(null);
     resetResolverForTests();
@@ -4375,7 +4390,14 @@ describe("company and project intake through the real supervisor and ACP", () =>
           expectedRevision: current.revision,
           inputRevision: 1,
           question: "Which repository component needs diagnosis?",
-          schema: {
+          schema: useMedia ? {
+            kind: "structured_ask",
+            version: 2,
+            sections: [{ title: "Diagnosis", questions: [
+              { id: "component", type: "text", label: "Component", required: true },
+              { id: "sample", type: "file", label: "Sample", required: true },
+            ] }],
+          } : {
             schemaVersion: 1,
             fields: [
               {
@@ -4406,7 +4428,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
         ).rows,
       ).toEqual([{ company_id: null, project_id: project.id, task_id: null }]);
       browserSession.user = await requireActiveUserById(responderId);
-      const answer = () =>
+      const answer = (attachmentId: string = randomUUID()) =>
         respondHitlPost(
           new NextRequest(
             `http://localhost/api/runs/${runId}/hitl/${question.hitlRequestId}/respond`,
@@ -4418,7 +4440,9 @@ describe("company and project intake through the real supervisor and ACP", () =>
                 "Sec-Fetch-Site": "same-origin",
               },
               body: JSON.stringify({
-                response: { component: "custom-project-component" },
+                response: useMedia
+                  ? { answers: { component: "custom-project-component", sample: { attachmentId } } }
+                  : { component: "custom-project-component" },
               }),
             },
           ),
@@ -4435,7 +4459,35 @@ describe("company and project intake through the real supervisor and ACP", () =>
         "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
         [responderMembershipId, project.id, responderId],
       );
-      expect((await answer()).status).toBe(202);
+      let attachmentId: string | undefined;
+      let sample: Buffer | undefined;
+      if (useMedia) {
+        const { readStructuredAskUpload, reserveStructuredAskUpload, uploadStructuredAskMedia } =
+          await import("@/lib/services/structured-ask-uploads");
+        sample = Buffer.from(JSON.stringify({ witness: randomUUID() }));
+        const sha256 = createHash("sha256").update(sample).digest("hex");
+        const draftOwner = {
+          runId, requestId: question.hitlRequestId, fieldId: "sample", userId: responderId,
+        };
+        const draft = await reserveStructuredAskUpload(db, draftOwner, {
+          intentKey: "specialist-sample", expectedDraftVersion: 0, name: "sample.json",
+          sha256, byteSize: sample.length, declaredMediaType: "application/json",
+        });
+        if (!draft.receipt.uploadId) throw new Error("The upload was not reserved");
+        await uploadStructuredAskMedia(db, draftOwner, draft.receipt.uploadId,
+          new Request("http://localhost/sample", {
+            method: "PUT", body: new Uint8Array(sample),
+            headers: {
+              "content-type": "application/octet-stream", "content-digest": objectDigest(sha256),
+            },
+          }), hosts);
+        await expect.poll(() => readStructuredAskUpload(db, draftOwner))
+          .toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
+        const sealed = await readStructuredAskUpload(db, draftOwner);
+        if (!("attachmentId" in sealed)) throw new Error("The sample was not sealed");
+        attachmentId = sealed.attachmentId;
+      }
+      expect((await answer(attachmentId)).status).toBe(202);
       const updated = await getSpecialistAssignmentInput(
         db,
         userId,
@@ -4459,7 +4511,12 @@ describe("company and project intake through the real supervisor and ACP", () =>
       await database.pool.query("DELETE FROM project_members WHERE id=$1", [
         responderMembershipId,
       ]);
-      expect((await answer()).status).toBe(403);
+      expect((await answer(attachmentId)).status).toBe(403);
+      if (useMedia)
+        await database.pool.query(
+          "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+          [responderMembershipId, project.id, responderId],
+        );
       continuation = startAgentContinuationWorker({
         db,
         executionHosts: hosts,
@@ -4476,6 +4533,29 @@ describe("company and project intake through the real supervisor and ACP", () =>
           { timeout: 30000, interval: 25 },
         )
         .toBe(1);
+      if (sample) {
+        const { rows } = await database.pool.query(
+          "SELECT command_id FROM agent_turns WHERE run_id=$1 AND variant='resume'",
+          [runId],
+        );
+        expect(rows).toHaveLength(1);
+        const [resumedPrompt] = await db.select({ command: executionCommands, hostKey: executionHosts.hostKey })
+          .from(executionCommands)
+          .innerJoin(executionHosts, eq(executionHosts.id, executionCommands.executionHostId))
+          .where(eq(executionCommands.id, String(rows[0].command_id)));
+        const resources = readPromptRequest(resumedPrompt.command, resumedPrompt.hostKey)
+          .payload.contentBlocks?.filter((block) => block.type === "runtime_object") ?? [];
+        expect(resources).toHaveLength(1);
+        expect(resources[0].objectId).not.toBe(attachmentId);
+        const { getRuntimeObjectForRun, readRuntimeObjectContent } = await import("@/lib/execution-host/runtime-objects");
+        const objectId = resources[0].objectId;
+        await expect.poll(async () =>
+          (await getRuntimeObjectForRun({ db, runId: runId!, objectId }))?.object.sourceEventId
+        ).toEqual(expect.any(String));
+        const file = await readRuntimeObjectContent({ db, runId, objectId });
+        expect(Buffer.from(file.content.bytes)).toEqual(sample);
+      }
+      resumed = true;
       const rotated = await issueAgentRunToken({
         db,
         projectId: project.id,
@@ -4511,7 +4591,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
         "DELETE FROM execution_host_pressure WHERE execution_host_id IN (SELECT id FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL)",
       );
       browserSession.user = await requireActiveUserById(userId);
-      if (runId) {
+      if (runId && resumed) {
         const retainedRunId = runId;
 
         await expect
@@ -4544,7 +4624,13 @@ describe("company and project intake through the real supervisor and ACP", () =>
       resetRegistrarStateForTests();
       setDefaultTransportForTests(null);
     }
-  }, 60000);
+  }
+
+  it("IT-CBA-05 resumes the exact specialist input under current membership", () =>
+    verifyProjectSpecialistContinuation("IT-CBA-05", false), 60000);
+
+  it("IT-MQ-10 resumes the exact specialist input and sealed file under current membership", () =>
+    verifyProjectSpecialistContinuation("IT-MQ-10", true), 60000);
 
   it("IT-CBA-02 submits project specialist work through its actual attachment, original input and existing agent admission", async () => {
     const db: Db = database.db;

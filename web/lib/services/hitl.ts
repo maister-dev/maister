@@ -52,6 +52,7 @@ import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
 import {
   canonicalStructuredAskResponse,
   structuredAskDeclaration,
+  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
@@ -7050,6 +7051,8 @@ async function handleAgentQuestionResponse(
         );
       }
 
+      if (answerAttribution)
+        await claimStructuredAskMedia(tx, lockedHitl, answerAttribution, response);
       const now = new Date();
 
       await tx
@@ -7145,6 +7148,9 @@ async function handleAgentQuestionResponse(
       });
 
       if (reTriggerMode === "triage") {
+        const declaration = versionedStructuredAskPublicationSchema.safeParse(
+          structuredAskDeclaration(lockedHitl.schema),
+        );
         const projectRows = await tx
           .select({ taskKey: projects.taskKey })
           .from(projects)
@@ -7164,6 +7170,9 @@ async function handleAgentQuestionResponse(
           taskRef: `${project.taskKey}-${task.number}`,
           title: task.title,
           actor: eventActor,
+          ...(source.agentKind !== "operational" && declaration.success && declaration.data.version === 2 && {
+            clarificationSource: { runId, hitlRequestId },
+          }),
         });
       }
 

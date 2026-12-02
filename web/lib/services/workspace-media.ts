@@ -231,10 +231,15 @@ export async function readPublishedRunMedia(
     runId: string;
     userId: string;
     attachmentId: string;
+    authorizeCredential?: (tx: Db) => Promise<void>;
   }>,
 ) {
   const { runId, userId, attachmentId } = input;
-  const authorize = authorizeRunMediaReader(runId, userId);
+  const authorizeReader = authorizeRunMediaReader(runId, userId);
+  const authorize = async (tx: Db) => {
+    await authorizeReader(tx);
+    await input.authorizeCredential?.(tx);
+  };
   return db.transaction(async (tx) => {
     await authorize(tx);
     const [publication] = await tx

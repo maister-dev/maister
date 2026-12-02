@@ -21,6 +21,11 @@ Space roles (`owner | contributor | reader`), native Project roles (`viewer | me
 | Space `owner` | All `contributor` actions plus rename/retire/restore Space, manage Space members (last-owner protected), attach/detach projects (with project `manageMembers`), link guarded references. | Space `owner` + `lockProjectWriteGrant(..., ["manageMembers"])` for project enroll |
 | Proposal confirmer | Confirm currently displayed proposal revision or amendment (`createTask` + `manageTaskRelations` required on every participating project). | Active Space scope + per-project `createTask` & `manageTaskRelations` |
 | Initiative reviewer | Accept or return current `reviewBasisId` when required criteria, tasks, and (for `release_coupled`) installed-state observations pass. | Named reviewer + current Space & all required evidence read grants |
+
+A discussion question can show a file from an authorized Run in the selected
+projects and ask for a file or image reply. The intended responder can submit a
+decision and its attachment together. A changed scope invalidates any pending
+upload. Reopening a source attachment still requires its current project grant.
 | Release operator | Claim, dispatch, hold, or recover release steps on enrolled targets (`managePackages` required for native package adoption). | Designated target operator + native op grant (e.g. `managePackages`) |
 | Global `admin` (recovery only) | Execute audited `orphan_owner_recovery` ONLY when a Space has zero active owners (`owner_frozen_at` set); grants only replacement Space `owner`. | `requireGlobalRole("admin")` + `owner_frozen_at IS NOT NULL` + audit reason |
 

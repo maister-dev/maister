@@ -21,6 +21,10 @@ Start with a question such as "Which tasks need my decision?" or name a project 
 
 Messages you send while the librarian is replying wait in a server-side queue. Choose **Withdraw** to cancel a message while it stays queued. Closing the panel does not stop an active reply or launched work. Choose **Stop response** to stop the librarian's current reply; stop a launched Run on that Run's own page.
 
+When a question requests a file, you can pick, drop, or paste one and submit
+it with your decision. Wait for the upload to finish before submitting. You
+can reopen attachments in the answer while you have access to their sources.
+
 ## Answer a private question
 
 When the librarian needs your input, a question appears inside the conversation. Pick a suggested reply or type your own, then choose **Send answer**. You can close the panel and return to the same question later.

@@ -22,8 +22,12 @@ export function RunMediaCard({
   runId,
   attachmentId,
 }: Readonly<{ runId: string; attachmentId: string }>): ReactElement {
-  const t = useTranslations("structuredAsk");
   const endpoint = `/api/runs/${encodeURIComponent(runId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  return <AttachmentMediaCard endpoint={endpoint} />;
+}
+
+export function AttachmentMediaCard({ endpoint }: Readonly<{ endpoint: string }>): ReactElement {
+  const t = useTranslations("structuredAsk");
   const preview = `${endpoint}/representations/preview`;
   const card = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement>(null);

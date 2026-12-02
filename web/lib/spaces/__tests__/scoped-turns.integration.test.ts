@@ -3,7 +3,9 @@ import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { SpaceDb } from "../access";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
@@ -15,8 +17,11 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
+
+import { objectDigest } from "../../../../runtime/object-integrity";
 
 import {
   executionAssignments,
@@ -30,13 +35,17 @@ import {
   tokenAuditLog,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { bindMediaPublicationSeal, reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
+import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
   type FakeExecutionHost,
 } from "@/test-support/fake-execution-host";
-import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { seedProjectRow, seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
+import { git, initRepoWithWorktree } from "@/test-support/git-fixture";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { seedLibrarianPlatform } from "@/test-support/librarian-seed";
 import {
   startMainAndBrainPostgresTestDb,
@@ -327,15 +336,57 @@ afterAll(async () => {
 });
 
 describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T09 / SDS-04..07)", () => {
-  it("IT-SDS-04 IT-SDS-05 IT-SDS-07 runs an isolated space_librarian turn on A+B only (excluding C and hidden messages) and enforces /api/runs/* 404 guards", async () => {
+  it("IT-SDS-04 IT-SDS-05 IT-SDS-07 IT-MQ-11 gives the native A+B Space reply its exact media and enforces Run isolation", async () => {
+    const flag = "MAISTER_R3_SPACE_FILE_QUESTIONS";
+    const prior = process.env[flag];
+    process.env[flag] = "1";
+    onTestFinished(() => {
+      if (prior === undefined) delete process.env[flag];
+      else process.env[flag] = prior;
+    });
+    await database.db.execute(sql`UPDATE execution_hosts SET capabilities = capabilities || '{"structuredAskMediaVersion":2}'::jsonb WHERE retired_at IS NULL`);
     const owner = await insertUser("member", "Alice");
     const otherUser = await insertUser("member", "Bob");
     const globalAdmin = await insertUser("admin", "Root Admin");
+    const root = await mkdtempReal("space-question-source-");
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const repository = await initRepoWithWorktree(root);
+    const pinnedContent = "Instructions for the reviewed rollout\n";
+    await writeFile(join(repository.worktreePath, "README.md"), pinnedContent);
+    await git(repository.worktreePath, "add", "README.md");
+    await git(repository.worktreePath, "commit", "-m", "Add tracked rollout instructions");
+    const projA = await seedProjectRow(database.db as never, {
+      slug: "alpha-svc", repoPath: repository.repoPath,
+    });
+    const sourceRunId = await seedRun(database.db, { projectId: projA.id, runKind: "flow", status: "Review" });
+    await seedWorkspace(database.db, {
+      runId: sourceRunId, projectId: projA.id, worktreePath: repository.worktreePath,
+      parentRepoPath: repository.repoPath, branch: repository.branch,
+      baseCommit: await git(repository.worktreePath, "rev-parse", "HEAD"),
+    });
+    const storage = database.db as unknown as ExecutionDb;
+    const publisher = await hosts.forRun(sourceRunId, { reason: "launch" });
+    const evidence = Buffer.from("Sealed proposal from the reviewed workspace");
+    const evidenceHash = createHash("sha256").update(evidence).digest("hex");
+    const publication = await reserveMediaPublication(storage, {
+      runId: sourceRunId, producerScope: "space-source-fixture", intentKey: "reviewed-proposal",
+      requestDigest: evidenceHash,
+      source: { kind: "named_output", attemptId: randomUUID(), outputName: "proposal",
+        displayName: "proposal.txt", path: "proposal.txt" },
+    });
+    await publishRuntimeObject({
+      client: publisher, objectId: publication.reservedObjectId, kind: "generated_artifact",
+      logicalName: "proposal.txt", mimeType: "text/plain", retentionClass: "run", bytes: evidence,
+    });
+    await storage.transaction((tx) => bindMediaPublicationSeal(tx, publication, {
+      generation: 1, sha256: evidenceHash, sizeBytes: BigInt(evidence.length), verifiedMediaType: "text/plain",
+    }));
     const question = {
       question: "Proceed with the joint rollout?",
+      sourceRunId,
       schema: {
         kind: "structured_ask",
-        version: 1,
+        version: 2,
         sections: [
           {
             title: "Rollout",
@@ -345,7 +396,10 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
                 type: "boolean",
                 label: "Proceed?",
                 required: true,
+                contextRefs: [{ kind: "workspace_file", path: "README.md" }],
+                attachments: [{ kind: "run_attachment", attachmentId: publication.id }],
               },
+              { id: "record", type: "file", label: "Review record", required: true },
             ],
           },
         ],
@@ -372,9 +426,6 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       },
     ]);
 
-    const projA = await seedProjectRow(database.db as never, {
-      slug: "alpha-svc",
-    });
     const projB = await seedProjectRow(database.db as never, {
       slug: "beta-svc",
     });
@@ -539,8 +590,27 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     expect(projectedReply.items.at(-1)).toMatchObject({
       body: assistantMsg.body,
       restricted: false,
-      structuredAsk: { ...question, canAnswer: true, answer: null },
+      structuredAsk: { question: question.question, schema: question.schema, canAnswer: true, answer: null },
     });
+    const { GET: questionContext } =
+      await import("@/app/api/space-discussions/[discussionId]/messages/[messageId]/question/context/route");
+    mockedSessionUser = owner;
+    const readContext = (path: string) => questionContext(
+      new Request("http://localhost/context?" + new URLSearchParams({ path, representation: "file" })),
+      { params: Promise.resolve({ discussionId, messageId: assistantMsg.id }) },
+    );
+    const context = await readContext("README.md");
+    expect(context.status).toBe(200);
+    expect(await context.text()).toBe(pinnedContent);
+    expect((await readContext("undeclared.md")).status).toBe(404);
+    const { GET: questionAttachment } =
+      await import("@/app/api/space-discussions/[discussionId]/messages/[messageId]/question/attachments/[attachmentId]/[[...tail]]/route");
+    const opened = await questionAttachment(new Request("http://localhost/original"), {
+      params: Promise.resolve({ discussionId, messageId: assistantMsg.id,
+        attachmentId: publication.id, tail: ["representations", "original"] }),
+    });
+    expect(opened.status, await opened.clone().text()).toBe(200);
+    expect(Buffer.from(await opened.arrayBuffer())).toEqual(evidence);
 
     await database.db.insert(spaceDiscussionMessages).values({
       discussionId,
@@ -681,11 +751,29 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       });
     }
 
-    const { answerSpaceDiscussionQuestion } = await import("../conversations");
+    const { answerSpaceDiscussionQuestion, spaceQuestionUploadOwner } = await import("../conversations");
+    const { readStructuredAskUpload, reserveStructuredAskUpload, uploadStructuredAskMedia } =
+      await import("@/lib/services/structured-ask-uploads");
+    const nativeDb = database.db as unknown as ExecutionDb;
+    await expect(spaceQuestionUploadOwner(database.db, otherUser, discussionId, assistantMsg.id, "record"))
+      .rejects.toMatchObject({ details: { reason: "not_found" } });
+    const draftOwner = await spaceQuestionUploadOwner(database.db, owner, discussionId, assistantMsg.id, "record");
+    const sample = Buffer.from(JSON.stringify({ record: randomUUID() }));
+    const sha256 = createHash("sha256").update(sample).digest("hex");
+    const draft = await reserveStructuredAskUpload(nativeDb, draftOwner, {
+      intentKey: "space-record", expectedDraftVersion: 0, name: "record.json",
+      byteSize: sample.length, sha256, declaredMediaType: "application/json",
+    });
+    await uploadStructuredAskMedia(nativeDb, draftOwner, draft.receipt.uploadId, new Request("http://localhost/record", {
+      method: "PUT", body: new Uint8Array(sample),
+      headers: { "content-type": "application/octet-stream", "content-digest": objectDigest(sha256) },
+    }), hosts);
+    const sealed = await readStructuredAskUpload(nativeDb, draftOwner);
+    if (!("attachmentId" in sealed) || !sealed.attachmentId) throw new Error("The Space file was not sealed");
     const submission = {
       expectedScopeGeneration: assistantMsg.scopeGeneration,
       expectedContextEpoch: assistantMsg.contextEpoch,
-      response: { answers: { confirm: false } },
+      response: { answers: { confirm: false, record: { attachmentId: sealed.attachmentId } } },
       additionalNote: "Wait for the second team.",
     };
     const submit = (actor: SessionUser, answer = submission) =>
@@ -700,6 +788,8 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     await expect(submit(otherUser)).rejects.toMatchObject({
       code: "UNAUTHORIZED",
     });
+    await expect(submit(owner, { ...submission, expectedContextEpoch: submission.expectedContextEpoch + 1 }))
+      .rejects.toMatchObject({ details: { reason: "stale_scope" } });
     const [answer1, answer2] = await Promise.all([
       submit(owner),
       submit(owner),
@@ -744,6 +834,18 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     await expect(
       submit(owner, { ...submission, additionalNote: "Inconsistent retry" }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
+    const completed = await dispatchSpaceDiscussionTurn(database.db, answer1.turn!.turnId, { hosts });
+    expect(completed).toMatchObject({ status: "completed", turnId: answer1.turn!.turnId });
+    expect(completed!.runId).not.toBe(draftOwner.runId);
+    const payload = fake.callsOf("startPrompt").at(-1)?.envelope?.payload as {
+      contentBlocks: Array<{ type: string; objectId: string }>;
+    };
+    const [file] = payload.contentBlocks.filter((block) => block.type === "runtime_object");
+    const { readRuntimeObjectContent } = await import("@/lib/execution-host/runtime-objects");
+    const copied = await readRuntimeObjectContent({
+      db: nativeDb, runId: completed!.runId!, objectId: file.objectId,
+    });
+    expect(Buffer.from(copied.content.bytes)).toEqual(sample);
   });
 
   it("IT-SDS-06 enforces token isolation, A+B subset boundary on handleExt/handleKnowledgeExt, and PG launch-origin trigger", async () => {

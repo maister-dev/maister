@@ -60,6 +60,7 @@ import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { authorizePersonalHumanAnswerSource, assertPersonalHumanAnswerAllowed, lockPersonalHumanAnswer } from "@/lib/services/human-hitl-authority";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
+import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
 import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
 const log = pino({
@@ -428,6 +429,7 @@ async function persistAssignmentQuestionAnswer(
         acceptedAt: new Date().toISOString(),
       };
 
+      await claimStructuredAskMedia(tx, question, answerAttribution, input.response);
       await retainAssignmentInput(tx, assignmentId, inputRevision, snapshot);
       await tx
         .update(hitlRequests)

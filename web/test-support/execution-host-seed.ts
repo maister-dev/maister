@@ -186,6 +186,7 @@ export async function seedWorkspace(
     worktreePath: string;
     parentRepoPath: string;
     branch?: string;
+    baseCommit?: string;
   },
 ): Promise<string> {
   const id = randomUUID();
@@ -197,6 +198,7 @@ export async function seedWorkspace(
     branch: input.branch ?? `maister/eh-${id.slice(0, 8)}`,
     worktreePath: input.worktreePath,
     parentRepoPath: input.parentRepoPath,
+    baseCommit: input.baseCommit,
   });
 
   return id;

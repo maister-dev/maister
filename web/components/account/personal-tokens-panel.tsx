@@ -65,6 +65,8 @@ const PERSONAL_EXACT_SCOPES = [
   "decisions:review",
   "runs:changes:read",
   "runs:artifacts:read",
+  "runs:media:read",
+  "hitl:attachments:upload",
   "hitl:lookup:repo",
 ] as const;
 const SCOPE_OPTIONS: ScopeOption[] = (

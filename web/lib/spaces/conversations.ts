@@ -2,6 +2,8 @@ import "server-only";
 
 import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 import type { SessionUser } from "@/lib/authz";
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { QuestionUploadOwner } from "@/lib/services/structured-ask-uploads";
 import type { SpaceQuestionAnswerInput } from "./structured-ask-contract";
 import type {
   SpaceDiscussionBindConfirmBody,
@@ -80,7 +82,9 @@ import {
   projectStructuredAskAnswer,
   projectStructuredAskDefaults,
 } from "@/lib/services/structured-ask-options";
-import { projectStructuredAskReferences } from "@/lib/services/structured-ask-references";
+import { canOpenConversationWorktree, projectStructuredAskReferences } from "@/lib/services/structured-ask-references";
+import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
+import { projectConversationAttachmentIds, projectConversationAuthorMaterial } from "@/lib/services/conversation-question-media";
 import {
   canonicalStructuredAskResponse,
   structuredAskResponseSchema,
@@ -125,7 +129,7 @@ type TurnRow = typeof spaceDiscussionTurns.$inferSelect;
 type ViewerStateRow = typeof spaceDiscussionViewerStates.$inferSelect;
 
 export function discussionNotFound(): MaisterError {
-  return new MaisterError("PRECONDITION", "Discussion not found");
+  return new MaisterError("PRECONDITION", "Discussion not found", { details: { reason: "not_found" } });
 }
 
 async function runDiscussionTx<T>(
@@ -722,7 +726,7 @@ async function projectMessageForViewerInTx(
     if (!form.success) return {};
     const { schema, question } = form.data;
     const [origin] = msg.turnId
-      ? await tx.select({ ids: spaceDiscussionTurns.selectedProjectIds })
+      ? await tx.select({ ids: spaceDiscussionTurns.selectedProjectIds, runId: spaceDiscussionTurns.runId })
           .from(spaceDiscussionTurns).where(eq(spaceDiscussionTurns.id, msg.turnId))
       : [];
     const sourceProjectIds = origin?.ids ?? [];
@@ -731,16 +735,25 @@ async function projectMessageForViewerInTx(
     const definition = await projectStructuredAskReferences(tx, schema, {
       userId: viewer.id, principal: { kind: "user", userId: viewer.id },
       projectIds: sourceProjectIds, allowTasks: true, allowBrain: true,
+      allowWorktree: async () => canOpenConversationWorktree(tx, msg.id, viewer.id, sourceProjectIds),
     });
     const currentAnswer = msg.structuredAskAnswer;
     const display = currentAnswer
       ? await projectStructuredAskAnswer(tx, reader, scope, schema, currentAnswer.response)
       : null;
+    if (display && schema.version === 2 && origin?.runId)
+      Object.assign(display.response.answers, await projectConversationAttachmentIds(
+        tx as unknown as ExecutionDb, msg.id, origin.runId,
+      ));
 
+    const displaySchema = await projectStructuredAskDefaults(tx, reader, scope, schema, definition);
     return {
       structuredAsk: {
         question,
-        schema: await projectStructuredAskDefaults(tx, reader, scope, schema, definition),
+        schema: schema.version === 2 && displaySchema.version === 2
+          ? await projectConversationAuthorMaterial(tx as unknown as ExecutionDb,
+            msg.id, viewer.id, sourceProjectIds, schema, displaySchema)
+          : displaySchema,
         canAnswer:
           msg.structuredAskRecipientId === viewer.id &&
           currentAnswer === null &&
@@ -2580,7 +2593,89 @@ async function lockSpaceAsk(
     );
   const schema = spaceQuestionEnvelope.parse(source.structuredAsk).schema;
 
-  return { source, schema, selectedProjectIds: origin.selectedProjectIds };
+  return { source, schema, origin, selectedProjectIds: origin.selectedProjectIds };
+}
+
+export async function spaceQuestionUploadOwner(
+  db: SpaceDb, actor: SessionUser, discussionId: string, requestId: string, fieldId: string,
+): Promise<QuestionUploadOwner> {
+  const lockConversation: NonNullable<QuestionUploadOwner["lockConversation"]> = async (tx) => {
+    const { discussion, canSend, authorizedProjectIds } =
+      await authorizeDiscussionAccessInTx(tx, actor, discussionId, { forUpdate: true });
+    if (!canSend) throw discussionNotFound();
+    const question = await lockSpaceAsk(tx, actor, discussion, requestId);
+    if (question.selectedProjectIds.some((id) => !authorizedProjectIds.includes(id)))
+      throw discussionNotFound();
+    const [run] = question.origin.runId ? await tx.select().from(schema.runs)
+      .where(eq(schema.runs.id, question.origin.runId)).for("no key update") : [];
+    if (run?.runKind !== "space_librarian" || !run.executionAssignmentId)
+      throw discussionNotFound();
+    return {
+      run,
+      question: { schema: question.schema, response: question.source.structuredAskAnswer?.response ?? null },
+      source: {
+        assignmentId: run.executionAssignmentId, assignmentEpoch: null, releasedReason: "completed",
+        open: !question.source.structuredAskAnswer && run.status === "Done",
+      },
+    };
+  };
+  const { run } = await (db as unknown as ExecutionDb).transaction(lockConversation);
+  return { runId: run.id, fieldId, requestId, userId: actor.id, lockConversation };
+}
+
+export async function spaceQuestionFilesForTurn(
+  tx: ExecutionDb, userId: string, discussionId: string, turnId: string, runId: string,
+) {
+  const [turn] = await tx.select({ turn: spaceDiscussionTurns, message: spaceDiscussionMessages })
+    .from(spaceDiscussionTurns)
+    .innerJoin(spaceDiscussionMessages, and(
+      eq(spaceDiscussionMessages.id, spaceDiscussionTurns.triggerMessageId),
+      eq(spaceDiscussionMessages.discussionId, spaceDiscussionTurns.discussionId),
+    ))
+    .where(and(eq(spaceDiscussionTurns.id, turnId), eq(spaceDiscussionTurns.discussionId, discussionId)));
+  if (!turn?.message.askResponseToId) return [];
+  const actor = await assertActiveSpaceActorInTx(tx, userId);
+  const { discussion, canSend, authorizedProjectIds } = await authorizeDiscussionAccessInTx(
+    tx, actor, discussionId, { forUpdate: true },
+  );
+  if (!canSend || turn.turn.runId !== runId || turn.turn.status !== "running" ||
+      turn.turn.stopOutcome || turn.turn.requestedByUserId !== actor.id ||
+      turn.message.authorUserId !== actor.id || turn.message.restrictedOnBind ||
+      turn.turn.scopeGeneration !== discussion.scopeGeneration ||
+      turn.turn.contextEpoch !== discussion.contextEpoch)
+    throw discussionNotFound();
+  const question = await lockSpaceAsk(tx, actor, discussion, turn.message.askResponseToId);
+  if (question.schema.version !== 2) return [];
+  if (!question.origin.runId || question.source.structuredAskAnswer?.userId !== actor.id ||
+      turn.turn.attemptSeq !== 1 ||
+      question.selectedProjectIds.some((id) => !authorizedProjectIds.includes(id) ||
+        !turn.turn.selectedProjectIds.includes(id)) ||
+      question.selectedProjectIds.length !== turn.turn.selectedProjectIds.length)
+    throw discussionNotFound();
+  return [{ runId: question.origin.runId, requestId: question.source.id, userId: actor.id }];
+}
+
+export async function authorizeSpaceQuestionAttachment(
+  tx: ExecutionDb, actor: SessionUser, discussionId: string, messageId: string,
+) {
+  const { discussion, authorizedProjectIds } =
+    await authorizeDiscussionAccessInTx(tx, actor, discussionId, { forUpdate: true });
+  const [message] = await tx.select({ source: spaceDiscussionMessages, turn: spaceDiscussionTurns })
+    .from(spaceDiscussionMessages)
+    .innerJoin(spaceDiscussionTurns, and(
+      eq(spaceDiscussionTurns.id, spaceDiscussionMessages.turnId),
+      eq(spaceDiscussionTurns.discussionId, spaceDiscussionMessages.discussionId),
+    ))
+    .where(and(eq(spaceDiscussionMessages.id, messageId),
+      eq(spaceDiscussionMessages.discussionId, discussionId)));
+  if (!message?.turn.runId ||
+      message.source.restrictedOnBind || message.turn.responseMessageId !== message.source.id ||
+      message.turn.selectedProjectIds.some((id) => !authorizedProjectIds.includes(id)))
+    throw discussionNotFound();
+  const view = await projectMessageForViewerInTx(tx, actor, discussion, message.source);
+  if (view.restricted || view.structuredAsk?.schema.version !== 2) throw discussionNotFound();
+  return { requestId: message.source.id, runId: message.turn.runId,
+    userId: actor.id, projectIds: message.turn.selectedProjectIds, schema: view.structuredAsk.schema };
 }
 
 async function authorizeSpaceAskAnswer(
@@ -3016,6 +3111,10 @@ export async function appendSpaceDiscussionMessage(
     if (question && opts.spaceAsk) {
       const { additionalNote } = opts.spaceAsk.answer;
 
+      if (question.schema.version === 2 && question.origin.runId)
+        await claimStructuredAskMedia(tx as unknown as ExecutionDb, {
+          id: question.source.id, runId: question.origin.runId, schema: question.schema,
+        }, { version: 1, ownerUserId: actor.id, answeredVia: "session" }, question.response);
       await tx
         .update(spaceDiscussionMessages)
         .set({

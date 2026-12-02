@@ -17,8 +17,18 @@ import {
   workspaceMediaReceipt,
 } from "@/lib/services/workspace-media";
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
+import { listPersonalRunMedia } from "@/lib/services/personal-run-media";
+import { PERSONAL_MEDIA_READ_SCOPE } from "@/lib/services/human-hitl-authority";
 
 const endpoint = "/api/v1/ext/runs/[runId]/attachments";
+
+export async function GET(request: Request, { params }: { params: Promise<{ runId: string }> }) {
+  const { runId } = await params;
+  return handleOwnedExt(request, { endpoint, method: "GET", scopeLabel: PERSONAL_MEDIA_READ_SCOPE },
+    ({ actor }) => listPersonalRunMedia(getDb(), request, actor, runId),
+    (error) => isMaisterError(error) && error.details?.reason === "resource_unavailable"
+      ? privateJson({ message: "not found" }, 404) : privateErrorResponse(error, endpoint));
+}
 
 export async function POST(
   request: Request,

@@ -2006,6 +2006,21 @@ accepted file. Restart the supervisor after changing the list and check
 the registered host and the Run’s actual runner snapshot. An empty value
 advertises the original question grammar.
 
+`MAISTER_R3_TASK_FILE_QUESTIONS=1` opts a Web instance into v2 task
+clarifications. The selected supervisor still checks the actual runner
+pair. Leave it unset while qualifying the original operational Run,
+directed successor and triage flows in your deployment.
+
+`MAISTER_R3_SPECIALIST_FILE_QUESTIONS=1` enables v2 for project specialist
+clarifications on a qualified operational agent or Flow-node runner. Company
+appointments continue to use the existing form profile. Uploads and delivery
+check the current appointment and its exact retained input.
+
+`MAISTER_R3_LIBRARIAN_FILE_QUESTIONS=1` enables v2 in private Librarian owner
+turns. `MAISTER_R3_SPACE_FILE_QUESTIONS=1` independently enables v2 for scoped
+Space discussions. Both require the actual supervisor and runner to advertise
+file support. Accepted attachments are read through their native conversation.
+
 The filesystem profile retains the object generations on the selected
 supervisor’s persistent runtime volume. Size the volume for published Run
 evidence and staged replies. The initial limits are 8 MiB per reply object,

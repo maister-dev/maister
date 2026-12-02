@@ -42,6 +42,7 @@ import {
   type ExecutionHosts,
 } from "@/lib/execution-host/client";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { agentPauseEnvelopeSchema } from "@/lib/execution-host/agent-pause-source";
 import { latestFlowQuestionAttempt } from "@/lib/execution-host/flow-question-source";
 import {
   bindMediaPublicationSeal,
@@ -53,12 +54,19 @@ import {
 } from "@/lib/execution-host/media-representation";
 import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { assertParkedAssignmentQuestionNode } from "@/lib/specialist-assignments/flow-question";
+import { readAuthorizedAssignmentInput } from "@/lib/specialist-assignments/context";
+import {
+  decodeAssignmentQuestionSubject,
+  selectAssignmentQuestionRun,
+} from "@/lib/specialist-assignments/question-authority";
 import {
   structuredAskDeclaration,
   versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
 import { assertFlowNodeQuestionOwner } from "./flow-node-answer";
+import { lockPersonalMediaGrant, PERSONAL_ANSWER_UPLOAD_SCOPE } from "./human-hitl-authority";
 
 const draftLifetimeMs = 86_400_000;
 const principalLimit = 32 * 1024 * 1024;
@@ -85,11 +93,23 @@ export const questionUploadDraftInput = z.strictObject({
     .regex(/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/u),
 });
 type DraftInput = z.infer<typeof questionUploadDraftInput>;
+type FieldUploadSource = Readonly<{
+  assignmentId: string;
+  assignmentEpoch: number | null;
+  open: boolean;
+  releasedReason: string | null;
+}>;
 export type QuestionUploadOwner = Readonly<{
   runId: string;
   requestId: string;
   fieldId: string;
   userId: string;
+  personalTokenId?: string;
+  lockConversation?: (tx: Db) => Promise<Readonly<{
+    run: Run;
+    question: Pick<HitlRequest, "schema" | "response">;
+    source: FieldUploadSource;
+  }>>;
 }>;
 type DraftStage = typeof hitlMediaUploads.$inferSelect;
 
@@ -154,7 +174,7 @@ function openScratchOwner(
     assignmentId: question.scratchQuestionSource.assignmentId,
     assignmentEpoch: question.scratchQuestionSource.assignmentEpoch,
     open: run.status === "NeedsInput" && scratch.dialogStatus === "NeedsInput",
-    acceptsCheckpoint: false,
+    releasedReason: null,
   };
 }
 
@@ -164,26 +184,7 @@ async function openFlowOwner(
   question: HitlRequest,
   userId: string,
 ) {
-  const [work] = await tx
-    .select({
-      status: assignments.status,
-      assigneeActorId: assignments.assigneeActorId,
-      assigneeUserId: actorIdentities.userId,
-    })
-    .from(assignments)
-    .leftJoin(
-      actorIdentities,
-      eq(actorIdentities.id, assignments.assigneeActorId),
-    )
-    .where(
-      and(
-        eq(assignments.hitlRequestId, question.id),
-        eq(assignments.runId, run.id),
-      ),
-    )
-    .for("share", { of: assignments });
-  if (!work || (work.assigneeActorId && work.assigneeUserId !== userId))
-    unavailable();
+  const work = await lockQuestionWork(tx, run.id, question.id, userId);
   const [attempt] = await tx
     .select()
     .from(nodeAttempts)
@@ -222,7 +223,98 @@ async function openFlowOwner(
     assignmentId: run.executionAssignmentId,
     assignmentEpoch: null,
     open,
-    acceptsCheckpoint: true,
+    releasedReason: "checkpointed",
+  };
+}
+
+async function lockQuestionWork(tx: Db, runId: string, questionId: string, userId: string) {
+  const [work] = await tx
+    .select({
+      status: assignments.status,
+      assigneeActorId: assignments.assigneeActorId,
+      assigneeUserId: actorIdentities.userId,
+    })
+    .from(assignments)
+    .leftJoin(
+      actorIdentities,
+      eq(actorIdentities.id, assignments.assigneeActorId),
+    )
+    .where(
+      and(
+        eq(assignments.hitlRequestId, questionId),
+        eq(assignments.runId, runId),
+      ),
+    )
+    .for("share", { of: assignments });
+  if (!work || (work.assigneeActorId && work.assigneeUserId !== userId))
+    unavailable();
+  return work;
+}
+
+async function openTaskOwner(tx: Db, run: Run, question: HitlRequest, userId: string) {
+  const proof = agentPauseEnvelopeSchema.safeParse(question.schema);
+  if (
+    question.kind !== "agent_question" ||
+    question.activationState !== "active" ||
+    question.taskId === null ||
+    question.taskId !== run.taskId ||
+    !run.executionAssignmentId
+  ) unavailable();
+  const operational = run.agentKind === "operational";
+  if (operational) {
+    if (run.status !== "NeedsInputIdle" || !proof.success ||
+        proof.data.kind !== "agent_question" || proof.data.agentPrompt.assignmentId !== run.executionAssignmentId)
+      unavailable();
+  } else {
+    const media = question.schema;
+    if (run.status !== "Done" || !media || typeof media !== "object" ||
+        !("taskQuestionMediaAssignmentId" in media) || media.taskQuestionMediaAssignmentId !== run.executionAssignmentId)
+      unavailable();
+  }
+  const work = await lockQuestionWork(tx, run.id, question.id, userId);
+  return {
+    assignmentId: run.executionAssignmentId,
+    assignmentEpoch: null,
+    open: work.status === "open" || work.status === "claimed",
+    releasedReason: operational ? "checkpointed" : "run_terminal",
+  };
+}
+
+async function openSpecialistOwner(tx: Db, run: Run, question: HitlRequest, userId: string) {
+  if (!question.specialistAssignmentId || question.kind !== "agent_question" ||
+      question.activationState !== "active" || run.status !== "NeedsInputIdle" ||
+      !run.executionAssignmentId || question.taskId !== null)
+    unavailable();
+
+  const subject = decodeAssignmentQuestionSubject(question.schema);
+  const result = await tx.execute(sql`
+    SELECT id FROM specialist_assignments
+    WHERE id=${subject.assignmentId} AND project_id=${run.projectId}
+      AND input_revision=${subject.inputRevision} AND status='waiting_input'
+    FOR SHARE
+  `);
+  if (!result.rows.length || subject.assignmentId !== question.specialistAssignmentId ||
+      subject.inputRevision !== question.specialistInputRevision ||
+      await selectAssignmentQuestionRun(tx, subject.assignmentId) !== run.id)
+    unavailable();
+
+  const input = await readAuthorizedAssignmentInput(tx, { kind: "user", userId },
+    subject.assignmentId, subject.inputRevision);
+  if (input.digest !== subject.inputSha256) unavailable();
+  if (run.runKind === "flow") {
+    await assertParkedAssignmentQuestionNode(tx, question);
+  } else {
+    const proof = agentPauseEnvelopeSchema.safeParse(question.schema);
+    if (run.runKind !== "agent" || run.agentKind !== "operational" || !proof.success ||
+        proof.data.kind !== "agent_question" || proof.data.agentPrompt.assignmentId !== run.executionAssignmentId)
+      unavailable();
+  }
+  const work = await lockQuestionWork(tx, run.id, question.id, userId);
+  return {
+    assignmentId: run.executionAssignmentId,
+    assignmentEpoch: null,
+    open: work.status === "open" || work.status === "claimed",
+    releasedReason: "checkpointed",
   };
 }
 
@@ -232,7 +324,7 @@ async function lockUploadAssignment(
   source: {
     assignmentId: string;
     assignmentEpoch: number | null;
-    acceptsCheckpoint: boolean;
+    releasedReason: string | null;
   },
 ): Promise<ExecutionAssignment> {
   const [assignment] = await tx
@@ -254,9 +346,9 @@ async function lockUploadAssignment(
       assignment.epoch !== source.assignmentEpoch) ||
     (assignment.state !== "active" &&
       !(
-        source.acceptsCheckpoint &&
+        source.releasedReason !== null &&
         assignment.state === "released" &&
-        assignment.releasedReason === "checkpointed"
+        assignment.releasedReason === source.releasedReason
       ))
   )
     unavailable();
@@ -264,11 +356,19 @@ async function lockUploadAssignment(
 }
 
 async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
+  if (owner.lockConversation) {
+    const entry = await owner.lockConversation(tx);
+    if (entry.run.id !== owner.runId) unavailable();
+    return { ...entry, projectId: null, field: uploadField(entry.question.schema, owner.fieldId) };
+  }
   await lockScratchRunRows(tx, owner.runId);
+  if (owner.personalTokenId &&
+      await lockPersonalMediaGrant(tx, owner.personalTokenId, PERSONAL_ANSWER_UPLOAD_SCOPE) !== owner.userId)
+    unavailable();
   const [run] = await tx.select().from(runs).where(eq(runs.id, owner.runId));
   if (
     !run?.projectId ||
-    (run.runKind !== "scratch" && run.runKind !== "flow") ||
+    (run.runKind !== "scratch" && run.runKind !== "flow" && run.runKind !== "agent") ||
     !(await lockProjectWriteGrant(
       tx,
       run.projectId,
@@ -281,14 +381,7 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
     unavailable();
   const [question] = await lockUploadQuestion(tx, owner);
   if (!question || question.supersededAt) unavailable();
-  const form = versionedStructuredAskPublicationSchema.safeParse(
-    structuredAskDeclaration(question.schema),
-  );
-  if (!form.success || form.data.version !== 2) unavailable();
-  const field = form.data.sections
-    .flatMap(({ questions }) => questions)
-    .find(({ id }) => id === owner.fieldId);
-  if (field?.type !== "file" && field?.type !== "image") unavailable();
+  const field = uploadField(question.schema, owner.fieldId);
   const [scratch] =
     run.runKind === "scratch"
       ? await tx
@@ -299,10 +392,14 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
   if (run.runKind === "scratch" && !scratch) unavailable();
   const source = scratch
     ? openScratchOwner(run, question, scratch, owner.userId)
-    : await openFlowOwner(tx, run, question, owner.userId);
+    : question.specialistAssignmentId
+      ? await openSpecialistOwner(tx, run, question, owner.userId)
+      : run.runKind === "agent"
+      ? await openTaskOwner(tx, run, question, owner.userId)
+      : await openFlowOwner(tx, run, question, owner.userId);
   await authorizeRunsKnowledgeDisclosure(
     tx,
-    { kind: "user", userId: owner.userId },
+    owner.personalTokenId ? { kind: "token", tokenId: owner.personalTokenId } : { kind: "user", userId: owner.userId },
     [owner.runId],
   );
 
@@ -313,6 +410,14 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
     source,
     field,
   };
+}
+
+function uploadField(schema: unknown, fieldId: string) {
+  const form = versionedStructuredAskPublicationSchema.safeParse(structuredAskDeclaration(schema));
+  if (!form.success || form.data.version !== 2) unavailable();
+  const field = form.data.sections.flatMap(({ questions }) => questions).find(({ id }) => id === fieldId);
+  if (field?.type !== "file" && field?.type !== "image") unavailable();
+  return field;
 }
 
 function assertOpen(
@@ -326,13 +431,12 @@ function assertOpen(
 async function assertStageQuota(
   tx: Db,
   owner: QuestionUploadOwner,
-  projectId: string,
+  projectId: string | null,
   added: number,
   replaced?: string,
 ) {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${"hitl-media-project:" + projectId}, 631570))`,
-  );
+  if (projectId)
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"hitl-media-project:" + projectId}, 631570))`);
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${"hitl-media-user:" + owner.userId}, 631570))`,
   );

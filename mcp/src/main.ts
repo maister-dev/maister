@@ -40,6 +40,7 @@ const BASE_URL = process.env.MAISTER_API_BASE_URL ?? "http://localhost:3000";
 // Current token, owner and action authority are still enforced by the routes.
 const TOOLSET = process.env.MAISTER_MCP_TOOLSET;
 const ASK_HUMAN_VERSION = process.env.MAISTER_SCOPED_ASK_VERSION;
+const NATIVE_ASK_OWNER = process.env.MAISTER_NATIVE_MEDIA_ASK_OWNER;
 const MEDIA_PUBLISHER = process.env.MAISTER_RUN_ATTACHMENT_PUBLISH;
 const ASK_HUMAN_ORIGIN = process.env.MAISTER_ASK_HUMAN_ORIGIN;
 const INSTALLATION_SCOPES = (
@@ -64,7 +65,7 @@ function buildServer(transportType: "stdio" | "http"): Server {
       MEDIA_PUBLISHER,
     ).map((name) => ({
       name,
-      ...toolSpecForToolset(name, TOOLSET, ASK_HUMAN_ORIGIN, ASK_HUMAN_VERSION),
+      ...toolSpecForToolset(name, TOOLSET, ASK_HUMAN_ORIGIN, ASK_HUMAN_VERSION, NATIVE_ASK_OWNER),
       execution: { taskSupport: "forbidden" as const },
     })),
   }));
@@ -117,6 +118,7 @@ function buildServer(transportType: "stdio" | "http"): Server {
       toolset: TOOLSET,
       askHumanOrigin: ASK_HUMAN_ORIGIN,
       askHumanVersion: ASK_HUMAN_VERSION,
+      nativeAskOwner: NATIVE_ASK_OWNER,
     });
 
     if (result.isError) {

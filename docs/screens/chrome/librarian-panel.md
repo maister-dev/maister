@@ -50,6 +50,13 @@ unavailable source material hides its preview and decision controls.
 [Librarian authority](../../system-analytics/librarian-authority.md#knowledge-and-agent-vault-authority-implemented--adr-213)
 defines the live checks.
 
+A file question can include reference material and ask for a file or image
+alongside a decision. Add it using the file picker, drop or paste. Wait for the
+upload to finish before submitting. Accepted history shows whether the
+Librarian has received the answer and opens attachments under current access.
+An authorized repository link opens the version pinned when the question was
+asked.
+
 ## Navigation
 
 - **Entry:** the Librarian entry in the [top nav](top-nav.md), on every `(app)`

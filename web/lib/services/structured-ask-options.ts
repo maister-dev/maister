@@ -441,14 +441,22 @@ export async function projectStructuredAskAnswer(
 }
 
 export async function projectStructuredAskDefaults(
+  db: Db, reader: HumanAnswerAttribution, scope: LookupScope,
+  source: StructuredAsk, definition?: StructuredAsk,
+): Promise<StructuredAsk>;
+export async function projectStructuredAskDefaults(
+  db: Db, reader: HumanAnswerAttribution, scope: LookupScope,
+  source: VersionedStructuredAsk, definition?: VersionedStructuredAsk,
+): Promise<VersionedStructuredAsk>;
+export async function projectStructuredAskDefaults(
   db: Db,
   reader: HumanAnswerAttribution,
   scope: LookupScope,
-  source: StructuredAsk,
+  source: VersionedStructuredAsk,
   definition = projectUnresolvedStructuredAsk(source),
-): Promise<StructuredAsk> {
+): Promise<VersionedStructuredAsk> {
   const suggestions = source.sections
-    .flatMap(({ questions }) => questions)
+    .flatMap<VersionedStructuredAskQuestion>(({ questions }) => questions)
     .filter(
       (question): question is Lookup =>
         question.type === "lookup" && question.source.kind === "server",
@@ -485,7 +493,7 @@ export async function projectStructuredAskDefaults(
   }
 
   return safeDefaults.size
-    ? {
+    ? ({
         ...definition,
         sections: definition.sections.map((section) => ({
           ...section,
@@ -495,7 +503,7 @@ export async function projectStructuredAskDefaults(
               : question,
           ),
         })),
-      }
+      } as VersionedStructuredAsk)
     : definition;
 }
 

@@ -22,7 +22,7 @@ import { z } from "zod";
 
 import { StructuredAskField } from "./structured-ask-fields";
 import { StructuredAskUploadField } from "./structured-ask-upload-field";
-import { RunMediaCard } from "./run-media-card";
+import { AttachmentMediaCard, RunMediaCard } from "./run-media-card";
 
 import {
   STRUCTURED_ASK_DRAFT_EVENT as DRAFT_EVENT,
@@ -64,6 +64,7 @@ type Props = Readonly<{
   userId: string;
   requestKey: string;
   runId?: string;
+  questionMediaBase?: string;
   answer?: StructuredAskAnswer | null;
   awaitingDelivery?: boolean;
   uploadRefresh?: number;
@@ -193,14 +194,19 @@ function AskContext({
   refs,
   runId,
   requestKey,
+  questionMediaBase,
 }: {
   refs: VersionedStructuredAsk["contextRefs"];
   runId?: string;
   requestKey: string;
+  questionMediaBase?: string;
 }): ReactElement | null {
   const t = useTranslations("structuredAsk");
 
   if (!refs?.length) return null;
+  const context = questionMediaBase ? `${questionMediaBase}/context`
+    : runId ? `/work/runs/${encodeURIComponent(runId)}/asks/${encodeURIComponent(requestKey)}/context`
+    : null;
 
   return (
     <ul
@@ -228,8 +234,8 @@ function AskContext({
             ? `/work/tasks/by-key/${encodeURIComponent(ref.key)}`
             : ref.kind === "brain_record"
               ? `/knowledge/${encodeURIComponent(ref.recordId)}?revision=${encodeURIComponent(ref.revisionId)}`
-              : runId
-                ? `/work/runs/${encodeURIComponent(runId)}/asks/${encodeURIComponent(requestKey)}/context?` +
+              : context
+                ? context + "?" +
                   new URLSearchParams({
                     path: ref.path,
                     ...(ref.kind === "hunk"
@@ -248,6 +254,7 @@ function AskContext({
               <Link
                 className="text-accent underline underline-offset-2"
                 href={href}
+                prefetch={false}
               >
                 {label}
               </Link>
@@ -261,21 +268,29 @@ function AskContext({
   );
 }
 
-function FieldContext({ field, requestKey, runId }: {
+function FieldContext({ field, requestKey, runId, questionMediaBase }: {
   field: VersionedStructuredAskQuestion;
   requestKey: string;
   runId?: string;
+  questionMediaBase?: string;
 }): ReactElement | null {
   const t = useTranslations("structuredAsk");
   if (!("contextRefs" in field) && !("attachments" in field)) return null;
 
   return (
     <>
-      {"contextRefs" in field ? <AskContext refs={field.contextRefs} requestKey={requestKey} runId={runId} /> : null}
-      {"attachments" in field && runId ? field.attachments?.map((item) => item.kind === "run_attachment"
-        ? <RunMediaCard runId={runId} attachmentId={item.attachmentId} key={item.attachmentId} />
-        : <Link className="text-sm text-accent underline" key={item.revisionId}
-          href={`/product/shared/${encodeURIComponent(runId)}?artifact=${encodeURIComponent(item.revisionId)}`}>{t("openMedia")}</Link>) : null}
+      {"contextRefs" in field ? <AskContext refs={field.contextRefs} requestKey={requestKey} runId={runId}
+        questionMediaBase={questionMediaBase} /> : null}
+      {"attachments" in field && (runId || questionMediaBase) ? field.attachments?.map((item) => {
+        if (item.kind === "run_attachment")
+          return questionMediaBase
+            ? <AttachmentMediaCard endpoint={`${questionMediaBase}/attachments/${encodeURIComponent(item.attachmentId)}`} key={item.attachmentId} />
+            : <RunMediaCard runId={runId!} attachmentId={item.attachmentId} key={item.attachmentId} />;
+        const href = questionMediaBase
+          ? `${questionMediaBase}/attachments/${encodeURIComponent(item.revisionId)}/product`
+          : `/product/shared/${encodeURIComponent(runId!)}?artifact=${encodeURIComponent(item.revisionId)}`;
+        return <Link className="text-sm text-accent underline" key={item.revisionId} href={href}>{t("openMedia")}</Link>;
+      }) : null}
     </>
   );
 }
@@ -286,6 +301,7 @@ export function AnsweredAsk({
   answer,
   awaitingDelivery,
   runId,
+  questionMediaBase,
   requestKey,
 }: {
   title: string;
@@ -299,6 +315,7 @@ export function AnsweredAsk({
     ) | null;
   };
   runId?: string;
+  questionMediaBase?: string;
   requestKey: string;
 }): ReactElement {
   const t = useTranslations("structuredAsk");
@@ -361,6 +378,7 @@ export function AnsweredAsk({
           refs={schema.contextRefs}
           requestKey={requestKey}
           runId={runId}
+          questionMediaBase={questionMediaBase}
         />
         {schema.sections.map((section, index) => (
           <dl key={index} className="grid gap-2 text-sm">
@@ -372,11 +390,13 @@ export function AnsweredAsk({
                 <div key={field.id}>
                   <dt className="font-medium text-ink">{field.label}</dt>
                   <dd className="grid gap-2 whitespace-pre-wrap text-ink-2">
-                    <FieldContext field={field} requestKey={requestKey} runId={runId} />
+                    <FieldContext field={field} requestKey={requestKey} runId={runId} questionMediaBase={questionMediaBase} />
                     {Object.hasOwn(values, field.id) ? (
                       <>
-                    {(field.type === "file" || field.type === "image") && runId && attachmentIdOf(values[field.id])
-                      ? <RunMediaCard runId={runId} attachmentId={attachmentIdOf(values[field.id])!} />
+                    {(field.type === "file" || field.type === "image") && (runId || questionMediaBase) && attachmentIdOf(values[field.id])
+                      ? questionMediaBase
+                        ? <AttachmentMediaCard endpoint={`${questionMediaBase}/attachments/${encodeURIComponent(attachmentIdOf(values[field.id])!)}`} />
+                        : <RunMediaCard runId={runId!} attachmentId={attachmentIdOf(values[field.id])!} />
                       : answerText(
                       field,
                       values[field.id],
@@ -412,6 +432,7 @@ export function StructuredAskCard({
   userId,
   requestKey,
   runId,
+  questionMediaBase,
   answer,
   awaitingDelivery,
   uploadRefresh,
@@ -426,6 +447,9 @@ export function StructuredAskCard({
     encodeURIComponent(userId) +
     "." +
     encodeURIComponent(requestKey);
+  const uploadBase = questionMediaBase ?? (runId
+    ? `/api/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(requestKey)}`
+    : undefined);
   const fingerprint = schema.version === 1
     ? `v2:${formKey(projectUnresolvedStructuredAsk(schema))}`
     : `media:${declarationFingerprint ?? requestKey}`;
@@ -553,6 +577,7 @@ export function StructuredAskCard({
       <AnsweredAsk
         answer={accepted}
         awaitingDelivery={awaitingDelivery}
+        questionMediaBase={questionMediaBase}
         requestKey={requestKey}
         runId={runId}
         schema={schema}
@@ -575,6 +600,7 @@ export function StructuredAskCard({
         refs={schema.contextRefs}
         requestKey={requestKey}
         runId={runId}
+        questionMediaBase={questionMediaBase}
       />
       <fieldset className="grid gap-4" disabled={busy || isClosed || !submit}>
         {schema.sections.map((section, index) => (
@@ -585,11 +611,11 @@ export function StructuredAskCard({
             ) : null}
             {section.questions.map((question) => (
               <div key={`${storageKey}:${question.id}`} className="grid min-w-0 gap-2">
-                <FieldContext field={question} requestKey={requestKey} runId={runId} />
-                {question.type === "file" || question.type === "image" ? (runId ? (
+                <FieldContext field={question} requestKey={requestKey} runId={runId} questionMediaBase={questionMediaBase} />
+                {question.type === "file" || question.type === "image" ? (uploadBase ? (
                   <StructuredAskUploadField label={question.label} image={question.type === "image"} required={question.required === true}
                     disabled={busy || isClosed || !submit}
-                    url={`/api/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(requestKey)}/fields/${encodeURIComponent(question.id)}/uploads`}
+                    url={`${uploadBase}/fields/${encodeURIComponent(question.id)}/uploads`}
                     refreshVersion={uploadRefresh}
                     onAnswer={(value) => change(question.id, value)} onPending={(pending) => setPendingUploads((previous) => {
                       const next = new Set(previous);

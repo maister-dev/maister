@@ -1,6 +1,8 @@
 # Media publication and HITL file claims
 
-**Status:** Migration `0435_r3_media_publications` installs the ledger tables. The question, viewer and delivery journeys remain Designed.
+**Status:** Implemented for project Runs, task and specialist continuations,
+private Librarian cards and scoped Space replies. See the requirement matrix for
+delivery qualification and later storage profiles.
 
 The diagram shows how a native request claims one immutable media generation.
 
@@ -8,8 +10,11 @@ The diagram shows how a native request claims one immutable media generation.
 erDiagram
     RUNS ||--o{ MEDIA_PUBLICATIONS : originates
     EXECUTION_RUNTIME_OBJECTS |o--o{ MEDIA_PUBLICATIONS : seals
-    HITL_REQUESTS ||--o{ HITL_MEDIA_USES : retains
-    HITL_REQUESTS ||--o{ HITL_MEDIA_UPLOADS : stages
+    HITL_REQUESTS |o--o| MEDIA_QUESTION_SUBJECTS : registers
+    LIBRARIAN_CARDS |o--o| MEDIA_QUESTION_SUBJECTS : registers
+    SPACE_DISCUSSION_MESSAGES |o--o| MEDIA_QUESTION_SUBJECTS : registers
+    MEDIA_QUESTION_SUBJECTS ||--o{ HITL_MEDIA_USES : retains
+    MEDIA_QUESTION_SUBJECTS ||--o{ HITL_MEDIA_UPLOADS : stages
     HITL_MEDIA_DRAFTS |o--o| HITL_MEDIA_UPLOADS : selects
     MEDIA_PUBLICATIONS ||--o{ HITL_MEDIA_UPLOADS : funds
     MEDIA_PUBLICATIONS |o--o{ HITL_MEDIA_USES : references
@@ -28,6 +33,9 @@ erDiagram
   A partial unique key on request and field for `claimed` prevents two accepted
   claims. A composite parent key preserves same-Run staging. `hitl_media_drafts`
   has one versioned current pointer per request, field and responder.
+- `media_question_subjects` records exactly one native owner and the native
+  source Run. Migrations `0438` and `0439` preserve existing v2 rows and
+  allow an authorized pinned repository source for a conversation question.
 - Retention locks the selected object generation and rechecks all holds before
   delete. The claim locks the native owner and grant, then stages and objects
   in stable ID order. Network effects happen after commit. Physical retirement

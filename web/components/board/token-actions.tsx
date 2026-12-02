@@ -173,6 +173,8 @@ function scopeText(labels: TokenLabels, scope: UserTokenScope): string {
       return labels.scopeRunsChangesRead;
     case "runs:artifacts:read":
       return labels.scopeRunsArtifactsRead;
+    case "runs:media:read":
+      return labels.scopeRunsMediaRead;
     case "readiness:read":
       return labels.scopeReadinessRead;
     case "gates:report":
@@ -193,6 +195,8 @@ function scopeText(labels: TokenLabels, scope: UserTokenScope): string {
       return labels.scopeNotificationsSubscriptions;
     case "hitl:respond:human":
       return labels.scopeHitlRespondHuman;
+    case "hitl:attachments:upload":
+      return labels.scopeHitlAttachmentsUpload;
     case "comments:read":
       return labels.scopeCommentsRead;
     case "comments:create":
@@ -378,7 +382,9 @@ function ScopeField({
         {labels.scopesLabel}
       </legend>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {USER_TOKEN_SCOPE_VALUES.map((scope) => (
+        {USER_TOKEN_SCOPE_VALUES.filter((scope) =>
+          scope !== "runs:media:read" && scope !== "hitl:attachments:upload"
+        ).map((scope) => (
           <CheckboxField
             key={scope}
             className="flex min-h-9 items-center rounded-lg border border-line bg-paper px-3 py-2"
