@@ -11818,8 +11818,11 @@ export const librarianCards = pgTable(
       t.createdAt.desc(),
       t.id.desc(),
     ),
-    idxPending: index("librarian_cards_pending_idx")
-      .on(t.conversationId)
+    idxPendingExpiry: index("librarian_cards_pending_expiry_idx")
+      .on(t.conversationId, t.expiresAt)
+      .where(sql`${t.status} = 'pending'`),
+    idxPendingTarget: index("librarian_cards_pending_target_idx")
+      .using("gin", t.target.op("jsonb_path_ops"))
       .where(sql`${t.status} = 'pending'`),
     kindCheck: check(
       "librarian_cards_kind_check",

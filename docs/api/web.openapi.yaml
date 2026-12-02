@@ -21408,9 +21408,9 @@ paths:
         owner's conversation, and there is no parameter naming a user or a
         conversation.
 
-        A server-side poll of durable tables — 500 ms while a turn runs, 2 s
-        while enabled and idle, and 30 s while disabled and idle; the stream
-        closes after five quiet minutes. Frames are pointers, not payloads:
+        The stream reads durable state on connection, on committed changes
+        relevant to the owner, and when a pending card expires. It closes
+        after five quiet minutes or when the database listener disconnects.
         `librarian.message`, `librarian.turn`, `librarian.indicator`,
         `librarian.reset`, `librarian.settings`, and `librarian.work` name what
         changed, and the client refetches it. Every durable conversation frame's

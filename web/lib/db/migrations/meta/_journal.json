@@ -3025,6 +3025,13 @@
       "when": 1796222540067,
       "tag": "0435_scratch_transcript_boundaries",
       "breakpoints": true
+    },
+    {
+      "idx": 436,
+      "version": "7",
+      "when": 1796224263408,
+      "tag": "0436_librarian_stream_wake",
+      "breakpoints": true
     }
   ]
 }

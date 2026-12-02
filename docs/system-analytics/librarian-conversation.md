@@ -197,20 +197,21 @@ implemented; see [ADR-191 D8](../decisions/adr-191.md).
 ```mermaid
 flowchart LR
     A["GET /api/librarian/stream with Last-Event-ID"] --> B["owner from session"]
-    B --> C["replay frames with seq above lastEventId"]
-    C --> D{"turn running?"}
-    D -- yes --> E["poll durable tables every 500 ms"]
-    D -- no --> F["poll every 2 s"]
-    E --> G["close after 5 min quiet"]
-    F --> G
-    C --> H["open panel refetches conversation and messages"]
-    H --> I["show current turn status and settled reply"]
+    B --> C["subscribe to PostgreSQL changes"]
+    C --> D["replay owner messages after cursor and send current state"]
+    D --> E["wait for owner or settings change, or card expiry"]
+    E --> D
+    E --> F["heartbeat every 15 s and close after 5 min quiet"]
+    D --> H["open panel refetches conversation and messages"]
 ```
 
-Server-side `librarianStreamFrames` uses abort-aware `node:timers/promises`
-sleeps so poll iterations never accumulate `AbortSignal` listeners (≤ 1 active
-listener while running, 0 after abort/close) and emits a `DEBUG` log on
-abort-triggered stream exit (Implemented).
+Open streams in one web process share a PostgreSQL listener. Heartbeats
+are local timers. An unexpired pending card schedules a check every 60 s
+for target updates that overlapped its creation. Governed confirmations
+recheck every 15 s for changes in external source evidence. The stream
+also wakes at the earliest pending expiry.
+When the listener disconnects, the browser reconnects and
+the server replays from durable state using the last delivered sequence.
 
 ## Generation and refresh (Implemented)
 

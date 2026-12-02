@@ -2295,7 +2295,8 @@ table librarian_cards {
     question_turn_id [name: 'librarian_cards_pending_question_uq', unique]
 
     (conversation_id, created_at, id) [name: 'librarian_cards_history_idx']
-    conversation_id [name: 'librarian_cards_pending_idx']
+    (conversation_id, expires_at) [name: 'librarian_cards_pending_expiry_idx']
+    target [name: 'librarian_cards_pending_target_idx']
 
 
   }
