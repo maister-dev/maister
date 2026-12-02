@@ -1,0 +1,390 @@
+import "server-only";
+
+import type { Client } from "pg";
+import type { Db } from "@/lib/execution-host/db";
+import type { ActiveWssLease } from "@/lib/execution-host/enrollment/session-lease";
+import type {
+  ExecutionHostRead,
+  ExecutionHostReadResult,
+} from "../../../../runtime/execution-host-reads";
+
+import { randomUUID } from "node:crypto";
+
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import pino from "pino";
+
+import { readCommand } from "../../../../runtime/execution-host-reads";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
+import {
+  executionHostEnrollments,
+  executionHostReadRelays,
+} from "@/lib/db/schema";
+import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
+import { readActiveWssLease } from "@/lib/execution-host/enrollment/session-lease";
+import { MaisterError } from "@/lib/errors";
+
+const log = pino({ name: "execution-host-read-relay" });
+const wakeChannel = "maister_execution_host_read_relay";
+const relayPumpIntervalMs = 1000;
+const maxInFlight = 16;
+type ReadRelay = typeof executionHostReadRelays.$inferSelect;
+
+function refusal(reason: string, message: string): MaisterError {
+  return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
+    details: { reason },
+  });
+}
+
+function matches(
+  current: ActiveWssLease | undefined,
+  expected: { sessionId: string; generation: bigint },
+): current is ActiveWssLease {
+  return (
+    !!current &&
+    current.sessionId === expected.sessionId &&
+    current.generation === expected.generation
+  );
+}
+
+export function createWssReadRelay(
+  input: Readonly<{
+    db: Db;
+    gatewayId: string;
+    readLocal: (
+      lease: ActiveWssLease,
+      request: ExecutionHostRead,
+    ) => Promise<ExecutionHostReadResult>;
+    createListener?: () => Client;
+  }>,
+) {
+  const { db, gatewayId } = input;
+  const pending = new Set<Promise<void>>();
+  const requests = new Set<Promise<ExecutionHostReadResult>>();
+  const waiters = new Set<() => void>();
+  let wakeVersion = 0;
+  let scan: Promise<void> | undefined;
+  let listener: Client | undefined;
+  let startingListener: Promise<void> | undefined;
+  let stopping = false;
+
+  function wake(): void {
+    wakeVersion++;
+    for (const waiter of waiters) waiter();
+  }
+
+  async function waitForWake(observedVersion: number): Promise<void> {
+    if (stopping || observedVersion !== wakeVersion) return;
+    await new Promise<void>((resolve) => {
+      const afterWake = (): void => {
+        clearTimeout(deadline);
+        waiters.delete(afterWake);
+        resolve();
+      };
+      const deadline = setTimeout(afterWake, 500);
+      waiters.add(afterWake);
+    });
+  }
+
+  async function report(
+    row: ReadRelay,
+    result: ExecutionHostReadResult | null,
+  ): Promise<void> {
+    await db.transaction(async (tx) => {
+      const recorded = await tx
+        .update(executionHostReadRelays)
+        .set({ state: result ? "done" : "failed", result })
+        .where(
+          and(
+            eq(executionHostReadRelays.id, row.id),
+            eq(executionHostReadRelays.ownerGatewayId, gatewayId),
+            eq(executionHostReadRelays.state, "running"),
+            sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+          ),
+        )
+        .returning({ id: executionHostReadRelays.id });
+      if (recorded.length > 0)
+        await tx.execute(
+          sql`SELECT pg_notify(${wakeChannel}, ${row.requesterGatewayId})`,
+        );
+    });
+  }
+
+  async function handle(row: ReadRelay): Promise<void> {
+    try {
+      const lease = await readActiveWssLease(db, row.hostId);
+      if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
+        await report(row, null);
+        return;
+      }
+      const parsed = readCommand({
+        sessionId: row.sessionId,
+        generation: row.generation.toString(),
+        correlationId: row.id,
+        kind: "command",
+        payload: row.request,
+      });
+      await report(row, await input.readLocal(lease, parsed.payload));
+    } catch (error) {
+      log.warn(
+        { relayId: row.id, ...queryErrorDiagnostics(error) },
+        "execution host relay read failed",
+      );
+      await report(row, null);
+    }
+  }
+
+  async function claim(): Promise<void> {
+    const limit = maxInFlight - pending.size;
+    if (limit <= 0) return;
+    const rows = await db.transaction(async (tx) => {
+      const available = await tx
+        .select()
+        .from(executionHostReadRelays)
+        .where(
+          and(
+            eq(executionHostReadRelays.ownerGatewayId, gatewayId),
+            eq(executionHostReadRelays.state, "queued"),
+            sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+          ),
+        )
+        .orderBy(
+          asc(executionHostReadRelays.createdAt),
+          asc(executionHostReadRelays.id),
+        )
+        .limit(limit)
+        .for("update", { skipLocked: true });
+      if (available.length > 0)
+        await tx
+          .update(executionHostReadRelays)
+          .set({ state: "running" })
+          .where(
+            inArray(
+              executionHostReadRelays.id,
+              available.map((row) => row.id),
+            ),
+          );
+      return available;
+    });
+    for (const row of rows) {
+      const task = handle(row)
+        .catch((error: unknown) =>
+          log.error(
+            { relayId: row.id, ...queryErrorDiagnostics(error) },
+            "execution host relay could not record completion",
+          ),
+        )
+        .finally(() => pending.delete(task));
+      pending.add(task);
+    }
+  }
+
+  function pump(): void {
+    if (scan || stopping) return;
+    scan = claim()
+      .catch((error: unknown) => {
+        log.error(
+          queryErrorDiagnostics(error),
+          "execution host relay scan failed",
+        );
+      })
+      .finally(() => {
+        scan = undefined;
+      });
+  }
+
+  async function listen(): Promise<void> {
+    const client = input.createListener?.();
+    if (!client) return;
+    const lost = (error?: Error): void => {
+      if (listener !== client) return;
+      listener = undefined;
+      log.warn(
+        { errorType: error?.name },
+        "execution host relay listener disconnected",
+      );
+      void client
+        .end()
+        .catch((failure: unknown) =>
+          log.warn(
+            queryErrorDiagnostics(failure),
+            "execution host relay listener cleanup failed",
+          ),
+        );
+    };
+    client.on("error", lost);
+    client.on("end", lost);
+    client.on("notification", (hint) => {
+      if (hint.channel === wakeChannel && hint.payload === gatewayId) {
+        wake();
+        pump();
+      }
+    });
+    try {
+      await client.connect();
+      await client.query("LISTEN maister_execution_host_read_relay");
+      if (stopping) await client.end();
+      else {
+        listener = client;
+        pump();
+      }
+    } catch (error) {
+      log.warn(
+        queryErrorDiagnostics(error),
+        "execution host relay listener unavailable",
+      );
+      await client.end();
+    }
+  }
+
+  const timer = setInterval(() => {
+    if (!listener && !startingListener && input.createListener) {
+      startingListener = listen()
+        .catch((error: unknown) => {
+          log.warn(
+            queryErrorDiagnostics(error),
+            "execution host relay listener failed",
+          );
+        })
+        .finally(() => {
+          startingListener = undefined;
+        });
+    }
+    pump();
+  }, relayPumpIntervalMs);
+  timer.unref();
+
+  async function readAcrossGateways(
+    hostId: string,
+    scope: ActiveWssLease,
+    read: ExecutionHostRead,
+  ): Promise<ExecutionHostReadResult> {
+    if (stopping)
+      throw refusal(
+        "execution_host_gateway_draining",
+        "Execution host gateway is shutting down",
+      );
+    const id = randomUUID();
+    const duration = read.operation === "diagnostics" ? 15_000 : 5_000;
+    const end = performance.now() + duration;
+    await db.transaction(async (tx) => {
+      await tx
+        .select({ hostId: executionHostEnrollments.hostId })
+        .from(executionHostEnrollments)
+        .where(eq(executionHostEnrollments.hostId, hostId))
+        .for("update");
+      const current = await readActiveWssLease(tx, hostId);
+      if (!matches(current, scope) || current.gatewayId !== scope.gatewayId)
+        throw refusal(
+          "execution_host_lease_changed",
+          "Execution host authority changed before dispatch",
+        );
+      const now = await databaseNow(tx);
+      await tx.execute(sql`
+        DELETE FROM execution_host_read_relays WHERE id IN (
+          SELECT id FROM execution_host_read_relays WHERE expires_at <= ${now}
+          ORDER BY expires_at LIMIT 64 FOR UPDATE SKIP LOCKED
+        )
+      `);
+      const live = await tx
+        .select({ id: executionHostReadRelays.id })
+        .from(executionHostReadRelays)
+        .where(
+          and(
+            eq(executionHostReadRelays.hostId, hostId),
+            gt(executionHostReadRelays.expiresAt, now),
+          ),
+        )
+        .limit(maxInFlight);
+      if (live.length >= maxInFlight)
+        throw refusal(
+          "execution_host_read_pressure",
+          "The execution host has too many pending reads",
+        );
+      await tx.insert(executionHostReadRelays).values({
+        id,
+        hostId,
+        sessionId: scope.sessionId,
+        generation: scope.generation,
+        ownerGatewayId: scope.gatewayId,
+        requesterGatewayId: gatewayId,
+        request: read,
+        createdAt: now,
+        expiresAt: new Date(now.getTime() + duration),
+      });
+      await tx.execute(
+        sql`SELECT pg_notify(${wakeChannel}, ${scope.gatewayId})`,
+      );
+    });
+    try {
+      while (!stopping && performance.now() < end) {
+        const observedVersion = wakeVersion;
+        const [row] = await db
+          .select({
+            state: executionHostReadRelays.state,
+            result: executionHostReadRelays.result,
+          })
+          .from(executionHostReadRelays)
+          .where(
+            and(
+              eq(executionHostReadRelays.id, id),
+              eq(executionHostReadRelays.requesterGatewayId, gatewayId),
+            ),
+          );
+        if (!row || row.state === "failed")
+          throw refusal(
+            "execution_host_relay_unavailable",
+            "The socket owner could not complete the execution host read",
+          );
+        if (row.state === "done" && row.result) {
+          const current = await readActiveWssLease(db, hostId);
+          if (matches(current, scope) && current.gatewayId === scope.gatewayId)
+            return row.result;
+          throw refusal(
+            "execution_host_lease_changed",
+            "Execution host authority changed before returning the read",
+          );
+        }
+        await waitForWake(observedVersion);
+      }
+      throw refusal(
+        "execution_host_relay_timeout",
+        "The execution host relay did not reply before its deadline",
+      );
+    } finally {
+      await db
+        .delete(executionHostReadRelays)
+        .where(
+          and(
+            eq(executionHostReadRelays.id, id),
+            eq(executionHostReadRelays.requesterGatewayId, gatewayId),
+          ),
+        );
+    }
+  }
+
+  function request(
+    hostId: string,
+    scope: ActiveWssLease,
+    read: ExecutionHostRead,
+  ): Promise<ExecutionHostReadResult> {
+    const active = readAcrossGateways(hostId, scope, read).finally(() =>
+      requests.delete(active),
+    );
+    requests.add(active);
+    return active;
+  }
+
+  async function shutdown(): Promise<void> {
+    stopping = true;
+    wake();
+    clearInterval(timer);
+    const connected = listener;
+    listener = undefined;
+    await connected?.end();
+    await startingListener;
+    await scan;
+    await Promise.all(pending);
+    await Promise.allSettled(requests);
+  }
+  return { request, shutdown };
+}

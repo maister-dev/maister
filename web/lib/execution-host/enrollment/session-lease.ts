@@ -351,22 +351,25 @@ export async function wssAttachmentStatus(
   return result?.status ?? "closed";
 }
 
+export type ActiveWssLease = Pick<
+  Delivery,
+  | "sessionId"
+  | "generation"
+  | "attachmentId"
+  | "effectiveOperations"
+  | "gatewayId"
+>;
+
 export async function readActiveWssLease(
   db: Db,
   hostId: string,
-  gatewayId: string,
-): Promise<
-  | Pick<
-      Delivery,
-      "sessionId" | "generation" | "attachmentId" | "effectiveOperations"
-    >
-  | undefined
-> {
+): Promise<ActiveWssLease | undefined> {
   const [lease] = await db
     .select({
       sessionId: executionHostDelivery.sessionId,
       generation: executionHostDelivery.generation,
       attachmentId: executionHostDelivery.attachmentId,
+      gatewayId: executionHostDelivery.gatewayId,
       effectiveOperations: executionHostDelivery.effectiveOperations,
     })
     .from(executionHostDelivery)
@@ -388,7 +391,6 @@ export async function readActiveWssLease(
     .where(
       and(
         eq(executionHostDelivery.hostId, hostId),
-        eq(executionHostDelivery.gatewayId, gatewayId),
         eq(executionHostDelivery.mode, "wss"),
         isNull(executionHostDelivery.closedAt),
         isNull(executionHostEnrollments.credentialRevokedAt),

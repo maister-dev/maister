@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
@@ -79,7 +80,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
   expect(result.status).toBe(201);
   const { invitation, inviteId } = await result.json();
   const root = await mkdtemp(join(tmpdir(), "enroll-"));
-  const gateway = createExecutionHostWssGateway(database.db);
+  const notifications = () =>
+    new Client({
+      connectionString: database.databaseUrl,
+      connectionTimeoutMillis: 2000,
+    });
+  const gateway = createExecutionHostWssGateway(database.db, notifications);
+  const requestingGateway = createExecutionHostWssGateway(
+    database.db,
+    notifications,
+  );
   const servers: Server[] = [];
   const sockets = new Set<Socket>();
   let service: ReturnType<typeof exec> | undefined;
@@ -336,8 +346,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       await import("@/lib/server-lifecycle");
     registerApplicationLifecycle({
       quiesce: () => {},
-      drain: gateway.shutdown,
-      readExecutionHost: gateway.read,
+      drain: requestingGateway.shutdown,
+      readExecutionHost: requestingGateway.read,
     });
     const probe = await diagnostics(
       new Request(
@@ -422,6 +432,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     service?.child.kill("SIGKILL");
     await service?.catch(() => {});
     await gateway.shutdown();
+    await requestingGateway.shutdown();
     for (const socket of sockets) socket.destroy();
     await Promise.all(
       servers.map(

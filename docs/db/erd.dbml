@@ -2111,6 +2111,27 @@ table execution_host_project_readiness {
   }
 }
 
+table execution_host_read_relays {
+  id text [pk, not null]
+  host_id text [not null]
+  generation bigint [not null]
+  session_id text [not null]
+  owner_gateway_id text [not null]
+  requester_gateway_id text [not null]
+  state text [not null, default: 'queued']
+  request jsonb [not null]
+  result jsonb
+  created_at "timestamp with time zone" [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (owner_gateway_id, created_at) [name: 'execution_host_read_relays_queue_idx']
+    expires_at [name: 'execution_host_read_relays_expiry_idx']
+    (host_id, expires_at) [name: 'execution_host_read_relays_host_idx']
+
+  }
+}
+
 table execution_host_session_offers {
   id text [pk, not null]
   host_id text [not null]
@@ -7343,6 +7364,8 @@ ref execution_host_project_offers_host_id_execution_host_enrollments_host_id_fk:
 ref execution_host_project_offers_project_id_projects_id_fk: execution_host_project_offers.project_id > projects.id [delete: cascade, update: no action]
 
 ref execution_host_project_readiness_grant_fk: execution_host_project_readiness.(host_id, project_id, grant_revision) > execution_host_project_grants.(host_id, project_id, revision) [delete: cascade, update: no action]
+
+ref execution_host_read_relays_host_id_execution_host_enrollments_host_id_fk: execution_host_read_relays.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
 
 ref execution_host_session_offers_host_id_execution_host_enrollments_host_id_fk: execution_host_session_offers.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
 

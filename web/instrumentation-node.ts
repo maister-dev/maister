@@ -278,11 +278,18 @@ export async function registerNodeRuntime(): Promise<void> {
   const {
     beginDbShutdown,
     closeDb,
+    createDbNotificationClient,
     getDb: getGatewayDb,
   } = await import("@/lib/db/client");
   const { createExecutionHostWssGateway } =
     await import("@/lib/execution-host/transports/wss-gateway");
-  const executionHostGateway = createExecutionHostWssGateway(getGatewayDb());
+  const executionHostGateway = createExecutionHostWssGateway(
+    getGatewayDb(),
+    () =>
+      createDbNotificationClient("maister-execution-host-read-relay", {
+        connectionTimeoutMillis: 3000,
+      }),
+  );
   let draining: Promise<PromiseSettledResult<void>[]> | undefined;
 
   registerApplicationLifecycle({

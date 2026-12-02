@@ -1,5 +1,6 @@
 import type { ExecutionHostDescriptor } from "../../../runtime/execution-host-descriptor";
 import type { ExecutionHostHello } from "../../../runtime/execution-host-hello";
+import type { ExecutionHostRead, ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { OidcSyncedClaimsSummary } from "@/lib/auth/types";
 import type {
   SpaceProposalPayload,
@@ -3455,6 +3456,37 @@ export const executionHostSessionOffers = pgTable(
       AND jsonb_typeof(${t.effectiveOperations}) = 'array' AND octet_length(${t.effectiveOperations}::text) <= 32768
       AND ((${t.gatewayId} IS NULL AND ${t.attachmentId} IS NULL)
         OR (${t.gatewayId} IS NOT NULL AND ${t.attachmentId} IS NOT NULL AND ${t.mode} = 'wss'))
+    ) IS TRUE`),
+  }),
+);
+
+export const executionHostReadRelays = pgTable(
+  "execution_host_read_relays",
+  {
+    id: text("id").primaryKey(),
+    hostId: text("host_id").notNull().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
+    generation: bigint("generation", { mode: "bigint" }).notNull(),
+    sessionId: text("session_id").notNull(),
+    ownerGatewayId: text("owner_gateway_id").notNull(),
+    requesterGatewayId: text("requester_gateway_id").notNull(),
+    state: text("state", { enum: ["queued", "running", "done", "failed"] }).notNull().default("queued"),
+    request: jsonb("request").$type<ExecutionHostRead>().notNull(),
+    result: jsonb("result").$type<ExecutionHostReadResult>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    queue: index("execution_host_read_relays_queue_idx").on(t.ownerGatewayId, t.createdAt)
+      .where(sql`${t.state} = 'queued'`),
+    expiry: index("execution_host_read_relays_expiry_idx").on(t.expiresAt),
+    host: index("execution_host_read_relays_host_idx").on(t.hostId, t.expiresAt),
+    shape: check("execution_host_read_relays_shape_ck", sql`(
+      ${t.generation} > 0 AND ${t.expiresAt} > ${t.createdAt}
+      AND ${t.state} IN ('queued','running','done','failed')
+      AND jsonb_typeof(${t.request}) = 'object' AND octet_length(${t.request}::text) <= 4096
+      AND ((${t.state} = 'done' AND jsonb_typeof(${t.result}) = 'object'
+        AND octet_length(${t.result}::text) <= 2097152)
+        OR (${t.state} <> 'done' AND ${t.result} IS NULL))
     ) IS TRUE`),
   }),
 );

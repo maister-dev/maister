@@ -1,7 +1,11 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Db } from "@/lib/execution-host/db";
-import type { WssAttachment } from "@/lib/execution-host/enrollment/session-lease";
+import type {
+  ActiveWssLease,
+  WssAttachment,
+} from "@/lib/execution-host/enrollment/session-lease";
+import type { Client } from "pg";
 import type {
   ExecutionHostRead,
   ExecutionHostReadCommand,
@@ -31,6 +35,8 @@ import {
 } from "@/lib/execution-host/enrollment/session-lease";
 import { MaisterError } from "@/lib/errors";
 import { EXECUTION_HOST_WSS_PATH } from "@/lib/server-lifecycle";
+
+import { createWssReadRelay } from "./wss-read-relay";
 
 const log = pino({ name: "execution-host-wss-gateway" });
 const maxSockets = 256;
@@ -62,7 +68,10 @@ async function rejectUpgrade(socket: Duplex, error: unknown): Promise<void> {
   );
 }
 
-export function createExecutionHostWssGateway(db: Db) {
+export function createExecutionHostWssGateway(
+  db: Db,
+  createListener?: () => Client,
+) {
   const gatewayId = randomUUID();
   const handshakes = new WeakMap<IncomingMessage, WssAttachment>();
   const connections = new Set<Duplex>();
@@ -175,16 +184,13 @@ export function createExecutionHostWssGateway(db: Db) {
           throw new Error(
             "Execution host reply did not match the dispatched read",
           );
-        const authority = await readActiveWssLease(
-          db,
-          attachment.hostId,
-          gatewayId,
-        );
+        const authority = await readActiveWssLease(db, attachment.hostId);
         if (pending.get(frame.correlationId) !== waiting) return;
         pending.delete(frame.correlationId);
         clearTimeout(waiting.deadline);
         if (
           !authority ||
+          authority.gatewayId !== gatewayId ||
           authority.sessionId !== frame.sessionId ||
           authority.generation.toString() !== frame.generation
         )
@@ -232,8 +238,8 @@ export function createExecutionHostWssGateway(db: Db) {
     });
   }
 
-  async function read(
-    hostId: string,
+  async function readLocal(
+    lease: ActiveWssLease,
     request: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
     if (draining)
@@ -241,16 +247,14 @@ export function createExecutionHostWssGateway(db: Db) {
         "execution_host_gateway_draining",
         "Execution host gateway is shutting down",
       );
-    const lease = await readActiveWssLease(db, hostId, gatewayId);
-    if (draining)
-      throw unavailable(
-        "execution_host_gateway_draining",
-        "Execution host gateway is shutting down",
-      );
-    const reader = lease?.attachmentId
+    const reader = lease.attachmentId
       ? readers.get(lease.attachmentId)
       : undefined;
-    if (!lease || !reader || reader.socket.readyState !== WebSocket.OPEN)
+    if (
+      lease.gatewayId !== gatewayId ||
+      !reader ||
+      reader.socket.readyState !== WebSocket.OPEN
+    )
       throw unavailable(
         "execution_host_gateway_unavailable",
         "The host has no live read channel on this Web instance",
@@ -301,6 +305,37 @@ export function createExecutionHostWssGateway(db: Db) {
         );
       });
     });
+  }
+
+  const relay = createWssReadRelay({
+    db,
+    gatewayId,
+    readLocal,
+    createListener,
+  });
+  async function read(
+    hostId: string,
+    request: ExecutionHostRead,
+  ): Promise<ExecutionHostReadResult> {
+    if (draining)
+      throw unavailable(
+        "execution_host_gateway_draining",
+        "Execution host gateway is shutting down",
+      );
+    const lease = await readActiveWssLease(db, hostId);
+    if (!lease)
+      throw unavailable(
+        "execution_host_gateway_unavailable",
+        "The host has no live WSS read channel",
+      );
+    if (!lease.effectiveOperations.includes(request.operation))
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The host did not negotiate this read operation",
+      );
+    return lease.gatewayId === gatewayId
+      ? readLocal(lease, request)
+      : relay.request(hostId, lease, request);
   }
 
   async function upgrade(
@@ -372,6 +407,7 @@ export function createExecutionHostWssGateway(db: Db) {
     try {
       await closed;
       await Promise.all(cleanups);
+      await relay.shutdown();
     } finally {
       clearTimeout(deadline);
       for (const socket of connections) socket.destroy();
