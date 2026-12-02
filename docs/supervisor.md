@@ -86,6 +86,8 @@ pnpm --filter @maister/supervisor package:release-oci \
 
 The [release Dockerfile](../deploy/maister-supervisor.release.Dockerfile) verifies the archive signature, digest and platform before installing it. The command produces an OCI tar and a signed `oci-release.json` with its image digest, tar checksum, originating archive checksum and embedded build. Verify the receipt with the trusted release key and compare the tar checksum before importing. Confirm the registry digest against the receipt before offering it for installation. The supervisor runtime root is `/var/lib/maister`.
 
+On a systemd host, configure the connector's `HTTPS_PROXY`, `NO_PROXY` or `NODE_EXTRA_CA_CERTS` in `/etc/maister-supervisor/connector.env` as `NAME=value` lines. The connector unit and enrollment launcher use that configuration under the connector account. Use file mode `0600` for a proxy URL containing credentials. The CA bundle must be readable by the connector account.
+
 ## HTTP API
 
 All routes return `application/json`. Error responses match

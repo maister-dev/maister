@@ -584,6 +584,7 @@ jobs:
                 assert.ok(!lines.some(line => line.includes("supervisor-listening")));
               ' "${candidate##*/}"
           sudo maister-supervisor status
+          node scripts/verify-supervisor-installed-proxy.mjs
           sudo systemctl stop maister-supervisor-workload.service maister-supervisor-workload.socket
           cp "$fixture_dir/release-verification.pem" "$candidate/release-verification.pem"
           docker build --file deploy/maister-supervisor.release.Dockerfile \

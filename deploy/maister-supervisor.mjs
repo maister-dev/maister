@@ -8,6 +8,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   readlink,
@@ -17,7 +18,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { parseArgs, parseEnv } from "node:util";
 
 import {
   supervisorArchiveName,
@@ -35,6 +36,16 @@ const serviceAccounts = ["maister-connector", "maister-workload"];
 const connectorState = "/var/lib/maister-supervisor-connector";
 const workloadState = "/var/lib/maister-supervisor-workload";
 const stateDirectories = [connectorState, workloadState];
+const connectorEnvironmentFile = "/etc/maister-supervisor/connector.env";
+const connectorTlsSettings = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+];
 
 function run(program, args, options) {
   return execFileSync(program, args, { encoding: "utf8", ...options });
@@ -118,28 +129,64 @@ async function createAccounts() {
   }
 }
 
-function connectorCommand(args) {
+async function connectorTlsEnvironment() {
+  const info = await existingStat(connectorEnvironmentFile);
+  if (!info) return {};
+  const file = await open(
+    connectorEnvironmentFile,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const config = await file.stat();
+    if (
+      !config.isFile() ||
+      config.uid !== 0 ||
+      (config.mode & 0o022) !== 0 ||
+      config.size > 65_536
+    ) {
+      throw new Error(
+        "The connector environment must be a bounded, root-owned configuration file",
+      );
+    }
+    const values = parseEnv(await file.readFile("utf8"));
+    return Object.fromEntries(
+      connectorTlsSettings.flatMap((key) =>
+        Object.hasOwn(values, key) ? [[key, values[key]]] : [],
+      ),
+    );
+  } finally {
+    await file.close();
+  }
+}
+
+async function connectorCommand(args) {
   requireLinuxAdministrator();
   run(
     "/usr/sbin/runuser",
     [
+      "--preserve-environment",
       "-u",
       "maister-connector",
       "--",
-      "/usr/bin/env",
-      "-i",
-      "PATH=/usr/local/bin:/usr/bin:/bin",
-      "NODE_ENV=production",
-      `HOME=${connectorState}`,
-      `MAISTER_CONNECTOR_STATE_DIRECTORY=${connectorState}`,
-      "MAISTER_WORKLOAD_SOCKET=/run/maister-supervisor/workload.sock",
       process.execPath,
       "--use-system-ca",
+      "--use-env-proxy",
       join(current, "supervisor/dist/main.js"),
       "--connector-cli",
       ...args,
     ],
-    { cwd: connectorState, stdio: "inherit" },
+    {
+      cwd: connectorState,
+      stdio: "inherit",
+      env: {
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+        NODE_ENV: "production",
+        HOME: connectorState,
+        MAISTER_CONNECTOR_STATE_DIRECTORY: connectorState,
+        MAISTER_WORKLOAD_SOCKET: "/run/maister-supervisor/workload.sock",
+        ...(await connectorTlsEnvironment()),
+      },
+    },
   );
 }
 
@@ -306,13 +353,13 @@ async function main() {
       workloadService,
       connectorService,
     );
-    connectorCommand(["status"]);
+    await connectorCommand(["status"]);
     return;
   }
   if (command === "enroll") {
     requireLinuxAdministrator();
     systemctl("start", workloadSocket, workloadService);
-    connectorCommand(["enroll", ...args]);
+    await connectorCommand(["enroll", ...args]);
     return;
   }
   if (
@@ -322,7 +369,7 @@ async function main() {
     command === "pause" ||
     command === "resume"
   ) {
-    connectorCommand([command, ...args]);
+    await connectorCommand([command, ...args]);
     return;
   }
   throw new Error(
