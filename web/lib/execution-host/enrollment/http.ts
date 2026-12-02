@@ -18,7 +18,14 @@ export function enrollmentJson(body: unknown, status: number): Response {
 
 export function enrollmentError(
   error: unknown,
-  operation: "challenge" | "enroll" | "rotate" | "session" | "unpair",
+  operation:
+    | "challenge"
+    | "enroll"
+    | "rotate"
+    | "session"
+    | "unpair"
+    | "receive"
+    | "send",
 ): Response {
   if (error instanceof EnrollmentProblem) {
     const response = enrollmentJson(
@@ -26,6 +33,7 @@ export function enrollmentError(
       error.status,
     );
     if (error.status === 429) response.headers.set("Retry-After", "5");
+    if (error.status === 503) response.headers.set("Retry-After", "2");
     return response;
   }
   if (isMaisterError(error)) {

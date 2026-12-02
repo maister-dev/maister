@@ -22,6 +22,8 @@ The first WSS operation profile negotiates health, capabilities and diagnostics.
 
 Migration [0444](../../web/lib/db/migrations/0444_stage_d_read_relay.sql) adds short-lived read requests for Web replicas that do not own a WSS socket. Only the current socket owner claims a request. PostgreSQL sends wake hints by gateway ID, and Web rechecks the session and generation before returning a result. The requesting replica removes the read after it finishes. Expired transient reads are reclaimed separately from command receipts and event cursors.
 
+The HTTPS read profile activates after three Upgrade-only refusals or timeouts and a fresh signed HTTPS offer. A healthy poll session stays on HTTPS. A reconnect within five minutes uses the observed fallback again. A later reconnect tries WSS first. Migration [0445](../../web/lib/db/migrations/0445_stage_d_delivery_nonces.sql) records single-use request proofs. One nonce owns the held receive, and an authenticated replacement can supersede it after a network interruption. Replies and heartbeat requests run independently of the receive.
+
 ## Process flows
 
 The live host prefers WSS and can switch to HTTPS after authenticated same-origin negotiation establishes an upgrade-only refusal. It keeps one receive outstanding during execution. Both modes prioritize cancellation, human input and receipts over bulk traffic. A reconnect first reconciles the committed command ID and payload digest, then resumes events and acknowledges contiguous progress. Byte ranges use a bounded data lane under the applicable authorization and integrity contract.

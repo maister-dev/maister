@@ -1,0 +1,260 @@
+import type { KeyObject } from "node:crypto";
+import type {
+  DeliveryRequest,
+  ExecutionDeliveryScope,
+} from "../../../runtime/execution-host-http-proof";
+import type {
+  ExecutionHostReadReply,
+  ExecutionHostReadResult,
+} from "../../../runtime/execution-host-reads";
+
+import { randomUUID } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
+
+import pino from "pino";
+import { z } from "zod";
+
+import {
+  deliveryAuthorization,
+  deliveryRequestPaths,
+} from "../../../runtime/execution-host-http-proof";
+import { readCommand } from "../../../runtime/execution-host-reads";
+
+import {
+  ConnectorRequestError,
+  ConnectorTlsError,
+  isConnectorCertificateError,
+} from "./enrollment";
+import { privateRead } from "./read-dispatch";
+
+const log = pino({ name: "execution-host-https-poll" });
+const maxBatchBytes = 2 * 1024 * 1024;
+const receiveSchema = z.strictObject({
+  pollNonce: z.uuid(),
+  frames: z.array(z.unknown()).max(32),
+});
+const errorSchema = z.object({
+  reason: z.string().regex(/^[a-z0-9_]{1,128}$/u),
+});
+
+class PollNetworkError extends Error {}
+
+async function bodyWithinLimit(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader)
+    throw new PollNetworkError("HTTPS delivery returned an empty body");
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (bytes > maxBatchBytes) {
+        await reader.cancel();
+        throw new Error("HTTPS delivery batch exceeded its byte limit");
+      }
+      chunks.push(value);
+    }
+    return JSON.parse(
+      new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)),
+    );
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export async function runHttpsReadChannel(
+  input: Readonly<{
+    origin: string;
+    scope: ExecutionDeliveryScope;
+    privateKey: KeyObject;
+    serverTime: string;
+    heartbeatInterval: number;
+    effectiveOperations: readonly string[];
+    signal: AbortSignal;
+  }>,
+): Promise<void> {
+  const { origin, scope, privateKey } = input;
+  const started = performance.now();
+  const serverEpoch = Date.parse(input.serverTime);
+  const close = new AbortController();
+  const signal = AbortSignal.any([input.signal, close.signal]);
+  const running = new Set<Promise<void>>();
+  let previousPollNonce: string | undefined;
+  let failure: unknown;
+
+  async function post(
+    request: DeliveryRequest,
+    body: unknown,
+  ): Promise<unknown> {
+    const authorization = deliveryAuthorization(
+      scope,
+      request,
+      serverEpoch + performance.now() - started,
+      body,
+      privateKey,
+    );
+    try {
+      const response = await fetch(
+        new URL(deliveryRequestPaths[request], origin),
+        {
+          method: "POST",
+          redirect: "manual",
+          headers: { authorization, "content-type": "application/json" },
+          signal: AbortSignal.any([
+            signal,
+            AbortSignal.timeout(request === "receive" ? 32_000 : 5000),
+          ]),
+          body: JSON.stringify(body),
+        },
+      );
+      if (request === "send" && response.status === 204) return null;
+      const result = await bodyWithinLimit(response);
+      if (response.ok) return result;
+      const problem = errorSchema.safeParse(result);
+      throw new ConnectorRequestError(
+        response.status,
+        problem.success ? problem.data.reason : undefined,
+        request,
+      );
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (isConnectorCertificateError(error))
+        throw new ConnectorTlsError(
+          `HTTPS delivery TLS certificate validation failed for ${origin}`,
+        );
+      if (
+        error instanceof TypeError ||
+        (error instanceof Error && error.name === "TimeoutError")
+      )
+        throw new PollNetworkError(
+          `HTTPS delivery ${request} timed out or disconnected`,
+        );
+      throw error;
+    }
+  }
+
+  async function send(
+    frames: readonly ExecutionHostReadReply[],
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await post("send", { ...scope, frames });
+        return;
+      } catch (error) {
+        if (
+          !(error instanceof PollNetworkError) ||
+          attempt >= 2 ||
+          signal.aborted
+        )
+          throw error;
+        log.warn(
+          { attempt, sessionId: scope.sessionId },
+          "retrying HTTPS delivery reply",
+        );
+        await setTimeout(250, undefined, { signal });
+      }
+    }
+  }
+
+  function streamFailure(error: unknown): void {
+    if (!failure && !signal.aborted) failure = error;
+    close.abort();
+  }
+
+  const heartbeat = (async () => {
+    while (!signal.aborted) {
+      await setTimeout(input.heartbeatInterval, undefined, { signal });
+      await send([]);
+    }
+  })().catch(streamFailure);
+
+  async function execute(frame: unknown): Promise<void> {
+    const command = readCommand(frame);
+    if (
+      command.sessionId !== scope.sessionId ||
+      command.generation !== scope.generation ||
+      !input.effectiveOperations.includes(command.payload.operation)
+    )
+      throw new Error("HTTPS read escaped the negotiated session");
+    let result: ExecutionHostReadResult;
+    try {
+      result = await privateRead(command.payload, signal);
+    } catch (error) {
+      log.warn(
+        {
+          operation: command.payload.operation,
+          errorType: error instanceof Error ? error.name : "unknown",
+        },
+        "HTTPS workload read failed",
+      );
+      result = {
+        status: 502,
+        body: {
+          reason: "workload_read_failed",
+          message: "The private workload read failed",
+        },
+      };
+    }
+    if (signal.aborted) return;
+    await send([
+      {
+        kind: "reply",
+        ...scope,
+        correlationId: command.correlationId,
+        payload: { operation: command.payload.operation, result },
+      },
+    ]);
+  }
+
+  try {
+    let failedReceives = 0;
+    while (!signal.aborted) {
+      const pollNonce = randomUUID();
+      const request = {
+        ...scope,
+        pollNonce,
+        ...(previousPollNonce ? { previousPollNonce } : {}),
+      };
+      previousPollNonce = pollNonce;
+      let batch: unknown;
+      try {
+        batch = await post("receive", request);
+      } catch (error) {
+        if (
+          !(error instanceof PollNetworkError) ||
+          signal.aborted ||
+          ++failedReceives > 2
+        )
+          throw error;
+        log.warn(
+          { failedReceives, sessionId: scope.sessionId },
+          "rearming HTTPS receive after a network interruption",
+        );
+        await setTimeout(250, undefined, { signal });
+        continue;
+      }
+      const response = receiveSchema.safeParse(batch);
+      if (!response.success || response.data.pollNonce !== pollNonce)
+        throw new Error("HTTPS receive returned a different poll identity");
+      previousPollNonce = undefined;
+      failedReceives = 0;
+      if (running.size + response.data.frames.length > 32)
+        throw new Error("HTTPS read capacity exceeded");
+      for (const frame of response.data.frames) {
+        const work = execute(frame)
+          .catch(streamFailure)
+          .finally(() => running.delete(work));
+        running.add(work);
+      }
+    }
+  } catch (error) {
+    if (!signal.aborted && !failure) failure = error;
+  } finally {
+    close.abort();
+    await heartbeat;
+    await Promise.all(running);
+  }
+  if (failure) throw failure;
+}

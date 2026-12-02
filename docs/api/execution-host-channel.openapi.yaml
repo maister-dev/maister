@@ -556,7 +556,7 @@ paths:
       operationId: stageDHostReceive
       summary: Hold one authenticated receive per generation
       security:
-        - MachineProof: []
+        - DeliveryProof: []
       requestBody:
         required: true
         content:
@@ -637,7 +637,7 @@ paths:
       operationId: stageDHostSend
       summary: Submit current-generation replies, receipts, events and ACK confirmations
       security:
-        - MachineProof: []
+        - DeliveryProof: []
       requestBody:
         required: true
         content:
@@ -940,6 +940,17 @@ components:
       type: http
       scheme: bearer
       bearerFormat: One short-lived MAIster session offer for socket attachment
+    DeliveryProof:
+      type: http
+      scheme: bearer
+      bearerFormat: Signed MAIster delivery request
+      description: >
+        Send ehs1.<sessionId>.<generation>.<nonce>.<serverTimeMs>.<signature>.
+        The active delivery key signs the UTF-8 JSON array
+        ["maister-execution-host-delivery-proof-v1","POST",path,sessionId,
+        generation,nonce,serverTimeMs,sha256BodyHex]. Use RFC 8785 canonical JSON
+        for the body digest and a fresh UUID nonce for each attempt. Timestamp
+        is a decimal Unix millisecond string within 30 seconds of Web time.
   schemas:
     EventAck:
       type: object
@@ -1561,6 +1572,18 @@ components:
           type: integer
           minimum: 0
           maximum: 1024
+        transportFallback:
+          type: object
+          additionalProperties: false
+          required: [reason]
+          properties:
+            reason:
+              type: string
+              enum: [upgrade_unavailable_observed]
+            observedStatus:
+              type: integer
+              minimum: 100
+              maximum: 599
         observationId:
           type: string
           minLength: 1
@@ -2039,6 +2062,11 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+        previousPollNonce:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The previous held poll that this request replaces after a network interruption.
     ReceiveResponse:
       type: object
       additionalProperties: false
@@ -2055,16 +2083,24 @@ components:
           maxItems: 32
           items:
             $ref: "#/components/schemas/ToHostFrame"
-          minItems: 1
     SendRequest:
       type: object
       additionalProperties: false
       required:
+        - sessionId
+        - generation
         - frames
       properties:
+        sessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        generation:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
         frames:
           type: array
           maxItems: 64
+          description: An empty batch renews the delivery lease.
           items:
             $ref: "#/components/schemas/ToWebFrame"
-          minItems: 1

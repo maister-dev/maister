@@ -58,7 +58,7 @@ type Proof = z.infer<typeof enrollmentProofInput>;
 
 export class EnrollmentProblem extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 409 | 429,
+    readonly status: 400 | 401 | 403 | 409 | 429 | 503,
     readonly reason: string,
     message: string,
   ) {

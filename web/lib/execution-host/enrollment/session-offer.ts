@@ -57,6 +57,12 @@ const executionHostHello = z.strictObject({
     .max(128)
     .refine((values) => new Set(values).size === values.length),
   ownerSlots: z.number().int().min(0).max(1024),
+  transportFallback: z
+    .strictObject({
+      reason: z.literal("upgrade_unavailable_observed"),
+      observedStatus: z.number().int().min(100).max(599).optional(),
+    })
+    .optional(),
   supervisor: z
     .strictObject({
       release: summary,
@@ -115,6 +121,12 @@ export async function prepareSessionOffer(
         "Complete credential rotation before connecting",
       );
     const { hello, mode } = input;
+    if ((mode === "httpsPoll") !== Boolean(hello.transportFallback))
+      throw new EnrollmentProblem(
+        400,
+        "invalid_transport_observation",
+        "HTTPS polling requires an observed WebSocket Upgrade refusal",
+      );
     if (hello.instanceId !== scope.instanceId)
       throw new EnrollmentProblem(
         403,
@@ -150,6 +162,7 @@ export async function prepareSessionOffer(
         backend: hello.backend,
         daemonEnvironment: hello.daemonEnvironment,
         executionEnvironment: hello.executionEnvironment,
+        transportFallback: hello.transportFallback,
         ...(wireVersion === undefined
           ? { incompatibility: "incompatible_wire_version" }
           : {}),
@@ -210,12 +223,9 @@ export async function prepareSessionOffer(
       hello,
       helloDigest,
       wireVersion,
-      effectiveOperations:
-        mode === "wss"
-          ? executionHostReadOperations.filter((operation) =>
-              hello.capabilities.includes(operation),
-            )
-          : [],
+      effectiveOperations: executionHostReadOperations.filter((operation) =>
+        hello.capabilities.includes(operation),
+      ),
       attachmentId: null,
       gatewayId: null,
       expiresAt: new Date(now.getTime() + offerLifetimeMs),

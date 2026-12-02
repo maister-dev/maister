@@ -3460,6 +3460,19 @@ export const executionHostSessionOffers = pgTable(
   }),
 );
 
+export const executionHostDeliveryNonces = pgTable(
+  "execution_host_delivery_nonces",
+  {
+    sessionId: text("session_id").notNull(),
+    nonce: text("nonce").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    id: primaryKey({ columns: [t.sessionId, t.nonce] }),
+    expiry: index("execution_host_delivery_nonces_expiry_idx").on(t.expiresAt),
+  }),
+);
+
 export const executionHostReadRelays = pgTable(
   "execution_host_read_relays",
   {

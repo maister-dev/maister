@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Db } from "@/lib/execution-host/db";
 import type {
-  ActiveWssLease,
+  ActiveDeliveryLease,
   WssAttachment,
 } from "@/lib/execution-host/enrollment/session-lease";
 import type { Client } from "pg";
@@ -29,7 +29,7 @@ import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import {
   attachWssOffer,
   closeWssAttachment,
-  readActiveWssLease,
+  readActiveDeliveryLease,
   renewWssAttachment,
   wssAttachmentStatus,
 } from "@/lib/execution-host/enrollment/session-lease";
@@ -184,7 +184,7 @@ export function createExecutionHostWssGateway(
           throw new Error(
             "Execution host reply did not match the dispatched read",
           );
-        const authority = await readActiveWssLease(db, attachment.hostId);
+        const authority = await readActiveDeliveryLease(db, attachment.hostId);
         if (pending.get(frame.correlationId) !== waiting) return;
         pending.delete(frame.correlationId);
         clearTimeout(waiting.deadline);
@@ -239,7 +239,7 @@ export function createExecutionHostWssGateway(
   }
 
   async function readLocal(
-    lease: ActiveWssLease,
+    lease: ActiveDeliveryLease,
     request: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
     if (draining)
@@ -322,11 +322,11 @@ export function createExecutionHostWssGateway(
         "execution_host_gateway_draining",
         "Execution host gateway is shutting down",
       );
-    const lease = await readActiveWssLease(db, hostId);
+    const lease = await readActiveDeliveryLease(db, hostId);
     if (!lease)
       throw unavailable(
         "execution_host_gateway_unavailable",
-        "The host has no live WSS read channel",
+        "The host has no live read channel",
       );
     if (!lease.effectiveOperations.includes(request.operation))
       throw unavailable(
@@ -413,5 +413,5 @@ export function createExecutionHostWssGateway(
       for (const socket of connections) socket.destroy();
     }
   }
-  return { upgrade, shutdown, read };
+  return { upgrade, shutdown, read, subscribeReceive: relay.subscribeReceive };
 }

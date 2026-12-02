@@ -13,6 +13,10 @@ export type ExecutionHostDescriptor = Readonly<{
   capabilities?: readonly string[];
   daemonEnvironment?: ExecutionHostEnvironment;
   executionEnvironment?: ExecutionHostEnvironment;
+  transportFallback?: Readonly<{
+    reason: "upgrade_unavailable_observed";
+    observedStatus?: number;
+  }>;
   source: "direct" | "enrolled";
   incompatibility?:
     "incompatible_wire_version" | "required_profile_unsupported";

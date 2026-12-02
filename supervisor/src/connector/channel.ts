@@ -1,5 +1,9 @@
 import type { MachineCredentialScope } from "../../../runtime/execution-host-enrollment";
-import type { ExecutionHostHello } from "../../../runtime/execution-host-hello";
+import type {
+  ExecutionHostFallback,
+  ExecutionHostHello,
+  ExecutionHostMode,
+} from "../../../runtime/execution-host-hello";
 
 import {
   createHash,
@@ -21,6 +25,7 @@ import {
   machineProofAuthorization,
 } from "../../../runtime/execution-host-enrollment";
 import {
+  executionHostModes,
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../runtime/execution-host-hello";
@@ -37,6 +42,7 @@ import {
   workloadIdentity,
 } from "./enrollment";
 import { observeProcessEnvironment } from "./environment";
+import { runHttpsReadChannel } from "./poll-channel";
 import { bindWorkloadReads } from "./read-dispatch";
 import { connectorDirectory, readConnectorState } from "./state";
 
@@ -44,7 +50,7 @@ const log = pino({ name: "execution-host-connector" });
 const controlProtocol = "maister.execution-host.v1";
 const offerShape = z.strictObject({
   kind: z.literal("offer"),
-  mode: z.literal("wss"),
+  mode: z.enum(executionHostModes),
   offerId: z.uuid(),
   expiresAt: z.iso.datetime(),
   negotiatedWireVersion: z.number().int(),
@@ -54,11 +60,35 @@ const activeShape = z.strictObject({
   kind: z.literal("active"),
   sessionId: z.uuid(),
   generation: z.string().regex(/^[1-9][0-9]{0,18}$/u),
-  activeMode: z.literal("wss"),
+  activeMode: z.enum(executionHostModes),
   negotiatedWireVersion: z.number().int(),
   effectiveOperations: z.array(z.string()).max(128),
   heartbeatInterval: z.number().int().positive(),
   serverTime: z.iso.datetime(),
+});
+
+class WssUpgradeUnavailable extends Error {
+  constructor(readonly status?: number) {
+    super(
+      status
+        ? `WebSocket Upgrade refused (HTTP ${status})`
+        : "WebSocket Upgrade timed out",
+    );
+  }
+}
+
+const proxyRefusals = new Set([200, 400, 403, 404, 405, 426, 501]);
+const authoritativeRefusals = new Set([
+  "credential_revoked",
+  "host_owner_inactive",
+  "instance_mismatch",
+  "incompatible_wire_version",
+  "duplicate_host_connection",
+  "duplicate_socket_attachment",
+]);
+const pollHoldDownMs = 5 * 60_000;
+const upgradeFailure = z.object({
+  reason: z.string().regex(/^[a-z0-9_]{1,128}$/u),
 });
 
 async function signedSessionRequest(
@@ -126,7 +156,7 @@ async function connectSocket(
   const socket = new WebSocket(url, controlProtocol, {
     agent,
     headers: { authorization: `Bearer eho1.${offerId}` },
-    handshakeTimeout: 5000,
+    handshakeTimeout: 4500,
     perMessageDeflate: false,
     maxPayload: 1024 * 1024,
     followRedirects: false,
@@ -161,13 +191,38 @@ async function connectSocket(
         reject(new Error("Gateway closed the WSS attachment during upgrade")),
       );
       socket.once("unexpected-response", (request, response) => {
-        response.destroy();
-        request.destroy();
-        reject(
-          new Error(
-            `WebSocket Upgrade refused (HTTP ${response.statusCode ?? 0})`,
-          ),
-        );
+        const status = response.statusCode ?? 0;
+        const classify = (text: string): void => {
+          let reason: string | undefined;
+          try {
+            const parsed = upgradeFailure.safeParse(JSON.parse(text));
+            if (parsed.success) reason = parsed.data.reason;
+          } catch {
+            // Intercepting proxies can return plain text or HTML.
+          }
+          if (
+            proxyRefusals.has(status) &&
+            (!reason || !authoritativeRefusals.has(reason))
+          )
+            reject(new WssUpgradeUnavailable(status));
+          else reject(new ConnectorRequestError(status, reason, "upgrade"));
+          request.destroy();
+        };
+        let text = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => {
+          text += chunk;
+          if (Buffer.byteLength(text) > 4096) {
+            classify("");
+            response.destroy();
+          }
+        });
+        response.once("end", () => classify(text));
+        response.once("error", reject);
+        response.setTimeout(750, () => {
+          classify("");
+          response.destroy();
+        });
       });
     });
     return { socket, closed, attachmentId };
@@ -177,7 +232,36 @@ async function connectSocket(
       throw new ConnectorTlsError(
         `WebSocket TLS certificate validation failed for ${origin}`,
       );
+    if (
+      error instanceof Error &&
+      error.message === "Opening handshake has timed out"
+    )
+      throw new WssUpgradeUnavailable();
     throw error;
+  }
+}
+
+async function preferredSocket(
+  origin: string,
+  offerId: string,
+  signal: AbortSignal,
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await connectSocket(origin, offerId, signal);
+    } catch (error) {
+      if (
+        !(error instanceof WssUpgradeUnavailable) ||
+        attempt >= 3 ||
+        signal.aborted
+      )
+        throw error;
+      log.warn(
+        { attempt, httpStatus: error.status },
+        "retrying WebSocket Upgrade",
+      );
+      await setTimeout(150 + Math.random() * 200, undefined, { signal });
+    }
   }
 }
 
@@ -190,6 +274,8 @@ export async function runConnectorChannel(): Promise<void> {
   const packageRelease = readInstalledSupervisorRelease();
   const daemonEnvironment = await observeProcessEnvironment();
   let failures = 0;
+  let fallback:
+    { observation: ExecutionHostFallback; probeAfter: number } | undefined;
   try {
     while (!stop.signal.aborted) {
       const state = await readConnectorState(directory);
@@ -236,27 +322,67 @@ export async function runConnectorChannel(): Promise<void> {
               }
             : {}),
         };
-        const mode = "wss";
-        const offer = offerShape.parse(
-          await signedSessionRequest(
-            enrollment.origin,
-            scope,
-            enrollment.privateKey,
-            { kind: "offer", mode, hello },
-            helloOfferDigest(mode, hello),
-          ),
+        const prepare = async (
+          mode: ExecutionHostMode,
+          candidate: ExecutionHostHello,
+        ) => {
+          const offer = offerShape.parse(
+            await signedSessionRequest(
+              enrollment.origin,
+              scope,
+              enrollment.privateKey,
+              { kind: "offer", mode, hello: candidate },
+              helloOfferDigest(mode, candidate),
+            ),
+          );
+          if (offer.mode !== mode)
+            throw new Error("Session offer changed its transport");
+          return offer;
+        };
+        let mode: ExecutionHostMode =
+          fallback && performance.now() < fallback.probeAfter
+            ? "httpsPoll"
+            : "wss";
+        let offer = await prepare(
+          mode,
+          mode === "httpsPoll" && fallback
+            ? { ...hello, transportFallback: fallback.observation }
+            : hello,
         );
-        const connection = await connectSocket(
-          enrollment.origin,
-          offer.offerId,
-          stop.signal,
-        );
+        let connection: Awaited<ReturnType<typeof preferredSocket>> | undefined;
+        if (mode === "wss") {
+          try {
+            connection = await preferredSocket(
+              enrollment.origin,
+              offer.offerId,
+              stop.signal,
+            );
+            fallback = undefined;
+          } catch (error) {
+            if (!(error instanceof WssUpgradeUnavailable)) throw error;
+            mode = "httpsPoll";
+            const observation: ExecutionHostFallback = {
+              reason: "upgrade_unavailable_observed",
+              ...(error.status === undefined
+                ? {}
+                : { observedStatus: error.status }),
+            };
+            fallback = {
+              observation,
+              probeAfter: performance.now() + pollHoldDownMs,
+            };
+            offer = await prepare(mode, {
+              ...hello,
+              transportFallback: observation,
+            });
+          }
+        }
         try {
-          const { publicKey } = generateKeyPairSync("ed25519");
+          const { publicKey, privateKey } = generateKeyPairSync("ed25519");
           const activation = {
             kind: "activate",
             offerId: offer.offerId,
-            attachmentId: connection.attachmentId,
+            ...(connection ? { attachmentId: connection.attachmentId } : {}),
             successorPublicKey: publicKey
               .export({ type: "spki", format: "der" })
               .toString("base64url"),
@@ -269,8 +395,13 @@ export async function runConnectorChannel(): Promise<void> {
             createHash("sha256")
               .update(canonicalCommandJson(activation))
               .digest("hex"),
-          ).then((value) => activeShape.parse(value));
-          bindWorkloadReads(connection.socket, ready);
+          ).then((value) => {
+            const active = activeShape.parse(value);
+            if (active.activeMode !== mode)
+              throw new Error("Session activation changed its transport");
+            return active;
+          });
+          if (connection) bindWorkloadReads(connection.socket, ready);
           const active = await ready;
           log.info(
             {
@@ -282,9 +413,22 @@ export async function runConnectorChannel(): Promise<void> {
             "execution host connected",
           );
           failures = 0;
-          await connection.closed;
+          if (connection) await connection.closed;
+          else
+            await runHttpsReadChannel({
+              origin: enrollment.origin,
+              scope: {
+                sessionId: active.sessionId,
+                generation: active.generation,
+              },
+              privateKey,
+              serverTime: active.serverTime,
+              heartbeatInterval: active.heartbeatInterval,
+              effectiveOperations: active.effectiveOperations,
+              signal: stop.signal,
+            });
         } finally {
-          connection.socket.terminate();
+          connection?.socket.terminate();
         }
       } catch (error) {
         if (stop.signal.aborted) return;

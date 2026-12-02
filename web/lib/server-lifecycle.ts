@@ -19,6 +19,10 @@ export type ApplicationLifecycle = Readonly<{
     hostId: string,
     request: ExecutionHostRead,
   ) => Promise<ExecutionHostReadResult>;
+  subscribeExecutionHostReceive?: (
+    gatewayId: string,
+    wake: () => void,
+  ) => () => void;
 }>;
 
 // Next bundles instrumentation separately from the production server entrypoint.

@@ -58,6 +58,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await import("@/app/api/execution-host/v1/credentials/unpair/route");
   const { POST: sessions } =
     await import("@/app/api/execution-host/v1/sessions/route");
+  const { POST: receive } =
+    await import("@/app/api/execution-host/v1/receive/route");
+  const { POST: sendFrames } =
+    await import("@/app/api/execution-host/v1/send/route");
   const { createExecutionHostWssGateway } =
     await import("@/lib/execution-host/transports/wss-gateway");
   const origin = "https://maister.example.test";
@@ -117,6 +121,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const redemptionStatuses: number[] = [];
     const confirmationStatuses: number[] = [];
     const unpairStatuses: number[] = [];
+    let blockUpgrade = false;
+    let blockedUpgrades = 0;
     const tls = httpsServer(
       { cert: await readFile(certFile), key: await readFile(keyFile) },
       (request, response) => {
@@ -130,6 +136,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           const isUnpair =
             request.url === "/api/execution-host/v1/credentials/unpair";
           const isSession = request.url === "/api/execution-host/v1/sessions";
+          const isReceive = request.url === "/api/execution-host/v1/receive";
+          const isSend = request.url === "/api/execution-host/v1/send";
           const handler = isEnrollment
             ? enroll
             : isRotation
@@ -138,7 +146,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
                 ? unpair
                 : isSession
                   ? sessions
-                  : challenge;
+                  : isReceive
+                    ? receive
+                    : isSend
+                      ? sendFrames
+                      : challenge;
+          const disconnected = new AbortController();
+          response.once("close", () => disconnected.abort());
           const reply = await handler(
             new Request(origin + request.url, {
               method: "POST",
@@ -149,6 +163,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
                   : {}),
               },
               body,
+              signal: disconnected.signal,
             }),
           );
           if (isEnrollment) {
@@ -179,10 +194,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         })().catch((error: Error) => response.destroy(error));
       },
     );
-    tls.on(
-      "upgrade",
-      (request, socket, head) => void gateway.upgrade(request, socket, head),
-    );
+    tls.on("upgrade", (request, socket, head) => {
+      if (blockUpgrade) {
+        blockedUpgrades++;
+        socket.end(
+          "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 22\r\n\r\nUpgrade blocked here.\n",
+        );
+        return;
+      }
+      void gateway.upgrade(request, socket, head);
+    });
     servers.push(tls);
     const tlsPort = await listenLoopback(tls);
     const proxy = httpServer();
@@ -266,7 +287,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             NODE_USE_ENV_PROXY: "1",
             NODE_EXTRA_CA_CERTS: trusted,
           },
-          timeout: 30_000,
+          timeout: args[0] === "start-connector" ? 45_000 : 30_000,
         },
       );
       child.child.stdin?.end(
@@ -348,6 +369,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       quiesce: () => {},
       drain: requestingGateway.shutdown,
       readExecutionHost: requestingGateway.read,
+      subscribeExecutionHostReceive: requestingGateway.subscribeReceive,
     });
     const probe = await diagnostics(
       new Request(
@@ -395,6 +417,42 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       slots: 2,
       hostId: receipt.hostId,
     });
+    blockUpgrade = true;
+    for (const socket of sockets) socket.destroy();
+    await vi.waitFor(
+      async () => {
+        expect(await activeLease()).toEqual([
+          { generation: "3", credential_generation: "2", mode: "httpsPoll" },
+        ]);
+      },
+      { timeout: 12000, interval: 100 },
+    );
+    expect(blockedUpgrades).toBe(3);
+    const observed = await database.pool.query(
+      "SELECT descriptor->'transportFallback' AS fallback FROM execution_host_observations WHERE host_id=$1",
+      [receipt.hostId],
+    );
+    expect(observed.rows).toEqual([
+      {
+        fallback: {
+          reason: "upgrade_unavailable_observed",
+          observedStatus: 403,
+        },
+      },
+    ]);
+    const dispatchedAt = performance.now();
+    const polled = await diagnostics(
+      new Request(
+        origin +
+          "/api/admin/execution-hosts/" +
+          receipt.hostId +
+          "/diagnostics?refresh=1",
+      ),
+      { params: Promise.resolve({ id: receipt.hostId }) },
+    );
+    expect(polled.status).toBe(200);
+    expect(performance.now() - dispatchedAt).toBeLessThan(2000);
+    expect(await polled.json()).toEqual({ host: hostKey, probe: "fresh" });
     holdDiagnostics = true;
     const heldRead = diagnostics(
       new Request(
@@ -406,6 +464,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       { params: Promise.resolve({ id: receipt.hostId }) },
     );
     await heldDiagnostic;
+    await vi.waitFor(async () => {
+      const heldPoll = await database.pool.query(
+        "SELECT poll_nonce FROM execution_host_delivery WHERE host_id=$1",
+        [receipt.hostId],
+      );
+      expect(heldPoll.rows[0]?.poll_nonce).toBeTruthy();
+    });
     expect(JSON.parse((await run(["unpair"], certFile)).stdout)).toEqual({
       kind: "unpaired",
     });
@@ -425,7 +490,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         )
       ).rows,
     ).toEqual([{ revoked: true }]);
-    const serviceOutput = await service;
+    const serviceOutput = await service.catch(
+      (failure: { stderr?: string; stdout?: string }) => {
+        expect(failure.stderr).toContain("credential_revoked");
+        return failure;
+      },
+    );
     expect(serviceOutput.stdout).toContain("execution host connected");
     expect(await activeLease()).toEqual([]);
   } finally {

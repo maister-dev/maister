@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Client } from "pg";
 import type { Db } from "@/lib/execution-host/db";
-import type { ActiveWssLease } from "@/lib/execution-host/enrollment/session-lease";
+import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -20,11 +20,13 @@ import {
   executionHostReadRelays,
 } from "@/lib/db/schema";
 import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
-import { readActiveWssLease } from "@/lib/execution-host/enrollment/session-lease";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { MaisterError } from "@/lib/errors";
 
 const log = pino({ name: "execution-host-read-relay" });
-const wakeChannel = "maister_execution_host_read_relay";
+export const EXECUTION_HOST_READ_WAKE_CHANNEL =
+  "maister_execution_host_read_relay";
+const wakeChannel = EXECUTION_HOST_READ_WAKE_CHANNEL;
 const relayPumpIntervalMs = 1000;
 const maxInFlight = 16;
 type ReadRelay = typeof executionHostReadRelays.$inferSelect;
@@ -36,9 +38,9 @@ function refusal(reason: string, message: string): MaisterError {
 }
 
 function matches(
-  current: ActiveWssLease | undefined,
+  current: ActiveDeliveryLease | undefined,
   expected: { sessionId: string; generation: bigint },
-): current is ActiveWssLease {
+): current is ActiveDeliveryLease {
   return (
     !!current &&
     current.sessionId === expected.sessionId &&
@@ -51,7 +53,7 @@ export function createWssReadRelay(
     db: Db;
     gatewayId: string;
     readLocal: (
-      lease: ActiveWssLease,
+      lease: ActiveDeliveryLease,
       request: ExecutionHostRead,
     ) => Promise<ExecutionHostReadResult>;
     createListener?: () => Client;
@@ -61,6 +63,7 @@ export function createWssReadRelay(
   const pending = new Set<Promise<void>>();
   const requests = new Set<Promise<ExecutionHostReadResult>>();
   const waiters = new Set<() => void>();
+  const receiveWaiters = new Map<string, Set<() => void>>();
   let wakeVersion = 0;
   let scan: Promise<void> | undefined;
   let listener: Client | undefined;
@@ -111,7 +114,7 @@ export function createWssReadRelay(
 
   async function handle(row: ReadRelay): Promise<void> {
     try {
-      const lease = await readActiveWssLease(db, row.hostId);
+      const lease = await readActiveDeliveryLease(db, row.hostId);
       if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
         await report(row, null);
         return;
@@ -214,10 +217,12 @@ export function createWssReadRelay(
     client.on("error", lost);
     client.on("end", lost);
     client.on("notification", (hint) => {
-      if (hint.channel === wakeChannel && hint.payload === gatewayId) {
+      if (hint.channel !== wakeChannel || !hint.payload) return;
+      if (hint.payload === gatewayId) {
         wake();
         pump();
       }
+      for (const notify of receiveWaiters.get(hint.payload) ?? []) notify();
     });
     try {
       await client.connect();
@@ -255,7 +260,7 @@ export function createWssReadRelay(
 
   async function readAcrossGateways(
     hostId: string,
-    scope: ActiveWssLease,
+    scope: ActiveDeliveryLease,
     read: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
     if (stopping)
@@ -272,7 +277,7 @@ export function createWssReadRelay(
         .from(executionHostEnrollments)
         .where(eq(executionHostEnrollments.hostId, hostId))
         .for("update");
-      const current = await readActiveWssLease(tx, hostId);
+      const current = await readActiveDeliveryLease(tx, hostId);
       if (!matches(current, scope) || current.gatewayId !== scope.gatewayId)
         throw refusal(
           "execution_host_lease_changed",
@@ -336,7 +341,7 @@ export function createWssReadRelay(
             "The socket owner could not complete the execution host read",
           );
         if (row.state === "done" && row.result) {
-          const current = await readActiveWssLease(db, hostId);
+          const current = await readActiveDeliveryLease(db, hostId);
           if (matches(current, scope) && current.gatewayId === scope.gatewayId)
             return row.result;
           throw refusal(
@@ -364,7 +369,7 @@ export function createWssReadRelay(
 
   function request(
     hostId: string,
-    scope: ActiveWssLease,
+    scope: ActiveDeliveryLease,
     read: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
     const active = readAcrossGateways(hostId, scope, read).finally(() =>
@@ -377,6 +382,8 @@ export function createWssReadRelay(
   async function shutdown(): Promise<void> {
     stopping = true;
     wake();
+    for (const subscribers of receiveWaiters.values())
+      for (const notify of subscribers) notify();
     clearInterval(timer);
     const connected = listener;
     listener = undefined;
@@ -386,5 +393,14 @@ export function createWssReadRelay(
     await Promise.all(pending);
     await Promise.allSettled(requests);
   }
-  return { request, shutdown };
+  function subscribeReceive(gateway: string, notify: () => void): () => void {
+    const watchers = receiveWaiters.get(gateway) ?? new Set<() => void>();
+    watchers.add(notify);
+    receiveWaiters.set(gateway, watchers);
+    return () => {
+      watchers.delete(notify);
+      if (watchers.size === 0) receiveWaiters.delete(gateway);
+    };
+  }
+  return { request, shutdown, subscribeReceive };
 }

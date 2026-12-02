@@ -19,7 +19,7 @@ const log = pino({ name: "execution-host-read-dispatch" });
 const maxReads = 16;
 const maxBodyBytes = HOST_CONTROL_MAX_BYTES - 4096;
 
-function privateRead(
+export function privateRead(
   request: ExecutionHostRead,
   connection: AbortSignal,
 ): Promise<ExecutionHostReadResult> {

@@ -1980,6 +1980,17 @@ table execution_host_delivery {
   }
 }
 
+table execution_host_delivery_nonces {
+  session_id text [not null]
+  nonce text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (session_id, nonce) [pk]
+    expires_at [name: 'execution_host_delivery_nonces_expiry_idx']
+  }
+}
+
 table execution_host_enrollments {
   host_id text [pk, not null]
   instance_id text [not null]

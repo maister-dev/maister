@@ -8,7 +8,7 @@ import {
 import { credentialScope } from "@/lib/execution-host/enrollment/proof";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import {
-  activateWssSession,
+  activateDeliverySession,
   sessionActivateInput,
 } from "@/lib/execution-host/enrollment/session-lease";
 import {
@@ -34,7 +34,7 @@ export async function POST(request: Request): Promise<Response> {
       );
     if (input.data.kind === "activate")
       return enrollmentJson(
-        await activateWssSession(getDb(), scope, input.data),
+        await activateDeliverySession(getDb(), scope, input.data),
         200,
       );
     const result = await prepareSessionOffer(getDb(), scope, input.data);

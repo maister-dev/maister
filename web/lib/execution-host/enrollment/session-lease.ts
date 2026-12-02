@@ -27,10 +27,12 @@ import { EnrollmentProblem } from "./redemption";
 
 export const HOST_CHANNEL_LEASE_MS = 15_000;
 const heartbeatInterval = 5000;
+export const httpsPollGatewayId = (hostId: string): string =>
+  `https-poll:${hostId}`;
 export const sessionActivateInput = z.strictObject({
   kind: z.literal("activate"),
   offerId: z.uuid(),
-  attachmentId: z.uuid(),
+  attachmentId: z.uuid().optional(),
   successorPublicKey: z.string().regex(/^[A-Za-z0-9_-]{59}$/u),
   ...machineChallengeProofFields,
 });
@@ -136,7 +138,7 @@ function activeReply(lease: Delivery, now: Date) {
     kind: "active",
     sessionId: lease.sessionId,
     generation: lease.generation.toString(),
-    activeMode: "wss",
+    activeMode: lease.mode,
     negotiatedWireVersion: lease.wireVersion,
     effectiveOperations: lease.effectiveOperations,
     heartbeatInterval,
@@ -144,7 +146,7 @@ function activeReply(lease: Delivery, now: Date) {
   };
 }
 
-export async function activateWssSession(
+export async function activateDeliverySession(
   db: Db,
   scope: MachineCredentialScope,
   input: Activation,
@@ -162,7 +164,7 @@ export async function activateWssSession(
         kind,
         offerId,
         successorPublicKey,
-        attachmentId,
+        ...(attachmentId ? { attachmentId } : {}),
       }),
     )
     .digest("hex");
@@ -186,7 +188,7 @@ export async function activateWssSession(
       if (
         current.attemptId === input.attemptId &&
         current.attemptDigest === witness &&
-        current.attachmentId === attachmentId &&
+        current.attachmentId === (attachmentId ?? null) &&
         current.credentialGeneration === credential.generation
       )
         return activeReply(current, now);
@@ -202,15 +204,18 @@ export async function activateWssSession(
         and(
           eq(executionHostSessionOffers.id, offerId),
           eq(executionHostSessionOffers.hostId, scope.hostId),
-          eq(executionHostSessionOffers.attachmentId, attachmentId),
           eq(
             executionHostSessionOffers.credentialGeneration,
             credential.generation,
           ),
-          eq(executionHostSessionOffers.mode, "wss"),
         ),
       );
-    if (!offer?.gatewayId)
+    if (
+      !offer ||
+      (offer.mode === "wss" &&
+        (!offer.gatewayId || offer.attachmentId !== attachmentId)) ||
+      (offer.mode === "httpsPoll" && attachmentId !== undefined)
+    )
       throw leaseConflict(
         "stale_socket_attachment",
         "Attach a fresh socket before activating the session",
@@ -221,19 +226,25 @@ export async function activateWssSession(
         "Obtain a fresh session offer and socket",
       );
 
+    const gatewayId =
+      offer.mode === "httpsPoll"
+        ? httpsPollGatewayId(scope.hostId)
+        : offer.gatewayId;
+    if (!gatewayId)
+      throw new Error("Active execution host session has no gateway");
     const delivery = {
       generation: (current?.generation ?? 0n) + 1n,
       credentialGeneration: credential.generation,
       sessionId: randomUUID(),
       bootId: offer.hello.bootId,
-      gatewayId: offer.gatewayId,
-      mode: "wss" as const,
+      gatewayId,
+      mode: offer.mode,
       wireVersion: offer.wireVersion,
       effectiveOperations: offer.effectiveOperations,
       attemptId: input.attemptId,
       attemptDigest: witness,
       successorPublicKey,
-      attachmentId,
+      attachmentId: attachmentId ?? null,
       pollNonce: null,
       closedAt: null,
       lastContactAt: now,
@@ -262,6 +273,7 @@ export async function activateWssSession(
         backend: hello.backend,
         daemonEnvironment: hello.daemonEnvironment,
         executionEnvironment: hello.executionEnvironment,
+        transportFallback: hello.transportFallback,
         supportedWireVersions: hello.supportedWireVersions,
         negotiatedWireVersion: offer.wireVersion,
         capabilities: hello.capabilities,
@@ -351,25 +363,27 @@ export async function wssAttachmentStatus(
   return result?.status ?? "closed";
 }
 
-export type ActiveWssLease = Pick<
+export type ActiveDeliveryLease = Pick<
   Delivery,
   | "sessionId"
   | "generation"
   | "attachmentId"
   | "effectiveOperations"
   | "gatewayId"
+  | "mode"
 >;
 
-export async function readActiveWssLease(
+export async function readActiveDeliveryLease(
   db: Db,
   hostId: string,
-): Promise<ActiveWssLease | undefined> {
+): Promise<ActiveDeliveryLease | undefined> {
   const [lease] = await db
     .select({
       sessionId: executionHostDelivery.sessionId,
       generation: executionHostDelivery.generation,
       attachmentId: executionHostDelivery.attachmentId,
       gatewayId: executionHostDelivery.gatewayId,
+      mode: executionHostDelivery.mode,
       effectiveOperations: executionHostDelivery.effectiveOperations,
     })
     .from(executionHostDelivery)
@@ -391,7 +405,6 @@ export async function readActiveWssLease(
     .where(
       and(
         eq(executionHostDelivery.hostId, hostId),
-        eq(executionHostDelivery.mode, "wss"),
         isNull(executionHostDelivery.closedAt),
         isNull(executionHostEnrollments.credentialRevokedAt),
         eq(executionHostCredentials.state, "active"),
