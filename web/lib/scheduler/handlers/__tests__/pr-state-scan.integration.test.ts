@@ -2,7 +2,7 @@ import type { PrStateReadResult } from "@/lib/runs/pr-adapter";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -17,7 +17,11 @@ import {
 import * as schema from "@/lib/db/schema";
 import { getPrState } from "@/lib/runs/pr-adapter";
 import { runPrStateScanJob } from "@/lib/scheduler/handlers/pr-state-scan";
-import { prStateScanJobId } from "@/lib/scheduler/jobs";
+import {
+  ensureDefaultSchedulerJobs,
+  prStateScanJobId,
+  requestSchedulerJobNow,
+} from "@/lib/scheduler/jobs";
 import { runSchedulerTick } from "@/lib/scheduler/tick-service";
 import {
   startMainPostgresTestDb,
@@ -714,6 +718,294 @@ describe("runPrStateScanJob", () => {
     ).rejects.toMatchObject({ code: "PRECONDITION" });
   });
 
+  it("drains 30 due repositories within fresh lease, attempt and elapsed-time limits", async () => {
+    await seedPrProjects(30, 1);
+    const start = new Date("2026-07-01T12:00:00Z");
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    vi.stubEnv("MAISTER_SCHEDULER_TICK_INTERVAL_SECONDS", "60");
+    vi.stubEnv("MAISTER_SCHEDULER_ATTEMPT_TIMEOUT_SECONDS", "120");
+    let elapsed = 0;
+    const monotonic = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => elapsed);
+    const advance = (ms: number): void => {
+      elapsed += ms;
+      vi.setSystemTime(start.getTime() + elapsed);
+    };
+
+    const entered = Promise.withResolvers<void>();
+    const unblock = Promise.withResolvers<void>();
+    const called: number[] = [];
+    let inFlight = 0;
+    let peak = 0;
+
+    vi.mocked(getPrState).mockImplementation(async ({ prNumber }) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      called.push(prNumber);
+      try {
+        if (called.length === 1) {
+          entered.resolve();
+          await unblock.promise;
+          advance(45_000);
+        }
+        // At exactly the elapsed cap, this call completes but the next job stays due.
+        if (called.length === 26) advance(60_000);
+
+        return OPEN;
+      } finally {
+        inFlight--;
+      }
+    });
+
+    const attempts = () =>
+      db
+        .select()
+        .from(schema.schedulerJobRuns)
+        .where(eq(schema.schedulerJobRuns.jobKind, "pr_state_scan"));
+    const untouched = () =>
+      db
+        .select()
+        .from(schema.schedulerJobs)
+        .where(
+          and(
+            eq(schema.schedulerJobs.jobKind, "pr_state_scan"),
+            isNull(schema.schedulerJobs.lastFiredAt),
+          ),
+        );
+
+    try {
+      const primary = runSchedulerTick({
+        jobKind: "pr_state_scan",
+        source: "manual",
+      });
+      const overlapping = async () => {
+        await entered.promise;
+
+        try {
+          const before = await attempts();
+          const cron = await runSchedulerTick({
+            jobKind: "pr_state_scan",
+            source: "cron",
+          });
+
+          return { before, cron };
+        } finally {
+          unblock.resolve();
+        }
+      };
+      const [first, { before, cron }] = await Promise.all([
+        primary,
+        overlapping(),
+      ]);
+
+      expect(before.map((row) => row.status)).toEqual(["Running"]);
+      expect(cron.claimedCount).toBe(0);
+      expect(first).toMatchObject({
+        claimedCount: 25,
+        succeededCount: 25,
+        skippedCount: 0,
+      });
+      const firstWave = await attempts();
+      const predecessor = firstWave.find(
+        (row) => row.jobId === before[0].jobId,
+      );
+
+      expect(predecessor).toMatchObject({
+        claimedAt: start,
+        summary: { skipped: 0 },
+      });
+      const afterSlow = firstWave.filter((row) => row !== predecessor);
+
+      expect(afterSlow).toHaveLength(24);
+      expect(
+        afterSlow.every(
+          (row) =>
+            row.claimedAt.getTime() === start.getTime() + 45_000 &&
+            row.leaseExpiresAt.getTime() - row.claimedAt.getTime() === 120_000,
+        ),
+      ).toBe(true);
+      expect(await untouched()).toHaveLength(5);
+
+      const capped = await runSchedulerTick({
+        jobKind: "pr_state_scan",
+        source: "cron",
+      });
+
+      expect(capped).toMatchObject({ claimedCount: 1, succeededCount: 1 });
+      const remaining = await untouched();
+
+      expect(remaining).toHaveLength(4);
+      expect(
+        remaining.every(
+          (job) =>
+            job.nextRunAt.getTime() === start.getTime() &&
+            job.leaseExpiresAt === null,
+        ),
+      ).toBe(true);
+      const last = await runSchedulerTick({
+        jobKind: "pr_state_scan",
+        source: "cron",
+      });
+
+      expect(last).toMatchObject({ claimedCount: 4, succeededCount: 4 });
+      const finished = await attempts();
+
+      expect(finished).toHaveLength(30);
+      expect(new Set(finished.map((row) => row.jobId)).size).toBe(30);
+      expect(called).toHaveLength(30);
+      expect(new Set(called).size).toBe(30);
+      expect(peak).toBe(1);
+      const states = await db
+        .select({ state: schema.workspaces.prState })
+        .from(schema.workspaces);
+
+      expect(states.filter(({ state }) => state === "open")).toHaveLength(30);
+    } finally {
+      unblock.resolve();
+      monotonic.mockRestore();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  }, 30_000);
+
+  it("stops shared provider reads on explicit throttling and continues other job kinds", async () => {
+    const fixtures = await seedPrProjects(30, 2);
+    const due = new Date(Date.now() - 5_000);
+
+    await ensureDefaultSchedulerJobs({ now: due });
+    // Give the throttled PR scan the first slot, then leave one local job eligible.
+    await db
+      .update(schema.schedulerJobs)
+      .set({ nextRunAt: new Date(Date.now() + 300_000) })
+      .where(ne(schema.schedulerJobs.jobKind, "pr_state_scan"));
+    await db
+      .update(schema.schedulerJobs)
+      .set({ nextRunAt: new Date(due.getTime() + 1_000) })
+      .where(eq(schema.schedulerJobs.jobKind, "domain_event_dispatch"));
+    const provider = vi.mocked(getPrState);
+
+    provider.mockResolvedValueOnce({
+      kind: "skip",
+      transient: true,
+      reason: "HTTP 429",
+      rateLimited: true,
+    });
+    provider.mockResolvedValue(OPEN);
+    const tick = await runSchedulerTick({ source: "cron" });
+
+    expect(
+      tick.attempts.map(({ jobKind, status }) => [jobKind, status]),
+    ).toEqual([
+      ["pr_state_scan", "Succeeded"],
+      ["domain_event_dispatch", "Succeeded"],
+    ]);
+    expect(provider).toHaveBeenCalledOnce();
+    const throttled = fixtures.get(provider.mock.calls[0][0].prNumber);
+
+    if (!throttled) throw new Error("The provider received an unseeded PR");
+    expect((await workspace(throttled.workspaceId)).prState).toBeNull();
+    const throttledJobId = prStateScanJobId(throttled.projectId);
+    const [attempt] = await db
+      .select()
+      .from(schema.schedulerJobRuns)
+      .where(eq(schema.schedulerJobRuns.jobId, throttledJobId));
+
+    expect(attempt.summary).toMatchObject({
+      cursor: null,
+      work: { workspaceCandidates: 1, waitCandidates: 0, rateLimited: true },
+    });
+    const remaining = await db
+      .select()
+      .from(schema.schedulerJobs)
+      .where(
+        and(
+          eq(schema.schedulerJobs.jobKind, "pr_state_scan"),
+          isNull(schema.schedulerJobs.lastFiredAt),
+        ),
+      );
+
+    expect(remaining).toHaveLength(29);
+    expect(
+      remaining.every(
+        (job) =>
+          job.leaseExpiresAt === null &&
+          job.nextRunAt.getTime() === due.getTime(),
+      ),
+    ).toBe(true);
+
+    // An ordinary temporary error on the next tick leaves that PR eligible and lets healthy repositories advance.
+    provider.mockResolvedValueOnce({
+      kind: "skip",
+      transient: true,
+      reason: "HTTP 502",
+    });
+    const resumed = await runSchedulerTick({ jobKind: "pr_state_scan" });
+
+    expect(resumed).toMatchObject({ claimedCount: 25, succeededCount: 25 });
+    const transient = fixtures.get(provider.mock.calls[1][0].prNumber);
+
+    if (!transient) throw new Error("The provider received an unseeded PR");
+    expect((await workspace(transient.workspaceId)).prState).toBeNull();
+    const healthy = await db
+      .select({ id: schema.workspaces.id })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.prState, "open"));
+
+    expect(healthy).toHaveLength(49);
+
+    await requestSchedulerJobNow({ jobId: throttledJobId });
+    const retry = await runSchedulerTick({ jobKind: "pr_state_scan" });
+
+    expect(retry).toMatchObject({ claimedCount: 5, succeededCount: 5 });
+    const retried = provider.mock.calls
+      .map(([input]) => input.prNumber)
+      .filter((pr) => fixtures.get(pr)?.projectId === throttled.projectId);
+
+    expect(retried).toHaveLength(3);
+    expect(retried[1]).toBe(retried[0]);
+    expect((await workspace(throttled.workspaceId)).prState).toBe("open");
+  });
+
+  it("visits at most 50 PR candidates per tick across projects and resumes the shortened page from its cursor", async () => {
+    const fixtures = await seedPrProjects(3, 31);
+    const provider = vi.mocked(getPrState);
+
+    provider.mockResolvedValue(OPEN);
+    const tick = await runSchedulerTick({ jobKind: "pr_state_scan" });
+
+    expect(tick).toMatchObject({ claimedCount: 2, succeededCount: 2 });
+    expect(provider).toHaveBeenCalledTimes(50);
+    const lastVisited = fixtures.get(provider.mock.calls[49][0].prNumber);
+
+    if (!lastVisited) throw new Error("The provider received an unseeded PR");
+    const partialId = prStateScanJobId(lastVisited.projectId);
+    const [partial] = await db
+      .select()
+      .from(schema.schedulerJobs)
+      .where(eq(schema.schedulerJobs.id, partialId));
+
+    expect(partial.target).toMatchObject({ cursor: lastVisited.workspaceId });
+
+    // The untouched project and the partial project's next scheduled pass cover the remaining 43.
+    await requestSchedulerJobNow({ jobId: partialId });
+    const resumed = await runSchedulerTick({ jobKind: "pr_state_scan" });
+
+    expect(resumed).toMatchObject({ claimedCount: 2, succeededCount: 2 });
+    expect(provider).toHaveBeenCalledTimes(93);
+    expect(
+      new Set(provider.mock.calls.map(([input]) => input.prNumber)).size,
+    ).toBe(93);
+    const healthy = await db
+      .select({ id: schema.workspaces.id })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.prState, "open"));
+
+    expect(healthy).toHaveLength(93);
+  });
+
   it("runs through the scheduler seed, claim, and dispatch path", async () => {
     const projectId = await seedProject();
     const { workspaceId, runId } = await seedCandidate({
@@ -865,6 +1157,34 @@ async function seedCandidate(opts: {
   });
 
   return { runId, workspaceId, taskId };
+}
+
+async function seedPrProjects(
+  projects: number,
+  candidatesPerProject: number,
+): Promise<Map<number, { projectId: string; workspaceId: string }>> {
+  const candidates = new Map<
+    number,
+    { projectId: string; workspaceId: string }
+  >();
+
+  for (let i = 0; i < projects; i++) {
+    const repo = `https://github.com/fixture/scheduler-${i}`;
+    const projectId = await seedProject({ repoUrl: `${repo}.git` });
+
+    for (let j = 0; j < candidatesPerProject; j++) {
+      const prNumber = candidates.size + 1;
+      const { workspaceId } = await seedCandidate({
+        projectId,
+        prNumber,
+        prUrl: `${repo}/pull/${prNumber}`,
+      });
+
+      candidates.set(prNumber, { projectId, workspaceId });
+    }
+  }
+
+  return candidates;
 }
 
 async function seedFullBatch(projectId: string): Promise<void> {

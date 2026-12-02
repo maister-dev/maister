@@ -264,15 +264,33 @@ flowchart TD
     Fence -- yes --> R200F[200 empty tick summary, no job claimed]
     Fence -- no --> Bootstrap[ensure system_sweep.default exists]
     Bootstrap --> Reap[reap expired Claimed/Running attempts]
-    Reap --> Claim[atomic claim due jobs by fixed interval]
-    Claim --> Budget{per-kind budget available?}
-    Budget -- no --> Skip[Skipped or queued per kind]
-    Budget -- yes --> Handle[run job handler]
+    Reap --> Dispatch{time and job budget left and maintenance off?}
+    Dispatch -- no --> Resp{any attempt failed or skipped?}
+    Dispatch -- yes --> Claim{claim one due job with free kind capacity}
+    Claim -- none --> Resp
+    Claim -- claimed --> Handle[run job handler]
     Handle --> Summary[record attempt result]
-    Summary --> Resp{any attempt failed or skipped?}
+    Summary --> Dispatch
     Resp -- no --> R200[200 tick summary]
     Resp -- yes --> R207[207 partial tick summary]
 ```
+
+Each tick considers jobs due at its start and claims one immediately before
+running it. A short database transaction serializes capacity checks across
+workers and releases its lock before the handler starts. Each tick gives
+preference to eligible kinds it has served fewer times. Ties go to the kind
+least recently dispatched across workers, then to the oldest due job. A tick
+can reuse a kind's slot as soon as the previous attempt finishes.
+Admission stops after 25 jobs or one configured tick interval, capped at
+60 seconds. A running handler can finish after this deadline. Remaining jobs
+retain their due times and have no attempt or lease from this tick.
+
+All PR scans in one tick share the existing allowance of 50 workspace
+candidates and five wait-publication candidates. Reaching either allowance or
+receiving an explicit provider rate limit closes the PR lane for the rest of
+that invocation. Other kinds can still run. A throttled workspace PR keeps its
+place at the front of the next scan, and later candidates remain behind it in
+the durable project cursor order.
 
 The upgrade maintenance fence (S4.1) sits before the bootstrap: while
 `MAISTER_UPGRADE_MAINTENANCE` is set the tick claims no job and returns a
@@ -304,9 +322,9 @@ two promotion edges.
 ```mermaid
 flowchart TD
     Due[Job overdue by N intervals] --> Claim[one atomic claim]
-    Claim --> Fire[run handler once]
-    Fire --> Advance[set next_run_at to first future interval]
-    Advance --> Done[missed intervals dropped]
+    Claim --> Advance[set next_run_at to first interval after claim time]
+    Advance --> Fire[run handler once]
+    Fire --> Done[missed intervals dropped]
 ```
 
 ### System sweep composition
@@ -620,8 +638,8 @@ must not enter `bundleErrors` or disable the scheduler job.
 - Token mismatch returns `UNAUTHENTICATED`/401 and never logs the token value.
 - Active attempt lease overlap returns no duplicate claim and is not an error.
 - Expired attempt lease is reaped as `Failed` before the next claim.
-- Budget exhaustion records a bounded refusal/skip result for the affected job
-  kind and never consumes a different kind's cap.
+- Jobs waiting for a kind's capacity stay due and can be claimed by a later
+  dispatch. A busy kind leaves other kinds' capacity available.
 - Handler failure records `Failed` with bounded error context and contributes to
   the route's 207 summary.
 - `pr_state_scan` poison item (**Implemented, ADR-140**): a deterministic per-item

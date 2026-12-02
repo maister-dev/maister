@@ -8,11 +8,12 @@ import type { ProviderSource } from "@/lib/waits/ci-provider";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { isProviderThrottleResponse } from "../../../runtime/pull-request-state";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 
 import { runs, runPublications, runWaits } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getPrState } from "@/lib/runs/pr-adapter";
 import { evaluateCiObservation } from "@/lib/waits/ci-evidence";
 import {
@@ -77,16 +78,42 @@ function publicationPrOutcome(
   return observed.hasConflicts ? "conflict" : "pending";
 }
 
+export const DEFAULT_WAIT_SCAN_CANDIDATES = 5;
+
 export async function scanWaitPublications(input: {
   db: Db;
   projectId: string;
   provider: Provider;
   remoteUrl: string;
   deadline: number;
+  limit?: number;
   readPr?: typeof getPrState;
   fetchPage?: typeof fetch;
-}): Promise<void> {
-  const { db, provider, remoteUrl } = input;
+}): Promise<{ waitCandidates: number; rateLimited: boolean }> {
+  const {
+    db,
+    provider,
+    remoteUrl,
+    limit = DEFAULT_WAIT_SCAN_CANDIDATES,
+  } = input;
+
+  if (
+    !Number.isSafeInteger(limit) ||
+    limit < 0 ||
+    limit > DEFAULT_WAIT_SCAN_CANDIDATES
+  )
+    throw new MaisterError("CONFIG", "Invalid publication wait scan budget");
+  let waitCandidates = 0;
+  let rateLimited = false;
+
+  if (limit === 0) return { waitCandidates, rateLimited };
+  const readPr: typeof getPrState = async (args) => {
+    const result = await (input.readPr ?? getPrState)(args);
+
+    if (result.kind === "skip" && result.rateLimited) rateLimited = true;
+
+    return result;
+  };
   const candidates = await db
     .select({ wait: runWaits, publication: runPublications })
     .from(runWaits)
@@ -105,10 +132,29 @@ export async function scanWaitPublications(input: {
       sql`${runWaits.providerScannedAt} ASC NULLS FIRST`,
       asc(runWaits.id),
     )
-    .limit(5);
+    .limit(limit);
 
   for (const { wait, publication } of candidates) {
-    if (Date.now() >= input.deadline) break;
+    if (rateLimited || Date.now() >= input.deadline) break;
+    waitCandidates++;
+    const pages = new AbortController();
+    const fetchPage: typeof fetch = async (url, options) => {
+      pages.signal.throwIfAborted();
+      const response = await (input.fetchPage ?? fetch)(url, {
+        ...options,
+        signal: options?.signal
+          ? AbortSignal.any([options.signal, pages.signal])
+          : pages.signal,
+      });
+
+      if (isProviderThrottleResponse(response)) {
+        rateLimited = true;
+        // GitHub check runs and commit statuses can be paging concurrently.
+        pages.abort();
+      }
+
+      return response;
+    };
     let verifiedAt: Date | null = null;
 
     try {
@@ -128,7 +174,7 @@ export async function scanWaitPublications(input: {
         if (!source) continue;
         const observeHead = async (): Promise<string> => {
           try {
-            return await readProviderPublicationHead(source, input.fetchPage);
+            return await readProviderPublicationHead(source, fetchPage);
           } catch (error) {
             if (
               !isMaisterError(error) ||
@@ -137,7 +183,6 @@ export async function scanWaitPublications(input: {
               wait.resumeState !== "applied"
             )
               throw error;
-            const readPr = input.readPr ?? getPrState;
             const pr = await readPr({
               provider,
               remoteUrl,
@@ -187,7 +232,7 @@ export async function scanWaitPublications(input: {
                   issuer: providerIssuer,
                   checks: condition.checks,
                 },
-                await readProviderCi(source, input.fetchPage),
+                await readProviderCi(source, fetchPage),
               )
             : null;
         const headSha = ci ? await observeHead() : initialHead;
@@ -213,7 +258,6 @@ export async function scanWaitPublications(input: {
           });
         verifiedAt = new Date();
       } else if (condition.kind === "pr" && publication.prNumber) {
-        const readPr = input.readPr ?? getPrState;
         const observed = await readPr({
           provider,
           remoteUrl,
@@ -246,10 +290,13 @@ export async function scanWaitPublications(input: {
         "provider wait observation deferred",
       );
     } finally {
+      pages.abort();
       await db
         .update(runWaits)
         .set({ providerScannedAt: new Date(), providerVerifiedAt: verifiedAt })
         .where(eq(runWaits.id, wait.id));
     }
   }
+
+  return { waitCandidates, rateLimited };
 }

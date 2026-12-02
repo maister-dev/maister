@@ -38,10 +38,16 @@ import { runAutoPromoteJob } from "@/lib/scheduler/handlers/auto-promote";
 import { runCommandJob } from "@/lib/scheduler/handlers/command";
 import { runDomainEventDispatchJob } from "@/lib/scheduler/handlers/domain-event-dispatch";
 import { runScheduledFlowJob } from "@/lib/scheduler/handlers/flow-run";
-import { runPrStateScanJob } from "@/lib/scheduler/handlers/pr-state-scan";
+import {
+  DEFAULT_PR_SCAN_BUDGET,
+  runPrStateScanJob,
+  type PrScanBudget,
+  type PrStateScanSummary,
+} from "@/lib/scheduler/handlers/pr-state-scan";
 import { runRepoDeliveryScanJob } from "@/lib/scheduler/handlers/repo-delivery-scan";
 import { runWebhookDeliveryJob } from "@/lib/scheduler/handlers/webhook-delivery";
 import { runSystemSweep } from "@/lib/scheduler/system-sweeps";
+import { schedulerTickIntervalSeconds } from "@/lib/scheduler/timer-config";
 import {
   parseExecutionObservability,
   type ExecutionObservabilitySummary,
@@ -79,6 +85,8 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 const SCHEDULER_OBSERVER_ID = `scheduler:${process.pid}:${randomUUID()}`;
+const MAX_JOBS_PER_TICK = 25;
+const MAX_DISPATCH_WINDOW_MS = 60_000;
 
 class SchedulerLeaseLostError extends Error {
   constructor(job: ClaimedSchedulerJob) {
@@ -145,21 +153,59 @@ async function runSchedulerTickInternal(
     };
   }
 
-  const now = new Date();
+  // Keep the due window fixed while each handler gets a fresh lease at dispatch.
+  const dueThrough = new Date();
+  const dispatchDeadline =
+    performance.now() +
+    Math.min(MAX_DISPATCH_WINDOW_MS, schedulerTickIntervalSeconds() * 1_000);
 
-  await ensureDefaultSchedulerJobs({ now });
-  await reapStuckSchedulerAttempts({ now });
+  await ensureDefaultSchedulerJobs({ now: dueThrough });
+  await reapStuckSchedulerAttempts({ now: dueThrough });
 
-  const claimedJobs = await claimDueJobs({ now, jobKind: input.jobKind });
   const attempts: SchedulerTickJobSummary[] = [];
+  const servedByKind: Partial<Record<SchedulerJobKind, number>> = {};
+  let prBudget: PrScanBudget = DEFAULT_PR_SCAN_BUDGET;
 
-  for (const job of claimedJobs) {
-    attempts.push(await runClaimedJob(job));
+  while (
+    attempts.length < MAX_JOBS_PER_TICK &&
+    performance.now() < dispatchDeadline &&
+    !upgradeMaintenanceEngaged()
+  ) {
+    const [job] = await claimDueJobs({
+      dispatchDeadline,
+      dueThrough,
+      excludedJobKinds:
+        prBudget.workspaceCandidates === 0 || prBudget.waitCandidates === 0
+          ? ["pr_state_scan"]
+          : undefined,
+      jobKind: input.jobKind,
+      limit: 1,
+      servedByKind,
+    });
+
+    if (!job) break;
+
+    servedByKind[job.jobKind] = (servedByKind[job.jobKind] ?? 0) + 1;
+    const { prScanWork, ...attempt } = await runClaimedJob(job, prBudget);
+
+    attempts.push(attempt);
+    if (job.jobKind === "pr_state_scan") {
+      // A failed scan may already have spent its whole allowance.
+      prBudget =
+        prScanWork && !prScanWork.rateLimited
+          ? {
+              workspaceCandidates:
+                prBudget.workspaceCandidates - prScanWork.workspaceCandidates,
+              waitCandidates:
+                prBudget.waitCandidates - prScanWork.waitCandidates,
+            }
+          : { workspaceCandidates: 0, waitCandidates: 0 };
+    }
   }
 
   const summary = {
     attemptedCount: attempts.length,
-    claimedCount: claimedJobs.length,
+    claimedCount: attempts.length,
     succeededCount: attempts.filter((job) => job.status === "Succeeded").length,
     failedCount: attempts.filter((job) => job.status === "Failed").length,
     skippedCount: attempts.filter((job) => job.status === "Skipped").length,
@@ -190,7 +236,10 @@ export async function requestSystemSweep(): Promise<SchedulerTickSummary> {
 
 async function runClaimedJob(
   job: ClaimedSchedulerJob,
-): Promise<SchedulerTickJobSummary> {
+  prBudget: PrScanBudget,
+): Promise<
+  SchedulerTickJobSummary & { prScanWork?: PrStateScanSummary["work"] }
+> {
   const started = await recordJobAttemptStarted({ attemptId: job.attemptId });
 
   if (!started) return leaseLost(job);
@@ -297,11 +346,15 @@ async function runClaimedJob(
           job,
           await runRepoDeliveryScanJob({ projectId: job.projectId }),
         );
-      case "pr_state_scan":
-        return recordSucceeded(
-          job,
-          await runPrStateScanJob({ projectId: job.projectId }),
-        );
+      case "pr_state_scan": {
+        const scan = await runPrStateScanJob({
+          projectId: job.projectId,
+          budget: prBudget,
+        });
+        const attempt = await recordSucceeded(job, scan);
+
+        return { ...attempt, prScanWork: scan.work };
+      }
       case "evaluation_dispatch":
         return recordSucceeded(
           job,
