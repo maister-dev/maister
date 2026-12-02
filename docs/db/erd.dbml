@@ -4118,6 +4118,9 @@ table scratch_runs {
   target_branch text
   dialog_status text [not null, default: 'Starting']
   created_by_user_id text [not null]
+  visibility text [not null, default: 'private']
+  visibility_changed_at "timestamp with time zone"
+  visibility_changed_by text
   error_code text
   error_message text
   error_metadata jsonb
@@ -4129,9 +4132,12 @@ table scratch_runs {
 
   indexes {
     (project_id, dialog_status) [name: 'scratch_runs_project_status_idx']
+    (project_id, visibility, created_by_user_id) [name: 'scratch_runs_project_visibility_owner_idx']
     (local_package_id, dialog_status) [name: 'scratch_runs_local_package_idx']
     (updated_at, run_id) [name: 'scratch_runs_running_intent_sweep_idx']
     (project_id, created_by_user_id, launch_key) [name: 'scratch_runs_launch_key_unique', unique]
+
+
 
 
 
@@ -7141,6 +7147,8 @@ ref scratch_runs_local_package_id_local_packages_id_fk: scratch_runs.local_packa
 ref scratch_runs_linked_task_id_tasks_id_fk: scratch_runs.linked_task_id > tasks.id [delete: set null, update: no action]
 
 ref scratch_runs_created_by_user_id_users_id_fk: scratch_runs.created_by_user_id > users.id [delete: no action, update: no action]
+
+ref scratch_runs_visibility_changed_by_users_id_fk: scratch_runs.visibility_changed_by > users.id [delete: set null, update: no action]
 
 ref sessions_user_id_users_id_fk: sessions.user_id > users.id [delete: cascade, update: no action]
 

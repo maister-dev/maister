@@ -6992,6 +6992,18 @@ export const scratchRuns = pgTable(
     createdByUserId: text("created_by_user_id")
       .notNull()
       .references(() => users.id),
+    // ADR-231: per-conversation visibility ('private' | 'project'), default 'private'.
+    visibility: text("visibility", { enum: ["private", "project"] })
+      .notNull()
+      .default("private"),
+    visibilityChangedAt: timestamp("visibility_changed_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    visibilityChangedBy: text("visibility_changed_by").references(
+      () => users.id,
+      { onDelete: "set null" },
+    ),
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
     errorMetadata: jsonb("error_metadata").$type<Record<string, unknown>>(),
@@ -7018,6 +7030,11 @@ export const scratchRuns = pgTable(
     // (local_package_id) rows are excluded so a NULL project_id never widens it.
     idxProjectStatus: index("scratch_runs_project_status_idx")
       .on(t.projectId, t.dialogStatus)
+      .where(sql`${t.projectId} IS NOT NULL`),
+    idxProjectVisibilityOwner: index(
+      "scratch_runs_project_visibility_owner_idx",
+    )
+      .on(t.projectId, t.visibility, t.createdByUserId)
       .where(sql`${t.projectId} IS NOT NULL`),
     idxLocalPackage: index("scratch_runs_local_package_idx")
       .on(t.localPackageId, t.dialogStatus)
@@ -7047,6 +7064,14 @@ export const scratchRuns = pgTable(
     ownerXorCheck: check(
       "scratch_runs_owner_xor_check",
       sql`(${t.projectId} IS NOT NULL) <> (${t.localPackageId} IS NOT NULL)`,
+    ),
+    visibilityCheck: check(
+      "scratch_runs_visibility_check",
+      sql`${t.visibility} IN ('private', 'project')`,
+    ),
+    linkedTaskVisibilityCheck: check(
+      "scratch_runs_linked_task_visibility_check",
+      sql`${t.linkedTaskId} IS NULL OR ${t.visibility} = 'project'`,
     ),
   }),
 );

@@ -259,7 +259,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
 
 ### Wave 1: Core Schema, Migration `0430`, Central Visibility Choke-Point & Launch Default (Serial Foundation — Strict TDD)
 
-- [ ] **Task 1.1: TDD — Schema columns, CHECK constraints, partial index, migration `0430`, and `db:erd`** (depends on 0.2)
+- [x] **Task 1.1: TDD — Schema columns, CHECK constraints, partial index, migration `0430`, and `db:erd`** (depends on 0.2)
   - **Lane:** Wave 1 (Serial) · **Traces to:** `VIS-01`, `VIS-02`, `EDGE-VIS-06`
   - **Owned files:** `web/lib/db/schema.ts`, `web/lib/db/migrations/0430_scratch_run_visibility.sql`, `web/lib/db/migrations/meta/_journal.json`, `web/lib/db/migrations/meta/0430_snapshot.json`, `docs/db/erd.dbml`, `web/lib/db/__tests__/migration-0430-scratch-visibility.integration.test.ts`.
   - **TDD Cycle:**
@@ -268,7 +268,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
     - **REFACTOR:** Confirm `drizzle-kit generate` reports "No schema changes" and `pnpm --filter maister-web db:erd --check` passes.
   - **Logging:** Migration test logs SQLSTATE assertions only; no runtime logger in schema file.
 
-- [ ] **Task 1.2: TDD — Client-safe visibility contract, central server-only choke-point, and transactional visibility/link-task services** (depends on 1.1)
+- [x] **Task 1.2: TDD — Client-safe visibility contract, central server-only choke-point, and transactional visibility/link-task services** (depends on 1.1)
   - **Lane:** Wave 1 (Serial) · **Traces to:** `VIS-03`, `VIS-04`, `VIS-05`, `VIS-06`, `VIS-13`, `VIS-14`, `VIS-15`, `EDGE-VIS-03`, `EDGE-VIS-06`, `EDGE-VIS-07`, `EDGE-VIS-08`, `EDGE-VIS-12`
   - **Owned files:** `web/lib/scratch-runs/visibility-contract.ts`, `web/lib/scratch-runs/visibility.ts`, `web/lib/scratch-runs/visibility-service.ts`, `web/lib/scratch-runs/__tests__/visibility.test.ts`, `web/lib/scratch-runs/__tests__/visibility-foundation.integration.test.ts`.
   - **TDD Cycle:**
@@ -282,7 +282,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
     - `INFO` on `scratch_run.visibility.changed` (`{ runId, projectId, actorUserId, fromVisibility, toVisibility, trigger }`) and `scratch_run.task_linked` (`{ runId, projectId, actorUserId, taskId, promotedVisibility }`).
     - `WARN` on `scratch_run.visibility.denied` and transition refusals (`{ runId, projectId, viewerUserId, reason, action }`) — NEVER log prompt, title, or content.
 
-- [ ] **Task 1.3: TDD — Launch default `'private'`, `linkedTaskId` launch enforcement, `launchDigest` replay parity, `sendScratchUserMessage` guard & shared test seed alignment** (depends on 1.2)
+- [x] **Task 1.3: TDD — Launch default `'private'`, `linkedTaskId` launch enforcement, `launchDigest` replay parity, `sendScratchUserMessage` guard & shared test seed alignment** (depends on 1.2)
   - **Lane:** Wave 1 (Serial) · **Traces to:** `VIS-02`, `VIS-04`, `EDGE-VIS-04`, `EDGE-VIS-05`
   - **Owned files:** `web/lib/scratch-runs/types.ts`, `web/lib/scratch-runs/dialog.ts`, `web/lib/scratch-runs/service.ts`, `web/test-support/execution-host-seed.ts`, plus additions to `web/lib/scratch-runs/__tests__/visibility-foundation.integration.test.ts`.
   - **TDD Cycle:**

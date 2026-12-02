@@ -25,6 +25,7 @@ import type {
   FlowActionResultPayload,
   FlowAssistantIntent,
 } from "@/lib/studio/flow-assistant/protocol";
+import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -63,14 +64,14 @@ import {
 import { contentDigest } from "@/lib/evaluations/digest";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
 import { PromptIncarnationPending } from "@/lib/execution-host/prompt-incarnation";
-import {
-  requireActiveSession,
-  requireProjectAction,
-  requireProjectActionForUser,
-} from "@/lib/authz";
+import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { ensureLocalPackageGitExclude } from "@/lib/local-packages/git";
 import { assertHoldsLock } from "@/lib/local-packages/lock";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import {
   defaultRunSessionValues,
   resolveRunner,
@@ -252,6 +253,7 @@ export type ScratchRunResponse = {
     workMode: ScratchWorkMode;
     reasoningEffort: ScratchReasoningEffort;
     planMode: ScratchPlanMode;
+    visibility: ScratchVisibility;
   };
 };
 
@@ -282,6 +284,7 @@ function launchResponse(args: {
   workMode: ScratchWorkMode;
   reasoningEffort: ScratchReasoningEffort;
   planMode: ScratchPlanMode;
+  visibility: ScratchVisibility;
 }): ScratchRunResponse {
   return {
     runId: args.runId,
@@ -299,6 +302,7 @@ function launchResponse(args: {
       workMode: args.workMode,
       reasoningEffort: args.reasoningEffort,
       planMode: args.planMode,
+      visibility: args.visibility,
     },
   };
 }
@@ -948,12 +952,37 @@ export async function* launchScratchRunStaged(
 
   await requireProjectAction(project.id, "launchRun");
 
+  if (args.body.visibility === "private" && args.body.linkedTaskId) {
+    log.warn(
+      {
+        projectId: project.id,
+        userId: args.userId,
+        code: "PRECONDITION",
+        reason: "linked_task_requires_project_visibility",
+        linkedTaskId: args.body.linkedTaskId,
+      },
+      "scratch_run.launch.rejected",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      "Scratch runs linked to a task must use project visibility",
+      { details: { reason: "linked_task_requires_project_visibility" } },
+    );
+  }
+
+  const effectiveVisibility: ScratchVisibility =
+    args.body.visibility ?? (args.body.linkedTaskId ? "project" : "private");
+
   const launchKey = args.body.launchKey;
+
   if (args.body.productSource && !launchKey)
     throw new MaisterError("CONFIG", "Product source requires a launch intent");
   const launchDigest = launchKey
     ? createHash("sha256").update(canonicalCommandJson(JSON.parse(JSON.stringify({
-        body: args.body,
+        body: {
+          ...args.body,
+          visibility: effectiveVisibility,
+        },
         uploads: (args.uploadedFiles ?? []).map((file) => ({
           name: file.fileName, type: file.mimeType,
           digest: createHash("sha256").update(file.bytes).digest("hex"),
@@ -975,6 +1004,7 @@ export async function* launchScratchRunStaged(
       workMode: scratchRuns.workMode,
       reasoningEffort: scratchRuns.reasoningEffort,
       planMode: scratchRuns.planMode,
+      visibility: scratchRuns.visibility,
     }).from(scratchRuns)
       .innerJoin(runs, eq(runs.id, scratchRuns.runId))
       .leftJoin(workspaces, eq(workspaces.runId, scratchRuns.runId))
@@ -991,11 +1021,20 @@ export async function* launchScratchRunStaged(
     }
     if (args.body.productSource)
       await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: args.userId }, [receipt.runId]);
-    log.debug({ runId: receipt.runId, projectId: project.id, actorId: args.userId }, "scratch launch replay");
+    log.debug(
+      {
+        runId: receipt.runId,
+        projectId: project.id,
+        actorId: args.userId,
+        visibility: receipt.visibility,
+      },
+      "scratch launch replay",
+    );
     return launchResponse({
       ...receipt,
       projectId: project.id,
       branchName: receipt.branch ?? receipt.baseBranch,
+      visibility: receipt.visibility as ScratchVisibility,
     });
   }
 
@@ -1175,6 +1214,7 @@ export async function* launchScratchRunStaged(
       targetBranch: args.body.baseBranch,
       dialogStatus: "Starting",
       createdByUserId: args.userId,
+      visibility: effectiveVisibility,
       lastUserMessageAt: hasInitialPrompt ? now : null,
       updatedAt: now,
     });
@@ -1292,6 +1332,7 @@ export async function* launchScratchRunStaged(
       workMode: policy.workMode,
       reasoningEffort: policy.reasoningEffort,
       planMode: policy.planMode,
+      visibility: effectiveVisibility,
     });
   }
 
@@ -1557,6 +1598,7 @@ export async function* launchScratchRunStaged(
         {
           runId,
           projectId: project.id,
+          visibility: effectiveVisibility,
           runnerId: runnerResolution.runnerId,
           runnerResolutionTier: runnerResolution.runnerResolutionTier,
           createdByUserId: args.userId,
@@ -1569,7 +1611,7 @@ export async function* launchScratchRunStaged(
             0,
           ),
         },
-        "scratch workspace prepared without initial prompt",
+        "scratch_run.launch.requested",
       );
 
       return launchResponse({
@@ -1585,6 +1627,7 @@ export async function* launchScratchRunStaged(
         workMode: policy.workMode,
         reasoningEffort: policy.reasoningEffort,
         planMode: policy.planMode,
+        visibility: effectiveVisibility,
       });
     }
 
@@ -1602,6 +1645,7 @@ export async function* launchScratchRunStaged(
       {
         runId,
         projectId: project.id,
+        visibility: effectiveVisibility,
         runnerId: runnerResolution.runnerId,
         runnerResolutionTier: runnerResolution.runnerResolutionTier,
         createdByUserId: args.userId,
@@ -1615,7 +1659,7 @@ export async function* launchScratchRunStaged(
           0,
         ),
       },
-      "scratch run launched",
+      "scratch_run.launch.requested",
     );
 
     return launchResponse({
@@ -1631,6 +1675,7 @@ export async function* launchScratchRunStaged(
       workMode: policy.workMode,
       reasoningEffort: policy.reasoningEffort,
       planMode: policy.planMode,
+      visibility: effectiveVisibility,
     });
   } catch (err) {
     if (
@@ -1659,6 +1704,7 @@ export async function* launchScratchRunStaged(
         workMode: policy.workMode,
         reasoningEffort: policy.reasoningEffort,
         planMode: policy.planMode,
+        visibility: effectiveVisibility,
       });
     }
     // ADR-166 E-EH-11: a fenced, superseded or owner-retained turn belongs to
@@ -1717,6 +1763,7 @@ export async function* launchScratchRunStaged(
           workMode: policy.workMode,
           reasoningEffort: policy.reasoningEffort,
           planMode: policy.planMode,
+          visibility: effectiveVisibility,
         });
       }
       throw err;
@@ -2468,6 +2515,7 @@ function localPackageAssistantResponse(args: {
       workMode: args.policy.workMode,
       reasoningEffort: args.policy.reasoningEffort,
       planMode: args.policy.planMode,
+      visibility: "private",
     },
   };
 
@@ -3106,11 +3154,8 @@ async function appendScratchUserMessage(args: {
     .where(eq(runs.id, args.runId));
   const run = runRows[0];
 
-  if (!run) {
-    throw new MaisterError("PRECONDITION", `run not found: ${args.runId}`);
-  }
-  if (run.runKind !== "scratch") {
-    throw new MaisterError("PRECONDITION", `run is not scratch: ${args.runId}`);
+  if (!run || run.runKind !== "scratch") {
+    throw unavailableScratchRun();
   }
 
   // ADR-097: a project scratch run keeps its project-scoped action gate; a
@@ -3119,19 +3164,28 @@ async function appendScratchUserMessage(args: {
   // (and not the launcher after a lock takeover) can write into the locked dir.
   if (run.projectId) {
     if (args.operatorUserId) {
+      await authorizeProjectScratchRun(
+        args.db,
+        args.runId,
+        args.operatorUserId,
+        "operateScratchRun",
+      );
       if (run.createdByUserId !== args.operatorUserId) {
         throw new MaisterError(
           "UNAUTHORIZED",
           "only the scratch run owner can send an operator message",
         );
       }
-      await requireProjectActionForUser(
-        args.operatorUserId,
-        run.projectId,
-        "operateScratchRun",
-      );
     } else {
-      await requireProjectAction(run.projectId, "operateScratchRun");
+      const sessionUser = await requireActiveSession();
+
+      await authorizeProjectScratchRun(
+        args.db,
+        args.runId,
+        sessionUser.id,
+        "operateScratchRun",
+        { authMode: "session" },
+      );
     }
   } else {
     const user = await requireActiveSession();
