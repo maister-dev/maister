@@ -1796,6 +1796,7 @@
     },
     "noWorkspace": "no workspace",
     "noMessages": "No messages yet.",
+    "historyNavigation": "Conversation history",
     "messagePlaceholder": "Continue the conversation with the coding agent.",
     "messageDisabled": "This run is not waiting for user input.",
     "composerMessageAria": "Message",

@@ -3,6 +3,8 @@ import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type { WorkbenchLifecycleActionId } from "@/lib/workbench-lifecycle/policy";
 import type { WorkbenchRunStatus } from "@/lib/workbench-lifecycle/policy";
 import type { HitlAnswerState } from "@/lib/hitl-response-contract";
+import type { QuickReply } from "@/lib/run-transcript/transcript";
+import type { TranscriptStructuredAsk } from "@/lib/runs/structured-ask-transcript";
 
 import { deriveWorkbenchLifecycleActions } from "@/lib/workbench-lifecycle/policy";
 import {
@@ -34,6 +36,7 @@ export type ScratchMessage = {
   role: "user" | "assistant" | "tool" | "system";
   content: string;
   createdAt: string;
+  structuredAsk?: TranscriptStructuredAsk;
   // ADR-182: how a user row reached the agent (null on older and non-user rows).
   delivery?: ScratchMessageDelivery | null;
 };
@@ -104,6 +107,13 @@ export type ScratchDetail = {
     removedAt: string | null;
   } | null;
   messages: ScratchMessage[];
+  messagePage?: {
+    nextBeforeSequence: number | null;
+    nextAfterSequence: number | null;
+    latestClearSequence: number | null;
+    quickReplies: QuickReply[];
+    activeAsk: ScratchMessage | null;
+  };
   attachments: ScratchAttachment[];
   pendingHitl: {
     hitlRequestId: string;

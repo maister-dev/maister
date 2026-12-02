@@ -23,8 +23,16 @@ vi.mock("@/lib/use-run-stream", () => ({
   useRunStream: () => ({ eventCount: 0 }),
 }));
 vi.mock("@/components/scratch/scratch-conversation", () => ({
-  ScratchConversation: () =>
-    createElement("div", { "data-testid": "scratch-conversation-stub" }),
+  ScratchConversation: (props: { onHeaderInfo: (info: null) => void }) =>
+    createElement(
+      "button",
+      {
+        type: "button",
+        "data-testid": "scratch-conversation-stub",
+        onClick: () => props.onHeaderInfo(null),
+      },
+      "Run unavailable",
+    ),
 }));
 vi.mock("@/components/studio/flow-assistant-action-result", () => ({
   FlowAssistantActionResult: () => null,
@@ -242,7 +250,8 @@ describe("StudioAiTab staged launch (ADR-110 addendum)", () => {
       });
 
     const onBusyChange = vi.fn();
-    const container = await mountAndPrime({ onBusyChange });
+    const onHeaderInfo = vi.fn();
+    const container = await mountAndPrime({ onBusyChange, onHeaderInfo });
     const launchBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="studio-ai-launch"]',
     );
@@ -292,6 +301,15 @@ describe("StudioAiTab staged launch (ADR-110 addendum)", () => {
       container.querySelector('[data-testid="studio-ai-launch"]'),
     ).toBeNull();
     expect(onBusyChange).toHaveBeenCalledWith(true);
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="scratch-conversation-stub"]',
+        )
+        ?.click();
+    });
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+    expect(onHeaderInfo).toHaveBeenLastCalledWith(null);
 
     await emit({
       type: "scratch.launch_result",

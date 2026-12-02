@@ -2,13 +2,16 @@ import "server-only";
 
 import type { ScratchDetail } from "@/lib/scratch-runs/dialog";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
 import { isAcpContextFailureReason } from "../../../../../runtime/acp-context-failure";
 
-import { readTranscriptStructuredAsks, resolveTranscriptAskReferences } from "@/lib/runs/structured-ask-transcript";
+import {
+  readTranscriptStructuredAsks,
+  resolveTranscriptAskReferences,
+} from "@/lib/runs/structured-ask-transcript";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
@@ -22,6 +25,12 @@ import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { readCompactionEvidence } from "@/lib/runs/compaction-evidence";
 import { readContextSnapshot } from "@/lib/runs/context-reader";
 import { loadScratchTerminalCause } from "@/lib/runs/terminal-cause";
+import { readOffPageScratchAsk } from "@/lib/scratch-runs/off-page-ask";
+import {
+  readScratchTranscript,
+  scratchMessagePageRequest,
+  scratchVisibleMessageContent,
+} from "@/lib/scratch-runs/message-page";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/service";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -29,9 +38,7 @@ const {
   runs,
   projects,
   hitlRequests,
-  scratchAttachments,
   scratchCapabilityProfiles,
-  scratchMessages,
   scratchRuns,
   users,
   workspaces,
@@ -226,7 +233,7 @@ function publicMessage(row: {
     runId: row.runId,
     sequence: row.sequence,
     role: row.role,
-    content: row.viaOperationId?.startsWith("scratch-ask:") ? "" : row.content,
+    content: scratchVisibleMessageContent(row),
     supervisorEventId: row.supervisorEventId,
     createdAt: row.createdAt,
     delivery: row.delivery,
@@ -321,7 +328,7 @@ function publicErrorMetadata(
 }
 
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
@@ -344,11 +351,11 @@ export async function GET(
       });
     }
 
+    const pageRequest = scratchMessagePageRequest(req);
     const [
       projectRows,
       workspaceRows,
-      messageRows,
-      attachmentRows,
+      transcript,
       profileRows,
       pendingHitlRows,
       creatorRows,
@@ -357,11 +364,7 @@ export async function GET(
         ? db.select().from(projects).where(eq(projects.id, run.projectId))
         : Promise.resolve([]),
       db.select().from(workspaces).where(eq(workspaces.runId, runId)),
-      db.select().from(scratchMessages).where(eq(scratchMessages.runId, runId)),
-      db
-        .select()
-        .from(scratchAttachments)
-        .where(eq(scratchAttachments.runId, runId)),
+      readScratchTranscript(getDb(), runId, pageRequest),
       db
         .select()
         .from(scratchCapabilityProfiles)
@@ -376,10 +379,16 @@ export async function GET(
           response: hitlRequests.response,
           responseIsNotNull: sql<boolean>`${hitlRequests.response} is not null`,
           humanConfidence: hitlRequests.humanConfidence,
-          scratchQuestionSource: hitlRequests.scratchQuestionSource,
         })
         .from(hitlRequests)
-        .where(eq(hitlRequests.runId, runId)),
+        .where(
+          and(
+            eq(hitlRequests.runId, runId),
+            isNull(hitlRequests.respondedAt),
+            isNull(hitlRequests.scratchQuestionSource),
+          ),
+        )
+        .limit(1),
       (run.createdByUserId ?? scratch.createdByUserId)
         ? db
             .select()
@@ -390,32 +399,34 @@ export async function GET(
     const creator = creatorRows[0];
     const projectSlug =
       (projectRows[0] as { slug?: string } | undefined)?.slug ?? null;
-    const pendingHitl =
-      (pendingHitlRows.find(
-        (row: PendingHitlRow & { scratchQuestionSource?: unknown }) =>
-          row.respondedAt === null && !row.scratchQuestionSource,
-      ) as PendingHitlRow | undefined) ?? null;
+    const pendingHitl: PendingHitlRow | undefined = pendingHitlRows[0];
 
-    const asks = await readTranscriptStructuredAsks(
-      getDb(),
-      runId,
-      messageRows
-        .filter((row: { projectionToolKey?: string | null }) =>
-          row.projectionToolKey?.startsWith("structured-ask:"),
-        )
-        .map((row: { id: string }) => row.id),
-    );
-    const messages = [...messageRows]
-      .sort(
-        (a: { sequence: number }, b: { sequence: number }) =>
-          a.sequence - b.sequence,
-      )
-      .map((row) => {
-        const message = publicMessage(row);
-        const structuredAsk = asks.get(message.id);
+    const [asks, activeAsk] = await Promise.all([
+      readTranscriptStructuredAsks(
+        getDb(),
+        runId,
+        transcript.messages
+          .filter((row) => row.projectionToolKey?.startsWith("structured-ask:"))
+          .map(({ id }) => id),
+      ),
+      transcript.page &&
+      run.projectId &&
+      run.status === "NeedsInput" &&
+      scratch.dialogStatus === "NeedsInput"
+        ? readOffPageScratchAsk(
+            getDb(),
+            sessionUser.id,
+            runId,
+            transcript.messages.map(({ id }) => id),
+          )
+        : null,
+    ]);
+    const messages = transcript.messages.map((row) => {
+      const message = publicMessage(row);
+      const structuredAsk = asks.get(message.id);
 
-        return structuredAsk ? { ...message, structuredAsk } : message;
-      });
+      return structuredAsk ? { ...message, structuredAsk } : message;
+    });
     const markers = messages.flatMap((message) => {
       if (message.role !== "system") return [];
       const marker = parseScratchMessageContent("system", message.content);
@@ -458,7 +469,7 @@ export async function GET(
     }
 
     return NextResponse.json({
-      ...(asks.size > 0
+      ...(asks.size > 0 || activeAsk
         ? {
             structuredAskViewer: {
               userId: sessionUser.id,
@@ -500,8 +511,16 @@ export async function GET(
         lastAgentMessageAt: scratch.lastAgentMessageAt,
       },
       workspace: publicWorkspace(workspaceRows[0]),
-      messages: await resolveTranscriptAskReferences(getDb(), sessionUser.id, runId, messages),
-      attachments: attachmentRows.map(publicAttachment),
+      messages: await resolveTranscriptAskReferences(
+        getDb(),
+        sessionUser.id,
+        runId,
+        messages,
+      ),
+      ...(transcript.page
+        ? { messagePage: { ...transcript.page, activeAsk } }
+        : {}),
+      attachments: transcript.attachments.map(publicAttachment),
       terminalCause: await loadScratchTerminalCause(
         db,
         runId,

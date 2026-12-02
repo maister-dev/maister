@@ -56,7 +56,13 @@ const fakeDb = {
   execute: vi.fn(async () => ({ rows: [] })),
   select: () => ({
     from: (table: unknown) => ({
-      where: async () => dbState.tables[tableOf(table)],
+      where: () => {
+        const rows = dbState.tables[tableOf(table)];
+
+        return Object.assign(Promise.resolve(rows), {
+          limit: (count: number) => Promise.resolve(rows.slice(0, count)),
+        });
+      },
     }),
   }),
   update: (table: unknown) => ({
@@ -244,6 +250,50 @@ function seedScratchRun(): string {
 }
 
 describe("GET /api/scratch-runs/[runId]", () => {
+  it.each([
+    "messageLimit=0",
+    "messageLimit=101",
+    "messageLimit=1.5",
+    "messageLimit=01",
+    "messageLimit=1&messageLimit=2",
+    "beforeSequence=0",
+    "afterSequence=0",
+    "messageLimit=1&beforeSequence=-1",
+    "messageLimit=1&beforeSequence=2147483648",
+    "messageLimit=1&beforeSequence=0&afterSequence=1",
+    "messageLimit=1&afterSequence=",
+    "messageLimit=1&afterSequence=1&afterSequence=1",
+  ])("rejects invalid message pagination (%s)", async (query) => {
+    const runId = seedScratchRun();
+    const { GET } = await import("../route");
+    const response = await GET(
+      new Request(`http://localhost/${runId}?${query}`),
+      {
+        params: Promise.resolve({ runId }),
+      },
+    );
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).code).toBe("CONFIG");
+  });
+
+  it("checks scratch read authority before revealing pagination errors", async () => {
+    const runId = seedScratchRun();
+    const { GET } = await import("../route");
+
+    vi.mocked(requireProjectAction).mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "denied"),
+    );
+    const response = await GET(
+      new Request(`http://localhost/${runId}?messageLimit=-1`),
+      {
+        params: Promise.resolve({ runId }),
+      },
+    );
+
+    expect(response.status).toBe(403);
+  });
+
   it("does not expose internal ACP or supervisor session handles", async () => {
     const runId = seedScratchRun();
     const { GET } = await import("../route");

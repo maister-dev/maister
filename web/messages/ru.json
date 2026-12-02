@@ -1796,6 +1796,7 @@
     },
     "noWorkspace": "нет воркспейса",
     "noMessages": "Сообщений пока нет.",
+    "historyNavigation": "История переписки",
     "messagePlaceholder": "Продолжите диалог с кодинг-агентом.",
     "messageDisabled": "Этот run сейчас не ждёт пользовательского ввода.",
     "composerMessageAria": "Сообщение",

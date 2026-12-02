@@ -101,7 +101,12 @@ The scratch screen uses the conversation as the primary center:
    message-level attachments, raw legacy events behind disclosure controls, and
    a collapsed **cleared history** block when the latest exact `/clear` command
    moves earlier transcript entries out of the current view without deleting
-   them from the audit trail.
+   them from the audit trail. The conversation opens on the newest 100 messages.
+   Readers can page in either direction or return directly to the latest
+   messages. Live updates refresh the selected page, including edits to
+   existing tool output and delivery badges. The current question stays
+   available while the reader is looking through history. Sending a message
+   or recovery prompt returns the reader to the latest page.
 3. **Composer** - fixed at the bottom of the conversation. It sends a normal
    message while the run waits for the user, and a recover prompt when the run
    is crashed and resumable. The editor is multi-line: `Cmd+Enter` on macOS and

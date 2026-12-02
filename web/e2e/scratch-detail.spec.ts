@@ -11,7 +11,7 @@ import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
-import { singleValue } from "./_seed/db";
+import { singleValue, withE2EDb } from "./_seed/db";
 import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
@@ -66,6 +66,92 @@ test("scratch detail lands on the conversation with an enabled composer", async 
 
   await expect(composer).toBeVisible();
   await expect(composer).toBeEditable();
+});
+
+test("scratch history opens on the latest 100 messages and pages back to the beginning", async ({
+  page,
+}) => {
+  const runId = randomUUID();
+  const source = loadScratchDetailFixture().scratchRunId;
+  const detailPath = `/api/scratch-runs/${runId}`;
+
+  try {
+    await withE2EDb(async (pool) => {
+      await pool.query(
+        `INSERT INTO runs(id, project_id, run_kind, status, flow_version, created_by_user_id)
+         SELECT $1, project_id, 'scratch', 'Running', 'scratch', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [runId, source],
+      );
+      await pool.query(
+        `INSERT INTO scratch_runs(run_id, project_id, name, initial_prompt, base_branch, base_commit, dialog_status, created_by_user_id)
+         SELECT $1, project_id, 'Scratch history', initial_prompt, base_branch, base_commit, 'WaitingForUser', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [runId, source],
+      );
+      await pool.query(
+        `INSERT INTO run_messages(id, run_id, sequence, role, content)
+         SELECT gen_random_uuid()::text, $1, n, 'assistant', 'Scratch history entry ' || n
+           FROM generate_series(1, 105) n`,
+        [runId],
+      );
+    });
+
+    // Existing API callers can still request the complete transcript.
+    const legacy = await page.request.get(detailPath);
+
+    expect(legacy.ok()).toBe(true);
+    expect((await legacy.json()).messages).toHaveLength(105);
+    const loaded = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === detailPath &&
+        response.request().method() === "GET",
+    );
+
+    await page.goto(`/scratch-runs/${runId}`);
+    const response = await loaded;
+
+    expect(response.ok()).toBe(true);
+    const detail = (await response.json()) as {
+      messages: { sequence: number }[];
+    };
+
+    expect(detail.messages.map(({ sequence }) => sequence)).toEqual(
+      Array.from({ length: 100 }, (_, index) => index + 6),
+    );
+    const conversation = page
+      .getByTestId("scratch-conversation")
+      .filter({ visible: true });
+
+    await expect(
+      conversation.getByText("Scratch history entry 105", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      conversation.getByText("Scratch history entry 1", { exact: true }),
+    ).toHaveCount(0);
+
+    await conversation
+      .getByRole("button", { name: "Load earlier messages" })
+      .click();
+    await expect(
+      conversation.getByText("Scratch history entry 1", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      conversation.getByText("Scratch history entry 5", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      conversation.getByRole("button", { name: "Load earlier messages" }),
+    ).toHaveCount(0);
+    await conversation.getByRole("button", { name: "Jump to latest" }).click();
+    await expect(
+      conversation.getByText("Scratch history entry 105", { exact: true }),
+    ).toBeVisible();
+  } finally {
+    await page.close();
+    await withE2EDb((pool) =>
+      pool.query("DELETE FROM runs WHERE id = $1", [runId]),
+    );
+  }
 });
 
 test("scratch detail composer suggests project skills before live commands arrive", async ({
@@ -398,6 +484,15 @@ test("sending while the agent is busy shows a Queued row and the composer stays 
 
   await expect(badge).toBeVisible({ timeout: 30_000 });
   await expect(badge).toHaveText("Queued");
+  const queuedMessage = page
+    .getByTestId("scratch-conversation")
+    .locator("[data-transcript-message-id]")
+    .filter({ hasText: queuedText });
+  const queuedId = await queuedMessage.getAttribute(
+    "data-transcript-message-id",
+  );
+
+  expect(queuedId).toBeTruthy();
   await expect(page.getByTestId("scratch-delivery-notice")).toBeVisible();
   // The composer stays usable while the agent works.
   await expect(composer).toBeEditable();
@@ -510,6 +605,10 @@ test("sending while the agent is busy shows a Queued row and the composer stays 
   await expect(page.getByTestId("scratch-delivery-badge")).toHaveCount(0, {
     timeout: 60_000,
   });
+  await expect(queuedMessage).toHaveAttribute(
+    "data-transcript-message-id",
+    queuedId!,
+  );
   expect(
     await singleValue<string>(
       "SELECT delivery AS value FROM run_messages WHERE run_id = $1 AND content = $2",

@@ -32,6 +32,7 @@ import { createExecutionHosts } from "@/lib/execution-host/client";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
+import { readOffPageScratchAsk } from "@/lib/scratch-runs/off-page-ask";
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
@@ -1506,6 +1507,20 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       .where(eq(schema.hitlRequests.id, questionId));
 
     expect(opened.scratchQuestionSource?.commandId).toBe(firstPrompt.id);
+    const pinned = await readOffPageScratchAsk(db, USER_ID, runId, []);
+
+    expect(pinned).toMatchObject({
+      role: "system",
+      content: "{}",
+      structuredAsk: {
+        id: questionId,
+        closed: false,
+        prompt: "Proceed with first?",
+      },
+    });
+    expect(
+      await readOffPageScratchAsk(db, USER_ID, runId, [pinned!.id]),
+    ).toBeNull();
     const answer = {
       runId,
       questionId,
@@ -1521,6 +1536,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
 
     expect(first.state).toBe("accepted");
     expect(replay.state).toBe("accepted");
+    expect(await readOffPageScratchAsk(db, USER_ID, runId, [])).toBeNull();
     const [answerMessage] = await db
       .select()
       .from(schema.runMessages)

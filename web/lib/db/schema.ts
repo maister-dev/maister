@@ -197,6 +197,10 @@ import {
   companyFlowSnapshotShape,
 } from "@/lib/agents/company-agent-scope-schema";
 import { agentRetryRecipeScopeShape } from "@/lib/agents/retry-scope-schema";
+import {
+  scratchTranscriptAssistantPredicate,
+  scratchTranscriptClearPredicate,
+} from "@/lib/db/scratch-transcript-predicates";
 import { triggerBindingScopeShape } from "@/lib/agents/trigger-scope-schema";
 import { projectSourceReviewShape } from "@/lib/agents/project-source-review-schema";
 import { projectSourceHandoffShape } from "@/lib/specialist-assignments/project-source-handoff-schema";
@@ -7113,6 +7117,12 @@ export const runMessages = pgTable(
       t.sequence,
       t.id,
     ),
+    idxScratchClear: index("run_messages_scratch_clear_idx")
+      .on(t.runId, t.sequence.desc().nullsFirst())
+      .where(scratchTranscriptClearPredicate(t)),
+    idxScratchAssistant: index("run_messages_scratch_assistant_idx")
+      .on(t.runId, t.sequence.desc().nullsFirst())
+      .where(scratchTranscriptAssistantPredicate(t)),
     idxProjectionTool: index("run_messages_projection_tool_idx")
       .on(t.runId, t.nodeAttemptId, t.projectionToolKey, t.sequence.desc())
       .where(sql`${t.projectionToolKey} IS NOT NULL`),

@@ -27,9 +27,9 @@ export function ScratchResultWorkspace({
   productPresentation: boolean;
   runnerLabel?: string;
 }): ReactElement {
-  const [status, setStatus] = useState<ScratchDialogStatus>("Starting");
+  const [status, setStatus] = useState<ScratchDialogStatus | null>(null);
   const onHeaderInfo = useCallback(
-    (info: ScratchHeaderInfo) => setStatus(info.status),
+    (info: ScratchHeaderInfo | null) => setStatus(info?.status ?? null),
     [],
   );
   const canWork = productPresentation && Boolean(workspace.handoff);
@@ -42,7 +42,11 @@ export function ScratchResultWorkspace({
   return (
     <ResultWorkspace
       {...workspace}
-      canAnnotate={canWork && (canSend(status) || canSendWhileBusy(status))}
+      canAnnotate={
+        canWork &&
+        status !== null &&
+        (canSend(status) || canSendWhileBusy(status))
+      }
       canShare={productPresentation}
       followupProjectSlug={
         canWork && terminal ? workspace.handoff?.projectSlug : undefined

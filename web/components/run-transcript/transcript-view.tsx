@@ -581,6 +581,7 @@ export function TranscriptView({
   labels,
   running = false,
   compactTools = false,
+  entirePageCleared = false,
   userLabel,
   assistantLabel,
   renderAttachments,
@@ -592,6 +593,7 @@ export function TranscriptView({
   labels: TranscriptLabels;
   running?: boolean;
   compactTools?: boolean;
+  entirePageCleared?: boolean;
   userLabel?: string | null;
   assistantLabel?: string | null;
   renderAttachments?: (messageId: string) => ReactElement | null;
@@ -670,8 +672,11 @@ export function TranscriptView({
   }, [messages]);
   const repeated = useMemo(() => repeatedUserIds(messages), [messages]);
   const { historyBlocks, currentBlocks } = useMemo(
-    () => splitBlocksOnLatestClear(blocks),
-    [blocks],
+    () =>
+      entirePageCleared
+        ? { historyBlocks: blocks, currentBlocks: [] }
+        : splitBlocksOnLatestClear(blocks),
+    [blocks, entirePageCleared],
   );
   const [historyOpen, setHistoryOpen] = useState(false);
   const lastToolGroupKey = useMemo(() => {

@@ -8433,21 +8433,40 @@ paths:
       tags: [scratch-runs]
       summary: Implemented — read scratch dialog state
       description: |
-        Requires project membership at `viewer` or above. `runId` comes from
-        the URL; project, workspace, supervisor session, ACP session, and
-        capability profile paths are derived from server state.
+        Reads require the project's `readScratchRun` permission or ownership
+        of the project-less Studio assistant. Supply `messageLimit` to read a
+        chronological page. The initial page contains the newest messages.
+        Each page includes its messages' attachments and run-level attachments.
+        Omit all paging parameters to read the full conversation.
       operationId: getScratchRun
       parameters:
         - name: runId
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: messageLimit
+          in: query
+          description: Maximum transcript rows returned in the page.
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: beforeSequence
+          in: query
+          description: Read the nearest earlier rows, excluding this sequence. Requires messageLimit and excludes afterSequence.
+          schema: { type: integer, minimum: 0, maximum: 2147483647 }
+        - name: afterSequence
+          in: query
+          description: Read the nearest later rows, excluding this sequence. Requires messageLimit and excludes beforeSequence.
+          schema: { type: integer, minimum: 0, maximum: 2147483647 }
       responses:
         "200":
           description: Scratch run detail, messages, attachments, and capability snapshot.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ScratchRunDetail" }
+        "400":
+          description: Invalid pagination parameters (`CONFIG`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -37976,10 +37995,12 @@ components:
       properties:
         id: { type: string, format: uuid }
         runId: { type: string, format: uuid }
-        sequence: { type: integer, minimum: 1 }
+        sequence: { type: integer, minimum: 0 }
         role: { type: string, enum: [user, assistant, tool, system] }
         content: { type: string }
         supervisorEventId: { type: string, nullable: true }
+        structuredAsk:
+          $ref: "#/components/schemas/TranscriptStructuredAsk"
         createdAt: { type: string, format: date-time }
         delivery:
           type: string
@@ -38248,6 +38269,13 @@ components:
           terminalCause,
         ]
       properties:
+        structuredAskViewer:
+          type: object
+          description: Viewer context for an inline or off-page structured question.
+          required: [userId, canAct]
+          properties:
+            userId: { type: string }
+            canAct: { type: boolean }
         context: { $ref: "#/components/schemas/ContextSnapshot" }
         terminalCause:
           type: object
@@ -38390,6 +38418,29 @@ components:
         messages:
           type: array
           items: { $ref: "#/components/schemas/ScratchMessage" }
+        messagePage:
+          type: object
+          description: Present for paged reads. On a nonempty page a null cursor marks the end in that direction. Empty pages return two null cursors.
+          required: [nextBeforeSequence, nextAfterSequence, latestClearSequence, quickReplies, activeAsk]
+          properties:
+            nextBeforeSequence: { type: integer, nullable: true, minimum: 0 }
+            nextAfterSequence: { type: integer, nullable: true, minimum: 0 }
+            latestClearSequence: { type: integer, nullable: true, minimum: 0 }
+            activeAsk:
+              type: object
+              nullable: true
+              description: Current structured question if its message lies outside this page.
+              allOf:
+                - $ref: "#/components/schemas/ScratchMessage"
+            quickReplies:
+              type: array
+              description: Suggestions from the latest assistant message for the current composer.
+              items:
+                type: object
+                required: [label, value]
+                properties:
+                  label: { type: string }
+                  value: { type: string }
         attachments:
           type: array
           items: { $ref: "#/components/schemas/ScratchAttachment" }
