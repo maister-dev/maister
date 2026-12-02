@@ -220,6 +220,11 @@ export async function hostForAssignment(
     });
   }
 
+  if (host.kind === "outbound") {
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The outbound supervisor has no active delivery transport", {
+      details: { reason: "host_channel_unavailable", hostKey: host.hostKey },
+    });
+  }
   if (host.transport.role === "secondary") {
     const peer = configuredAdditionalExecutionEndpoints().find((candidate) => candidate.hostKey === host.hostKey);
     if (!peer)

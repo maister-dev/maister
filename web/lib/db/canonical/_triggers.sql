@@ -100,6 +100,7 @@ CREATE TRIGGER attention_evaluation_participants_wake AFTER INSERT OR DELETE OR 
 CREATE TRIGGER assignments_preparation_invalidation AFTER UPDATE OF state ON public.execution_assignments FOR EACH ROW EXECUTE FUNCTION invalidate_agent_preparation();
 CREATE TRIGGER execution_assignments_guard_protected_command_evidence BEFORE DELETE ON public.execution_assignments FOR EACH ROW EXECUTE FUNCTION maister_guard_protected_command_evidence();
 CREATE TRIGGER execution_assignments_registry_writer BEFORE INSERT ON public.execution_assignments FOR EACH ROW EXECUTE FUNCTION guard_execution_host_registry_writer();
+CREATE TRIGGER execution_assignments_stage_d_writer BEFORE INSERT OR UPDATE OF execution_host_id ON public.execution_assignments FOR EACH ROW EXECUTE FUNCTION guard_stage_d_host_registry();
 CREATE TRIGGER guard_addressed_stop_owner BEFORE INSERT OR UPDATE OF addressed_stop_requested_at, addressed_stop_requested_by ON public.execution_assignments FOR EACH ROW EXECUTE FUNCTION guard_addressed_stop_owner();
 CREATE TRIGGER guard_inherited_addressed_workspace_assignment BEFORE INSERT ON public.execution_assignments FOR EACH ROW EXECUTE FUNCTION guard_inherited_addressed_workspace_assignment();
 CREATE TRIGGER execution_commands_00_consensus_admission BEFORE INSERT OR UPDATE OF state, attempts, max_attempts ON public.execution_commands FOR EACH ROW EXECUTE FUNCTION guard_consensus_child_command_admission();
@@ -124,6 +125,7 @@ CREATE TRIGGER execution_events_peek_hint AFTER INSERT OR UPDATE ON public.execu
 CREATE TRIGGER execution_host_losses_immutable BEFORE DELETE OR UPDATE ON public.execution_host_losses FOR EACH ROW EXECUTE FUNCTION maister_guard_execution_host_loss();
 CREATE TRIGGER execution_hosts_permanent_loss_fence BEFORE UPDATE ON public.execution_hosts FOR EACH ROW EXECUTE FUNCTION maister_guard_isolated_execution_host();
 CREATE TRIGGER execution_hosts_registry_writer BEFORE INSERT OR DELETE OR UPDATE OF host_key, kind, display_name, transport, capabilities, readiness, readiness_reason, retired_at ON public.execution_hosts FOR EACH ROW EXECUTE FUNCTION guard_execution_host_registry_writer();
+CREATE TRIGGER execution_hosts_stage_d_writer BEFORE INSERT OR DELETE OR UPDATE ON public.execution_hosts FOR EACH ROW EXECUTE FUNCTION guard_stage_d_host_registry();
 CREATE TRIGGER flow_revisions_referenced_manifest_immutable BEFORE UPDATE OF manifest, manifest_digest ON public.flow_revisions FOR EACH ROW EXECUTE FUNCTION guard_referenced_flow_revision_manifest();
 CREATE TRIGGER attention_flow_wait_manifest_wake AFTER UPDATE OF manifest ON public.flows FOR EACH ROW WHEN ((old.manifest IS DISTINCT FROM new.manifest)) EXECUTE FUNCTION notify_attention_wake('project');
 CREATE TRIGGER attention_gate_results_wake AFTER INSERT OR DELETE OR UPDATE OF run_id, node_attempt_id, gate_id, kind, mode, status, verdict, input_artifact_refs ON public.gate_results FOR EACH ROW EXECUTE FUNCTION notify_attention_run_wake('project');
@@ -325,16 +327,19 @@ CREATE TRIGGER attention_task_activity_wake AFTER INSERT ON public.task_activity
 CREATE TRIGGER attention_task_clarifications_wake AFTER INSERT OR DELETE OR UPDATE OF origin_kind, recipient_user_id, task_id, status, blocking ON public.task_clarifications FOR EACH ROW EXECUTE FUNCTION notify_attention_wake('clarification');
 CREATE TRIGGER task_clarifications_qualification_input AFTER INSERT OR UPDATE ON public.task_clarifications FOR EACH ROW EXECUTE FUNCTION invalidate_qualification_clarification();
 CREATE TRIGGER agent_memory_capture_external_task AFTER INSERT OR UPDATE OF task_id ON public.task_external_sources FOR EACH ROW EXECUTE FUNCTION agent_memory_capture_external_source();
+CREATE TRIGGER task_launch_host_reservations_stage_d_debit BEFORE INSERT OR UPDATE ON public.task_launch_host_reservations FOR EACH ROW EXECUTE FUNCTION guard_stage_d_host_debit();
 CREATE TRIGGER addressed_task_launch_binding_guard BEFORE UPDATE OF preparation_phase, run_id ON public.task_launch_intents FOR EACH ROW WHEN ((((new.preparation_identity -> 'version'::text) = '3'::jsonb) AND (new.preparation_phase = 'run_bound'::text) AND (old.preparation_phase IS DISTINCT FROM new.preparation_phase))) EXECUTE FUNCTION guard_addressed_task_launch_binding();
 CREATE TRIGGER task_launch_dispatch_receipt_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_dispatch_receipt();
 CREATE TRIGGER task_launch_intents_00_shared_reservation BEFORE INSERT OR UPDATE OF state, reservation_lane, task_id ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_shared_reservation();
 CREATE TRIGGER task_launch_intents_01_manual_hold BEFORE INSERT OR UPDATE OF state, reservation_lane, dispatch_committed_at ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_manual_hold();
+CREATE TRIGGER task_launch_intents_01_stage_d_envelope BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_stage_d_launch_envelope();
 CREATE TRIGGER task_launch_intents_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_intent();
 CREATE TRIGGER task_launch_intents_host_selection_guard BEFORE UPDATE OF requested_execution_host_id, effective_execution_host_id, execution_host_provenance, execution_host_eligibility_revision ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_host_selection();
 CREATE TRIGGER task_launch_intents_retention BEFORE DELETE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_retention();
 CREATE TRIGGER task_launch_intents_token_origin_guard BEFORE INSERT ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_token_origin();
 CREATE TRIGGER task_launch_parent_observation_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_parent_observation();
 CREATE TRIGGER task_launch_preparation_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_preparation();
+CREATE TRIGGER task_launch_requests_stage_d_reservation BEFORE INSERT OR UPDATE ON public.task_launch_requests FOR EACH ROW EXECUTE FUNCTION guard_stage_d_launch_source_reservation();
 CREATE TRIGGER task_qualification_content_guard BEFORE UPDATE ON public.task_qualifications FOR EACH ROW EXECUTE FUNCTION guard_task_qualification_content();
 CREATE CONSTRAINT TRIGGER task_qualifications_pointer AFTER INSERT OR UPDATE ON public.task_qualifications DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION validate_task_qualification_pointer();
 CREATE CONSTRAINT TRIGGER task_qualifications_publication AFTER INSERT OR UPDATE ON public.task_qualifications DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION validate_task_qualification_publication();

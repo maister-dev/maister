@@ -1,3 +1,4 @@
+import type { ExecutionHostDescriptor } from "../../../runtime/execution-host-descriptor";
 import type { OidcSyncedClaimsSummary } from "@/lib/auth/types";
 import type {
   SpaceProposalPayload,
@@ -3230,7 +3231,7 @@ export const executionHosts = pgTable(
     displayName: text("display_name").notNull(),
     // The operator configures addresses outside the database.
     transport: jsonb("transport")
-      .$type<{ kind: "local_direct"; role?: "secondary" }>()
+      .$type<{ kind: "local_direct"; role?: "secondary" } | { kind: "outbound"; role?: never }>()
       .notNull(),
     capabilities: jsonb("capabilities")
       .$type<Record<string, unknown>>()
@@ -3268,6 +3269,210 @@ export const executionHosts = pgTable(
       "execution_hosts_readiness_check",
       inLiteralList(t.readiness, EXECUTION_HOST_READINESS),
     ),
+  }),
+);
+
+export const executionHostEnrollments = pgTable(
+  "execution_host_enrollments",
+  {
+    hostId: text("host_id").primaryKey().references(() => executionHosts.id, { onDelete: "restrict" }),
+    instanceId: text("instance_id").notNull(),
+    ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "restrict" }),
+    storeId: text("store_id").notNull(),
+    credentialRevokedAt: timestamp("credential_revoked_at", { withTimezone: true }),
+    drainRequestedAt: timestamp("drain_requested_at", { withTimezone: true }),
+    slotCeiling: integer("slot_ceiling"),
+    revision: bigint("revision", { mode: "bigint" }).notNull().default(sql`1`),
+    enrolledAt: timestamp("enrolled_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    storeIdentity: unique("execution_host_enrollments_instance_store_uq").on(t.instanceId, t.storeId),
+    revisionBounds: check("execution_host_enrollments_revision_ck", sql`${t.revision} > 0`),
+    slotBounds: check("execution_host_enrollments_slots_ck", sql`${t.slotCeiling} BETWEEN 0 AND 1024`),
+  }),
+);
+
+export const executionHostCredentials = pgTable(
+  "execution_host_credentials",
+  {
+    id: text("id").primaryKey(),
+    hostId: text("host_id").notNull().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
+    generation: bigint("generation", { mode: "bigint" }).notNull(),
+    publicKey: text("public_key").notNull(),
+    keyFingerprint: text("key_fingerprint").notNull().unique(),
+    rotationAttempt: text("rotation_attempt"),
+    state: text("state", { enum: ["pending", "active", "revoked"] }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => ({
+    generationUnique: unique("execution_host_credentials_generation_uq").on(t.hostId, t.generation),
+    liveGeneration: uniqueIndex("execution_host_credentials_live_state_uq").on(t.hostId, t.state)
+      .where(sql`${t.state} IN ('pending', 'active')`),
+    rotation: unique("execution_host_credentials_rotation_uq").on(t.hostId, t.rotationAttempt),
+    shape: check("execution_host_credentials_shape_ck", sql`(
+      ${t.generation} > 0 AND ${t.keyFingerprint} ~ '^[a-f0-9]{64}$'
+      AND char_length(${t.publicKey}) BETWEEN 1 AND 256
+      AND ((${t.state} = 'active' AND ${t.revokedAt} IS NULL)
+        OR (${t.state} = 'pending' AND ${t.expiresAt} > ${t.createdAt} AND ${t.rotationAttempt} IS NOT NULL AND ${t.revokedAt} IS NULL)
+        OR (${t.state} = 'revoked' AND ${t.revokedAt} IS NOT NULL))
+    ) IS TRUE`),
+  }),
+);
+
+export const executionHostInvitations = pgTable(
+  "execution_host_invitations",
+  {
+    id: text("id").primaryKey(),
+    instanceId: text("instance_id").notNull(),
+    issuedByUserId: text("issued_by_user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+    ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "restrict" }),
+    label: text("label").notNull(),
+    secretDigest: text("secret_digest").notNull().unique(),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    redeemedHostId: text("redeemed_host_id").unique().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
+    redeemedCredentialId: text("redeemed_credential_id").unique().references(() => executionHostCredentials.id, { onDelete: "restrict" }),
+    attemptId: text("attempt_id"),
+  },
+  (t) => ({
+    expire: index("execution_host_invitations_expiry_idx").on(t.expiresAt)
+      .where(sql`${t.consumedAt} IS NULL AND ${t.revokedAt} IS NULL`),
+    shape: check("execution_host_invitations_shape_ck", sql`(
+      ${t.secretDigest} ~ '^[a-f0-9]{64}$' AND char_length(${t.label}) BETWEEN 1 AND 128
+      AND ${t.expiresAt} > ${t.issuedAt}
+      AND ((${t.consumedAt} IS NULL AND ${t.redeemedHostId} IS NULL AND ${t.redeemedCredentialId} IS NULL AND ${t.attemptId} IS NULL)
+        OR (${t.consumedAt} < ${t.expiresAt} AND ${t.redeemedHostId} IS NOT NULL AND ${t.redeemedCredentialId} IS NOT NULL AND ${t.attemptId} IS NOT NULL AND ${t.revokedAt} IS NULL))
+    ) IS TRUE`),
+  }),
+);
+
+export const executionHostDelivery = pgTable(
+  "execution_host_delivery",
+  {
+    hostId: text("host_id").primaryKey().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
+    generation: bigint("generation", { mode: "bigint" }).notNull(),
+    credentialGeneration: bigint("credential_generation", { mode: "bigint" }).notNull(),
+    sessionId: text("session_id").notNull().unique(),
+    bootId: text("boot_id").notNull(),
+    gatewayId: text("gateway_id").notNull(),
+    mode: text("mode", { enum: ["wss", "httpsPoll"] }).notNull(),
+    attemptId: text("attempt_id").notNull(),
+    attemptDigest: text("attempt_digest").notNull(),
+    successorPublicKey: text("successor_public_key").notNull(),
+    attachmentId: text("attachment_id"),
+    pollNonce: text("poll_nonce"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    lastContactAt: timestamp("last_contact_at", { withTimezone: true }).notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    live: index("execution_host_delivery_expiry_idx").on(t.expiresAt)
+      .where(sql`${t.closedAt} IS NULL`),
+    credential: foreignKey({
+      name: "execution_host_delivery_credential_fk",
+      columns: [t.hostId, t.credentialGeneration],
+      foreignColumns: [executionHostCredentials.hostId, executionHostCredentials.generation],
+    }).onDelete("restrict"),
+    shape: check("execution_host_delivery_shape_ck", sql`(
+      ${t.generation} > 0 AND ${t.attemptDigest} ~ '^[a-f0-9]{64}$'
+      AND ${t.expiresAt} > ${t.lastContactAt}
+      AND ((${t.mode} = 'wss' AND ${t.attachmentId} IS NOT NULL AND ${t.pollNonce} IS NULL)
+        OR (${t.mode} = 'httpsPoll' AND ${t.attachmentId} IS NULL))
+    ) IS TRUE`),
+  }),
+);
+
+export const executionHostObservations = pgTable(
+  "execution_host_observations",
+  {
+    hostId: text("host_id").primaryKey().references(() => executionHosts.id, { onDelete: "restrict" }),
+    observationId: text("observation_id").notNull(),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+    bootId: text("boot_id"),
+    descriptor: jsonb("descriptor").$type<ExecutionHostDescriptor>().notNull(),
+    ownerSlots: integer("owner_slots"),
+  },
+  (t) => ({
+    observed: index("execution_host_observations_time_idx").on(t.observedAt, t.hostId),
+    limits: check("execution_host_observations_limits_ck", sql`
+      jsonb_typeof(${t.descriptor}) = 'object' AND octet_length(${t.descriptor}::text) <= 32768
+      AND (${t.ownerSlots} IS NULL OR ${t.ownerSlots} BETWEEN 0 AND 1024)
+    `),
+  }),
+);
+
+export const executionHostProjectOffers = pgTable(
+  "execution_host_project_offers",
+  {
+    hostId: text("host_id").notNull().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
+    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    revision: bigint("revision", { mode: "bigint" }).notNull(),
+    offeredAt: timestamp("offered_at", { withTimezone: true }).notNull(),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+  },
+  (t) => ({
+    id: primaryKey({ columns: [t.hostId, t.projectId, t.revision] }),
+    live: uniqueIndex("execution_host_project_offers_current_uq").on(t.hostId, t.projectId)
+      .where(sql`${t.withdrawnAt} IS NULL`),
+    revision: check("execution_host_project_offers_revision_ck", sql`${t.revision} > 0`),
+  }),
+);
+
+export const executionHostProjectGrants = pgTable(
+  "execution_host_project_grants",
+  {
+    hostId: text("host_id").notNull().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
+    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    revision: bigint("revision", { mode: "bigint" }).notNull(),
+    offerRevision: bigint("offer_revision", { mode: "bigint" }),
+    approvedByUserId: text("approved_by_user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+    approvedAt: timestamp("approved_at", { withTimezone: true }).notNull().defaultNow(),
+    repositoryId: text("repository_id").notNull(),
+    sourceRevision: text("source_revision").notNull(),
+    bindingDigest: text("binding_digest").notNull(),
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => ({
+    id: primaryKey({ columns: [t.hostId, t.projectId, t.revision] }),
+    live: uniqueIndex("execution_host_project_grants_current_uq").on(t.projectId, t.hostId)
+      .where(sql`${t.revokedAt} IS NULL`),
+    offer: foreignKey({
+      name: "execution_host_project_grants_offer_fk",
+      columns: [t.hostId, t.projectId, t.offerRevision],
+      foreignColumns: [executionHostProjectOffers.hostId, executionHostProjectOffers.projectId, executionHostProjectOffers.revision],
+    }).onDelete("restrict"),
+    shape: check("execution_host_project_grants_shape_ck", sql`${t.revision} > 0 AND ${t.bindingDigest} ~ '^[a-f0-9]{64}$'`),
+  }),
+);
+
+export const executionHostProjectReadiness = pgTable(
+  "execution_host_project_readiness",
+  {
+    hostId: text("host_id").notNull(),
+    projectId: text("project_id").notNull(),
+    grantRevision: bigint("grant_revision", { mode: "bigint" }).notNull(),
+    runnerId: text("runner_id").notNull(),
+    runnerRevision: text("runner_revision").notNull(),
+    observationId: text("observation_id").notNull(),
+    effectiveProfileDigest: text("effective_profile_digest").notNull(),
+    reason: text("reason"),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    id: primaryKey({ columns: [t.hostId, t.projectId, t.grantRevision, t.runnerId] }),
+    grant: foreignKey({
+      name: "execution_host_project_readiness_grant_fk",
+      columns: [t.hostId, t.projectId, t.grantRevision],
+      foreignColumns: [executionHostProjectGrants.hostId, executionHostProjectGrants.projectId, executionHostProjectGrants.revision],
+    }).onDelete("cascade"),
+    expiry: index("execution_host_project_readiness_selection_idx").on(t.projectId, t.runnerId, t.expiresAt, t.hostId),
+    evidence: check("execution_host_project_readiness_evidence_ck", sql`${t.expiresAt} > ${t.checkedAt} AND ${t.effectiveProfileDigest} ~ '^[a-f0-9]{64}$'`),
   }),
 );
 
@@ -3811,10 +4016,50 @@ export const executionCommands = pgTable(
   }),
 );
 
+export const taskLaunchRequests = pgTable(
+  "task_launch_requests",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "restrict" }),
+    taskId: text("task_id").notNull().references(() => tasks.id, { onDelete: "restrict" }),
+    principalKind: text("principal_kind", { enum: ["session_user", "project_token", "agent", "system"] }).notNull(),
+    principalId: text("principal_id").notNull(),
+    operation: text("operation", { enum: ["launch", "retry", "replace"] }).notNull(),
+    requestKey: text("request_key").notNull(),
+    payloadDigest: text("payload_digest").notNull(),
+    state: text("state", { enum: ["pending_source", "accepted", "held", "cancelled", "expired", "replaced"] }).notNull(),
+    reservationLane: text("reservation_lane", { enum: ["ordinary", "concurrent"] }).notNull(),
+    stateVersion: bigint("state_version", { mode: "bigint" }).notNull(),
+    policyVersion: integer("policy_version").notNull(),
+    policyKind: text("policy_kind", { enum: ["anyEligible", "pinned"] }),
+    policyHostId: text("policy_host_id").references(() => executionHosts.id, { onDelete: "restrict" }),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
+    sourceDeadline: timestamp("source_deadline", { withTimezone: true }),
+    requestWitness: jsonb("request_witness").$type<Record<string, unknown>>(),
+  },
+  (t) => ({
+    requestIdentity: unique("task_launch_requests_key_uq").on(t.principalKind, t.principalId, t.projectId, t.operation, t.requestKey),
+    activeSource: uniqueIndex("task_launch_requests_pending_ordinary_uq").on(t.taskId)
+      .where(sql`${t.reservationLane} = 'ordinary' AND ${t.state} IN ('pending_source','held')`),
+    dueSource: index("task_launch_requests_source_due_idx").on(t.sourceDeadline, t.id)
+      .where(sql`${t.state} = 'pending_source'`),
+    policy: check("task_launch_requests_policy_ck", sql`(
+      ${t.stateVersion} > 0 AND ${t.payloadDigest} ~ '^[a-f0-9]{64}$'
+      AND ${t.state} IN ('pending_source','accepted','held','cancelled','expired','replaced')
+      AND ${t.reservationLane} IN ('ordinary','concurrent')
+      AND ((${t.policyVersion} = 1 AND ${t.policyKind} IS NULL AND ${t.policyHostId} IS NULL AND ${t.state} = 'accepted')
+        OR (${t.policyVersion} = 2 AND ${t.requestWitness} IS NOT NULL
+          AND ((${t.policyKind} = 'anyEligible' AND ${t.policyHostId} IS NULL)
+            OR (${t.policyKind} = 'pinned' AND ${t.policyHostId} IS NOT NULL))))
+      AND (${t.state} <> 'pending_source' OR ${t.sourceDeadline} > ${t.requestedAt})
+    ) IS TRUE`),
+  }),
+);
+
 export const taskLaunchIntents = pgTable(
   "task_launch_intents",
   {
-    id: text("id").primaryKey(),
+    id: text("id").primaryKey().references(() => taskLaunchRequests.id, { onDelete: "restrict" }),
     schemaVersion: integer("schema_version").notNull().default(1),
     projectId: text("project_id")
       .notNull()
@@ -4053,6 +4298,32 @@ export const taskLaunchIntents = pgTable(
 
 export type ExecutionHost = typeof executionHosts.$inferSelect;
 export type ExecutionAssignment = typeof executionAssignments.$inferSelect;
+
+export const taskLaunchHostReservations = pgTable(
+  "task_launch_host_reservations",
+  {
+    intentId: text("intent_id").primaryKey().references(() => taskLaunchIntents.id, { onDelete: "restrict" }),
+    runId: text("run_id").notNull().unique(),
+    hostId: text("host_id").notNull().references(() => executionHosts.id, { onDelete: "restrict" }),
+    assignmentId: text("assignment_id").unique(),
+    pool: text("pool", { enum: ["flow", "agent"] }).notNull(),
+    state: text("state", { enum: ["provisional", "transferred", "released"] }).notNull(),
+    witness: jsonb("witness").$type<Record<string, unknown>>().notNull(),
+    reservedAt: timestamp("reserved_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    owner: foreignKey({
+      name: "task_launch_host_reservations_assignment_fk",
+      columns: [t.assignmentId, t.runId, t.hostId],
+      foreignColumns: [executionAssignments.id, executionAssignments.runId, executionAssignments.executionHostId],
+    }).onDelete("restrict"),
+    occupancy: index("task_launch_host_reservations_provisional_idx").on(t.hostId, t.pool)
+      .where(sql`${t.state} = 'provisional'`),
+    transitionShape: check("task_launch_host_reservations_shape_ck", sql`${t.pool} IN ('flow','agent') AND
+      ((${t.state} = 'provisional' AND ${t.assignmentId} IS NULL) OR
+       (${t.state} = 'transferred' AND ${t.assignmentId} IS NOT NULL) OR ${t.state} = 'released')`),
+  }),
+);
 
 export const AGENT_PREPARATION_PHASES = [
   "claimed",

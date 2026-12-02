@@ -10,6 +10,8 @@ An instance administrator invites a machine to this MAIster instance. Host autho
 
 An invitation records the issuer, instance, owner, secret digest, expiry and redemption. A stable host row owns credential generations. A personal offer, project grant and approved repository revision own separate authority. A readiness observation names the host, runner, build, boot, applied revision and effective operations. [Consolidated ERD](../db/erd.dbml)
 
+Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Applications declare the Stage D registry writer capability within the owning transaction. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
+
 ## State machine
 
 An invitation moves from issued to redeemed, expired or cancelled. Only the original redemption key can recover a committed exchange. A credential moves from active to revoked through an optional pending successor. An offered host becomes usable after project approval, host acknowledgement and scoped runner verification.

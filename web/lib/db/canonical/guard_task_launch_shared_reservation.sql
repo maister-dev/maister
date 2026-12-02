@@ -31,6 +31,10 @@ BEGIN
       SELECT 1 FROM task_launch_intents
       WHERE task_id = NEW.task_id
         AND state IN ('queued', 'preparing', 'run_bound', 'held')
+    ) OR EXISTS (
+      SELECT 1 FROM task_launch_requests WHERE task_id = NEW.task_id
+        AND policy_version = 2 AND reservation_lane = 'ordinary'
+        AND state IN ('pending_source','held')
     ) THEN
       RAISE EXCEPTION 'Task delivery is already reserved by an accepted launch request'
         USING ERRCODE = '23514', CONSTRAINT = 'task_launch_shared_reservation';
@@ -50,7 +54,11 @@ BEGIN
 
     PERFORM id FROM tasks WHERE id = NEW.task_id FOR UPDATE;
     IF EXISTS (SELECT 1 FROM task_launch_intents WHERE task_id=NEW.task_id AND id<>NEW.id
-      AND state IN ('queued','preparing','run_bound','held')) THEN
+      AND state IN ('queued','preparing','run_bound','held')) OR EXISTS (
+      SELECT 1 FROM task_launch_requests WHERE task_id = NEW.task_id AND id <> NEW.id
+        AND policy_version = 2 AND reservation_lane = 'ordinary'
+        AND state IN ('pending_source','held')
+    ) THEN
       RAISE EXCEPTION 'Ordinary delivery waits for the existing explicit delivery request'
         USING ERRCODE='23514',CONSTRAINT='task_launch_shared_reservation';
     END IF;

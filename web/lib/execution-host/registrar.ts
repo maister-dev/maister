@@ -286,6 +286,12 @@ async function registerExecutionHost(
       const activeRow = peer ? await lockHostByKey(txDb, peer.hostKey) : await lockActiveLocalHost(txDb);
       const observedRow = activeRow?.hostKey === observed.hostKey
         ? activeRow : await lockHostByKey(txDb, observed.hostKey);
+      if (observedRow?.kind === "outbound") {
+        return {
+          status: "unavailable", reason: HOST_IDENTITY_MISMATCH_REASON,
+          host: observedRow, message: "The observed identity belongs to an outbound supervisor",
+        };
+      }
       if (observedRow?.readinessReason === EXECUTION_HOST_PERMANENTLY_LOST)
         return {
           status: "unavailable", reason: EXECUTION_HOST_PERMANENTLY_LOST,

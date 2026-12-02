@@ -72,6 +72,7 @@ function selectedEndpointHosts(db: Db) {
     .where(
       and(
         inArray(executionHosts.hostKey, keys),
+        eq(executionHosts.kind, "local_direct"),
         isNull(executionHosts.retiredAt),
       ),
     )

@@ -32,6 +32,10 @@ export function transportForExecutionHost(
   host: Pick<ExecutionHost, "hostKey" | "transport">,
   defaultHostTransport: ExecutionHostTransport = defaultTransport(),
 ): ExecutionHostTransport {
+  if (host.transport.kind === "outbound")
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The outbound supervisor has no active delivery transport", {
+      details: { reason: "host_channel_unavailable", hostKey: host.hostKey },
+    });
   if (host.transport.role !== "secondary") return defaultHostTransport;
   const peer = configuredAdditionalExecutionEndpoints().find((endpoint) => endpoint.hostKey === host.hostKey);
   if (!peer)

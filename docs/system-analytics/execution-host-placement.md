@@ -10,6 +10,8 @@ Place newly admitted eligible project work on a pinned or available supervisor w
 
 A scoped request envelope shares its ID with the accepted task intent. A policy and witness freeze the request, and a concrete host becomes binding in the scheduler claim. The reservation transfers to the existing assignment slot record. Existing task-launch, Run, assignment and workspace owners remain authoritative. [Consolidated ERD](../db/erd.dbml)
 
+Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) copies existing intent identity and retry keys into the request ledger without rewriting frozen snapshots. During coexistence a v1 intent insert creates its matching request in the same transaction. A Stage D claim needs the new placement writer capability before its first update. The shared reservation guard includes source-pending rows when ordinary launches and historical Run producers compete. The migration reconciles previously unrecorded host slot debits under the scheduler lock.
+
 ## State machine
 
 A source-pending request reserves the ordinary task, with no host or pool debit. Once source and current authority are verified, acceptance records the immutable intent. A feasible scheduler claim attaches the host and reserved Run ID, then the Run transaction transfers its provisional debit. Positive quiescence releases the debit. Ambiguous delivery retains it.

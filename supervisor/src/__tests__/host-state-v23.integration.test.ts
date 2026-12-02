@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { HOST_STATE_FILE, openHostState } from "../host-state";
+import { HOST_STATE_FILE, HOST_STATE_SCHEMA_VERSION, openHostState } from "../host-state";
 
 const dirs: string[] = [];
 
@@ -40,7 +40,7 @@ describe("host-state v23 session_process_run_idx (IDX-12)", () => {
 
     try {
       expect(db.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: 23,
+        user_version: HOST_STATE_SCHEMA_VERSION,
       });
       const indexRow = db
         .prepare(
@@ -74,7 +74,7 @@ describe("host-state v23 session_process_run_idx (IDX-12)", () => {
 
     try {
       prior.exec(
-        "DROP INDEX IF EXISTS session_process_run_idx; PRAGMA user_version = 22;",
+        "DROP TABLE host_channel_state; DROP INDEX IF EXISTS session_process_run_idx; PRAGMA user_version = 22;",
       );
       expect(prior.prepare("PRAGMA user_version").get()).toEqual({
         user_version: 22,
@@ -106,13 +106,13 @@ describe("host-state v23 session_process_run_idx (IDX-12)", () => {
       log.info.mock.calls.filter(([, message]) =>
         UPGRADE_MESSAGES.includes(String(message)),
       ),
-    ).toEqual([[{ from: 22, to: 23 }, "host state schema upgraded"]]);
+    ).toEqual([[{ from: 22, to: HOST_STATE_SCHEMA_VERSION }, "host state schema upgraded"]]);
 
     const db = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
 
     try {
       expect(db.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: 23,
+        user_version: HOST_STATE_SCHEMA_VERSION,
       });
       const indexRow = db
         .prepare(
