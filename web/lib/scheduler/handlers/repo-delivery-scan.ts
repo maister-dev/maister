@@ -451,6 +451,17 @@ async function replaceProjectRollups(input: {
   providerComplete: boolean;
   resolvedPullRequestRuns: readonly ResolvedPullRequestRun[];
 }): Promise<void> {
+  // Serialize the fixed 365-day window before acquiring the project lock.
+  const values = input.buckets.map(
+    (bucket) => sql`(
+    ${randomUUID()}, ${input.projectId}, ${input.expectedBranch},
+    ${bucket.bucketStart}, ${bucket.bucketEnd}, ${bucket.commits},
+    ${bucket.mergePrUnits}, ${bucket.additions}, ${bucket.deletions},
+    ${JSON.stringify(bucket.deliveryRefs)}::jsonb, ${input.providerComplete},
+    ${input.fetchedAt}, ${input.headSha}, ${input.fetchedAt}, ${input.fetchedAt}
+  )`,
+  );
+
   await input.db.transaction(async (tx) => {
     const locked = rowsOf<ProjectRow>(
       await tx.execute(sql`
@@ -507,44 +518,13 @@ async function replaceProjectRollups(input: {
       WHERE project_id = ${input.projectId}
     `);
 
-    for (const bucket of input.buckets) {
-      await tx.execute(sql`
-        INSERT INTO repo_delivery_rollups (
-          id,
-          project_id,
-          branch,
-          bucket_start,
-          bucket_end,
-          commits,
-          merge_pr_units,
-          additions,
-          deletions,
-          delivery_refs,
-          provider_complete,
-          fetched_at,
-          head_sha,
-          created_at,
-          updated_at
-        )
-        VALUES (
-          ${randomUUID()},
-          ${input.projectId},
-          ${input.expectedBranch},
-          ${bucket.bucketStart},
-          ${bucket.bucketEnd},
-          ${bucket.commits},
-          ${bucket.mergePrUnits},
-          ${bucket.additions},
-          ${bucket.deletions},
-          ${JSON.stringify(bucket.deliveryRefs)}::jsonb,
-          ${input.providerComplete},
-          ${input.fetchedAt},
-          ${input.headSha},
-          ${input.fetchedAt},
-          ${input.fetchedAt}
-        )
-      `);
-    }
+    await tx.execute(sql`
+      INSERT INTO repo_delivery_rollups (
+        id, project_id, branch, bucket_start, bucket_end, commits,
+        merge_pr_units, additions, deletions, delivery_refs,
+        provider_complete, fetched_at, head_sha, created_at, updated_at
+      ) VALUES ${sql.join(values, sql`, `)}
+    `);
   });
 }
 
