@@ -17,6 +17,7 @@ import type {
 
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { Background, Handle, Position, ReactFlow } from "@xyflow/react";
 
 import { SelectField } from "@/components/ui/select-field";
@@ -36,6 +37,7 @@ import {
   useGraphViewportLabels,
 } from "@/components/graphs/graph-viewport-controls";
 import { useTheme } from "@/lib/theme";
+import { namedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import { ResultPayload } from "@/components/workbench/artifact-result-preview";
 
 import "@xyflow/react/dist/style.css";
@@ -94,8 +96,10 @@ function makeEvidenceNodeView(
   labels: EvidenceGraphLabels,
 ): (props: NodeProps) => ReactElement {
   return function EvidenceNodeView({ data }: NodeProps): ReactElement {
+    const media = useTranslations("mediaGallery");
     const d = data as unknown as EvidenceNodeRenderData;
     const state = stateLabel(d.state, labels);
+    const visual = namedVisualEvidence.safeParse(d.meta.visualEvidence);
     // An artifact node's label IS its artifact kind token (evidence DTO);
     // translate catalog-mapped kinds (M29: mutation_report) for RU users.
     const label =
@@ -125,6 +129,7 @@ function makeEvidenceNodeView(
         <StatusChip casing="normal" size="sm" tone={toneForState(d.state)}>
           <span className="font-mono text-[11px]">
             {label}
+            {visual.success ? ` · ${media(`role.${visual.data.role}`)}` : ""}
             {state ? ` · ${state}` : ""}
           </span>
         </StatusChip>

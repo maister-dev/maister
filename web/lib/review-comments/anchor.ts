@@ -25,7 +25,7 @@ export type AnchorExtraction =
   | { ok: true; lineContent: string }
   | { ok: false; reason: ExtractFailureReason };
 
-export type Placement = "inline" | "outdated";
+export type Placement = "inline" | "outdated" | "image";
 
 type LineLookup =
   | { found: true; content: string }

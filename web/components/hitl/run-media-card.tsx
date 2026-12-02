@@ -11,6 +11,7 @@ import { MediaRepresentationView } from "@/components/workbench/media-representa
 
 const metadata = z.object({
   name: z.string(),
+  previewMediaType: z.string().optional(),
   representations: z.array(
     z.object({ kind: z.string(), mediaType: z.string() }),
   ),
@@ -29,7 +30,7 @@ export function RunMediaCard({
   const [open, setOpen] = useState(false);
   const [item, setItem] = useState<Metadata | null>(null);
   const [failed, setFailed] = useState(false);
-  const mediaType = item?.representations.find(
+  const mediaType = item?.previewMediaType ?? item?.representations.find(
     ({ kind }) => kind === "original",
   )?.mediaType;
 

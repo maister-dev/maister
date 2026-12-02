@@ -2892,6 +2892,7 @@ export default async function RunDetailLayout({
                     {checksSummary}
                     {evidence ? (
                       <RunResultsAndChecksView
+                        canReviewMedia={canAct && canReadRepoFiles && hasReviewGate && PENDING_HITL_RUN_STATUS.has(detail.status)}
                         graph={evidence.graph}
                         graphLabels={evidenceLabels}
                         outcome={outcomeSummary}

@@ -3,7 +3,8 @@ import "server-only";
 import type { Db, ExecutionDbTransaction } from "./db";
 import type { workspaces } from "@/lib/db/schema";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal } from "../../../runtime/workspace-change-preview";
-import type { MediaPublication } from "./media-publication-evidence";
+import type { MediaPublication, MediaPublicationSource } from "./media-publication-evidence";
+import type { NamedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import type {
   WorkspaceDiffQuery,
   WorkspaceInputObject,
@@ -58,7 +59,7 @@ export async function captureAddressedWorkspaceMedia(
     producerScope: string;
     selection: WorktreeMediaSelection;
     authorize: (tx: ExecutionDbTransaction) => Promise<void>;
-    producer?: { attemptId: string; outputName: string };
+    producer?: { attemptId: string; outputName: string; visualEvidence?: NamedVisualEvidence };
   }>,
 ): Promise<{ publication: MediaPublication; replayed: boolean; seal: WorkspaceAttachmentSeal }> {
   const { db, workspace, selection, producerScope, signal, authorize, producer } = input;
@@ -85,11 +86,18 @@ export async function captureAddressedWorkspaceMedia(
       assignmentId: active.id,
       assignmentEpoch: active.epoch,
     };
-    const source = producer ? { ...witness, kind: "named_output" as const, ...producer }
+    const requestSource = producer
+      ? { ...witness, kind: "named_output" as const, attemptId: producer.attemptId, outputName: producer.outputName }
       : { ...witness, kind: "workspace_capture" as const };
+    const source: MediaPublicationSource = requestSource.kind === "named_output"
+      ? { ...requestSource, ...(producer?.visualEvidence ? { visualEvidence: producer.visualEvidence } : {}) }
+      : { ...requestSource, visualEvidence: {
+          role: selection.side === "base" ? "before" : "after",
+          pair: workspaceEvidenceDigest({ workspaceId: workspace.id, workspaceGeneration, witness: selection.witness, path: selection.path }),
+        } };
     const receipt = await reserveMediaPublicationIntent(tx, {
       runId, producerScope, intentKey: selection.intentKey, source,
-      requestDigest: workspaceEvidenceDigest(source),
+      requestDigest: workspaceEvidenceDigest(requestSource),
     });
 
     return { assignment: active, ...receipt };

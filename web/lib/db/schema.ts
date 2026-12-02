@@ -10,6 +10,7 @@ import type {
   SpaceQuestionAnswer,
 } from "@/lib/spaces/structured-ask-contract";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
+import type { ImageRevisionAnchor } from "@/lib/media-review/image-anchor";
 import type {
   CompletionGitAnchor,
   CompletionGrant,
@@ -9371,6 +9372,10 @@ export const reviewComments = pgTable(
     line: integer("line"),
     // Server-extracted at POST time; the client value is never trusted.
     lineContent: text("line_content"),
+    imagePublicationId: text("image_publication_id"),
+    imageAnchor: jsonb("image_anchor").$type<ImageRevisionAnchor>(),
+    imageIntent: text("image_intent"),
+    imageRequestDigest: text("image_request_digest"),
     body: text("body").notNull(),
     status: text("status", { enum: ["open", "resolved"] })
       .notNull()
@@ -9394,10 +9399,25 @@ export const reviewComments = pgTable(
       t.hitlRequestId,
     ),
     idxParent: index("review_comments_parent_idx").on(t.parentId),
-    // Anchor fields non-null ⇔ root row (parent_id NULL).
+    imageIntent: uniqueIndex("review_comments_image_intent_uq")
+      .on(t.runId, t.authorUserId, t.imageIntent)
+      .where(sql`${t.imageIntent} is not null`),
+    imagePublication: foreignKey({
+      name: "review_comments_media_publication_fk",
+      columns: [t.runId, t.imagePublicationId],
+      foreignColumns: [mediaPublications.runId, mediaPublications.id],
+    }),
+    // Each root has one native anchor. Replies inherit their parent's anchor.
     anchorRootCheck: check(
       "review_comments_anchor_root_check",
-      sql`(${t.parentId} is null and ${t.filePath} is not null and ${t.side} is not null and ${t.line} is not null and ${t.lineContent} is not null) or (${t.parentId} is not null and ${t.filePath} is null and ${t.side} is null and ${t.line} is null and ${t.lineContent} is null)`,
+      sql`(${t.parentId} is null and ${t.filePath} is not null and ${t.side} is not null and ${t.line} is not null and ${t.lineContent} is not null
+            and ${t.imagePublicationId} is null and ${t.imageAnchor} is null and ${t.imageIntent} is null and ${t.imageRequestDigest} is null)
+          or (${t.parentId} is null and ${t.filePath} is null and ${t.side} is null and ${t.line} is null and ${t.lineContent} is null
+            and ${t.imagePublicationId} is not null and ${t.imageAnchor} is not null and ${t.imageIntent} is not null and ${t.imageRequestDigest} is not null
+            and jsonb_typeof(${t.imageAnchor}) = 'object' and (${t.imageAnchor}->>'kind' = 'image') is true
+            and (${t.imageAnchor}->>'attachmentId' = ${t.imagePublicationId}) is true and ${t.imageRequestDigest} ~ '^[a-f0-9]{64}$')
+          or (${t.parentId} is not null and ${t.filePath} is null and ${t.side} is null and ${t.line} is null and ${t.lineContent} is null
+            and ${t.imagePublicationId} is null and ${t.imageAnchor} is null and ${t.imageIntent} is null and ${t.imageRequestDigest} is null)`,
     ),
     sideCheck: check(
       "review_comments_side_check",
@@ -16741,6 +16761,28 @@ export const mediaPublications = pgTable(
           AND ${t.sha256} IS NOT NULL AND ${t.sha256} ~ '^[0-9a-f]{64}$'
           AND ${t.verifiedMediaType} IS NOT NULL)`,
     ),
+  }),
+);
+
+export const productGalleryFeedback = pgTable(
+  "product_gallery_feedback",
+  {
+    id: text("id").primaryKey(),
+    targetRunId: text("target_run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+    actorId: text("actor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    sourcePublicationId: text("source_publication_id").references(() => mediaPublications.id, { onDelete: "set null" }),
+    sourceRunId: text("source_run_id").notNull(),
+    messageId: text("message_id").notNull().references(() => runMessages.id, { onDelete: "cascade" }),
+    imageAnchor: jsonb("image_anchor").$type<ImageRevisionAnchor>().notNull(),
+    requestDigest: text("request_digest").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).defaultNow().notNull(),
+  },
+  (t) => ({
+    message: uniqueIndex("product_gallery_feedback_message_uq").on(t.messageId),
+    publication: index("product_gallery_feedback_publication_idx").on(t.sourcePublicationId),
+    shape: check("product_gallery_feedback_shape_check", sql`${t.requestDigest} ~ '^[a-f0-9]{64}$'
+      and (${t.imageAnchor}->>'kind' = 'image') is true
+      and (${t.sourcePublicationId} is null or (${t.imageAnchor}->>'attachmentId' = ${t.sourcePublicationId}) is true)`),
   }),
 );
 

@@ -16,7 +16,7 @@ import type { FilesystemOperation } from "@/test-support/filesystem-ownership";
 // unclassified callsite as the tuple to add here. Classes:
 //   manager-flow-state   flow/config/run-input state the manager owns
 //   manager-evidence     the Evaluation Lab evidence store
-//   manager-response-spool anonymous bounded copies of received HTTP bytes
+//   manager-response-spool bounded processing of received HTTP bytes
 //   repository-worktree  git, worktree, package and capability materialization
 //                        on the shared checkout, retained until Stage C
 //   migration-tooling    Drizzle migration files (operator CLI + boot check)
@@ -99,6 +99,12 @@ function wrappers(
 
 export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
   [
+    ...classified(
+      "lib/media-review/pdf-page.ts",
+      "manager-response-spool",
+      "Rasterize already authorized bytes through standard input in a bounded namespace with read-only renderer dependencies.",
+      [["invokePdfRenderer", "node:child_process.spawn", "spawn", "/usr/bin/bwrap"]],
+    ),
     ...classified(
       "lib/local-packages/sync.ts",
       "repository-worktree",
@@ -3398,6 +3404,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
   ];
 
 export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
+  ...wrappers("lib/media-review/pdf-page.ts", "manager-response-spool", [
+    ["renderPdfPage", false],
+  ]),
   ...wrappers("../runtime/package-skill-tree.ts", "repository-worktree", [
     ["confinedPackageSkillPath", true],
     ["packageSkillSourceDigest", true],

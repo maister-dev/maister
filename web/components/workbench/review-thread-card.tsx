@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { ImageRevisionAnchor } from "@/lib/media-review/image-anchor";
 
 import { memo, useState } from "react";
 
@@ -12,7 +13,7 @@ import { ReviewCommentComposer } from "@/components/workbench/review-comment-com
 // `ReviewComment` / `ReviewCommentThread` schemas in docs/api/web.openapi.yaml.
 export type ReviewCommentSide = "old" | "new";
 export type ReviewCommentStatus = "open" | "resolved";
-export type ReviewThreadPlacement = "inline" | "outdated";
+export type ReviewThreadPlacement = "inline" | "outdated" | "image";
 
 export type ReviewCommentDto = {
   id: string;
@@ -27,6 +28,7 @@ export type ReviewCommentDto = {
   side: ReviewCommentSide | null;
   line: number | null;
   lineContent: string | null;
+  imageAnchor?: ImageRevisionAnchor;
   body: string;
   status: ReviewCommentStatus;
   resolvedByUserId: string | null;

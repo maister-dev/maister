@@ -1516,6 +1516,13 @@ produces. Each entry:
 | `retention?`   | `run` \| `ephemeral`                   | Lifetime policy. **Declared/recorded here; enforcement lives in capability materialization (ADR-041).**                                         |
 | `requiredFor?` | (`"review"` \| `"merge"`)[]            | Phases this artifact blocks if missing/stale. It is a field ON a `produces[]` entry, so the artifact is always produced by the declaring node.  |
 
+`visual_evidence` optionally labels a declared file output as
+`{role: screenshot}`, `{role: recording}`, `{role: report}`,
+`{role: baseline, pair: checkout}` or `{role: actual, pair: checkout}`.
+The Run gallery uses the matching pair to compare sealed files. A named
+publication is available for review as soon as it seals. The Flow evaluates
+its declared artifact and gate through their existing validity rules.
+
 **`input.requires[]`.** A node's `input` block declares the typed artifacts it
 consumes. Each entry is **either** a bare artifact id (string) — referencing an
 `output.produces[].id` — **or** an object `{ artifact, kind }` that additionally

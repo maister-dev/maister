@@ -401,6 +401,7 @@ export default async function ScratchRunDetailLayout({
                 : undefined
             }
             links={artifactLinks}
+            linkedMediaRunId={followup?.source?.runId}
             productPresentation={productPresentation}
             runId={detail.runId}
             runnerLabel={runnerLabel}

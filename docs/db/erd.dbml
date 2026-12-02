@@ -2977,6 +2977,24 @@ table product_artifact_revisions {
   }
 }
 
+table product_gallery_feedback {
+  id text [pk, not null]
+  target_run_id text [not null]
+  actor_id text [not null]
+  source_publication_id text
+  source_run_id text [not null]
+  message_id text [not null]
+  image_anchor jsonb [not null]
+  request_digest text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    message_id [name: 'product_gallery_feedback_message_uq', unique]
+    source_publication_id [name: 'product_gallery_feedback_publication_idx']
+
+  }
+}
+
 table product_run_archives {
   user_id text [not null]
   run_id text [not null]
@@ -3410,6 +3428,10 @@ table review_comments {
   side text
   line integer
   line_content text
+  image_publication_id text
+  image_anchor jsonb
+  image_intent text
+  image_request_digest text
   body text [not null]
   status text [not null, default: 'open']
   resolved_by_user_id text
@@ -3422,6 +3444,8 @@ table review_comments {
     (run_id, status) [name: 'review_comments_run_status_idx']
     hitl_request_id [name: 'review_comments_hitl_request_idx']
     parent_id [name: 'review_comments_parent_idx']
+    (run_id, author_user_id, image_intent) [name: 'review_comments_image_intent_uq', unique]
+
 
 
 
@@ -7067,6 +7091,14 @@ ref product_artifact_revisions_run_id_runs_id_fk: product_artifact_revisions.run
 
 ref product_artifact_revisions_artifact_id_artifact_instances_id_fk: product_artifact_revisions.artifact_id > artifact_instances.id [delete: set null, update: no action]
 
+ref product_gallery_feedback_target_run_id_runs_id_fk: product_gallery_feedback.target_run_id > runs.id [delete: cascade, update: no action]
+
+ref product_gallery_feedback_actor_id_users_id_fk: product_gallery_feedback.actor_id > users.id [delete: cascade, update: no action]
+
+ref product_gallery_feedback_source_publication_id_media_publications_id_fk: product_gallery_feedback.source_publication_id > media_publications.id [delete: set null, update: no action]
+
+ref product_gallery_feedback_message_id_run_messages_id_fk: product_gallery_feedback.message_id > run_messages.id [delete: cascade, update: no action]
+
 ref product_run_archives_user_id_users_id_fk: product_run_archives.user_id > users.id [delete: cascade, update: no action]
 
 ref product_run_archives_run_id_runs_id_fk: product_run_archives.run_id > runs.id [delete: cascade, update: no action]
@@ -7158,6 +7190,8 @@ ref review_comments_parent_id_review_comments_id_fk: review_comments.parent_id >
 ref review_comments_author_user_id_users_id_fk: review_comments.author_user_id > users.id [delete: set null, update: no action]
 
 ref review_comments_resolved_by_user_id_users_id_fk: review_comments.resolved_by_user_id > users.id [delete: set null, update: no action]
+
+ref review_comments_media_publication_fk: review_comments.(run_id, image_publication_id) > media_publications.(run_id, id) [delete: no action, update: no action]
 
 ref run_autonomous_decisions_owner_fk: run_autonomous_decisions.(project_id, run_id) > runs.(project_id, id) [delete: cascade, update: no action]
 

@@ -31,6 +31,7 @@ import {
 import { semverGte } from "@/lib/flows/semver";
 import { flowNativeContractSchema } from "@/lib/run-results/flow-native-contract";
 import { flowCompletionDeclaration } from "@/lib/auto-promotion/completion-policy";
+import { namedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import {
   transitionFailureReason,
   transitionTargetSchema,
@@ -538,8 +539,13 @@ export const nodeOutputSchema = z
             retention: z.enum(["run", "ephemeral"]).optional(),
             requiredFor: z.array(z.enum(["review", "merge"])).optional(),
             current: z.boolean().optional(),
+            visual_evidence: namedVisualEvidence.optional(),
           })
-          .passthrough(),
+          .passthrough()
+          .refine((output) => !output.visual_evidence || !!output.path?.trim(), {
+            path: ["path"],
+            message: "A visual evidence role requires a declared file path",
+          }),
       )
       .optional(),
     // M26 (ADR-063): opt-in structured-output declaration. `schema` is a

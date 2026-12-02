@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { PassiveMediaType, RasterMediaType as RasterType } from "../../../runtime/passive-media-profile";
+import type { DelimitedMediaType, PassiveMediaType, RasterMediaType as RasterType } from "../../../runtime/passive-media-profile";
 
 import { createHash } from "node:crypto";
 
@@ -10,10 +10,11 @@ import {
   MAX_OBJECT_RESPONSE_BYTES,
   objectDigest,
 } from "../../../runtime/object-integrity";
-import { passiveMediaTypeForPath } from "../../../runtime/passive-media-profile";
+import { isDelimitedMediaType, passiveMediaTypeForPath } from "../../../runtime/passive-media-profile";
 
 import { MaisterError } from "@/lib/errors";
 import { ARTIFACT_PREVIEW_MAX_BYTES } from "@/lib/http/artifact-preview";
+import { renderPdfPage } from "@/lib/media-review/pdf-page";
 import { parseStaticPreview } from "@/lib/product-workspace/static-preview";
 
 const dimensionLimit = 4096;
@@ -33,8 +34,8 @@ type ImageRepresentation = Readonly<{
   height: number;
 }>;
 type TextRepresentation = Readonly<{
-  kind: "text" | "json" | "sanitized_html";
-  mediaType: "text/plain" | "application/json" | "text/html";
+  kind: "text" | "json" | "sanitized_html" | "delimited";
+  mediaType: "text/plain" | "application/json" | "text/html" | DelimitedMediaType;
   bytes: Buffer;
   sha256: string;
   truncated: boolean;
@@ -185,7 +186,11 @@ export async function validatePassiveMedia(
   const representation = Buffer.from(text);
 
   return {
-    kind: selectedType === "text/plain" || truncated ? "text" : "json",
+    kind: truncated || selectedType === "text/plain"
+      ? "text"
+      : isDelimitedMediaType(selectedType)
+        ? "delimited"
+        : "json",
     mediaType: truncated ? "text/plain" : selectedType,
     bytes: representation,
     sha256: digest(representation),
@@ -220,4 +225,16 @@ export function mediaPreviewResponse(
       ...(clipped ? { "X-Maister-Preview-Truncated": "true" } : {}),
     },
   });
+}
+
+export async function pdfMediaPreviewResponse(bytes: Buffer, request: Request): Promise<Response> {
+  const pages = new URL(request.url).searchParams.getAll("page");
+  if (pages.length > 1 || (pages[0] !== undefined && !/^[1-9][0-9]?$/u.test(pages[0])))
+    throw invalidMedia();
+  const rendered = await renderPdfPage(bytes, Number(pages[0] ?? 1), request.signal);
+  const raster = await validatePassiveMedia(rendered.png, "image/png");
+  const response = mediaPreviewResponse(raster);
+  response.headers.set("X-Maister-Preview-Page-Count", String(rendered.pages));
+
+  return response;
 }

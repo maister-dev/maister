@@ -1279,7 +1279,9 @@ async function assertAddressedRequirement({
     await db.insert(flowRevisions).values({
       id: revisionId, flowRefId: "attachment-capture", source, versionLabel: "fixture",
       resolvedRevision: commit, manifestDigest: "b".repeat(64), schemaVersion: 1,
-      manifest: { nodes: [{ id: nodeId, output: { produces: [{ id: "source", path: "input.txt" }] } }] },
+      manifest: { nodes: [{ id: nodeId, output: { produces: [
+        { id: "source", path: "input.txt", visual_evidence: { role: "report" } },
+      ] } }] },
       installedPath: installed, packageStatus: "Installed", setupStatus: "not_required",
     });
     await db.insert(nodeAttempts).values({ id: namedAttemptId, runId, nodeId, nodeType: "ai_coding",
@@ -1312,8 +1314,11 @@ async function assertAddressedRequirement({
     expect(namedReceipt).toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
     const [namedPublication] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, namedReceipt.attachmentId));
     expect(namedPublication).toMatchObject({ sourceKind: "named_output", sha256: publication.sha256,
-      sourceWitness: { attemptId: namedAttemptId, outputName: "source" },
+      sourceWitness: { attemptId: namedAttemptId, outputName: "source", visualEvidence: { role: "report" } },
     });
+    expect(await db.select({ id: artifactInstances.id }).from(artifactInstances).where(
+      eq(artifactInstances.nodeAttemptId, namedAttemptId),
+    )).toEqual([]);
     expect(await (await named()).json()).toEqual(namedReceipt);
     await db.delete(nodeAttempts).where(eq(nodeAttempts.id, namedAttemptId));
     await db.update(runs).set({ status: "Pending", currentStepId: null, flowRevisionId: null }).where(eq(runs.id, runId));

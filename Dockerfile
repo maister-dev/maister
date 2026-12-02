@@ -25,6 +25,7 @@ RUN apt-get update \
       bubblewrap \
       curl \
       git \
+      poppler-utils \
       procps \
       build-essential \
       tini \

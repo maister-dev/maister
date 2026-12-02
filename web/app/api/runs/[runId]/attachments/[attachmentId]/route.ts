@@ -2,6 +2,8 @@ import "server-only";
 
 import { z } from "zod";
 
+import { isPdfReviewCandidate } from "../../../../../../../runtime/passive-media-profile";
+
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
@@ -17,7 +19,7 @@ export async function GET(
     const user = await requireActiveSession();
     if (!z.uuid().safeParse(attachmentId).success)
       return privateJson({ message: "not found" }, 404);
-    const { name, sha256, mediaType, byteSize } = await readPublishedRunMedia(
+    const { name, sha256, mediaType, byteSize, generation } = await readPublishedRunMedia(
       getDb(),
       { runId, attachmentId, userId: user.id },
     );
@@ -25,6 +27,8 @@ export async function GET(
     return privateJson({
       attachmentId,
       name,
+      generation,
+      ...(isPdfReviewCandidate(name) && { previewMediaType: "application/pdf" }),
       representations: [{ kind: "original", mediaType, byteSize, sha256 }],
     });
   } catch (error) {

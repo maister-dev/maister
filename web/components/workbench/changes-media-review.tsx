@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 
-import { passiveMediaTypeForPath } from "../../../runtime/passive-media-profile";
+import { isPdfReviewCandidate, passiveMediaTypeForPath } from "../../../runtime/passive-media-profile";
 import { MediaRepresentationView } from "./media-representation-view";
 
 const manifestSchema = z.strictObject({
@@ -78,7 +78,7 @@ export function ChangesMediaReview({
               ["worktree", "afterMedia", manifest.after],
             ] as const
           ).map(([side, label, file]) => {
-            const mediaType = file ? passiveMediaTypeForPath(file) : null;
+            const mediaType = file ? isPdfReviewCandidate(file) ? "application/pdf" : passiveMediaTypeForPath(file) : null;
             return (
               <section
                 key={side}

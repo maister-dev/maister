@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "./db";
+import type { NamedVisualEvidence, VisualEvidence } from "@/lib/media-review/visual-evidence";
 
 import { randomUUID } from "node:crypto";
 
@@ -33,9 +34,10 @@ export type MediaPublicationSource =
       kind: "named_output";
       attemptId: string;
       outputName: string;
+      visualEvidence?: NamedVisualEvidence;
     } & Partial<CapturedSource>)
   | { kind: "named_output"; turnId: string; outputName: string }
-  | ({ kind: "workspace_capture" } & CapturedSource)
+  | ({ kind: "workspace_capture"; visualEvidence?: VisualEvidence } & CapturedSource)
   | {
       kind: "responder_upload";
       requestId: string;

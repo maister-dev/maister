@@ -1,6 +1,7 @@
 export type RasterMediaType = "image/png" | "image/jpeg";
+export type DelimitedMediaType = "text/csv" | "text/tab-separated-values";
 export type PassiveMediaType =
-  RasterMediaType | "text/plain" | "application/json" | "text/html";
+  RasterMediaType | DelimitedMediaType | "text/plain" | "application/json" | "text/html";
 
 /** A filename selects the validator that the server applies before any preview bytes are returned. */
 export function passiveMediaTypeForPath(path: string): PassiveMediaType | null {
@@ -15,6 +16,10 @@ export function passiveMediaTypeForPath(path: string): PassiveMediaType | null {
       return "text/html";
     case "json":
       return "application/json";
+    case "csv":
+      return "text/csv";
+    case "tsv":
+      return "text/tab-separated-values";
     case "txt":
     case "md":
     case "log":
@@ -22,4 +27,12 @@ export function passiveMediaTypeForPath(path: string): PassiveMediaType | null {
     default:
       return null;
   }
+}
+
+export function isDelimitedMediaType(value: string): value is DelimitedMediaType {
+  return value === "text/csv" || value === "text/tab-separated-values";
+}
+
+export function isPdfReviewCandidate(name: string): boolean {
+  return /\.pdf$/iu.test(name);
 }

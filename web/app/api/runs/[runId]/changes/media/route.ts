@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { isLiteralRepositoryPath } from "../../../../../../../runtime/repository-path";
+import { isPdfReviewCandidate } from "../../../../../../../runtime/passive-media-profile";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { requireActiveSession } from "@/lib/authz";
@@ -14,6 +15,7 @@ import { runs } from "@/lib/db/schema";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
+  pdfMediaPreviewResponse,
   passiveMediaProfile,
   validatePassiveMedia,
 } from "@/lib/execution-host/media-representation";
@@ -33,9 +35,10 @@ const query = z
       .regex(/^[a-f0-9]{64}$/u)
       .optional(),
     side: z.enum(["base", "worktree"]).optional(),
+    page: z.string().regex(/^[1-9][0-9]?$/u).optional(),
   })
-  .refine(({ side, workspaceId, witness }) =>
-    side ? Boolean(workspaceId && witness) : !witness,
+  .refine(({ side, workspaceId, witness, page }) =>
+    side ? Boolean(workspaceId && witness) : !witness && !page,
   );
 
 async function selectAuthorizedWorkspace(
@@ -120,6 +123,7 @@ export async function GET(
           request.signal,
         ),
       );
+      if (isPdfReviewCandidate(path)) return pdfMediaPreviewResponse(bytes, request);
       const profile = passiveMediaProfile(path, bytes);
       if (!profile)
         return privateJson(

@@ -16,6 +16,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { namedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import { mediaIntentKey, scopedMediaPublicationInput } from "./workspace-media";
 import { readAddressedWorkspaceChangePreview } from "@/lib/execution-host/workspace-preparation";
 import { settleWorkspaceMedia } from "@/lib/execution-host/workspace-media-publication";
@@ -29,7 +30,7 @@ const outputDeclaration = z.object({
       output: z
         .object({
           produces: z
-            .array(z.object({ id: z.string(), path: z.string().optional() }))
+            .array(z.object({ id: z.string(), path: z.string().optional(), visual_evidence: namedVisualEvidence.optional() }))
             .optional(),
         })
         .optional(),
@@ -43,11 +44,11 @@ function unavailable(): never {
   });
 }
 
-async function findDeclaringNodePath(
+async function findDeclaringNodeOutput(
   tx: Db,
   publisher: ProductPublisher,
   outputName: string,
-): Promise<string> {
+) {
   const [owner] = await tx
     .select({
       kind: runs.runKind,
@@ -70,10 +71,11 @@ async function findDeclaringNodePath(
   const outputs = manifest.data.nodes
     .find(({ id }) => id === owner.nodeId)
     ?.output?.produces?.filter(({ id }) => id === outputName);
-  const path = outputs?.length === 1 ? outputs[0]?.path : undefined;
+  const output = outputs?.length === 1 ? outputs[0] : undefined;
+  const path = output?.path;
   if (!path || !isPublicChangePath(path)) unavailable();
 
-  return path;
+  return { path, visualEvidence: output?.visual_evidence };
 }
 
 async function readScopedIntent(
@@ -172,14 +174,14 @@ export async function publishScopedRunMedia(
   );
   const workspace = retained.length === 1 ? retained[0] : undefined;
   if (!workspace?.baseCommit) unavailable();
-  const path =
-    source.kind === "workspace_capture"
-      ? source.path
-      : await db.transaction(async (tx) => {
+  const named = source.kind === "named_output"
+    ? await db.transaction(async (tx) => {
           await publisher.recheck(tx);
 
-          return findDeclaringNodePath(tx, publisher, source.name);
-        });
+          return findDeclaringNodeOutput(tx, publisher, source.name);
+        }) : undefined;
+  const path = source.kind === "workspace_capture" ? source.path : named?.path;
+  if (!path) unavailable();
   const side = source.kind === "workspace_capture" ? source.side : "worktree";
   const witness =
     source.kind === "workspace_capture"
@@ -201,7 +203,9 @@ export async function publishScopedRunMedia(
     producerScope: `turn:${turnId}`,
     selection: { path, side, witness, intentKey, displayName },
     ...(source.kind === "named_output"
-      ? { producer: { attemptId: turnId, outputName: source.name } }
+      ? { producer: { attemptId: turnId, outputName: source.name,
+          ...(named?.visualEvidence && { visualEvidence: named.visualEvidence }),
+        } }
       : {}),
   });
 

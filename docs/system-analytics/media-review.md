@@ -89,3 +89,41 @@ An added or deleted file shows the available side. The manager verifies source
 access and the workspace generation before and after retrieving the file.
 Workspace preview reads do not create a publication. Capturing a copy for later
 review uses the separate explicit publication operation.
+
+## Richer review profiles
+
+The original Download action remains available for any authorized generation.
+Open a representation only on selection. Data viewers keep a raw text tab and
+render values as text. Searching or sorting applies to the bounded representation
+in the current browser. On selection change, abort the obsolete read and discard
+its result. Present unavailable, malformed, over-limit and unsupported states.
+
+| Profile | Bounds | Review behavior |
+| --- | --- | --- |
+| JSON | 256 KiB UTF-8, 64 levels and 4,096 tree entries | Expand objects and arrays with keyboard controls and search over their labeled entries. Reveal a truncated document in Raw only. |
+| CSV and TSV | 256 KiB UTF-8, 1,000 records, 32 columns and 4,096 characters per cell | Parse quoted separators, escaped quotes, newlines and CRLF. Keep the first record as text in the table, support column sorting, mark malformed or over-limit table views and retain Raw and Download. |
+| PDF | 8 MiB, at most 32 pages, 1,600 pixels on the longer axis and 3 MiB per raster | Render one requested page in an isolated process. Keep executable PDF content out of the app origin. Opening a later page replaces the current raster without changing the selected revision. |
+| SVG, archives and opaque files | Authorized metadata and original download | A ZIP directory listing could expose names and sizes without extraction. Defer it until its bounds cover aliases, duplicate entries and malformed directories. SVG has no active rendering profile. |
+
+An archive inventory and an SVG interpretation are separate representations of
+the original bytes. The viewer never installs, opens, or extracts archive
+members. Image pairs keep the immutable baseline and actual IDs while zooming or
+changing viewport. Each side has its own orientation and dimensions. Image
+feedback stores normalized geometry in the oriented representation with its
+digest and source generation. Reviewing, annotating, and uploading all leave a
+Flow gate unchanged unless the owning gate consumes its declared valid evidence.
+
+### Flow evidence bindings
+
+An output declaration can assign one visual role to a named file. Use
+`visual_evidence: { role: screenshot }`, `recording` or `report` for individual
+outputs. A baseline and actual each name the same package-defined `pair` value.
+An explicit worktree capture records its side and pairs sides from the same
+workspace generation, selected path and source witness. Publication pins the
+role together with the source attempt and seal. The gallery pairs files within
+the authorized Run. Each role is independent of the verified media type.
+
+The evidence graph links declared media to its producing attempt. The matched
+artifact instance supplies validity and the owning gate supplies the verdict.
+A missing or stale artifact leaves the retained media reviewable where current
+grants allow it. Only the gate's declared, valid evidence can satisfy it.

@@ -1,5 +1,7 @@
 import "server-only";
 
+import { isPdfReviewCandidate } from "../../../../../../../../runtime/passive-media-profile";
+
 import { and, eq } from "drizzle-orm";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
@@ -9,6 +11,7 @@ import { artifactInstances } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
+  pdfMediaPreviewResponse,
   passiveMediaProfile,
   validatePassiveMedia,
 } from "@/lib/execution-host/media-representation";
@@ -47,7 +50,9 @@ export async function GET(
         416,
       );
     if (request.method === "HEAD") {
-      const candidate = passiveMediaProfile(loaded.object.logicalName, Buffer.alloc(0));
+      const candidate = isPdfReviewCandidate(loaded.object.logicalName)
+        ? "application/pdf"
+        : passiveMediaProfile(loaded.object.logicalName, Buffer.alloc(0));
 
       return candidate
         ? new Response(null, { headers: {
@@ -65,6 +70,12 @@ export async function GET(
       signal: request.signal,
     });
     const bytes = Buffer.from(content.bytes);
+    if (isPdfReviewCandidate(loaded.object.logicalName)) {
+      const response = await pdfMediaPreviewResponse(bytes, request);
+      await authorizeRuntimeObjectContentActor(loaded, user.id);
+
+      return response;
+    }
     const profile = passiveMediaProfile(loaded.object.logicalName, bytes);
     if (!profile)
       return privateJson(

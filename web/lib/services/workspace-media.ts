@@ -216,6 +216,15 @@ export async function recoverUserWorkspaceMedia(
   return settleWorkspaceMedia({ db, publication, authorize, signal });
 }
 
+/** Accepted responder media inherits the Run's read authority only after a native claim. */
+export function visibleRunMediaSource(runId: string) {
+  return sql`(${mediaPublications.sourceKind} <> 'responder_upload' OR EXISTS (
+    SELECT 1 FROM ${hitlMediaUses} JOIN ${hitlRequests} ON ${hitlRequests.id} = ${hitlMediaUses.requestId}
+    WHERE ${hitlMediaUses.publicationId} = ${mediaPublications.id} AND ${hitlMediaUses.role} = 'answer'
+      AND ${hitlRequests.runId} = ${runId} AND ${hitlRequests.response} IS NOT NULL
+  ))`;
+}
+
 export async function readPublishedRunMedia(
   db: Db,
   input: Readonly<{
@@ -236,17 +245,14 @@ export async function readPublishedRunMedia(
           eq(mediaPublications.runId, runId),
           eq(mediaPublications.id, attachmentId),
           eq(mediaPublications.state, "available"),
-          sql`(${mediaPublications.sourceKind} <> 'responder_upload' OR EXISTS (
-        SELECT 1 FROM ${hitlMediaUses} JOIN ${hitlRequests} ON ${hitlRequests.id} = ${hitlMediaUses.requestId}
-        WHERE ${hitlMediaUses.publicationId} = ${mediaPublications.id} AND ${hitlMediaUses.role} = 'answer'
-          AND ${hitlRequests.runId} = ${runId} AND ${hitlRequests.response} IS NOT NULL
-      ))`,
+          visibleRunMediaSource(runId),
         ),
       );
     const name =
       publication?.sourceWitness.displayName ?? publication?.sourceWitness.name;
     if (
       !publication?.objectId ||
+      publication.generation === null ||
       !publication.sha256 ||
       !publication.verifiedMediaType ||
       publication.sizeBytes === null ||
@@ -258,6 +264,7 @@ export async function readPublishedRunMedia(
       authorize,
       name,
       objectId: publication.objectId,
+      generation: publication.generation,
       sourceKind: publication.sourceKind,
       sha256: publication.sha256,
       mediaType: publication.verifiedMediaType,

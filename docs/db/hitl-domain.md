@@ -15,6 +15,7 @@ erDiagram
     HITL_REQUESTS ||--o{ REVIEW_COMMENTS : "authoring gate visit (ADR-072)"
     USERS ||--o{ REVIEW_COMMENTS : "author / resolver (SET NULL)"
     REVIEW_COMMENTS ||--o{ REVIEW_COMMENTS : "replies (parent_id, cascade)"
+    MEDIA_PUBLICATIONS o|--o{ REVIEW_COMMENTS : "same Run image publication"
     RUNS ||--o{ GATE_CHAT_MESSAGES : "gate-chat turns (ADR-078)"
     HITL_REQUESTS ||--o{ GATE_CHAT_MESSAGES : "pause of authoring (ADR-078)"
     USERS ||--o{ GATE_CHAT_MESSAGES : "author (SET NULL)"
@@ -83,6 +84,10 @@ erDiagram
         text side "old | new (root only)"
         integer line "1-based on that side (root only)"
         text line_content "server-extracted snapshot (root only)"
+        text image_publication_id FK "same Run, image root only"
+        jsonb image_anchor "original and oriented digests, generation and normalized region"
+        text image_intent "one accepted image comment per author, Run and intent"
+        text image_request_digest "fences exact retry"
         text body "NOT NULL - non-empty, max 10000 chars"
         text status "NOT NULL - open | resolved DEFAULT open (roots only)"
         text resolved_by_user_id FK "NULL -> users(id) ON DELETE SET NULL"
@@ -91,6 +96,16 @@ erDiagram
         timestamp updated_at "set on edit/resolve/re-open"
     }
 ```
+
+Migration `0436` adds an image root shape alongside existing diff roots and
+replies. The compound foreign key binds image comments to a publication in
+the same Run. `product_gallery_feedback` pairs a sealed source image revision
+with the accepted native Scratch message and the exact recipient. The
+native message and visual receipt commit together. Older rows keep their
+line anchors and have null image columns.
+Legacy project Scratch workspaces with a missing base pointer inherit the
+same Run's recorded launch commit. This preserves the historical source of
+truth for new context links in those workspaces.
 
 > **(Designed, migration `0010`.)** The `decision`, `workspace_policy`,
 > and `rework_target` columns are populated only for a graph `human_review`

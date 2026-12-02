@@ -22,6 +22,7 @@ import { closeDb } from "@/lib/db/client";
 import { recordArtifact } from "@/lib/flows/graph/artifact-store";
 import { GIT_UNAVAILABLE_REASON } from "@/lib/flows/graph/mutation-check";
 import { runFlow } from "@/lib/flows/runner";
+import { buildEvidenceGraph } from "@/lib/queries/evidence-graph";
 import { fakeGraphHosts } from "@/test-support/fake-execution-host";
 import { seedPlacedGraphRun } from "@/test-support/graph-run-seed";
 import {
@@ -454,6 +455,41 @@ describe("A.1 / axis A3: execution-policy check strictness (node-finish, e2e)", 
 });
 
 describe("T4.2: artifact_required gate (M12 typed artifacts)", () => {
+  it.each([
+    { validity: "current" as const, expected: "passed" },
+    { validity: "stale" as const, expected: "failed" },
+    { validity: "failed" as const, expected: "failed" },
+  ])("IT-MRV-06 retains the declared visual role with $validity native gate evidence", async ({ validity, expected }) => {
+    const base = oneNode([{
+      id: "report-ready", kind: "artifact_required", mode: "blocking",
+      inputArtifacts: ["visual-report"],
+    }]);
+    const seeded = await seedPlacedGraphRun(db, {
+      ...base,
+      nodes: [{
+        ...base.nodes[0],
+        output: { produces: [{
+          id: "visual-report", kind: "test_report", path: "report.json",
+          visual_evidence: { role: "report" },
+        }] },
+      }],
+    }, { flowRevision: true });
+    const artifact = await recordArtifact({
+      id: randomUUID(), runId: seeded.runId, nodeId: "work", kind: "test_report",
+      producer: "runner", artifactDefId: "visual-report",
+      locator: { kind: "inline", text: "report fixture" }, validity,
+    }, db);
+    const graph = await buildEvidenceGraph(seeded.runId, testDatabase.db);
+    expect(graph.nodes.find(({ id }) => id === `art:${artifact.id}`)).toMatchObject({
+      state: validity,
+      meta: { visualEvidence: { role: "report" } },
+    });
+    await runFlow(seeded.runId, { db, runtimeRoot: seeded.runtimeRoot });
+    expect(await getGates(seeded.runId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ gateId: "report-ready", status: expected }),
+    ]));
+  });
+
   it("artifact_required with all inputArtifacts present → gate passed", async () => {
     const seeded = await seedGraphRun(
       oneNode([

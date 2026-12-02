@@ -8,12 +8,33 @@ import {
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { readRunMediaGallery } from "@/lib/queries/run-media-gallery";
 import {
   publishUserWorkspaceMedia,
   workspaceMediaPublicationInput,
   workspaceMediaReceipt,
 } from "@/lib/services/workspace-media";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
+
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ runId: string }> },
+) {
+  try {
+    const { runId } = await params;
+    const user = await requireActiveSession();
+    const cursors = new URL(request.url).searchParams.getAll("cursor");
+    if (cursors.length > 1 || cursors[0] === "")
+      return privateJson({ message: "Invalid pagination cursor" }, 400);
+
+    return privateJson(await readRunMediaGallery(getDb(), runId, user.id, cursors[0]));
+  } catch (error) {
+    if (isMaisterError(error) && error.details?.reason === "resource_unavailable")
+      return privateJson({ message: "not found" }, 404);
+
+    return privateErrorResponse(error, "GET /api/runs/[runId]/attachments");
+  }
+}
 
 export async function POST(
   request: Request,

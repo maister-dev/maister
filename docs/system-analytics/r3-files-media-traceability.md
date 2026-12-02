@@ -5,13 +5,13 @@ All rows are Planned until the named primary test passes at the documented bound
 | ID | Owner and release | Enforcing tasks | Primary test and lane | Status |
 | --- | --- | --- | --- | --- |
 | MQ-01 | F · [Media questions](media-questions.md#expectations) | T01, T05 | CT-MQ-01 · generated grammar/MCP and package contract | Implemented |
-| MQ-02 | F · [Media questions](media-questions.md#expectations) | T05, T11 | E2E-MQ-02 · R1 browser with real Git | Planned |
+| MQ-02 | F · [Media questions](media-questions.md#expectations) | T05, T11 | E2E-MQ-02 · R1 browser with real Git | Implemented |
 | MQ-03 | F · [Media questions](media-questions.md#expectations) | T04, T08 | IT-MQ-03 · DB plus bounded HTTP upload | Implemented |
 | MQ-04 | F · [Media questions](media-questions.md#expectations) | T08 | IT-MQ-04 · two independent DB sessions | Implemented |
 | MQ-05 | F · [Media questions](media-questions.md#expectations) | T09, T12 | QL-MQ-05 · live configured adapter; record file and image mode separately | Implemented |
 | MQ-06 | F · [Media questions](media-questions.md#expectations) | T10 | IT-MQ-06 · Flow-node question and supervisor | Implemented |
 | MQ-07 | F · [Media questions](media-questions.md#expectations) | T05, T10 | IT-MQ-07 · real two-node Flow | Implemented |
-| MQ-08 | F · [Media questions](media-questions.md#expectations) | T11, T12 | E2E-MQ-08 · R1/Run browser, mixed grants and two accounts | Planned |
+| MQ-08 | F · [Media questions](media-questions.md#expectations) | T11, T12 | E2E-MQ-08 · R1/Run browser, mixed grants and two accounts | Implemented |
 | MQ-09 | X · [Media questions](media-questions.md#expectations) | T17 | IT-MQ-09 · task/operational DB dispatch | Planned |
 | MQ-10 | X · [Media questions](media-questions.md#expectations) | T17 | IT-MQ-10 · specialist assignment DB/integration | Planned |
 | MQ-11 | X · [Media questions](media-questions.md#expectations) | T18 | IT-MQ-11 · Librarian and Space native DB suites, separately titled owner cases | Planned |
@@ -28,10 +28,10 @@ All rows are Planned until the named primary test passes at the documented bound
 | EDGE-MP-01 | F · [Media publications](media-publications.md#edge-cases) | T02, T04, T12 | IT-EDGE-MP-01 · populated migration and recovery DB lane | Planned |
 | MRV-01 | F · [Visual file review](media-review.md#expectations) | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Implemented |
 | MRV-02 | F · [Visual file review](media-review.md#expectations) | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Implemented |
-| MRV-03 | V · [Visual file review](media-review.md#expectations) | T13 | E2E-MRV-03 · Workbench/Product browser with valid and over-budget fixtures | Planned |
-| MRV-04 | V · [Visual file review](media-review.md#expectations) | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Planned |
+| MRV-03 | V · [Visual file review](media-review.md#expectations) | T13 | E2E-MRV-03 · Workbench/Product browser with bounded-decoder and isolated PDF companion lanes | Implemented |
+| MRV-04 | V · [Visual file review](media-review.md#expectations) | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Implemented |
 | MRV-05 | V/M · [Visual file review](media-review.md#expectations) | T15, T25 | E2E-MRV-05 · review browser and original Scratch/review recipient | Planned |
-| MRV-06 | V · [Visual file review](media-review.md#expectations) | T16 | IT-MRV-06 · Flow evidence/gate DB | Planned |
+| MRV-06 | V · [Visual file review](media-review.md#expectations) | T16 | IT-MRV-06 · Flow evidence/gate DB | Implemented |
 | MRV-07 | M · [Visual file review](media-review.md#expectations) | T24 | E2E-MRV-07 · real browser context and named producer | Planned |
 | MRV-08 | M · [Visual file review](media-review.md#expectations) | T25 | E2E-MRV-08 · actual browser decode and seek | Planned |
 | MRV-09 | M · [Visual file review](media-review.md#expectations) | T26, T27 | QL-MRV-09 · measured browser/Host and Provider, cold/warm and concurrent | Planned |

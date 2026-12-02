@@ -7,6 +7,8 @@ import type { ReactElement } from "react";
 
 import dynamic from "next/dynamic";
 
+import { RunMediaGallery } from "@/components/workbench/run-media-gallery";
+
 // React Flow needs the DOM (canvas/measurement) → ssr:false. Next 16 forbids
 // ssr:false in a Server Component, so this thin client wrapper owns the dynamic
 // import; the server page renders THIS and passes serializable props through.
@@ -17,6 +19,7 @@ export interface EvidenceGraphSectionProps {
   graph: EvidenceGraphData;
   labels: EvidenceGraphLabels;
   results: RunResultsAndChecks;
+  canReviewMedia?: boolean;
 }
 
 export function EvidenceGraphSection({
@@ -24,13 +27,12 @@ export function EvidenceGraphSection({
   graph,
   labels,
   results,
+  canReviewMedia,
 }: EvidenceGraphSectionProps): ReactElement {
   return (
-    <EvidenceGraph
-      graph={graph}
-      labels={labels}
-      results={results}
-      runId={runId}
-    />
+    <div className="grid min-w-0 gap-3">
+      <RunMediaGallery key={runId} runId={runId} feedback={{ kind: "review", writable: canReviewMedia ?? false }} />
+      <EvidenceGraph graph={graph} labels={labels} results={results} runId={runId} />
+    </div>
   );
 }

@@ -78,6 +78,14 @@ fit and actual size. If the workspace changes during review, refresh the
 changes list and reopen the comparison. In the results panel, open a supported
 published image or HTML artifact to preview it or download the original.
 
+Open **Files and media** in the evidence view or the Scratch Product
+workspace to see published files. Choose a baseline to compare two images.
+For JSON, CSV and TSV, switch between the structured view and **Raw**.
+PDF pages are available when the instance has an isolated renderer. In an
+active review or your own project Scratch conversation, select an image and
+use **Add image feedback** to mark a point or rectangle. Saved comments stay
+with the exact image you reviewed.
+
 When your instance enables file answers, an agent’s question can show an
 attachment alongside the decision. Open the attachment, select an answer,
 then choose, drop or paste the requested file and submit. Return to the same

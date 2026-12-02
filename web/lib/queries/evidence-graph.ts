@@ -11,6 +11,7 @@ import {
 
 import { resolveManifest } from "@/lib/flows/graph/current-node-kind";
 import { checksFromSnapshot } from "@/lib/runs/execution-policy";
+import { namedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 
@@ -171,12 +172,21 @@ export async function readRunEvidence(
 
   // artifact: one per row, validity surfaced as state.
   for (const art of artifactRows) {
+    const declaration = manifest?.nodes
+      .find((node) => node.id === art.nodeId)?.output?.produces
+      ?.find((output) => output.id === art.defId);
+    const role = namedVisualEvidence.safeParse(declaration?.visual_evidence);
     pushNode({
       id: `art:${art.id}`,
       kind: "artifact",
       label: art.kind,
       state: art.validity,
-      meta: { kind: art.kind, artifactId: art.id, defId: art.defId },
+      meta: {
+        kind: art.kind,
+        artifactId: art.id,
+        defId: art.defId,
+        ...(role.success ? { visualEvidence: role.data } : {}),
+      },
     });
   }
 

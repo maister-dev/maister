@@ -12012,6 +12012,11 @@ paths:
                   parentId: "0b6cbb0e-6b9e-4d27-9a44-1f0d6a3e7f10"
                   body: "Fixed in the next attempt."
       responses:
+        "200":
+          description: Exact replay of a previously accepted image comment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewCommentResponse" }
         "201":
           description: Comment created.
           content:
@@ -28990,6 +28995,7 @@ paths:
         - { in: query, name: workspaceId, schema: { type: string, minLength: 1, maxLength: 256 } }
         - { in: query, name: witness, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
         - { in: query, name: side, schema: { type: string, enum: [ base, worktree ] } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, maximum: 32, default: 1 } }
       responses:
         "200":
           description: Pinned side manifest or verified passive representation.
@@ -29009,6 +29015,8 @@ paths:
                     format: binary
             text/plain: { schema: { type: string } }
             text/html: { schema: { type: string } }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
             image/png: { schema: { type: string, format: binary } }
             image/jpeg: { schema: { type: string, format: binary } }
         "400": { description: Invalid worktree selector. }
@@ -29027,6 +29035,38 @@ paths:
           type: string
           minLength: 1
           maxLength: 256
+    get:
+      operationId: listRunMediaGallery
+      summary: List authorized files and media for a Run
+      description: The server checks the Run and source grant before ordering visible immutable publications. Pending and unclaimed files are withheld. The response carries metadata and no file bodies.
+      parameters:
+        - { in: query, name: cursor, schema: { type: string, minLength: 1, maxLength: 2048 } }
+      responses:
+        '200':
+          description: A page of up to twelve publications under current authorization.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 12
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [attachmentId, name, mediaType]
+                      properties:
+                        attachmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        mediaType: { type: string }
+                        visualEvidence: { $ref: '#/components/schemas/MediaVisualEvidence' }
+                  nextCursor: { type: string, nullable: true }
+        '400': { $ref: '#/components/responses/R3MediaError400' }
+        '401': { $ref: '#/components/responses/R3MediaError401' }
+        '404': { $ref: '#/components/responses/R3MediaError404' }
     post:
       summary: Publish Run material
       description: Designed in ADR-233. A native session producer needs publish authority on the selected
@@ -29308,6 +29348,7 @@ paths:
                   - attachmentId
                   - name
                   - representations
+                  - generation
                 properties:
                   attachmentId:
                     type: string
@@ -29317,6 +29358,11 @@ paths:
                     type: string
                     minLength: 1
                     maxLength: 256
+                  previewMediaType:
+                    type: string
+                    enum: [application/pdf]
+                    description: The selected page is delivered as image/png when the isolated renderer is available.
+                  generation: { type: integer, minimum: 1 }
                   representations:
                     type: array
                     items:
@@ -29354,6 +29400,79 @@ paths:
           $ref: "#/components/responses/R3MediaError409"
         "503":
           $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/attachments/{attachmentId}/feedback:
+    parameters:
+      - { in: path, name: runId, required: true, schema: { type: string, minLength: 1, maxLength: 256 } }
+      - { in: path, name: attachmentId, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listImageFeedback
+      summary: Read saved feedback for an authorized image revision
+      parameters:
+        - in: query
+          name: targetRunId
+          description: Exact owned Scratch recipient. When omitted, selects native Run review comments.
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The latest thirty matching annotations under the current source and destination grants.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 30
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, anchor, body]
+                      properties:
+                        id: { type: string }
+                        anchor: { $ref: '#/components/schemas/ImageRevisionAnchor' }
+                        body: { type: string }
+        '400': { $ref: '#/components/responses/R3MediaError400' }
+        '401': { $ref: '#/components/responses/R3MediaError401' }
+        '403': { $ref: '#/components/responses/R3MediaError403' }
+        '404': { $ref: '#/components/responses/R3MediaError404' }
+        '409': { $ref: '#/components/responses/R3MediaError409' }
+    post:
+      operationId: sendScratchImageFeedback
+      summary: Send pinned image feedback to its native Scratch recipient
+      description: A same-origin authenticated request. Recipient must own the same Run or a Scratch conversation opened from the source Run. An exact retry returns the original message and delivery receipt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [intentKey, targetRunId, anchor, body]
+              properties:
+                intentKey: { type: string, format: uuid }
+                targetRunId: { type: string, format: uuid }
+                anchor: { $ref: '#/components/schemas/ImageRevisionAnchor' }
+                body: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        '200':
+          description: Accepted native Scratch message receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [messageId, delivery]
+                properties:
+                  messageId: { type: string }
+                  delivery: { type: string, enum: [queued, prompted], nullable: true }
+        '400': { $ref: '#/components/responses/R3MediaError400' }
+        '401': { $ref: '#/components/responses/R3MediaError401' }
+        '403': { $ref: '#/components/responses/R3MediaError403' }
+        '404': { $ref: '#/components/responses/R3MediaError404' }
+        '409': { $ref: '#/components/responses/R3MediaError409' }
+        '503': { $ref: '#/components/responses/R3MediaError503' }
   /api/runs/{runId}/attachments/{attachmentId}/representations/{kind}:
     parameters:
       - in: path
@@ -29379,15 +29498,28 @@ paths:
           maxLength: 256
     get:
       summary: Read an immutable representation
-      description: Designed in ADR-233. Current native owner and original source authority apply.
+      description: Current native owner and original source authority apply. An eligible PDF preview returns one inert raster page.
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, maximum: 32, default: 1 } }
       responses:
         "200":
           description: Preview bytes. Original downloads retain the existing forced-download route.
+          headers:
+            X-Maister-Preview-Page-Count:
+              description: Number of pages for a PDF raster preview.
+              schema: { type: integer, minimum: 1, maximum: 32 }
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            text/html: { schema: { type: string } }
+            text/plain: { schema: { type: string } }
+            application/json: { schema: { type: string, format: binary } }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
         "307":
           description: Redirect to the existing original download for a capture or named output.
           headers:
@@ -42981,14 +43113,55 @@ components:
             execute against the node's pre-attempt checkpoint — `keep` (no-op),
             `rewind-to-node-checkpoint`, `fresh-attempt`; pre-M30 only `keep` ran.
           enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+    MediaVisualEvidence:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [role]
+          properties:
+            role: { type: string, enum: [screenshot, recording, report] }
+        - type: object
+          additionalProperties: false
+          required: [role, pair]
+          properties:
+            role: { type: string, enum: [baseline, actual, before, after] }
+            pair: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$' }
+    ImageRevisionAnchor:
+      type: object
+      additionalProperties: false
+      required: [kind, attachmentId, generation, sha256, renditionSha256, region]
+      properties:
+        kind: { type: string, enum: [image] }
+        attachmentId: { type: string, format: uuid }
+        generation: { type: integer, minimum: 1 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        renditionSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        region:
+          description: Coordinates are relative to the oriented rendition. For rectangles x + width and y + height must be at most 1.
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, x, y]
+              properties:
+                kind: { type: string, enum: [point] }
+                x: { type: number, minimum: 0, maximum: 1 }
+                y: { type: number, minimum: 0, maximum: 1 }
+            - type: object
+              additionalProperties: false
+              required: [kind, x, y, width, height]
+              properties:
+                kind: { type: string, enum: [rectangle] }
+                x: { type: number, minimum: 0, maximum: 1 }
+                y: { type: number, minimum: 0, maximum: 1 }
+                width: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
+                height: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
     ReviewComment:
       type: object
       description: |
         (Implemented — ADR-072) One `review_comments` row as a wire DTO. A ROOT
-        comment (`parentId` null) carries the anchor
-        (`filePath`/`side`/`line`/`lineContent`) and the `open|resolved`
-        status; a REPLY carries no anchor (DB CHECK: anchor fields non-null ⇔
-        root). `lineContent` is the exact server-extracted diff-line snapshot
+        comment (`parentId` null) carries either the image anchor or
+        the line anchor and the `open|resolved` status. Replies omit anchors.
+        `lineContent` is the exact server-extracted diff-line snapshot
         captured at creation — never client-supplied. `authorLabel` is a
         snapshot that survives user deletion (`authorUserId` is a SET NULL
         FK).
@@ -43041,6 +43214,7 @@ components:
           type: string
           nullable: true
           description: Server-extracted line snapshot (root only).
+        imageAnchor: { $ref: '#/components/schemas/ImageRevisionAnchor' }
         body: { type: string }
         status:
           type: string
@@ -43060,12 +43234,12 @@ components:
         root: { $ref: "#/components/schemas/ReviewComment" }
         placement:
           type: string
-          enum: [inline, outdated]
+          enum: [inline, outdated, image]
           description: |
             `inline` iff the stored `lineContent` exactly matches the current
             server-recomputed diff at the same `(filePath, side, line)`;
-            `outdated` otherwise. Computed per GET request — never stored, no
-            fuzzy re-anchoring.
+            `image` identifies a pinned raster root. Other placements are
+            `outdated`. Computed per GET request.
         replies:
           type: array
           description: Replies in `createdAt` (then `id`) ascending order.
@@ -43095,6 +43269,13 @@ components:
       oneOf:
         - $ref: "#/components/schemas/ReviewCommentRootBody"
         - $ref: "#/components/schemas/ReviewCommentReplyBody"
+        - type: object
+          additionalProperties: false
+          required: [intentKey, anchor, body]
+          properties:
+            intentKey: { type: string, format: uuid }
+            anchor: { $ref: '#/components/schemas/ImageRevisionAnchor' }
+            body: { type: string, minLength: 1, maxLength: 4000 }
     ReviewCommentRootBody:
       type: object
       required: [filePath, side, line, body]

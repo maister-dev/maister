@@ -77,6 +77,11 @@ const UPLOADS: readonly Upload[] = [
     bytes: utf8.encode("ordinary attachment bytes\n"),
   },
   { fileName: "layout.png", mimeType: "image/png", bytes: raster },
+  { fileName: "alternate.png", mimeType: "image/png", bytes: raster },
+  {
+    fileName: "review.csv", mimeType: "text/csv",
+    bytes: utf8.encode('Item,Notes\r\n=1+1,"quoted, value"\r\nReceipt,"two\nlines"'),
+  },
   { fileName: "spoofed.png", mimeType: "image/png", bytes: utf8.encode("not a PNG") },
 ];
 
@@ -252,7 +257,7 @@ test.beforeAll(async ({ browser }) => {
       name: scratchLaunchName,
       // The lane's real supervisor spawns the mock claude adapter.
       runnerId: "claude-code",
-      prompt: "Summarize the attached files in one sentence.",
+      prompt: 'fixture-output:{"text":"Review fixture is ready."}',
       reasoningEffort: "high",
       attachments: [],
     }),
@@ -475,6 +480,116 @@ test("E2E-MRV-01 renders a verified raster and keeps the original download at th
   expect(sanitized?.headers()["content-security-policy"]).toContain("default-src 'none'");
   expect(requests).toEqual([]);
   expect(await scratchName()).toBe(scratchLaunchName);
+});
+
+async function publishGalleryFixture(fileName: string, name: string): Promise<string> {
+  const attachmentId = randomUUID();
+  await withE2EDb((pool) => pool.query(`INSERT INTO media_publications(id,run_id,producer_scope,intent_key,request_digest,source_kind,
+      source_witness,reserved_object_id,object_id,state,generation,size_bytes,sha256,verified_media_type)
+    SELECT $1,o.run_id,'fixture:gallery',$1,o.sha256,'named_output',
+      jsonb_build_object('turnId',$1::text,'name',$2::text),
+      o.id,o.id,'available',o.generation,o.size_bytes,o.sha256,$3
+    FROM execution_runtime_objects o WHERE o.id=$4 AND o.run_id=$5`,
+    [attachmentId, name, upload(fileName).mimeType, objectIds.get(fileName), runId]));
+
+  return attachmentId;
+}
+
+test("E2E-MRV-04 E2E-MRV-05 compares sealed images and delivers a pinned region to Scratch", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await expect.poll(
+    () => singleValue<string>("SELECT dialog_status AS value FROM scratch_runs WHERE run_id=$1", [runId]),
+    { timeout: 30_000 },
+  ).toBe("WaitingForUser");
+  const attachmentId = await publishGalleryFixture("layout.png", "Gallery layout.png");
+  const alternate = await publishGalleryFixture("alternate.png", "Alternative layout.png");
+  const pendingId = randomUUID();
+  await withE2EDb((pool) => pool.query(`INSERT INTO media_publications(id,run_id,producer_scope,intent_key,request_digest,source_kind,
+        source_witness,reserved_object_id)
+      VALUES($1,$2,'fixture:gallery',$1,$3,'named_output',
+        jsonb_build_object('turnId',$1::text,'name','Unsealed layout.png'),$4)`,
+      [pendingId, runId, sha256(raster), randomUUID()]));
+  const list = `/api/runs/${runId}/attachments`;
+  const response = await request.get(list);
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toEqual({
+    items: [
+      { attachmentId: alternate, name: "Alternative layout.png", mediaType: "image/png" },
+      { attachmentId, name: "Gallery layout.png", mediaType: "image/png" },
+    ],
+    nextCursor: null,
+  });
+  const previews: string[] = [];
+  page.on("request", (entry) => {
+    if (entry.url().includes(list + "/")) previews.push(entry.url());
+  });
+  await page.goto(`/scratch-runs/${runId}`);
+  await page.getByTestId("workspace-mode-desktop").getByRole("button", { name: "Product", exact: true }).click();
+  await page.getByText("Files and media", { exact: true }).filter({ visible: true }).click();
+  await expect(page.getByRole("button", { name: "Gallery layout.png", exact: true })).toBeVisible();
+  expect(previews).toEqual([]);
+  await page.getByRole("button", { name: "Select Gallery layout.png as baseline" }).press("Enter");
+  await page.getByRole("button", { name: "Alternative layout.png", exact: true }).press("Enter");
+  await expect(page.getByRole("img", { name: "Gallery layout.png", exact: true })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Alternative layout.png", exact: true })).toBeVisible();
+  const base = page.getByRole("region", { name: "Baseline", exact: true });
+  await base.getByRole("button", { name: "Actual size" }).click();
+  await expect(base.getByRole("slider", { name: "Zoom percentage" })).toHaveValue("100");
+
+  await page.getByText("Add image feedback", { exact: true }).filter({ visible: true }).click();
+  await page.getByRole("button", { name: "Rectangle", exact: true }).press("Enter");
+  await page.getByRole("spinbutton", { name: "Left (%)" }).fill("75");
+  await page.getByRole("spinbutton", { name: "Top (%)" }).fill("30");
+  await page.setViewportSize({ width: 414, height: 850 });
+  await expect(page.getByRole("spinbutton", { name: "Left (%)" })).toHaveValue("75");
+  const comment = "Align the heading with the selected image region.";
+  await page.getByRole("textbox", { name: "Comment", exact: true }).fill(comment);
+  const finished = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(`/attachments/${alternate}/feedback`));
+  await page.getByRole("button", { name: "Send feedback", exact: true }).click();
+  const accepted = await finished;
+  expect(accepted.status()).toBe(200);
+  await expect(page.getByText("Feedback accepted.", { exact: true })).toBeVisible();
+  const originalMessageId = await singleValue<string>(
+    "SELECT message_id AS value FROM product_gallery_feedback WHERE target_run_id=$1 AND source_publication_id=$2",
+    [runId, alternate],
+  );
+  expect(originalMessageId).toBeTruthy();
+  const replay = await request.post(accepted.url(), {
+    headers: { origin: new URL(accepted.url()).origin },
+    data: accepted.request().postDataJSON(),
+  });
+  expect(replay.status(), await replay.text()).toBe(200);
+  expect((await replay.json()).messageId).toBe(originalMessageId);
+  const stored = await singleValue<unknown>(
+    `SELECT json_build_object('anchor',f.image_anchor,'body',m.content,'claimCount',count(*) OVER ()) AS value
+     FROM product_gallery_feedback f JOIN run_messages m ON m.id=f.message_id
+     WHERE f.target_run_id=$1 AND f.source_publication_id=$2`, [runId, alternate],
+  );
+  expect(stored).toMatchObject({ claimCount: 1, body: expect.stringContaining(comment), anchor: {
+    attachmentId: alternate, sha256: sha256(raster), renditionSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    region: { kind: "rectangle", x: 0.75, y: 0.3, width: 0.2, height: 0.2 },
+  } });
+  await page.getByText("Add image feedback", { exact: true }).filter({ visible: true }).click();
+  await page.getByText("Add image feedback", { exact: true }).filter({ visible: true }).click();
+  const saved = page.getByRole("button", { name: comment, exact: true });
+  await expect(saved).toBeVisible();
+  await saved.press("Enter");
+  await expect(saved).toHaveAttribute("aria-pressed", "true");
+});
+
+test("E2E-MRV-03 switches an addressed CSV between a literal table and Raw", async ({ page }) => {
+  await publishGalleryFixture("review.csv", "Review report.csv");
+  await page.goto(`/scratch-runs/${runId}`);
+  await page.getByTestId("workspace-mode-desktop").getByRole("button", { name: "Product", exact: true }).click();
+  await page.getByText("Files and media", { exact: true }).filter({ visible: true }).click();
+  await page.getByRole("button", { name: "Review report.csv", exact: true }).press("Enter");
+  const table = page.getByRole("table");
+  await expect(table.getByRole("cell", { name: "=1+1", exact: true })).toBeVisible();
+  await expect(table.getByRole("cell", { name: "quoted, value", exact: true })).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search values" }).fill("Receipt");
+  await expect(table.getByRole("cell", { name: "=1+1", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Raw", exact: true }).click();
+  await expect(page.locator("pre").getByText(/=1\+1,"quoted, value"/u)).toBeVisible();
 });
 
 test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correction across Run, Inbox and decisions", async ({ browser, page, request }) => {

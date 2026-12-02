@@ -338,3 +338,9 @@ shows plain text, an explicit truncation label and the original download link.
 ## Media review (Designed)
 
 Changes opens the witnessed before and after sides with fit and actual-size controls. Artifacts opens the verified published revision on demand. Keep original download available under current source access. [Media screen behavior and acceptance](../../system-analytics/media-review.md)
+
+Open **Files and media** in the evidence view to select a published file or
+compare two sealed images. The data viewer supports JSON trees and CSV/TSV
+tables with Raw available. A qualified Linux deployment can render one PDF
+page at a time. A reviewer can attach a point or rectangle comment to the
+oriented image and reopen it with the same published revision.

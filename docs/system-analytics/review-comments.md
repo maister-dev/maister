@@ -471,3 +471,24 @@ sequenceDiagram
   `web/lib/flows/hitl-validate.ts` (exhaustion rule),
   `web/lib/flows/review-gate.ts` (gate predicate),
   `web/lib/db/schema.ts` (`review_comments` table, migration `0039`).
+# Image evidence anchors
+
+An image thread is a native review-gate root bound to one same-Run publication,
+object generation and oriented representation digest. Its point or non-empty
+rectangle uses normalized coordinates in `[0,1]`. The server verifies the
+original seal and oriented raster before writing and rechecks the active gate
+and current source read grant in the native comment transaction. An approved
+earlier seal can remain the anchor after later publications appear. A different
+byte generation or changed rendition requires the reviewer to reopen the image.
+
+The root stores an idempotency key scoped by reviewer and Run. Replaying the
+same canonical anchor and text returns the existing comment. Reusing the key
+with different input yields 409. Replies, resolve and edit retain their usual
+author and gate rules. A linked image keeps its publication retained while the
+thread is retained. Readers see the original revision under its current grant.
+
+The rework serializer uses `### Image <publication ID> · generation <n>` then
+`Rendition: sha256:<digest>; coordinates: <region JSON>`. File and line thread
+serialization stays byte-compatible. The image coordinates always describe the
+rendered orientation. Viewer scale, scroll and transparency are presentation
+controls and are excluded from the native receipt.

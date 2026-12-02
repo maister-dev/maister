@@ -345,13 +345,13 @@ All primary test titles and rows below are **Planned**. Lanes identify the actua
 | ID | Contract and observable outcome | Enforcing tasks | Primary test and lane | Status |
 | --- | --- | --- | --- | --- |
 | MQ-01 | F · The advertised grammar round-trips each supported v1/v2 envelope; an incompatible package/owner/host refuses before opening a v2 request. | T01, T05 | CT-MQ-01 · generated grammar/MCP and package contract | Implemented |
-| MQ-02 | F · A field resolves its task, Brain revision, exact file or new-side hunk through the source owner. An unchanged tracked file opens its witnessed contents. An obsolete witness cannot open a different revision. | T05, T11 | E2E-MQ-02 · R1 browser with real Git | Planned |
+| MQ-02 | F · A field resolves its task, Brain revision, exact file or new-side hunk through the source owner. An unchanged tracked file opens its witnessed contents. An obsolete witness cannot open a different revision. | T05, T11 | E2E-MQ-02 · R1 browser with real Git | Implemented |
 | MQ-03 | F · Reload recovers only the current stage for the same responder, request and field. Competing tabs use a versioned replacement so stale writes leave the current stage intact. Capacity is reserved before reading; over-budget streams, including bodies without a declared length, cannot create a seal. | T04, T08 | IT-MQ-03 · DB plus bounded HTTP upload | Implemented |
 | MQ-04 | F · First acceptance atomically binds the submitted seals and answer; optional omission succeeds. Concurrent answers and lost responses yield one accepted payload with the original responder. | T08 | IT-MQ-04 · two independent DB sessions | Implemented |
 | MQ-05 | F · Replaying the winning Scratch answer reaches the same continuation with the pinned file. A real runner returns a fact present only in those bytes. Native image capability separately requires a visual-only fact on that adapter/model. | T09, T12 | QL-MQ-05 · live configured adapter; record file and image mode separately | Implemented |
 | MQ-06 | F · A direct Flow ask resumes its exact attempt and prompt ordinal once, with a verified resource that the recipient can read after restart. | T10 | IT-MQ-06 · Flow-node question and supervisor | Implemented |
 | MQ-07 | F · A package form stores the canonical ID under its native output. Only its declared downstream consumer receives a materialized file with the same digest. | T05, T10 | IT-MQ-07 · real two-node Flow | Implemented |
-| MQ-08 | F · Browser history projects the same accepted answer and actual delivery state in Inbox, Run and Human Decisions; after revocation protected identifiers, labels, counts, and preview bytes disappear under current authorization. | T11, T12 | E2E-MQ-08 · R1/Run browser, mixed grants and two accounts | Planned |
+| MQ-08 | F · Browser history projects the same accepted answer and actual delivery state in Inbox, Run and Human Decisions; after revocation protected identifiers, labels, counts, and preview bytes disappear under current authorization. | T11, T12 | E2E-MQ-08 · R1/Run browser, mixed grants and two accounts | Implemented |
 | MQ-09 | X · A task clarification delivers to the directed successor, triage recipient or original operational Run identified by the native trigger. A different Run cannot adopt its resources. | T17 | IT-MQ-09 · task/operational DB dispatch | Planned |
 | MQ-10 | X · Specialist input attests the admitted assignment and input revision/digest; a competing revision cannot consume that file. | T17 | IT-MQ-10 · specialist assignment DB/integration | Planned |
 | MQ-11 | X · Private owners requeue the same Librarian card or the authorized next Space turn. Exercise each native owner with its actual recipient and prove a stale Space generation/context is refused. Enable each owner independently. | T18 | IT-MQ-11 · Librarian and Space native DB suites, separately titled owner cases | Planned |
@@ -368,10 +368,10 @@ All primary test titles and rows below are **Planned**. Lanes identify the actua
 | EDGE-MP-01 | F · An additive rollout reads old rows and reconciles previously accepted new rows while new writers are disabled; no fabricated hash, dangling attachment or lost hold. | T02, T04, T12 | IT-EDGE-MP-01 · populated migration and recovery DB lane | Planned |
 | MRV-01 | F · Preview authorizes and validates a passive representation before exposing bytes. Invalid raster data or excessive dimensions fail explicitly. Original 200/206 downloads retain the existing safe headers. | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Planned |
 | MRV-02 | F · Selecting a field/file opens its specific representation on demand. Paste/drop/picker lead to the same scoped draft; returning focus or changing the view preserves unsent input. | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Implemented |
-| MRV-03 | V · JSON/CSV/PDF viewers enforce parse, row/page and decoded resource bounds. Malformed, partial and opaque cases produce the declared state or authorized download. | T13 | E2E-MRV-03 · Workbench/Product browser with valid and over-budget fixtures | Planned |
-| MRV-04 | V · The gallery admits only authorized immutable revisions; side-by-side comparison keeps the chosen baseline/actual pair and their orientation while navigating. | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Planned |
+| MRV-03 | V · JSON/CSV/PDF viewers enforce parse, row/page and decoded resource bounds. Malformed, partial and opaque cases produce the declared state or authorized download. | T13 | E2E-MRV-03 · Workbench/Product browser with bounded-decoder and isolated PDF companion lanes | Implemented |
+| MRV-04 | V · The gallery admits only authorized immutable revisions; side-by-side comparison keeps the chosen baseline/actual pair and their orientation while navigating. | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Implemented |
 | MRV-05 | V/M · Native feedback pins a validated element, oriented-image region or time interval to one revision. Retrying converges on one feedback receipt. Reopening a successor leaves the original target intact. | T15, T25 | E2E-MRV-05 · review browser and original Scratch/review recipient | Planned |
-| MRV-06 | V · An explicitly produced visual role can supply its declared Flow evidence. Uploading an answer or opening a playable clip cannot change artifact validity or a failed verdict. | T16 | IT-MRV-06 · Flow evidence/gate DB | Planned |
+| MRV-06 | V · An explicitly produced visual role can supply its declared Flow evidence. Uploading an answer or opening a playable clip cannot change artifact validity or a failed verdict. | T16 | IT-MRV-06 · Flow evidence/gate DB | Implemented |
 | MRV-07 | M · Requested successful and failed Playwright runs publish finalized named clips. An incomplete output cannot publish; the verdict retains its separate receipt. | T24 | E2E-MRV-07 · real browser context and named producer | Planned |
 | MRV-08 | M · A supported bounded clip opens and seeks locally. The UI indicates an unsupported codec and provides original download. Advertise audio/poster/timecode controls only for qualified profiles. | T25 | E2E-MRV-08 · actual browser decode and seek | Planned |
 | MRV-09 | M · Large media can be admitted and sealed under its own cap. Each delivered browser range verifies its chunks and scales I/O with bytes requested, including open-ended and suffix seeks. | T26, T27 | QL-MRV-09 · measured browser/Host and Provider, cold/warm and concurrent | Planned |
@@ -433,12 +433,49 @@ T11 evidence on Node 24.22.3 and Chromium. The addressed Scratch fixture opened 
 
 T12 adapter evidence. In the real supervisor lane on Node 24.22.3, Claude ACP 0.23.1 with `claude:claude-sonnet-4-6` opened Structured Ask v2. Chromium submitted a generated JSON sample after the originating turn. An explicitly approved one-time native read was bound to the sealed object generation. The agent returned the sample-only value and the database recorded one delivered file claim. This qualifies file resources for that pair. Inline image capability remains unadvertised.
 
+T12 Inbox evidence. The addressed Chromium test first exposed another
+user's open project Scratch question in the private Inbox. The queue now
+checks the conversation owner before counting or projecting the question.
+The same test passed with two accounts and reopened the owner's sealed
+draft in Inbox, then recovered the exact accepted correction from Run
+decision history. The populated PostgreSQL upgrade test retained the old
+answer and line-anchored thread after migrations 0435 and 0436, with no
+new publication or answer-media use fabricated from legacy data.
+
+The same browser journey opens an unchanged tracked file and an untracked
+change's new-side hunk and follows the project task key. The Brain link opens
+the earlier pinned revision after the record has advanced. Legacy-local
+Scratch now records its exact launch commit on its workspace, and the
+populated upgrade copies the existing native launch commit onto older
+workspace rows with a missing base. No worktree read is required to backfill
+that commit.
+
 ### V · richer review
 
-- [ ] **T13. Implement bounded data/document viewers.** After T12, freeze V viewer bounds, targets and evidence semantics before the first V behavior change. Extend Workbench and Product preview components. Reuse Shiki, diff and `web/components/workbench/{markdown-rich-view,mermaid-diagram}.tsx`; render JSON tree/raw and CSV/TSV table/raw with keyboard controls and bounded search/sort. Implement isolated PDF page rendering with resource limits; opaque/archive files always have authorized metadata/download. Evaluate a bounded archive directory listing with member-count/name/size limits and no extraction. Default SVG to isolated/download or a qualified passive derivative. Test malformed inputs and reader cancellation. Diagnostics: decoder version, bounds and outcome.
-- [ ] **T14. Add gallery and pair selection.** After T12 and the V specification freeze in T13, extend `web/components/board/evidence-graph-section.tsx`, `web/lib/queries/evidence-graph.ts` and Workbench/Product panels. Select immutable authorized items and baseline/actual pairs, zoom/pan, transparent background and stable navigation. Preserve pagination and source filtering for mixed visibility. Assess slider as a lower-cost follow-up to side-by-side; defer overlay until cross-size/orientation behavior is defined. Diagnostics: authorized query/thumbnail budgets and stale selections.
-- [ ] **T15. Attach feedback to an exact image region.** After T14, implement discriminated anchors in `web/lib/product-workspace/{artifact-target,artifact-feedback}.ts` and `web/lib/review-comments/{anchor,service,feedback-packet}.ts`. Preserve HTML selection and Git anchors. Test turn/role attribution, resize/orientation, stale targets, same-run versus linked Scratch and denied rework with native domain transactions. Diagnostics: anchor type, pinned revision and delivery outcome.
-- [ ] **T16. Publish visual evidence roles.** After T06,T14–T15, bind named outputs and before/after/baseline/actual roles in `web/lib/flows/`, `web/lib/projector/artifact-projector.ts` and `web/lib/run-results/artifact-manifest.ts`. Exercise positive, stale and failed evidence cases in an actual Flow, including an uploaded image that cannot satisfy a required gate by itself. Document V and qualify via the Product/review browser journey. Diagnostics: producer, role, validity and gate decision separately.
+- [x] **T13. Implement bounded data/document viewers.** After T12, freeze V viewer bounds, targets and evidence semantics before the first V behavior change. Extend Workbench and Product preview components. Reuse Shiki, diff and `web/components/workbench/{markdown-rich-view,mermaid-diagram}.tsx`; render JSON tree/raw and CSV/TSV table/raw with keyboard controls and bounded search/sort. Implement isolated PDF page rendering with resource limits; opaque/archive files always have authorized metadata/download. Evaluate a bounded archive directory listing with member-count/name/size limits and no extraction. Default SVG to isolated/download or a qualified passive derivative. Test malformed inputs and reader cancellation. Diagnostics: decoder version, bounds and outcome.
+- [x] **T14. Add gallery and pair selection.** After T12 and the V specification freeze in T13, extend `web/components/board/evidence-graph-section.tsx`, `web/lib/queries/evidence-graph.ts` and Workbench/Product panels. Select immutable authorized items and baseline/actual pairs, zoom/pan, transparent background and stable navigation. Preserve pagination and source filtering for mixed visibility. Assess slider as a lower-cost follow-up to side-by-side; defer overlay until cross-size/orientation behavior is defined. Diagnostics: authorized query/thumbnail budgets and stale selections.
+- [x] **T15. Attach feedback to an exact image region.** After T14, implement discriminated anchors in `web/lib/product-workspace/{artifact-target,artifact-feedback}.ts` and `web/lib/review-comments/{anchor,service,feedback-packet}.ts`. Preserve HTML selection and Git anchors. Test turn/role attribution, resize/orientation, stale targets, same-run versus linked Scratch and denied rework with native domain transactions. Diagnostics: anchor type, pinned revision and delivery outcome.
+- [x] **T16. Publish visual evidence roles.** After T06,T14–T15, bind named outputs and before/after/baseline/actual roles in `web/lib/flows/`, `web/lib/projector/artifact-projector.ts` and `web/lib/run-results/artifact-manifest.ts`. Exercise positive, stale and failed evidence cases in an actual Flow, including an uploaded image that cannot satisfy a required gate by itself. Document V and qualify via the Product/review browser journey. Diagnostics: producer, role, validity and gate decision separately.
+
+V evidence on Node 24.22.3. Chromium and the addressed supervisor compared
+two sealed images, loaded raster bytes only after selection and opened the
+CSV table and Raw modes. The Linux Poppler qualifier rendered two different
+pages with bounded output from an isolated process, refused malformed input
+and honored cancellation. Archive inventory, overlay and slider controls
+remain candidates after the side-by-side viewer. The addressed producer pins
+its declared visual role while creating no native gate artifact. Actual
+Flow runs passed a gate for current evidence and failed it for stale and
+failed evidence. The evidence graph displays the role alongside native
+validity.
+
+A Chromium reviewer placed a rectangle, resized to 414 px and sent the
+feedback through the original addressed Scratch conversation. The native
+message and exact oriented/original seal persisted together. Retrying returned
+the same message. Reopening the same image restored the saved region. The Flow
+integration rejected a foreign reviewer and incorrect image generation, then
+composed one accepted image comment into the existing rework evidence. A
+linked Product Scratch uses its native source Run relation for the same media
+authorization. Timecode feedback remains part of M.
 
 ### X · additional question owners and personal clients
 

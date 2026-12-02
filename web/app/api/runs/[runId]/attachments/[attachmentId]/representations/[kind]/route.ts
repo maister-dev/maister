@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 
 import { objectDigest } from "../../../../../../../../../runtime/object-integrity";
+import { isPdfReviewCandidate } from "../../../../../../../../../runtime/passive-media-profile";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { requireActiveSession } from "@/lib/authz";
@@ -10,6 +11,7 @@ import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
+  pdfMediaPreviewResponse,
   validatePassiveMedia,
 } from "@/lib/execution-host/media-representation";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
@@ -22,6 +24,8 @@ const passiveType = z.enum([
   "text/plain",
   "application/json",
   "text/html",
+  "text/csv",
+  "text/tab-separated-values",
 ]);
 
 export async function GET(
@@ -72,6 +76,13 @@ export async function GET(
       });
     }
     const type = passiveType.safeParse(publication.mediaType);
+    if (kind === "preview" && isPdfReviewCandidate(publication.name)) {
+      const { content } = await readRuntimeObjectContent({ db, runId, objectId: publication.objectId, signal: request.signal });
+      const response = await pdfMediaPreviewResponse(Buffer.from(content.bytes), request);
+      await db.transaction(publication.authorize);
+
+      return response;
+    }
     if (kind !== "preview" || !type.success)
       return privateJson(
         {
