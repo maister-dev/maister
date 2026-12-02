@@ -21,10 +21,10 @@ All rows are Planned until the named primary test passes at the documented bound
 | MP-02 | F · [Media publications](media-publications.md#expectations) | T04, T06 | IT-MP-02 · Host receipt/event replay | Implemented |
 | MP-03 | F · [Media publications](media-publications.md#expectations) | T07, T12 | IT-MP-03 · addressed supervisor HTTP after worktree removal | Implemented |
 | MP-04 | F · [Media publications](media-publications.md#expectations) | T04, T08 | IT-MP-04 · runtime-object retention with concurrent DB transactions | Implemented |
-| MP-05 | F/S · [Media publications](media-publications.md#expectations) | T12, T20 | IT-MP-05 · split-service execution-host lane | Planned |
-| MP-06 | S · [Media publications](media-publications.md#expectations) | T20, T21 | IT-MP-06 · Provider, process restart and conditional write | Planned |
-| MP-07 | S · [Media publications](media-publications.md#expectations) | T22 | IT-MP-07 · Provider and two supervisors with independent roots | Planned |
-| MP-08 | S · [Media publications](media-publications.md#expectations) | T23 | IT-MP-08 · Provider move/restore with active reader | Planned |
+| MP-05 | F/S · [Media publications](media-publications.md#expectations) | T12, T20 | IT-MP-05 · split-service execution-host lane | Implemented |
+| MP-06 | S · [Media publications](media-publications.md#expectations) | T20, T21 | IT-MP-06 · Provider, process restart and conditional write | Implemented |
+| MP-07 | S · [Media publications](media-publications.md#expectations) | T22 | IT-MP-07 · Provider and two supervisors with independent roots | Implemented |
+| MP-08 | S · [Media publications](media-publications.md#expectations) | T23 | IT-MP-08 · Provider move/restore with active reader | Implemented |
 | EDGE-MP-01 | F · [Media publications](media-publications.md#edge-cases) | T02, T04, T12 | IT-EDGE-MP-01 · populated migration and recovery DB lane | Planned |
 | MRV-01 | F · [Visual file review](media-review.md#expectations) | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Implemented |
 | MRV-02 | F · [Visual file review](media-review.md#expectations) | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Implemented |

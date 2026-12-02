@@ -10,6 +10,7 @@ import pino from "pino";
 
 import { executionRuntimeObjects, mediaPublications } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { queueSharedMediaLocation } from "./shared-media-locations";
 
 const logger = pino({
   name: "media-publication-evidence",
@@ -183,6 +184,8 @@ export async function bindMediaPublicationSeal(
     .returning();
 
   if (bound) {
+    const profile = process.env.MAISTER_MEDIA_DEFAULT_SHARED_PROFILE;
+    if (profile) await queueSharedMediaLocation(tx, bound, profile);
     logger.info(
       { publicationId: bound.id, generation: bound.generation },
       "media-publication-sealed",

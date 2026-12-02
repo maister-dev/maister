@@ -371,6 +371,9 @@ export function createLocalDirectTransport(
 
       return metadata ? toRuntimeObjectMetadata(metadata) : null;
     },
+    async writeSharedMedia(input, signal) {
+      return call(wire.writeSharedMedia, input, signal);
+    },
     async getRuntimeObjectContent(
       objectId,
       opts,

@@ -28,6 +28,43 @@ available event. Web checks its reservation and the canonical event before
 validating the representation and making the attachment addressable. Capture
 replay returns the sealed generation after a restart or checkout cleanup.
 
+### Shared storage profile
+
+`host-filesystem` is the default and remains readable after a configuration
+change. A named S3 profile has a private endpoint, bucket, prefix and region.
+The location fingerprint covers these fields and addressing style. Credentials
+are resolved by role from service configuration and never appear in the
+catalog or a browser URL. Rotating credentials preserves the fingerprint.
+Moving a bucket or prefix introduces a new profile identity.
+
+The host accepts a shared publication only for a cataloged object with the
+exact generation, digest and size. It derives the object key from its identity
+and the object generation under the configured prefix. The bucket must have
+versioning enabled and support conditional creation. Recovering an interrupted
+effect verifies the existing object at that key instead of overwriting it.
+The terminal receipt contains the profile and location fingerprint, version ID,
+size and SHA-256. Before recording that receipt in Web, verify the exact
+provider version with a separately authorized reader. An unavailable shared
+profile can delay its own publication while local profiles continue to work.
+
+An authorized reader uses the catalog's immutable version, even if the
+producing supervisor is offline. Attachment metadata and bytes remain gated by
+their original source and destination owner. A destination assignment receives
+an independently verified local materialization through its normal Run fence.
+Profile migration preserves the original digest, holds the source until an
+explicit pointer change and records an exact-version retirement receipt.
+
+For the initial storage profile, publications up to 8 MiB use a conditional
+PUT. Larger objects up to 25 MiB upload verified parts, then commit with
+conditional completion. An interrupted multipart upload leaves no visible
+object. A reconciliation sweep can abort an expired upload under its exact
+key. Each Web representation still obeys the original 8 MiB response cap.
+The larger media release owns independently verifiable chunk reads.
+The copy receipt is reconciled by the runtime object retention worker. The
+catalog pointer switches only after the independently authenticated manager
+reader verifies SHA-256 and length for the exact provider version. A failed
+copy remains queued with bounded retry delays and the primary stays readable.
+
 A scoped Flow publisher resolves a named file against `output.produces` in
 the Run's pinned package revision and exact node attempt. The producer grant
 is independent of the Product HTML grant. A personal credential cannot use it.

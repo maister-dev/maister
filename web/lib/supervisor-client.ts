@@ -2,6 +2,7 @@ import "server-only";
 
 import type { NoProgressDiagnostics } from "@/lib/runs/no-progress-diagnostics";
 import type { ClaudeNativePermissions } from "../../runtime/claude-native-permissions";
+import type { SharedMediaReceipt, SharedMediaWrite } from "../../runtime/s3-media-store";
 import type { McpDistribution, McpPreparationReceipt } from "../../runtime/mcp-distribution";
 import type {
   AddressedPackageSkill,
@@ -2416,6 +2417,19 @@ export async function getRuntimeObject(
     if (httpStatusOf(error) === 404) return null;
     throw error;
   }
+}
+
+export async function writeSharedMedia(input: SharedMediaWrite, signal?: AbortSignal): Promise<SharedMediaReceipt> {
+  const response = await request<unknown>({
+    method: "POST", path: `/runtime-objects/${encodeURIComponent(input.objectId)}/shared-publication`,
+    body: input, ctx: "writeSharedMedia", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 120_000, signal,
+  });
+  return z.strictObject({
+    objectId: z.guid(), generation: z.number().int().min(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/), sizeBytes: z.number().int().nonnegative(),
+    profileId: z.string(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    versionId: z.string().min(1).max(1024),
+  }).parse(response.body);
 }
 
 export async function reserveRuntimeObject(

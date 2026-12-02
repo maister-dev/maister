@@ -49,6 +49,7 @@
     "node": ">=24.15.0 <25 || >=26.13.0 <27"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1183.0",
     "mustache": "^4.2.0"
   }
 }

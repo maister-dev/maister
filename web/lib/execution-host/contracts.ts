@@ -3,6 +3,7 @@ import type {
   McpPreparationRequest,
 } from "../../../runtime/mcp-distribution";
 import type { CommandReceiptV2 } from "../../../runtime/command-evidence";
+import type { SharedMediaReceipt, SharedMediaWrite } from "../../../runtime/s3-media-store";
 import type {
   WorkspacePublicationRequest,
   WorkspacePublicationSnapshot,
@@ -367,6 +368,7 @@ export interface ExecutionHostTransport {
   ): Promise<CommandRetirementAck>;
   getWorkspace(executionWorkspaceId: string): Promise<WorkspaceRecord | null>;
   getRuntimeObject(objectId: string): Promise<RuntimeObjectMetadata | null>;
+  writeSharedMedia?(input: SharedMediaWrite, signal?: AbortSignal): Promise<SharedMediaReceipt>;
   getRuntimeObjectContent(
     objectId: string,
     opts?: { range?: { start: number; end?: number }; signal?: AbortSignal },

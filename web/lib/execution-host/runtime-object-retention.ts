@@ -32,6 +32,8 @@ import {
   TERMINAL_RUN_STATUSES,
 } from "@/lib/runs/run-status-sets";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
+import { reconcileSharedMediaLocations } from "./shared-media-locations";
+import { readSharedMediaProfiles } from "../../../runtime/media-storage-profile";
 
 const RETENTION_BATCH_SIZE = 100;
 const PROGRESS_ID = "default";
@@ -391,10 +393,16 @@ export function startRuntimeObjectRetentionTimer(): void {
   const state = timerState();
 
   if (state.handle) return;
+  const profiles = readSharedMediaProfiles(process.env);
+  const sharedDefault = process.env.MAISTER_MEDIA_DEFAULT_SHARED_PROFILE;
+  if (sharedDefault && !profiles.has(sharedDefault))
+    throw new Error("The default shared media profile is not configured");
+  if (profiles.size)
+    defaultLog.info({ profiles: [...profiles.keys()], sharedDefault }, "shared-media-profiles-configured");
   state.handle = setInterval(() => {
     if (state.active) return;
     state.active = sweepExpiredRuntimeObjects()
-      .then(() => {})
+      .then(() => reconcileSharedMediaLocations(getDb()))
       .catch((error: unknown) => {
         defaultLog.error(
           { error: safeError(error) },

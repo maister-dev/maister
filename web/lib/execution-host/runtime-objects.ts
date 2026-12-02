@@ -13,7 +13,7 @@ import type { ExecutionHost, ExecutionRuntimeObject } from "@/lib/db/schema";
 
 import { randomUUID, createHash } from "node:crypto";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import {
   objectDigest,
@@ -23,8 +23,9 @@ import {
 
 import { transportForExecutionHost } from "./default-transport";
 import { verifyRuntimeObjectResponse } from "./runtime-object-response";
+import { openSharedMediaContent } from "./shared-media-locations";
 
-import { executionHosts, executionRuntimeObjects, runs } from "@/lib/db/schema";
+import { executionHosts, executionRuntimeObjects, mediaPublications, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
@@ -42,6 +43,7 @@ export type RuntimeObjectWithRun = {
   createdByUserId: string | null;
   runKind?: typeof runs.$inferSelect.runKind;
   executionHost: ExecutionHost;
+  sharedPrimary?: boolean;
 };
 
 export type RuntimeObjectTransportResolver = (
@@ -242,6 +244,13 @@ export async function getRuntimeObjectForRun(input: {
       createdByUserId: runs.createdByUserId,
       runKind: runs.runKind,
       executionHost: executionHosts,
+      sharedPrimary: sql<boolean>`exists (select 1 from ${mediaPublications}
+        where ${mediaPublications.reservedObjectId} = ${executionRuntimeObjects.id}
+          and ${mediaPublications.objectId} = ${executionRuntimeObjects.id}
+          and ${mediaPublications.generation} = ${executionRuntimeObjects.generation}
+          and ${mediaPublications.runId} = ${executionRuntimeObjects.runId}
+          and ${mediaPublications.state} = 'available'
+          and ${mediaPublications.storageProfile} <> 'host-filesystem')`,
     })
     .from(executionRuntimeObjects)
     .innerJoin(runs, eq(runs.id, executionRuntimeObjects.runId))
@@ -323,14 +332,15 @@ export async function openRuntimeObjectContent(input: {
       { details: { reason, runId: input.runId } },
     );
   }
-  const transport = input.transportForHost
-    ? await input.transportForHost(loaded.executionHost)
-    : defaultRuntimeObjectTransport(loaded.executionHost);
   const range = clampRangeToCatalogue(input.range, loaded.object.sizeBytes);
-  const content = await transport.openRuntimeObjectContent(input.objectId, {
-    range,
-    signal: input.signal,
-  });
+  const shared = loaded.sharedPrimary
+    ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
+    : null;
+  const content = shared ?? await (
+    input.transportForHost
+      ? await input.transportForHost(loaded.executionHost)
+      : defaultRuntimeObjectTransport(loaded.executionHost)
+  ).openRuntimeObjectContent(input.objectId, { range, signal: input.signal });
 
   try {
     if (

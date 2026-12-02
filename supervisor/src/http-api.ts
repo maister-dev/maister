@@ -25,7 +25,9 @@ import { delimiter, dirname, join } from "node:path";
 import { z, ZodError, type ZodType } from "zod";
 
 import { safeDownloadHeaders } from "../../runtime/safe-download";
-import { objectDigest, objectEtag } from "../../runtime/object-integrity";
+import { MAX_OBJECT_RESPONSE_BYTES, objectDigest, objectEtag } from "../../runtime/object-integrity";
+import { readSharedMediaProfiles } from "../../runtime/media-storage-profile";
+import { MAX_SHARED_MEDIA_BYTES, s3MediaStore, SharedMediaError } from "../../runtime/s3-media-store";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { EXECUTION_HOST_KEY_HEADER } from "../../runtime/execution-host-address";
@@ -828,6 +830,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     undefined,
     logger,
   );
+  const sharedMediaProfiles = readSharedMediaProfiles(process.env);
   const runtimeEvents = new RuntimeEventPublisher(
     hostState,
     logger,
@@ -2420,6 +2423,78 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       if (abort.signal.aborted) content.stream.destroy();
 
       return reply.status(range.partial ? 206 : 200).send(content.stream);
+    } finally {
+      reply.raw.removeListener("close", cancel);
+    }
+  });
+
+  app.get("/runtime-object-storage-profiles", async (_req, reply) => {
+    const profiles = await Promise.all([...sharedMediaProfiles.values()].filter(
+      (profile) => profile.credentials.supervisorWrite,
+    ).map(async (profile) => {
+      try {
+        const store = s3MediaStore(profile, "supervisorWrite", process.env);
+        try {
+          await store.check();
+          return { id: profile.id, state: "ready" };
+        } finally {
+          store.close();
+        }
+      } catch (error) {
+        return { id: profile.id, state: "unavailable",
+          reason: error instanceof SharedMediaError ? error.reason : "shared_media_unavailable" };
+      }
+    }));
+    return reply.send({ defaultProfile: "host-filesystem", profiles });
+  });
+
+  app.post("/runtime-objects/:id/shared-publication", { bodyLimit: 4096 }, async (req, reply) => {
+    const selection = z.strictObject({
+      objectId: z.guid(), runId: z.string().min(1).max(128),
+      assignmentId: z.string().min(1).max(128), assignmentEpoch: z.number().int().min(1),
+      generation: z.number().int().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      sizeBytes: z.number().int().min(0).max(MAX_SHARED_MEDIA_BYTES),
+      profileId: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/),
+      fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    }).safeParse(req.body);
+    if (!selection.success || selection.data.objectId !== (req.params as { id?: unknown }).id)
+      throw new SupervisorError("PRECONDITION", "Shared publication selector is invalid");
+    const { objectId, runId, assignmentId, assignmentEpoch, profileId, fingerprint, sha256, sizeBytes, generation } = selection.data;
+    const seal = { objectId, generation, sha256, sizeBytes };
+    const object = hostState.getRuntimeObject(objectId);
+    if (object?.state !== "available" || object.runId !== runId ||
+        object.assignmentId !== assignmentId || object.assignmentEpoch !== assignmentEpoch ||
+        object.generation !== generation || object.sizeBytes !== sizeBytes || object.sha256 !== sha256)
+      throw new SupervisorError("PRECONDITION", "The shared publication's source generation is unavailable");
+    const profile = sharedMediaProfiles.get(profileId);
+    if (!profile || profile.fingerprint !== fingerprint)
+      throw new SupervisorError("PRECONDITION", "Shared publication profile does not match the selected host");
+    const controller = new AbortController();
+    const cancel = (): void => controller.abort();
+    reply.raw.once("close", cancel);
+    try {
+      const chunks: Buffer[] = [];
+      for (let start = 0; start < Math.max(1, sizeBytes); start += MAX_OBJECT_RESPONSE_BYTES) {
+        const range = sizeBytes > MAX_OBJECT_RESPONSE_BYTES
+          ? `bytes=${start}-${Math.min(start + MAX_OBJECT_RESPONSE_BYTES, sizeBytes) - 1}`
+          : undefined;
+        const source = await runtimeObjects.read(objectId, range, controller.signal);
+        for await (const chunk of source.stream) chunks.push(Buffer.from(chunk));
+      }
+      const store = s3MediaStore(profile, "supervisorWrite", process.env);
+      try {
+        const receipt = await store.publish(seal, Buffer.concat(chunks), controller.signal);
+        req.log.info({ objectId, generation, profileId, sizeBytes }, "shared-media-generation-written");
+        return reply.status(200).send(receipt);
+      } finally {
+        store.close();
+      }
+    } catch (error) {
+      const reason = error instanceof SharedMediaError ? error.reason : "shared_media_unavailable";
+      req.log.warn({ objectId, generation, profileId, reason }, "shared-media-generation-write-failed");
+      throw new SupervisorError("PRECONDITION", "Shared publication could not be verified", {
+        details: { reason: reason === "shared_media_integrity" ? "runtime_object_integrity_mismatch" : "runtime_storage_unavailable" },
+      });
     } finally {
       reply.raw.removeListener("close", cancel);
     }

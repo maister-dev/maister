@@ -3109,6 +3109,13 @@
       "when": 1796308091589,
       "tag": "0447_r3_conversation_worktree",
       "breakpoints": true
+    },
+    {
+      "idx": 448,
+      "version": "7",
+      "when": 1796308091590,
+      "tag": "0448_r3_shared_media_locations",
+      "breakpoints": true
     }
   ]
 }

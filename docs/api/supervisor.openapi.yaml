@@ -1027,6 +1027,61 @@ paths:
             schema: { $ref: "#/components/schemas/RuntimeObjectDeleteCommand" }
       responses:
         "204": { description: "Object is deleted or already absent under the recorded retention policy. A deletion is a `teardown` admission and is never refused by outbox pressure (ADR-183)." }
+  /runtime-object-storage-profiles:
+    get:
+      operationId: runtimeObjectStorageProfiles
+      summary: Check configured writable storage profiles
+      responses:
+        "200":
+          description: Filesystem default and provider versioning readiness. Credential names and locations are withheld.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [defaultProfile, profiles]
+                properties:
+                  defaultProfile: { type: string, enum: [host-filesystem] }
+                  profiles:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, state]
+                      properties:
+                        id: { type: string }
+                        state: { type: string, enum: [ready, unavailable] }
+                        reason: { type: string, enum: [shared_media_unavailable, shared_media_no_version, shared_media_integrity] }
+  /runtime-objects/{objectId}/shared-publication:
+    post:
+      operationId: writeSharedRuntimeObject
+      summary: Seal a copy on a configured shared-storage profile
+      parameters:
+        - { name: objectId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/SharedRuntimeObjectSeal"
+                - type: object
+                  required: [runId, assignmentId, assignmentEpoch]
+                  properties:
+                    runId: { type: string, maxLength: 128 }
+                    assignmentId: { type: string, maxLength: 128 }
+                    assignmentEpoch: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The conditional write committed and its exact version was verified by the writer.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SharedRuntimeObjectSeal"
+                  - type: object
+                    required: [versionId]
+                    properties:
+                      versionId: { type: string, minLength: 1, maxLength: 1024 }
+        "412": { description: Sealed generation or provider profile unavailable. }
   /runtime-objects/{objectId}/content:
     put:
       tags: [execution-host]
@@ -4224,6 +4279,16 @@ components:
         type: string
         enum: ["true"]
   schemas:
+    SharedRuntimeObjectSeal:
+      type: object
+      required: [objectId, generation, sha256, sizeBytes, profileId, fingerprint]
+      properties:
+        objectId: { type: string, format: uuid }
+        generation: { type: integer, minimum: 1 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        sizeBytes: { type: integer, minimum: 0, maximum: 26214400 }
+        profileId: { type: string, pattern: '^[a-z][a-z0-9-]{0,47}$' }
+        fingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
     R1TextPreview:
       type: object
       additionalProperties: false

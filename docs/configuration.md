@@ -2026,3 +2026,39 @@ supervisor’s persistent runtime volume. Size the volume for published Run
 evidence and staged replies. The initial limits are 8 MiB per reply object,
 32 MiB per responder and 256 MiB per project in active draft bytes. Operator
 maintenance must preserve the runtime-object volume and catalog together.
+
+### Shared media storage
+
+The existing `host-filesystem` profile serves sealed objects on the selected
+supervisor's persistent volume. Leave `MAISTER_MEDIA_STORAGE_PROFILES` unset
+for filesystem-only operation. Shared publication is opt-in per installation
+through the manager's `MAISTER_MEDIA_DEFAULT_SHARED_PROFILE`.
+
+`MAISTER_MEDIA_STORAGE_PROFILES` is JSON with `version: 1` and up to 16
+`profiles`. Each S3 row declares `id`, `backend: "s3"`, `endpoint`,
+`bucket`, `prefix`, `region`, `forcePathStyle` and `credentials`.
+Credentials are references to service environment variables. Each role
+defines `accessKeyIdEnv`, `secretAccessKeyEnv` and an optional
+`sessionTokenEnv`. The supervisor reads `supervisorWrite`. Web reads
+`managerRead` and its retention worker uses `managerRetire`.
+
+Use an HTTPS endpoint and a private versioning-enabled bucket. The writer
+needs GetBucketVersioning, PutObject, GetObject and GetObjectVersion within
+the intended bucket/prefix. The manager reader needs GetObject,
+GetObjectVersion and ListBucket restricted to that profile's prefix for
+recovering a write whose acknowledgement was lost.
+For multipart, the writer additionally needs AbortMultipartUpload and the
+retirement identity needs DeleteObjectVersion, AbortMultipartUpload and
+ListBucketMultipartUploads restricted to the media namespace. Rotate credentials using
+the existing profile ID. A changed endpoint, bucket, prefix, region or
+addressing style requires a new ID so retained versions can still open.
+`MAISTER_MEDIA_S3_ALLOW_HTTP_LOCAL=1` permits loopback HTTP for local
+qualification.
+
+To schedule an existing publication for shared storage, run
+`pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/move-shared-media.ts PUBLICATION_ID PROFILE_ID`
+with the Web service configuration. The original supervisor must be
+reachable during the copy. The maintenance worker verifies and switches the
+primary, then retires any superseded shared version. Preserve the catalog
+and bucket versions together in a backup. Keep the prior profile configured
+until its pending copies and retirement obligations settle.

@@ -16711,6 +16711,7 @@ export const mediaPublications = pgTable(
     sizeBytes: bigint("size_bytes", { mode: "bigint" }),
     sha256: text("sha256"),
     verifiedMediaType: text("verified_media_type"),
+    storageProfile: text("storage_profile").default("host-filesystem").notNull(),
     state: text("state", { enum: ["pending", "available"] })
       .notNull()
       .default("pending"),
@@ -16785,6 +16786,34 @@ export const productGalleryFeedback = pgTable(
       and (${t.sourcePublicationId} is null or (${t.imageAnchor}->>'attachmentId' = ${t.sourcePublicationId}) is true)`),
   }),
 );
+
+export const mediaSharedLocations = pgTable("media_shared_locations", {
+  publicationId: text("publication_id").notNull(),
+  livePublicationId: text("live_publication_id").references(() => mediaPublications.id, { onDelete: "set null" }),
+  profileId: text("profile_id").notNull(),
+  priorProfileId: text("prior_profile_id").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  objectId: text("object_id").notNull(),
+  generation: integer("generation").notNull(),
+  sha256: text("sha256").notNull(),
+  sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
+  versionId: text("version_id"),
+  state: text("state", { enum: ["queued", "available", "retiring", "retired"] }).notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  key: primaryKey({ columns: [t.publicationId, t.profileId] }),
+  generation: index("media_shared_locations_generation_idx").on(t.objectId, t.generation),
+  pending: index("media_shared_locations_next_attempt_idx").on(t.nextAttemptAt)
+    .where(sql`${t.state} <> 'retired'`),
+  seal: check("media_shared_locations_exact_seal_check",
+    sql`${t.generation} > 0 and ${t.sizeBytes} between 0 and 26214400 and
+      ${t.fingerprint} ~ '^[a-f0-9]{64}$' and ${t.sha256} ~ '^[a-f0-9]{64}$'
+      and (${t.livePublicationId} is null or ${t.livePublicationId} = ${t.publicationId})
+      and (${t.versionId} is null or length(${t.versionId}) between 1 and 1024)
+      and (${t.state} not in ('available','retiring','retired') or ${t.versionId} is not null)`),
+}));
 
 export const mediaQuestionSubjects = pgTable(
   "media_question_subjects",

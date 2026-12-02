@@ -2656,6 +2656,7 @@ table media_publications {
   size_bytes bigint
   sha256 text
   verified_media_type text
+  storage_profile text [not null, default: 'host-filesystem']
   state text [not null, default: 'pending']
   created_at "timestamp with time zone" [not null, default: `now()`]
 
@@ -2684,6 +2685,30 @@ table media_question_subjects {
     space_message_id [name: 'media_question_subjects_message_idx']
 
 
+
+  }
+}
+
+table media_shared_locations {
+  publication_id text [not null]
+  live_publication_id text
+  profile_id text [not null]
+  prior_profile_id text [not null]
+  fingerprint text [not null]
+  object_id text [not null]
+  generation integer [not null]
+  sha256 text [not null]
+  size_bytes bigint [not null]
+  version_id text
+  state text [not null]
+  attempts integer [not null, default: 0]
+  next_attempt_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (publication_id, profile_id) [pk]
+    (object_id, generation) [name: 'media_shared_locations_generation_idx']
+    next_attempt_at [name: 'media_shared_locations_next_attempt_idx']
 
   }
 }
@@ -7078,6 +7103,8 @@ ref media_question_subjects_librarian_card_id_librarian_cards_id_fk: media_quest
 ref media_question_subjects_space_message_id_space_discussion_messages_id_fk: media_question_subjects.space_message_id > space_discussion_messages.id [delete: cascade, update: no action]
 
 ref media_question_subjects_hitl_fk: media_question_subjects.(run_id, hitl_request_id) > hitl_requests.(run_id, id) [delete: cascade, update: no action]
+
+ref media_shared_locations_live_publication_id_media_publications_id_fk: media_shared_locations.live_publication_id > media_publications.id [delete: set null, update: no action]
 
 ref node_attempt_cost_rollups_run_id_runs_id_fk: node_attempt_cost_rollups.run_id > runs.id [delete: cascade, update: no action]
 
