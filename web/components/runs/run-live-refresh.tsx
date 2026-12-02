@@ -18,14 +18,8 @@ import { useCoalescedRefresh } from "@/lib/runs/use-coalesced-refresh";
 // Coalesce chunks without waiting for an active stream to become quiet.
 const REFRESH_COALESCE_MS = 800;
 
-// Re-renders the server-rendered run-detail tree (review/HITL panel, selected
-// node, readiness) when the run actually transitions. While the run is live it
-// subscribes to the run SSE stream (change-tick only) and, on a tick, fetches
-// the lightweight graph-status snapshot; it calls router.refresh() ONLY when the
-// run status or current node changed since the last server render — never on
-// plain agent output, so an active turn does not cause a full-tree refresh
-// storm. Each connection also refreshes the shared layout, which Next.js may
-// retain from a previous page with an older sidebar status.
+// The workbench stream identifies header changes and signals a catch-up on
+// connection. Only the standalone stream needs a status snapshot to classify a tick.
 export function RunLiveRefresh({
   runId,
   runStatus,
@@ -45,15 +39,9 @@ export function RunLiveRefresh({
   const seenRef = useRef<string | null>(
     runViewKey({ runStatus, currentStepId }),
   );
-  const metadataVersion = workbench
-    ? `${workbench.mainSummaryTick}:${live ? 0 : workbench.mainExecutionTick}`
-    : "legacy";
-  const metadataRef = useRef(metadataVersion);
-  const seenMetadataRef = useRef("legacy");
-
-  useEffect(() => {
-    metadataRef.current = metadataVersion;
-  }, [metadataVersion]);
+  const summaryTick = workbench?.mainSummaryTick ?? 0;
+  const executionTick = workbench?.mainExecutionTick ?? 0;
+  const lastTicks = useRef({ runId, summaryTick: 0, executionTick: 0 });
 
   // A completed server re-render delivers fresh props — adopt them as the new
   // baseline so the next transition (not this one) triggers the following
@@ -64,16 +52,12 @@ export function RunLiveRefresh({
 
   const triggerRefresh = useCoalescedRefresh(
     async (signal) => {
-      try {
-        if (
-          metadataRef.current !== "legacy" &&
-          metadataRef.current !== seenMetadataRef.current
-        ) {
-          seenMetadataRef.current = metadataRef.current;
-          router.refresh();
+      if (hasWorkbench) {
+        router.refresh();
 
-          return;
-        }
+        return;
+      }
+      try {
         const res = await fetch(`/api/runs/${runId}/graph-status`, {
           signal,
         });
@@ -86,12 +70,10 @@ export function RunLiveRefresh({
 
         if (signal.aborted) return;
         if (
-          metadataRef.current !== seenMetadataRef.current ||
           seenRef.current === null ||
           shouldRefreshRunView(seenRef.current, snap)
         ) {
           seenRef.current = runViewKey(snap);
-          seenMetadataRef.current = metadataRef.current;
           router.refresh();
         }
       } catch {
@@ -108,42 +90,22 @@ export function RunLiveRefresh({
     if (liveness === "live" && !hasWorkbench) seenRef.current = null;
   }, [liveness, runId, hasWorkbench]);
 
-  const prevTriggerRef = useRef<{
-    runId: string;
-    live: boolean;
-    hasWorkbench: boolean;
-    eventCount: number;
-    liveness: string;
-  } | null>(null);
+  useEffect(() => {
+    const prev = lastTicks.current.runId === runId ? lastTicks.current : null;
+
+    // Record execution ticks while live so receiving terminal props alone
+    // doesn't replay earlier execution changes. A later execution tick matters.
+    lastTicks.current = { runId, summaryTick, executionTick };
+    if (
+      summaryTick > (prev?.summaryTick ?? 0) ||
+      (!live && executionTick > (prev?.executionTick ?? 0))
+    ) {
+      triggerRefresh();
+    }
+  }, [runId, summaryTick, executionTick, live, triggerRefresh]);
 
   useEffect(() => {
-    const prev = prevTriggerRef.current;
-
-    prevTriggerRef.current = {
-      runId,
-      live,
-      hasWorkbench,
-      eventCount,
-      liveness,
-    };
-
-    const settledInWorkbench =
-      prev !== null &&
-      hasWorkbench &&
-      prev.hasWorkbench &&
-      prev.runId === runId &&
-      prev.live &&
-      !live &&
-      prev.eventCount === eventCount &&
-      prev.liveness === liveness;
-
-    if (settledInWorkbench) {
-      seenMetadataRef.current = metadataRef.current;
-
-      return;
-    }
-
-    if ((live || hasWorkbench) && (eventCount > 0 || liveness === "live")) {
+    if (!hasWorkbench && live && (eventCount > 0 || liveness === "live")) {
       triggerRefresh();
     }
   }, [eventCount, live, liveness, runId, hasWorkbench, triggerRefresh]);

@@ -7,7 +7,13 @@ import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { RunLiveRefresh } from "@/components/runs/run-live-refresh";
+import { RunWorkbenchStreamProvider } from "@/components/runs/run-workbench-stream-provider";
 import { useRunWorkbenchStream } from "@/lib/use-run-workbench-stream";
+
+const router = vi.hoisted(() => ({ refresh: vi.fn() }));
+
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
 
 class MockWorkbenchEventSource {
   static instances: MockWorkbenchEventSource[] = [];
@@ -70,6 +76,28 @@ function renderHarness(anchor: string, selected: string | null): void {
   );
 }
 
+function renderHeader(runStatus: string): void {
+  const providerProps = {
+    anchorRunId: "run-1",
+    selectedRunId: "child-1",
+    children: createElement(RunLiveRefresh, {
+      runId: "run-1",
+      runStatus,
+      currentStepId: "intake",
+      livenessLabels: {
+        disconnected: "Disconnected",
+        live: "Live",
+        reconnect: "Reconnect",
+        reconnecting: "Reconnecting",
+      },
+    }),
+  };
+
+  act(() =>
+    root.render(createElement(RunWorkbenchStreamProvider, providerProps)),
+  );
+}
+
 let root: Root;
 let container: HTMLDivElement;
 
@@ -96,6 +124,65 @@ afterEach(() => {
 });
 
 describe("useRunWorkbenchStream", () => {
+  it("refreshes the Run header on summary, reconnect and terminal execution without reading graph history on output", async () => {
+    const fetchGraph = vi.fn(async () =>
+      Response.json({ runStatus: "Running", currentStepId: "intake" }),
+    );
+
+    vi.stubGlobal("fetch", fetchGraph);
+    const ready = {
+      type: "peek.ready",
+      anchorRunId: "run-1",
+      selectedRunId: "child-1",
+      selectionState: "ready",
+    };
+    const flush = async (): Promise<void> => {
+      await act(async () => vi.advanceTimersByTimeAsync(800));
+    };
+
+    renderHeader("Running");
+    const [source] = MockWorkbenchEventSource.instances;
+
+    act(() => source.emit(ready));
+    await flush();
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+
+    for (const kind of ["transcript", "execution", "transcript"]) {
+      act(() => source.emit({ type: "run.changed", runId: "run-1", kind }));
+      await flush();
+    }
+    act(() =>
+      source.emit({ type: "run.changed", runId: "child-1", kind: "summary" }),
+    );
+    await flush();
+    expect(fetchGraph).not.toHaveBeenCalled();
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      source.emit({ type: "run.changed", runId: "run-1", kind: "summary" });
+      source.emit({ type: "run.changed", runId: "run-1", kind: "summary" });
+    });
+    await flush();
+    expect(router.refresh).toHaveBeenCalledTimes(2);
+
+    renderHeader("Done");
+    await flush();
+    expect(router.refresh).toHaveBeenCalledTimes(2);
+    act(() =>
+      source.emit({ type: "run.changed", runId: "run-1", kind: "execution" }),
+    );
+    await flush();
+    expect(router.refresh).toHaveBeenCalledTimes(3);
+
+    act(() => source.onerror?.());
+    await flush();
+    expect(MockWorkbenchEventSource.instances).toHaveLength(2);
+    act(() => MockWorkbenchEventSource.instances[1].emit(ready));
+    await flush();
+    expect(router.refresh).toHaveBeenCalledTimes(4);
+    expect(fetchGraph).not.toHaveBeenCalled();
+  });
+
   it("opens zero sockets when mounted hidden and opens one socket on show", () => {
     setVisibilityState("hidden");
     act(() => renderHarness("run-1", null));

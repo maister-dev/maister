@@ -299,7 +299,10 @@ The live session view and selected node transcript show context for their own se
   `getFlowRunVerification(runId, projectId)`, `getRunCostSummary(runId)`,
   `getRunSettings(runId)`, and capability profile queries feed the selected
   node result and inspector summaries.
-- `GET /api/runs/{runId}/stream` supplies the SSE change trigger.
+- The header uses the shared `GET /api/runs/{runId}/peek/stream` connection.
+  It refreshes on connection or reconnection, a main Run summary change, or
+  a new execution change after the Run settles. Ordinary output updates the
+  transcript without a header request for graph status.
 - Workbench routes are listed in [`workbench.md`](workbench.md).
 - Branch sync + PR lifecycle (Implemented, ADR-140/141): `POST /api/runs/{runId}/sync`
   and `POST /api/runs/{runId}/reopen` back the Sync branch and Reopen actions;
