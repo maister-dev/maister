@@ -1731,6 +1731,32 @@
     }
   },
   "scratch": {
+    "visibility": {
+      "label": "Visibility",
+      "private": "Private",
+      "project": "Project team",
+      "privateHint": "Only you can open this conversation while you have project access.",
+      "projectHint": "Project members with access can open this conversation.",
+      "linkedLockedHint": "Conversations linked to a task are shared with the project team.",
+      "readOnlyProject": "Project team",
+      "confirmShareTitle": "Share with the project team?",
+      "confirmShareBody": "Project members with access will be able to read the conversation history and view its diff and files.",
+      "confirmShareAction": "Share with project",
+      "confirmHideTitle": "Make this conversation private?",
+      "confirmHideBody": "Other project members will lose access to the conversation, its history, diff, and files.",
+      "confirmHideAction": "Make private",
+      "linkedCannotHide": "Conversations linked to a task cannot be made private.",
+      "updated": "Visibility updated."
+    },
+    "linkTask": {
+      "button": "Link to task",
+      "dialogTitle": "Link conversation to a task",
+      "searchPlaceholder": "Find a project task",
+      "privatePromoteNotice": "Linking this conversation will share its history, diff, and files with the project team.",
+      "confirmAction": "Link task",
+      "linkedBadge": "Linked to task",
+      "linked": "Conversation linked to task."
+    },
     "eyebrow": "Scratch workspace",
     "newTitle": "Start a scratch run.",
     "newSubtitle": "Open a conversation-style coding agent session outside the task board, with its own worktree, branch, attachments, and capability profile.",
@@ -4391,6 +4417,32 @@
     "passwordLocalDisabled": "Local password sign-in is disabled on this instance. Use your identity provider to manage credentials."
   },
   "adminExecutionHost": {
+    "activeSlots": {
+      "title": "Active slots",
+      "subtitle": "Runs currently occupying execution slots.",
+      "empty": "No execution slots are occupied.",
+      "typePrivateScratch": "Private scratch",
+      "typeProjectScratch": "Project scratch",
+      "typeFlow": "Flow",
+      "typeAgent": "Agent",
+      "tokenCount": "{count, plural, one {# token} other {# tokens}}",
+      "stopButton": "Stop run",
+      "stopConfirmTitle": "Stop this run?",
+      "stopConfirmBody": "Stopping the run will interrupt execution and free its slot.",
+      "stopConfirmAction": "Stop run",
+      "stopSuccess": "Run stopped.",
+      "stopFailed": "Could not stop the run. Try again.",
+      "fields": {
+        "author": "Author",
+        "project": "Project",
+        "type": "Type",
+        "status": "Status",
+        "elapsed": "Elapsed",
+        "execution": "Execution",
+        "usage": "Usage",
+        "actions": "Actions"
+      }
+    },
     "eyebrow": "Admin",
     "title": "Execution host",
     "subtitle": "Current host, event-stream, projection, worker, and command evidence in one operator view.",
@@ -6043,6 +6095,11 @@
     }
   },
   "apiErrors": {
+    "run_unavailable": "This run is unavailable.",
+    "scratch_linked_to_task": "This conversation is linked to a task and must stay shared.",
+    "scratch_visibility_author_only": "Only the author can change conversation visibility.",
+    "scratch_already_linked": "This conversation is already linked to a different task.",
+    "linked_task_requires_project_visibility": "A conversation linked to a task must be shared with the project team.",
     "schedulerJobIdInUse": "A scheduler job already uses this ID. Choose another ID.",
     "schedulerJobMissing": "This scheduler job no longer exists. Refresh the jobs list.",
     "schedulerJobSystemManaged": "System-managed scheduler jobs cannot be deleted.",
@@ -8554,6 +8611,13 @@
     }
   },
   "productWorkspace": {
+    "myConversations": "My conversations",
+    "teamConversations": "Team conversations",
+    "moveToMyArchive": "Move to my archive",
+    "restoreFromMyArchive": "Restore from my archive",
+    "visibilityPrivate": "Private",
+    "visibilityProject": "Project team",
+    "handoffPrivatePromoteNotice": "Adding material to the task will share this conversation, its history, diff, and files with the project team.",
     "newTask": "New task",
     "suggestReview": "Summarize what I should review in this project.",
     "suggestPlan": "Help me plan the next piece of work in this project.",

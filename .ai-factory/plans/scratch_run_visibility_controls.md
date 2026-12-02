@@ -353,7 +353,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
 
 ### Wave 3: i18n Barrier + Frontend UI Controls (2 Parallel `/teamwork` Lanes — Strict TDD)
 
-- [ ] **Task 3.0: [Serial Barrier] Land EN + RU i18n catalogs and update `CLIENT_NAMESPACES`** (depends on 2A, 2B, 2C)
+- [x] **Task 3.0: [Serial Barrier] Land EN + RU i18n catalogs and update `CLIENT_NAMESPACES`** (depends on 2A, 2B, 2C)
   - **Lane:** Wave 3 — Barrier 3.0 (Serial, single owner of JSON catalogs so Lanes 3A & 3B run conflict-free) · **Traces to:** `VIS-19`
   - **Owned files:** `web/messages/en.json`, `web/messages/ru.json`, `web/i18n/client-namespaces.ts`.
   - **Deliverables:**
@@ -361,7 +361,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
     - Add `"adminExecutionHost"` to `CLIENT_NAMESPACES` in `web/i18n/client-namespaces.ts` (note: verified once Lane 3B mounts `useTranslations("adminExecutionHost")`).
   - **Logging:** N/A (i18n catalogs).
 
-- [ ] **Task 3A: [Parallel Lane 3A] TDD — Launcher visibility toggle, Header visibility control, Post-launch Link-to-Task dialog, and Product `TaskHandoff` notice** (depends on 3.0)
+- [x] **Task 3A: [Parallel Lane 3A] TDD — Launcher visibility toggle, Header visibility control, Post-launch Link-to-Task dialog, and Product `TaskHandoff` notice** (depends on 3.0)
   - **Lane:** Wave 3 — Lane 3A (Parallel with 3B) · **Traces to:** `VIS-13`, `VIS-14`, `VIS-15`, `VIS-16`
   - **Owned files:** `web/components/scratch/scratch-launcher.tsx`, `web/components/product-workspace/launch-request.tsx`, `web/components/scratch/scratch-visibility-control.tsx` *(new)*, `web/components/scratch/scratch-link-task-dialog.tsx` *(new)*, `web/components/runs/run-header.tsx`, `web/components/scratch/scratch-conversation.tsx`, `web/components/product-workspace/task-handoff.tsx`, `web/app/(app)/scratch-runs/[runId]/layout.tsx`, `web/components/scratch/__tests__/scratch-visibility-controls.test.tsx` *(new)*.
   - **TDD Cycle:**
@@ -375,7 +375,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
     - **REFACTOR:** Ensure zero `console.log`, clean `react/jsx-sort-props`, and client-safe imports only (`visibility-contract.ts`, never `visibility.ts`).
   - **Logging:** Client components surface localized error messages via shared feedback/alerts; zero browser console logging.
 
-- [ ] **Task 3B: [Parallel Lane 3B] TDD — Product rail My/Team grouping + personal archive clarity, and Admin Execution Host Active Slots UI** (depends on 3.0)
+- [x] **Task 3B: [Parallel Lane 3B] TDD — Product rail My/Team grouping + personal archive clarity, and Admin Execution Host Active Slots UI** (depends on 3.0)
   - **Lane:** Wave 3 — Lane 3B (Parallel with 3A) · **Traces to:** `VIS-10`, `VIS-11`, `VIS-17`, `VIS-18`
   - **Owned files:** `web/components/product-workspace/project-rail.tsx`, `web/components/admin/execution-host-active-slots.tsx` *(new)*, `web/components/admin/execution-host-status.tsx`, `web/components/product-workspace/__tests__/project-rail-visibility.test.tsx` *(new)*, `web/components/admin/__tests__/execution-host-active-slots.test.tsx` *(new)*.
   - **TDD Cycle:**

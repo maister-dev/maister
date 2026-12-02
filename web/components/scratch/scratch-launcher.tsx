@@ -4,8 +4,10 @@ import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type { ProjectCapabilityCatalogEntry } from "@/lib/capabilities/project-catalog";
 import type { LaunchStage } from "@/lib/runs/launch-progress";
 import type { ReactElement } from "react";
+import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { LockClosedIcon, UsersIcon } from "@heroicons/react/24/outline";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter, useSearchParams } from "next/navigation";
 import clsx from "clsx";
@@ -16,8 +18,13 @@ import { SelectField } from "@/components/ui/select-field";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { McpSelect } from "@/components/mcp/mcp-select";
+import { readApiError } from "@/lib/api-error";
 import { readLaunchStream } from "@/lib/runs/launch-progress";
 import { errorText } from "@/lib/scratch-runs/dialog";
+import {
+  PRODUCT_PROJECT_CONVERSATIONS_CHANGED,
+  SCRATCH_VISIBILITIES,
+} from "@/lib/scratch-runs/visibility-contract";
 
 type AttachmentKind = "issue_url" | "file_path" | "text_note";
 type WorkMode = "auto" | "plan_first" | "manual_approval";
@@ -343,6 +350,7 @@ export function ScratchLauncher({
   embedded = false,
 }: ScratchLauncherProps = {}): ReactElement {
   const t = useTranslations("scratch");
+  const tApiErrors = useTranslations("apiErrors");
   const workspace = useTranslations("productWorkspace");
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -352,6 +360,10 @@ export function ScratchLauncher({
   const [options, setOptions] = useState<LaunchOptions | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
+  const [selectedVisibility, setSelectedVisibility] =
+    useState<ScratchVisibility>("private");
+  const visibility = linkedTaskId ? "project" : selectedVisibility;
+  const visibilityHintId = useId();
   const [error, setError] = useState<string | null>(null);
   const [projectId, setProjectId] = useState(requestedProjectId);
   const [workspaceName, setWorkspaceName] = useState("");
@@ -572,6 +584,7 @@ export function ScratchLauncher({
         workMode,
         reasoningEffort,
         linkedTaskId,
+        visibility,
         linkedIssueUrl: linkedIssueUrl.trim() || undefined,
         prompt: prompt.trim(),
         ...(productSource ? { productSource } : {}),
@@ -632,7 +645,7 @@ export function ScratchLauncher({
           "text/event-stream",
         )
       ) {
-        setError(t(errorText(await response.json().catch(() => null))));
+        setError(await readApiError(response, tApiErrors));
 
         return;
       }
@@ -647,6 +660,7 @@ export function ScratchLauncher({
         } else {
           router.push(result.dialogUrl ?? `/scratch-runs/${result.runId}`);
         }
+        window.dispatchEvent(new Event(PRODUCT_PROJECT_CONVERSATIONS_CHANGED));
         router.refresh();
       };
       const streamed = await readLaunchStream<ScratchLaunchResponse>(
@@ -727,6 +741,45 @@ export function ScratchLauncher({
             onChange={(nextValue) => setBranchName(nextValue)}
           />
         </div>
+
+        <fieldset
+          aria-describedby={visibilityHintId}
+          className="mx-4 mt-3 min-w-0 space-y-1"
+        >
+          <legend className="mb-1 text-xs font-semibold text-ink-2">
+            {t("visibility.label")}
+          </legend>
+          <div className="inline-flex flex-wrap gap-1 rounded-lg border border-line-soft bg-ivory p-1">
+            {SCRATCH_VISIBILITIES.map((option) => {
+              const Icon = option === "private" ? LockClosedIcon : UsersIcon;
+
+              return (
+                <Button
+                  key={option}
+                  aria-pressed={visibility === option}
+                  className="aria-pressed:bg-paper aria-pressed:text-ink"
+                  isDisabled={pending || Boolean(linkedTaskId)}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                  onPress={() => setSelectedVisibility(option)}
+                >
+                  <Icon aria-hidden="true" className="size-4" />
+                  {t(`visibility.${option}`)}
+                </Button>
+              );
+            })}
+          </div>
+          <p className="text-xs text-mute" id={visibilityHintId}>
+            {t(
+              linkedTaskId
+                ? "visibility.linkedLockedHint"
+                : visibility === "private"
+                  ? "visibility.privateHint"
+                  : "visibility.projectHint",
+            )}
+          </p>
+        </fieldset>
 
         {projectConversation && !prompt.trim() ? (
           <div className="flex flex-wrap gap-2 px-4 pt-3">

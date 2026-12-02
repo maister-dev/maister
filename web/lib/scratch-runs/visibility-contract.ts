@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const PRODUCT_PROJECT_CONVERSATIONS_CHANGED =
+  "maister:product-project-conversations-changed";
+
 export const SCRATCH_VISIBILITIES = ["private", "project"] as const;
 
 export type ScratchVisibility = (typeof SCRATCH_VISIBILITIES)[number];

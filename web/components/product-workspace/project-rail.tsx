@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { ProductRunProject } from "@/lib/product-workspace/actions";
 import type {
   ArchivedProjectConversationGroup,
   ConversationPage,
@@ -19,7 +20,9 @@ import {
   ChatBubbleLeftRightIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  LockClosedIcon,
   PlusIcon,
+  UsersIcon,
 } from "@heroicons/react/24/outline";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
@@ -28,6 +31,7 @@ import {
   Suspense,
   useEffect,
   useEffectEvent,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -46,6 +50,7 @@ import {
   parseSpaceOriginParam,
   productProjectHref,
 } from "@/lib/product-workspace/navigation";
+import { PRODUCT_PROJECT_CONVERSATIONS_CHANGED } from "@/lib/scratch-runs/visibility-contract";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 
 const minWidth = 200;
@@ -77,14 +82,119 @@ export interface RailwayProject {
   canStart: boolean;
 }
 
+type ActiveRunProject = Readonly<{
+  path: string;
+  project: ProductRunProject;
+}> | null;
+
+function partitionProjectConversations(items: readonly ProjectConversation[]): {
+  mine: ProjectConversation[];
+  team: ProjectConversation[];
+} {
+  const mine: ProjectConversation[] = [];
+  const team: ProjectConversation[] = [];
+
+  for (const item of items) {
+    (item.isOwn ? mine : team).push(item);
+  }
+
+  return { mine, team };
+}
+
+function ConversationRow({
+  busy,
+  current,
+  onArchive,
+  run,
+}: {
+  busy: boolean;
+  current: boolean;
+  onArchive: () => void;
+  run: ProjectConversation;
+}): ReactElement {
+  const t = useTranslations("productWorkspace");
+  const archiveLabel = t("moveToMyArchive");
+  const visibilityLabel =
+    run.visibility === "private"
+      ? t("visibilityPrivate")
+      : t("visibilityProject");
+  const VisibilityIcon =
+    run.visibility === "private" ? LockClosedIcon : UsersIcon;
+
+  return (
+    <li className="flex min-w-0 items-start gap-1 py-1">
+      {run.isOwn && run.visibility ? (
+        <span
+          aria-label={visibilityLabel}
+          className="mt-1 shrink-0 text-mute"
+          role="img"
+          title={visibilityLabel}
+        >
+          <VisibilityIcon aria-hidden="true" className="size-3" />
+        </span>
+      ) : null}
+      <div className="min-w-0 flex-1">
+        <Link
+          aria-current={current ? "page" : undefined}
+          className="block truncate hover:text-ink aria-[current=page]:font-semibold"
+          href={run.href}
+          prefetch={false}
+          title={run.title ?? undefined}
+        >
+          {run.title ?? t("conversation")}
+        </Link>
+        {!run.isOwn && run.authorName ? (
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[10px] text-mute">
+            {run.authorInitials ? (
+              <span
+                aria-hidden="true"
+                className="rounded bg-ivory px-0.5 font-mono"
+              >
+                {run.authorInitials}
+              </span>
+            ) : null}
+            <span className="truncate" title={run.authorName}>
+              {run.authorName}
+            </span>
+          </div>
+        ) : null}
+      </div>
+      {run.task ? (
+        <Link
+          className="shrink-0 rounded bg-ivory px-1 font-mono text-[10px]"
+          href={run.task.href}
+          prefetch={false}
+        >
+          {run.task.key}
+        </Link>
+      ) : null}
+      <Button
+        isIconOnly
+        aria-label={archiveLabel}
+        className="size-6 min-w-0 shrink-0 p-0 text-mute hover:text-ink"
+        isDisabled={busy}
+        size="sm"
+        title={archiveLabel}
+        type="button"
+        variant="ghost"
+        onClick={onArchive}
+      >
+        <ArchiveBoxIcon aria-hidden="true" className="size-3.5" />
+      </Button>
+    </li>
+  );
+}
+
 function ProjectSection({
   active,
+  activeTeamConversation,
   fromSpaceId,
   onArchiveChange,
   project,
   refreshVersion = 0,
 }: {
   active: boolean;
+  activeTeamConversation: boolean;
   fromSpaceId?: string | null;
   onArchiveChange?: () => void;
   project: RailwayProject;
@@ -94,7 +204,16 @@ function ProjectSection({
   const pathname = usePathname();
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const open = expanded ?? active;
-  const [data, setData] = useState<ConversationPage | null>(null);
+  const [loaded, setLoaded] = useState<{
+    version: number;
+    page: ConversationPage;
+  } | null>(null);
+  const data = loaded?.version === refreshVersion ? loaded.page : null;
+  const [teamPreference, setTeamPreference] = useState<{
+    path: string;
+    open: boolean;
+  } | null>(null);
+  const teamListId = useId();
   const [failed, setFailed] = useState(false);
   const [archiveFailed, setArchiveFailed] = useState(false);
   const [undo, setUndo] = useState<ProjectConversation | null>(null);
@@ -102,6 +221,11 @@ function ProjectSection({
   const generation = useRef(0);
   const basePath = `/product/projects/${project.slug}`;
   const href = productProjectHref(project.slug, fromSpaceId);
+  const { mine, team } = partitionProjectConversations(data?.items ?? []);
+  const teamOpen =
+    teamPreference?.path === pathname
+      ? teamPreference.open
+      : activeTeamConversation || team.some((run) => run.href === pathname);
 
   async function load(cursor?: string): Promise<boolean> {
     const current = ++generation.current;
@@ -119,11 +243,13 @@ function ProjectSection({
 
       return false;
     }
-    setData((existing) =>
-      cursor && existing
-        ? { items: [...existing.items, ...page.items], next: page.next }
-        : page,
-    );
+    setLoaded({
+      version: refreshVersion,
+      page:
+        cursor && data
+          ? { items: [...data.items, ...page.items], next: page.next }
+          : page,
+    });
 
     return true;
   }
@@ -135,20 +261,9 @@ function ProjectSection({
     });
   });
 
-  const reloadOnRefresh = useEffectEvent((): void => {
-    if (!open || !data) return;
-    startTransition(async () => {
-      await load();
-    });
-  });
-
   useEffect(() => {
     if (open) loadOnOpen();
-  }, [open]);
-
-  useEffect(() => {
-    if (refreshVersion > 0) reloadOnRefresh();
-  }, [refreshVersion]);
+  }, [open, refreshVersion]);
 
   function archive(run: ProjectConversation, desired: boolean): void {
     setArchiveFailed(false);
@@ -240,42 +355,64 @@ function ProjectSection({
               {t("empty")}
             </p>
           ) : null}
-          <ul>
-            {data?.items.map((run) => (
-              <li key={run.id} className="flex min-w-0 items-center gap-1 py-1">
-                <Link
-                  aria-current={pathname === run.href ? "page" : undefined}
-                  className="min-w-0 flex-1 truncate hover:text-ink aria-[current=page]:font-semibold"
-                  href={run.href}
-                  prefetch={false}
-                  title={run.title ?? undefined}
-                >
-                  {run.title ?? t("conversation")}
-                </Link>
-                {run.task ? (
-                  <Link
-                    className="shrink-0 rounded bg-ivory px-1 font-mono text-[10px]"
-                    href={run.task.href}
-                    prefetch={false}
-                  >
-                    {run.task.key}
-                  </Link>
-                ) : null}
-                <Button
-                  isIconOnly
-                  aria-label={t("archive")}
-                  className="size-6 min-w-0 shrink-0 p-0 text-mute hover:text-ink"
-                  isDisabled={busy}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                  onClick={() => archive(run, true)}
-                >
-                  <ArchiveBoxIcon className="size-3.5" />
-                </Button>
-              </li>
-            ))}
-          </ul>
+          {mine.length > 0 ? (
+            <>
+              <h3 className="mb-0.5 mt-2 text-[10px] font-medium text-mute">
+                {t("myConversations")}
+              </h3>
+              <ul aria-label={t("myConversations")}>
+                {mine.map((run) => (
+                  <ConversationRow
+                    key={run.id}
+                    busy={busy}
+                    current={pathname === run.href}
+                    run={run}
+                    onArchive={() => archive(run, true)}
+                  />
+                ))}
+              </ul>
+            </>
+          ) : null}
+          {team.length > 0 || (activeTeamConversation && data?.next) ? (
+            <>
+              <Button
+                aria-controls={teamListId}
+                aria-expanded={teamOpen}
+                aria-label={t("teamConversations")}
+                className="mt-1 justify-start px-0 text-[10px] text-mute"
+                size="sm"
+                type="button"
+                variant="ghost"
+                onClick={() =>
+                  setTeamPreference({ path: pathname, open: !teamOpen })
+                }
+              >
+                {teamOpen ? (
+                  <ChevronDownIcon aria-hidden="true" className="size-3" />
+                ) : (
+                  <ChevronRightIcon aria-hidden="true" className="size-3" />
+                )}
+                {t("teamConversations")}
+              </Button>
+              <ul
+                aria-label={t("teamConversations")}
+                hidden={!teamOpen}
+                id={teamListId}
+              >
+                {teamOpen
+                  ? team.map((run) => (
+                      <ConversationRow
+                        key={run.id}
+                        busy={busy}
+                        current={pathname === run.href}
+                        run={run}
+                        onArchive={() => archive(run, true)}
+                      />
+                    ))
+                  : null}
+              </ul>
+            </>
+          ) : null}
           {data?.next ? (
             <Button
               className="block py-1"
@@ -329,7 +466,7 @@ function SpaceSection({
   activeProjectSlug: string | undefined;
   onArchiveChange?: () => void;
   refreshVersion?: number;
-  runProject: { path: string; id: string | null } | null;
+  runProject: ActiveRunProject;
   space: SpaceRailGroup;
 }): ReactElement {
   const tSpaces = useTranslations("spaces");
@@ -449,8 +586,13 @@ function SpaceSection({
                     (activeProjectSlug === project.slug &&
                       activeFromSpace === space.id.toLowerCase()) ||
                     (runProject?.path === pathname &&
-                      runProject.id === project.id &&
+                      runProject.project.id === project.id &&
                       activeFromSpace === space.id.toLowerCase())
+                  }
+                  activeTeamConversation={
+                    runProject?.path === pathname &&
+                    runProject.project.id === project.id &&
+                    !runProject.project.isOwn
                   }
                   fromSpaceId={space.id}
                   project={project}
@@ -497,7 +639,7 @@ function SpacesRailSection({
   mobile?: boolean;
   onArchiveChange?: () => void;
   refreshVersion?: number;
-  runProject: { path: string; id: string | null } | null;
+  runProject: ActiveRunProject;
   spaces: readonly SpaceRailGroup[];
 }): ReactElement | null {
   const [activeFromSpace, setActiveFromSpace] = useState<string | null>(null);
@@ -874,10 +1016,11 @@ function ArchivedDiscussionsFooter({
                         ) : null}
                         <Button
                           isIconOnly
-                          aria-label={t("restore")}
+                          aria-label={t("restoreFromMyArchive")}
                           className="size-6 min-w-0 shrink-0 p-0 text-mute hover:text-ink"
                           isDisabled={busy}
                           size="sm"
+                          title={t("restoreFromMyArchive")}
                           type="button"
                           variant="ghost"
                           onClick={() => restoreRun(run.id)}
@@ -922,10 +1065,7 @@ export function ProjectRail({
     storedWidth,
     () => defaultWidth,
   );
-  const [runProject, setRunProject] = useState<{
-    path: string;
-    id: string | null;
-  } | null>(null);
+  const [runProject, setRunProject] = useState<ActiveRunProject>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveVersion, setArchiveVersion] = useState(0);
   const [projectRefreshVersion, setProjectRefreshVersion] = useState(0);
@@ -945,14 +1085,33 @@ export function ProjectRail({
 
     void readProductRunProject(runId)
       .catch(() => null)
-      .then((id) => {
-        if (current) setRunProject({ path: pathname, id });
+      .then((project) => {
+        if (current)
+          setRunProject(project ? { path: pathname, project } : null);
       });
 
     return () => {
       current = false;
     };
   }, [pathname]);
+
+  useEffect(() => {
+    function refreshConversations(): void {
+      setProjectRefreshVersion((version) => version + 1);
+      setArchiveVersion((version) => version + 1);
+    }
+
+    window.addEventListener(
+      PRODUCT_PROJECT_CONVERSATIONS_CHANGED,
+      refreshConversations,
+    );
+
+    return () =>
+      window.removeEventListener(
+        PRODUCT_PROJECT_CONVERSATIONS_CHANGED,
+        refreshConversations,
+      );
+  }, []);
 
   function resize(proposed: number): void {
     const next = Math.min(maxWidth, Math.max(minWidth, proposed));
@@ -1059,7 +1218,13 @@ export function ProjectRail({
               key={project.id}
               active={
                 slug === project.slug ||
-                (runProject?.path === pathname && runProject.id === project.id)
+                (runProject?.path === pathname &&
+                  runProject.project.id === project.id)
+              }
+              activeTeamConversation={
+                runProject?.path === pathname &&
+                runProject.project.id === project.id &&
+                !runProject.project.isOwn
               }
               project={project}
               refreshVersion={projectRefreshVersion}

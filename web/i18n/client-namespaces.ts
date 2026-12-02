@@ -6,6 +6,7 @@
  */
 export const CLIENT_NAMESPACES = [
   "account",
+  "adminExecutionHost",
   "adminScheduler",
   "adminUsers",
   "agentActivity",

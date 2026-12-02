@@ -1,8 +1,8 @@
-import type { ProjectRole } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { ReactElement, ReactNode } from "react";
 
 import { eq } from "drizzle-orm";
+import { LinkIcon } from "@heroicons/react/24/outline";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
@@ -28,6 +28,9 @@ import { RunOutcome } from "@/components/runs/run-outcome";
 import { RunShell, type RunShellLabels } from "@/components/runs/run-shell";
 import { RunStreamProvider } from "@/components/runs/run-stream-provider";
 import { ScratchInspectorActions } from "@/components/scratch/scratch-inspector-actions";
+import { ScratchLinkTaskDialog } from "@/components/scratch/scratch-link-task-dialog";
+import { ScratchVisibilityControl } from "@/components/scratch/scratch-visibility-control";
+import { StatusChip } from "@/components/ui/status-chip";
 import FileTree, {
   type FileTreeLabels,
 } from "@/components/workbench/file-tree";
@@ -83,17 +86,15 @@ export default async function ScratchRunDetailLayout({
 
   if (!user) redirect("/login");
 
-  let role: ProjectRole | null = null;
+  let auth: Awaited<ReturnType<typeof authorizeProjectScratchRun>>;
 
   try {
-    const auth = await authorizeProjectScratchRun(
+    auth = await authorizeProjectScratchRun(
       getDb() as unknown as Db,
       runId,
       user.id,
       "readScratchRun",
     );
-
-    role = auth.access?.role ?? null;
   } catch (err) {
     if (
       isRunUnavailableError(err) ||
@@ -104,16 +105,20 @@ export default async function ScratchRunDetailLayout({
     throw err;
   }
 
-  // Hide existence from non-members and private non-authors.
-  if (!role) notFound();
+  const { visibility, linkedTaskId, isOwn } = auth;
+  const role = auth.access?.role;
+
+  if (!role || visibility === null) notFound();
+  const canAct = role === "owner" || role === "admin" || role === "member";
 
   const detail = await getRunDetail(runId);
 
   if (!detail || detail.runKind !== "scratch") notFound();
 
-  const [t, tWorkbench, locale] = await Promise.all([
+  const [t, tWorkbench, tScratch, locale] = await Promise.all([
     getTranslations("run"),
     getTranslations("workbench"),
+    getTranslations("scratch"),
     getLocale(),
   ]);
   const costSummary = await getRunCostSummary(detail.runId);
@@ -339,6 +344,28 @@ export default async function ScratchRunDetailLayout({
             summary={t("scratchOutcome")}
           />
         }
+        policyBadge={
+          <div className="flex flex-wrap items-center gap-2">
+            <ScratchVisibilityControl
+              canChange={isOwn && canAct}
+              linkedTaskId={linkedTaskId}
+              runId={detail.runId}
+              visibility={visibility}
+            />
+            {linkedTaskId ? (
+              <StatusChip casing="normal" size="md" tone="muted">
+                <LinkIcon aria-hidden="true" className="size-4" />
+                {tScratch("linkTask.linkedBadge")}
+              </StatusChip>
+            ) : canAct ? (
+              <ScratchLinkTaskDialog
+                projectSlug={detail.projectSlug}
+                runId={detail.runId}
+                visibility={visibility}
+              />
+            ) : null}
+          </div>
+        }
         projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
         projectLabel={
           productText ? productText("projectWork") : t("backToBoard")
@@ -350,8 +377,12 @@ export default async function ScratchRunDetailLayout({
       >
         <div className="grid min-w-0 max-w-full gap-5">
           <ScratchResultWorkspace
-            canAct={role === "owner" || role === "admin" || role === "member"}
-            handoff={handoff}
+            canAct={canAct}
+            handoff={
+              handoff
+                ? { ...handoff, scratchVisibility: visibility }
+                : undefined
+            }
             links={artifactLinks}
             productPresentation={productPresentation}
             runId={detail.runId}
