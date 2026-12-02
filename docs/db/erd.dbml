@@ -1981,6 +1981,12 @@ table execution_host_enrollments {
   }
 }
 
+table execution_host_instances {
+  id text [pk, not null, default: 'singleton']
+  instance_id text [not null, unique]
+  origin text [not null]
+}
+
 table execution_host_invitations {
   id text [pk, not null]
   instance_id text [not null]
@@ -1988,6 +1994,7 @@ table execution_host_invitations {
   owner_user_id text
   label text [not null]
   secret_digest text [not null, unique]
+  revision integer [not null, default: 1]
   issued_at "timestamp with time zone" [not null, default: `now()`]
   expires_at "timestamp with time zone" [not null]
   revoked_at "timestamp with time zone"
@@ -1998,6 +2005,7 @@ table execution_host_invitations {
 
   indexes {
     expires_at [name: 'execution_host_invitations_expiry_idx']
+
 
   }
 }

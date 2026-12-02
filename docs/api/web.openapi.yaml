@@ -29396,7 +29396,7 @@ paths:
     post:
       operationId: stageDIssueInvite
       summary: Issue one short-lived invitation
-      description: Designed for Stage D. Requires current resource authority.
+      description: Requires a same-origin administrator session and fresh instance authority at issuance.
       responses:
         "201":
           description: One-time credential, private and no-store
@@ -29431,8 +29431,19 @@ paths:
                 type: string
                 enum:
                   - private, no-store
+            ETag:
+              description: Quoted invitation revision for cancellation
+              schema:
+                type: string
+                pattern: '^"[1-9][0-9]*"$'
+        "400":
+          description: Malformed input or canonical HTTPS origin unavailable
+        "401":
+          description: Session required
         "403":
           description: Instance administrator required
+        "413":
+          description: Invitation request exceeds 4096 bytes
       requestBody:
         required: true
         content:
@@ -29477,6 +29488,7 @@ paths:
                   type: integer
                   minimum: 60
                   maximum: 900
+                  default: 300
   /api/admin/execution-hosts/invitations/{inviteId}:
     parameters:
       - name: inviteId
@@ -29489,7 +29501,7 @@ paths:
     delete:
       operationId: stageDCancelInvite
       summary: Cancel outstanding invitation
-      description: Designed for Stage D. Requires current resource authority.
+      description: Requires a same-origin administrator session and fresh instance authority at cancellation.
       responses:
         "200":
           description: Committed or original idempotent operation result
@@ -29504,6 +29516,10 @@ paths:
                   revision:
                     type: string
                     pattern: ^(0|[1-9][0-9]{0,18})$
+        "400":
+          description: Missing or invalid quoted revision
+        "401":
+          description: Session required
         "403":
           description: Current authority required
         "409":
@@ -29514,8 +29530,7 @@ paths:
           required: true
           schema:
             type: string
-            minLength: 1
-            maxLength: 256
+            pattern: '^"[1-9][0-9]{0,9}"$'
   /api/admin/execution-hosts/{id}/drain:
     parameters:
       - name: id

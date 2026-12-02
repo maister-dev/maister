@@ -3193,6 +3193,13 @@
       "when": 1796372860354,
       "tag": "0459_stage_d_validate_launch_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 460,
+      "version": "7",
+      "when": 1796372860355,
+      "tag": "0460_stage_d_invitation_authority",
+      "breakpoints": true
     }
   ]
 }

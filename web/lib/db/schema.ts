@@ -3321,6 +3321,18 @@ export const executionHostCredentials = pgTable(
   }),
 );
 
+export const executionHostInstances = pgTable(
+  "execution_host_instances",
+  {
+    id: text("id").primaryKey().default("singleton"),
+    instanceId: text("instance_id").notNull().unique(),
+    origin: text("origin").notNull(),
+  },
+  (t) => ({
+    singleton: check("execution_host_instances_singleton_ck", sql`${t.id} = 'singleton'`),
+  }),
+);
+
 export const executionHostInvitations = pgTable(
   "execution_host_invitations",
   {
@@ -3330,6 +3342,7 @@ export const executionHostInvitations = pgTable(
     ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "restrict" }),
     label: text("label").notNull(),
     secretDigest: text("secret_digest").notNull().unique(),
+    revision: integer("revision").notNull().default(1),
     issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
@@ -3341,6 +3354,7 @@ export const executionHostInvitations = pgTable(
   (t) => ({
     expire: index("execution_host_invitations_expiry_idx").on(t.expiresAt)
       .where(sql`${t.consumedAt} IS NULL AND ${t.revokedAt} IS NULL`),
+    revisionBounds: check("execution_host_invitations_revision_ck", sql`${t.revision} > 0`),
     shape: check("execution_host_invitations_shape_ck", sql`(
       ${t.secretDigest} ~ '^[a-f0-9]{64}$' AND char_length(${t.label}) BETWEEN 1 AND 128
       AND ${t.expiresAt} > ${t.issuedAt}
