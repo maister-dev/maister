@@ -568,6 +568,7 @@ jobs:
             echo "Workload UID unexpectedly connected to the connector-owned socket" >&2
             exit 1
           fi
+          sudo -u maister-workload test ! -r /var/lib/maister-supervisor-connector
           sudo journalctl --unit maister-supervisor-workload.service --output cat \
             | node --input-type=module -e '
                 import assert from "node:assert/strict";

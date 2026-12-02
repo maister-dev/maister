@@ -29,6 +29,7 @@ import {
   startRuntimeEventPruner,
 } from "./host-state";
 import { installPermissionCapTeardown } from "./checkpoint-teardown";
+import { runConnectorCommand } from "./connector/commands";
 import { registerRoutes } from "./http-api";
 import { createDefaultModelSourceRegistry } from "./model-catalog/sources";
 import {
@@ -245,6 +246,16 @@ export async function start(
   }
   const app = Fastify({ logger: loggerConfig });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
+  if (listener.kind === "workload") {
+    app.get("/_workload/identity", async (_req, reply) => {
+      if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
+      return reply.send({
+        hostKey: hostState.hostKey,
+        storeId: hostState.storeId,
+        bootId: hostState.bootId,
+      });
+    });
+  }
 
   logger.info(
     {
@@ -421,6 +432,10 @@ export async function start(
 // binding a port. Vitest sets process.env.VITEST in every test worker; prod and
 // dev (tsx) never set it.
 async function runEntryPoint(): Promise<void> {
+  if (process.argv[2] === "--connector-cli") {
+    await runConnectorCommand(process.argv.slice(3));
+    return;
+  }
   if (process.argv[2] === "--workload-socket") {
     if (process.argv.length !== 3)
       throw new Error("--workload-socket takes no arguments");
@@ -441,7 +456,8 @@ async function runEntryPoint(): Promise<void> {
     return;
   }
   if (process.env.VITEST) return;
-  if (process.argv.length !== 2) throw new Error("Unknown supervisor startup arguments");
+  if (process.argv.length !== 2)
+    throw new Error("Unknown supervisor startup arguments");
   await start();
 }
 

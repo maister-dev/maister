@@ -1536,11 +1536,18 @@ components:
     EnrollRequest:
       type: object
       additionalProperties: false
+      description: >
+        Sign the UTF-8 JSON array ["maister-execution-host-proof-v1","enroll",
+        instanceId,instanceOrigin,challengeId,nonce,attemptId,hostKey,storeId,
+        sha256InviteHex,publicKey] using Ed25519. Encode the signature and the
+        public SPKI key as unpadded base64url. A retry after a lost reply requests
+        a fresh challenge and uses the original attempt, key, host and store.
       required:
         - instanceId
         - challengeId
         - attemptId
         - hostKey
+        - storeId
         - invitation
         - publicKey
         - signature
@@ -1558,6 +1565,10 @@ components:
           minLength: 1
           maxLength: 128
         hostKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+        storeId:
           type: string
           minLength: 1
           maxLength: 128

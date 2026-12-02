@@ -1,4 +1,15 @@
-import { createHash, randomUUID } from "node:crypto";
+import type { Server, Socket } from "node:net";
+
+import { execFile } from "node:child_process";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createServer as httpServer } from "node:http";
+import { createServer as httpsServer } from "node:https";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
@@ -9,6 +20,16 @@ import {
 
 let database: StartedPostgresTestDb;
 let actorId: string;
+const exec = promisify(execFile);
+
+async function listenLoopback(server: Server): Promise<number> {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("Expected a loopback TCP listener");
+  return address.port;
+}
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 vi.mock("@/auth", () => ({ auth: () => ({ user: { id: actorId } }) }));
@@ -20,6 +41,355 @@ beforeAll(async () => {
 afterAll(async () => {
   vi.unstubAllEnvs();
   await database?.stop();
+});
+
+it("recovers the headless HTTPS exchange across certificate refusal and a lost redemption reply", async () => {
+  const { POST: issue } = await import("../route");
+  const { POST: challenge } =
+    await import("@/app/api/execution-host/v1/challenge/route");
+  const { POST: enroll } =
+    await import("@/app/api/execution-host/v1/enroll/route");
+  const origin = "https://maister.example.test";
+  vi.stubEnv("AUTH_URL", origin);
+  actorId = randomUUID();
+  await database.pool.query(
+    "INSERT INTO users (id, email, role, account_status) VALUES ($1, $2, 'admin', 'active')",
+    [actorId, `${actorId}@example.test`],
+  );
+  const result = await issue(
+    new Request(origin + "/api/admin/execution-hosts/invitations", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({
+        label: "HTTPS enrollment CLI",
+        owner: { kind: "instance" },
+      }),
+    }),
+  );
+  expect(result.status).toBe(201);
+  const { invitation, inviteId } = await result.json();
+  const root = await mkdtemp(join(tmpdir(), "enroll-"));
+  const servers: Server[] = [];
+  const sockets = new Set<Socket>();
+  try {
+    const keyFile = join(root, "test-ca.key");
+    const certFile = join(root, "test-ca.pem");
+    await exec("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=maister.example.test",
+      "-addext",
+      "subjectAltName=DNS:maister.example.test",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+    ]);
+
+    const redemptionStatuses: number[] = [];
+    const tls = httpsServer(
+      { cert: await readFile(certFile), key: await readFile(keyFile) },
+      (request, response) => {
+        void (async () => {
+          const input: Buffer[] = [];
+          for await (const chunk of request) input.push(Buffer.from(chunk));
+          const isEnrollment = request.url === "/api/execution-host/v1/enroll";
+          const handler = isEnrollment ? enroll : challenge;
+          const reply = await handler(
+            new Request(origin + request.url, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: Buffer.concat(input).toString("utf8"),
+            }),
+          );
+          if (isEnrollment) {
+            redemptionStatuses.push(reply.status);
+            if (reply.status === 201) {
+              request.socket.destroy();
+              return;
+            }
+          }
+          response.writeHead(reply.status, {
+            "content-type": "application/json",
+          });
+          response.end(await reply.text());
+        })().catch((error: Error) => response.destroy(error));
+      },
+    );
+    servers.push(tls);
+    const tlsPort = await listenLoopback(tls);
+    const proxy = httpServer();
+    proxy.on("connect", (request, client, head) => {
+      if (request.url !== "maister.example.test:443") {
+        client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+        return;
+      }
+      const upstream = connect(tlsPort, "127.0.0.1");
+      upstream.once("connect", () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) upstream.write(head);
+        upstream.pipe(client).pipe(upstream);
+      });
+      upstream.once("error", () => client.destroy());
+      client.once("close", () => upstream.destroy());
+    });
+    proxy.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    servers.push(proxy);
+    const proxyPort = await listenLoopback(proxy);
+
+    const hostKey = "eh_" + randomUUID();
+    const storeId = randomUUID();
+    const workloadSocket = join(root, "host.sock");
+    const workload = httpServer((request, response) => {
+      response.writeHead(request.url === "/_workload/identity" ? 200 : 404);
+      response.end(
+        JSON.stringify({ hostKey, storeId, bootId: "fixture-boot" }),
+      );
+    });
+    servers.push(workload);
+    workload.listen(workloadSocket);
+    await once(workload, "listening");
+
+    const run = (args: string[], trusted?: string) => {
+      const child = exec(
+        process.execPath,
+        [
+          "--import",
+          import.meta.resolve("tsx"),
+          resolve("../supervisor/src/main.ts"),
+          "--connector-cli",
+          ...args,
+        ],
+        {
+          cwd: root,
+          env: {
+            PATH: process.env.PATH,
+            HOME: root,
+            NODE_ENV: "production",
+            MAISTER_CONNECTOR_STATE_DIRECTORY: root,
+            MAISTER_WORKLOAD_SOCKET: workloadSocket,
+            HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+            NODE_USE_ENV_PROXY: "1",
+            NODE_EXTRA_CA_CERTS: trusted,
+          },
+          timeout: 30_000,
+        },
+      );
+      child.child.stdin?.end(
+        args[0] === "enroll" ? invitation + "\n" : undefined,
+      );
+      return child;
+    };
+    const args = [
+      "enroll",
+      "--instance",
+      origin,
+      "--invitation-stdin",
+      "--slots",
+      "2",
+    ];
+    await expect(run(args)).rejects.toMatchObject({
+      stderr: expect.stringContaining("TLS certificate validation failed"),
+    });
+    expect(redemptionStatuses).toEqual([]);
+    const file = join(root, "state.json");
+    const pending = await readFile(file, "utf8");
+    expect(pending).not.toContain(invitation);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse((await run(["status"])).stdout)).toMatchObject({
+      enrollment: "pending",
+      slots: 2,
+    });
+    const receipt = JSON.parse((await run(args, certFile)).stdout);
+    expect(redemptionStatuses).toEqual([201, 200]);
+    expect(
+      (
+        await database.pool.query(
+          "SELECT redeemed_host_id FROM execution_host_invitations WHERE id=$1",
+          [inviteId],
+        )
+      ).rows,
+    ).toEqual([{ redeemed_host_id: receipt.hostId }]);
+    const active = JSON.parse(await readFile(file, "utf8"));
+    expect(active.enrollment.attemptId).toBe(
+      JSON.parse(pending).enrollment.attemptId,
+    );
+    expect(active.enrollment.publicKey).toBe(
+      JSON.parse(pending).enrollment.publicKey,
+    );
+    await run(["pause"]);
+    const status = (await run(["status"])).stdout;
+    expect(status).not.toContain(active.enrollment.privateKey);
+    expect(JSON.parse(status)).toMatchObject({
+      enrollment: "enrolled",
+      paused: true,
+      slots: 2,
+      hostId: receipt.hostId,
+    });
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await Promise.all(
+      servers.map(
+        (server) => new Promise<void>((done) => server.close(() => done())),
+      ),
+    );
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed identity", async () => {
+  const { POST: issue } = await import("../route");
+  const { POST: challenge } =
+    await import("@/app/api/execution-host/v1/challenge/route");
+  const { POST: enroll } =
+    await import("@/app/api/execution-host/v1/enroll/route");
+  const origin = "https://maister.example.test";
+  vi.stubEnv("AUTH_URL", origin);
+  actorId = randomUUID();
+  await database.pool.query(
+    "INSERT INTO users (id, email, role, account_status) VALUES ($1, $2, 'admin', 'active')",
+    [actorId, `${actorId}@example.test`],
+  );
+  const send = (
+    route: (request: Request) => Promise<Response>,
+    path: string,
+    body: unknown,
+  ) =>
+    route(
+      new Request(origin + path, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+  const create = () =>
+    send(issue, "/api/admin/execution-hosts/invitations", {
+      label: "Racing worker",
+      owner: { kind: "instance" },
+    });
+  const issued = await create();
+  expect(issued.status).toBe(201);
+  const { invitation, inviteId } = await issued.json();
+  const [, instanceId] = invitation.split(".");
+  const hostKey = "eh_" + randomUUID();
+  const storeId = randomUUID();
+  const challengePath = "/api/execution-host/v1/challenge";
+  const enrollPath = "/api/execution-host/v1/enroll";
+  const contenders = Array.from({ length: 2 }, () => ({
+    ...generateKeyPairSync("ed25519"),
+    attemptId: randomUUID(),
+  }));
+  const prove = async (
+    contender: (typeof contenders)[number],
+    token: string = invitation,
+  ) => {
+    const { attemptId, privateKey } = contender;
+    const pending = await send(challenge, challengePath, {
+      instanceId,
+      attemptId,
+      action: "enroll",
+    });
+    expect(pending.status).toBe(200);
+    const { challengeId, nonce } = await pending.json();
+    const publicKey = contender.publicKey
+      .export({ type: "spki", format: "der" })
+      .toString("base64url");
+    const signed = [
+      "maister-execution-host-proof-v1",
+      "enroll",
+      instanceId,
+      origin,
+      challengeId,
+      nonce,
+      attemptId,
+      hostKey,
+      storeId,
+      createHash("sha256").update(token).digest("hex"),
+      publicKey,
+    ];
+    return {
+      instanceId,
+      attemptId,
+      challengeId,
+      hostKey,
+      storeId,
+      invitation: token,
+      publicKey,
+      signature: sign(
+        null,
+        Buffer.from(JSON.stringify(signed), "utf8"),
+        privateKey,
+      ).toString("base64url"),
+    };
+  };
+
+  expect(
+    (
+      await send(challenge, challengePath, {
+        instanceId: randomUUID(),
+        attemptId: randomUUID(),
+        action: "enroll",
+      })
+    ).status,
+  ).toBe(403);
+  const initial = await Promise.all(
+    contenders.map((contender) => prove(contender)),
+  );
+  const responses = await Promise.all(
+    initial.map((proof) => send(enroll, enrollPath, proof)),
+  );
+  expect(responses.map((response) => response.status).sort()).toEqual([
+    201, 409,
+  ]);
+  const winnerIndex = responses.findIndex(
+    (response) => response.status === 201,
+  );
+  expect((await send(enroll, enrollPath, initial[winnerIndex])).status).toBe(
+    401,
+  );
+  const recovered = await send(
+    enroll,
+    enrollPath,
+    await prove(contenders[winnerIndex]),
+  );
+  expect(recovered.status).toBe(200);
+  expect(await recovered.json()).toEqual(await responses[winnerIndex].json());
+  const result = await database.pool.query(
+    `SELECT h.host_key, e.store_id, c.generation FROM execution_host_invitations i
+       JOIN execution_hosts h ON h.id=i.redeemed_host_id
+       JOIN execution_host_enrollments e ON e.host_id=h.id
+       JOIN execution_host_credentials c ON c.id=i.redeemed_credential_id
+       WHERE i.id=$1`,
+    [inviteId],
+  );
+  expect(result.rows).toEqual([
+    { host_key: hostKey, store_id: storeId, generation: "1" },
+  ]);
+
+  const expired = await (await create()).json();
+  await database.pool.query(
+    `UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes',
+     expires_at=now()-interval '1 minute' WHERE id=$1`,
+    [expired.inviteId],
+  );
+  expect(
+    (
+      await send(
+        enroll,
+        enrollPath,
+        await prove(contenders[0], expired.invitation),
+      )
+    ).status,
+  ).toBe(401);
 });
 
 it("issues private instance-bound invitations and fences cancellation through the admin routes", async () => {

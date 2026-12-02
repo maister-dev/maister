@@ -10,13 +10,15 @@ An instance administrator invites a machine to this MAIster instance. Host autho
 
 An invitation records the issuer, instance, owner, secret digest, expiry and redemption. A stable host row owns credential generations. A personal offer, project grant and approved repository revision own separate authority. A readiness observation names the host, runner, build, boot, applied revision and effective operations. [Consolidated ERD](../db/erd.dbml)
 
-Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Migration [0438](../../web/lib/db/migrations/0438_stage_d_invitation_authority.sql) adds the instance record and invitation revision. Applications declare the Stage D registry writer capability within the owning transaction. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
+Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Migration [0438](../../web/lib/db/migrations/0438_stage_d_invitation_authority.sql) adds the instance record and invitation revision. Migration [0439](../../web/lib/db/migrations/0439_stage_d_enrollment_challenges.sql) adds the one-use, bounded-lifetime challenge store. Applications declare the Stage D registry writer capability within the owning transaction. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
 
 ## State machine
 
 An invitation moves from issued to redeemed, expired or cancelled. Only the original redemption key can recover a committed exchange. A credential moves from active to revoked through an optional pending successor. An offered host becomes usable after project approval, host acknowledgement and scoped runner verification.
 
 The first invitation persists an installation UUID and the configured HTTPS origin in the singleton instance record. Subsequent issuance must match that origin. The opaque invitation carries a version, instance UUID, invitation UUID and 256 bits of randomness. Postgres stores its digest. The issuance response discloses the token once and returns the invitation revision as its ETag. An administrator cancelling an invitation supplies that revision in `If-Match`. Repeating a committed cancellation with the same revision returns the resulting revision. A cancellation cannot change a redeemed or expired invitation.
+
+An enrollment challenge expires after 60 seconds and binds one attempt at the configured origin. The signed proof includes the durable workload store identity and the digest of the invitation. Successful redemption consumes the challenge and binds the invitation, host, store and credential in one Postgres transaction. A retry with fresh proof can recover the committed credential even after the invitation's expiry while the original credential remains active and the owner's authority remains current.
 
 ## Process flows
 

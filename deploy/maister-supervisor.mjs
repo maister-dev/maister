@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
 import {
   chmod,
+  chown,
   copyFile,
   lstat,
   mkdir,
@@ -94,6 +95,51 @@ async function createAccounts() {
       "Connector and workload require distinct unprivileged service UIDs",
     );
   }
+  const connectorGid = Number(
+    run("/usr/bin/id", ["-g", "maister-connector"]).trim(),
+  );
+  if (connectorGid < 1)
+    throw new Error("Connector requires an unprivileged service group");
+  if (!(await existingStat(connectorState)))
+    await mkdir(connectorState, { mode: 0o700 });
+  const state = await lstat(connectorState);
+  if (
+    !state.isDirectory() ||
+    (state.mode & 0o077) !== 0 ||
+    (state.uid !== connectorUid && state.uid !== 0)
+  ) {
+    throw new Error("The connector state directory is not private");
+  }
+  if (state.uid === 0) {
+    if ((await readdir(connectorState)).length !== 0)
+      throw new Error("The connector state directory has unexpected ownership");
+    await chown(connectorState, connectorUid, connectorGid);
+  }
+}
+
+function connectorCommand(args) {
+  requireLinuxAdministrator();
+  run(
+    "/usr/sbin/runuser",
+    [
+      "-u",
+      "maister-connector",
+      "--",
+      "/usr/bin/env",
+      "-i",
+      "PATH=/usr/local/bin:/usr/bin:/bin",
+      "NODE_ENV=production",
+      `HOME=${connectorState}`,
+      `MAISTER_CONNECTOR_STATE_DIRECTORY=${connectorState}`,
+      "MAISTER_WORKLOAD_SOCKET=/run/maister-supervisor/workload.sock",
+      process.execPath,
+      "--use-system-ca",
+      join(current, "supervisor/dist/main.js"),
+      "--connector-cli",
+      ...args,
+    ],
+    { cwd: connectorState, stdio: "inherit" },
+  );
 }
 
 async function installService(releaseDir, verificationKey) {
@@ -257,9 +303,22 @@ async function main() {
       workloadSocket,
       workloadService,
     );
+    connectorCommand(["status"]);
     return;
   }
-  throw new Error("Usage: maister-supervisor install-service|service|status");
+  if (command === "enroll") {
+    requireLinuxAdministrator();
+    systemctl("start", workloadSocket, workloadService);
+    connectorCommand(["enroll", ...args]);
+    return;
+  }
+  if (command === "set-slots" || command === "pause" || command === "resume") {
+    connectorCommand([command, ...args]);
+    return;
+  }
+  throw new Error(
+    "Usage: maister-supervisor install-service|enroll|service|status|pause|resume|set-slots",
+  );
 }
 
 main().catch((error) => {

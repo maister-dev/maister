@@ -3200,6 +3200,13 @@
       "when": 1796372860355,
       "tag": "0460_stage_d_invitation_authority",
       "breakpoints": true
+    },
+    {
+      "idx": 461,
+      "version": "7",
+      "when": 1796372860356,
+      "tag": "0461_stage_d_enrollment_challenges",
+      "breakpoints": true
     }
   ]
 }

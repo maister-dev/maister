@@ -1,0 +1,318 @@
+import type { Enrollment } from "./state";
+
+import {
+  createPrivateKey,
+  generateKeyPairSync,
+  randomUUID,
+  sign,
+} from "node:crypto";
+import { get } from "node:http";
+import { setTimeout } from "node:timers/promises";
+
+import pino from "pino";
+import { z } from "zod";
+
+import {
+  enrollmentProofBytes,
+  parseEnrollmentInvitation,
+} from "../../../runtime/execution-host-enrollment";
+
+import {
+  credentialShape,
+  readConnectorState,
+  saveConnectorState,
+} from "./state";
+
+const log = pino({ name: "connector-enrollment" }, pino.destination(2));
+const replyLimit = 4096;
+const challengeShape = z.strictObject({
+  instanceId: z.uuid(),
+  challengeId: z.uuid(),
+  nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  expiresAt: z.iso.datetime(),
+});
+const workloadIdentityShape = z.strictObject({
+  hostKey: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u),
+  storeId: z.string().min(1).max(128),
+  bootId: z.string().min(1).max(128),
+});
+const problemShape = z.object({
+  reason: z.string().regex(/^[a-z0-9_]{1,128}$/u),
+});
+const tlsFailures = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_REVOKED",
+]);
+
+class RetryableEnrollmentError extends Error {}
+
+function workloadIdentity(): Promise<z.infer<typeof workloadIdentityShape>> {
+  const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
+  if (!socketPath)
+    throw new Error(
+      "Set MAISTER_WORKLOAD_SOCKET to the installed private command socket",
+    );
+  return new Promise((resolve, reject) => {
+    const request = get(
+      { socketPath, path: "/_workload/identity", agent: false, timeout: 4000 },
+      (response) => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        response.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > replyLimit) {
+            response.destroy(
+              new Error("Private workload identity exceeds its byte limit"),
+            );
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.once("error", reject);
+        response.once("end", () => {
+          if (response.statusCode !== 200) {
+            reject(
+              new Error(
+                `The installed workload service refused identity lookup (${response.statusCode})`,
+              ),
+            );
+            return;
+          }
+          try {
+            resolve(
+              workloadIdentityShape.parse(
+                JSON.parse(Buffer.concat(chunks).toString("utf8")),
+              ),
+            );
+          } catch {
+            reject(
+              new Error(
+                "The installed workload service returned an invalid identity",
+              ),
+            );
+          }
+        });
+      },
+    );
+    request.once("timeout", () =>
+      request.destroy(new Error("The workload identity lookup timed out")),
+    );
+    request.once("error", reject);
+  });
+}
+
+async function readReply(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Enrollment returned an empty reply");
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (bytes > replyLimit) {
+        await reader.cancel();
+        throw new Error("Enrollment reply exceeds its byte limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(
+    new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+  );
+}
+
+async function post(
+  origin: string,
+  path: "challenge" | "enroll",
+  payload: unknown,
+): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await fetch(new URL(`/api/execution-host/v1/${path}`, origin), {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(8000),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    const code = (error.cause as NodeJS.ErrnoException | undefined)?.code;
+    if (code && (code.startsWith("ERR_TLS_") || tlsFailures.has(code)))
+      throw new Error(
+        `Enrollment TLS certificate validation failed for ${origin} (${code})`,
+      );
+    throw new RetryableEnrollmentError(
+      `Enrollment HTTPS ${path} failed for ${origin} (${code ?? error.name})`,
+    );
+  }
+
+  if (response.status === 429 || response.status >= 500) {
+    await response.body?.cancel();
+    throw new RetryableEnrollmentError(
+      `Enrollment ${path} is temporarily unavailable (HTTP ${response.status})`,
+    );
+  }
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel();
+    throw new Error(
+      "Enrollment refused an HTTPS redirect. Verify the canonical MAIster origin.",
+    );
+  }
+  let body: unknown;
+  try {
+    body = await readReply(response);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      ["TimeoutError", "AbortError", "TypeError"].includes(error.name)
+    )
+      throw new RetryableEnrollmentError(
+        `Enrollment ${path} response was interrupted`,
+      );
+    throw new Error(
+      `Enrollment ${path} returned an invalid response (HTTP ${response.status})`,
+    );
+  }
+  if (!response.ok) {
+    const parsed = problemShape.safeParse(body);
+    throw new Error(
+      `Enrollment ${path} rejected (HTTP ${response.status}${parsed.success ? `, ${parsed.data.reason}` : ""})`,
+    );
+  }
+  return body;
+}
+
+async function exchangeKey(enrollment: Enrollment, invitation: string) {
+  const {
+    origin,
+    instanceId,
+    attemptId,
+    hostKey,
+    storeId,
+    publicKey,
+    invitationDigest,
+  } = enrollment;
+  const challenge = challengeShape.safeParse(
+    await post(origin, "challenge", {
+      instanceId,
+      attemptId,
+      action: "enroll",
+    }),
+  );
+  if (!challenge.success || challenge.data.instanceId !== instanceId)
+    throw new Error(
+      "Enrollment challenge does not match the configured MAIster instance",
+    );
+  const { challengeId, nonce } = challenge.data;
+  const privateKey = createPrivateKey({
+    key: Buffer.from(enrollment.privateKey, "base64url"),
+    format: "der",
+    type: "pkcs8",
+  });
+  const signature = sign(
+    null,
+    enrollmentProofBytes({
+      instanceId,
+      instanceOrigin: origin,
+      challengeId,
+      nonce,
+      attemptId,
+      hostKey,
+      storeId,
+      invitationDigest,
+      publicKey,
+    }),
+    privateKey,
+  ).toString("base64url");
+  const receipt = credentialShape.safeParse(
+    await post(origin, "enroll", {
+      instanceId,
+      challengeId,
+      attemptId,
+      hostKey,
+      storeId,
+      invitation,
+      publicKey,
+      signature,
+    }),
+  );
+  if (!receipt.success || receipt.data.instanceId !== instanceId)
+    throw new Error(
+      "Enrollment reply does not contain a credential for the configured instance",
+    );
+  return receipt.data;
+}
+
+export async function enrollConnector(
+  directory: string,
+  origin: string,
+  invitation: string,
+  slots: number,
+) {
+  const token = parseEnrollmentInvitation(invitation);
+  if (!token)
+    throw new Error("Expected a versioned MAIster invitation on stdin");
+  const { hostKey, storeId } = await workloadIdentity();
+  const state = await readConnectorState(directory);
+  let enrollment = state.enrollment;
+  if (enrollment) {
+    if (
+      enrollment.origin !== origin ||
+      enrollment.instanceId !== token.instanceId ||
+      enrollment.invitationDigest !== token.digest ||
+      enrollment.hostKey !== hostKey ||
+      enrollment.storeId !== storeId
+    )
+      throw new Error(
+        "The connector already has an enrollment for a different origin, invitation or workload store",
+      );
+    if (enrollment.credential) return enrollment.credential;
+  } else {
+    const keys = generateKeyPairSync("ed25519");
+    enrollment = {
+      origin,
+      instanceId: token.instanceId,
+      invitationDigest: token.digest,
+      attemptId: randomUUID(),
+      hostKey,
+      storeId,
+      publicKey: keys.publicKey
+        .export({ format: "der", type: "spki" })
+        .toString("base64url"),
+      privateKey: keys.privateKey
+        .export({ format: "der", type: "pkcs8" })
+        .toString("base64url"),
+    };
+    await saveConnectorState(directory, { ...state, slots, enrollment });
+  }
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const credential = await exchangeKey(enrollment, invitation);
+      await saveConnectorState(directory, {
+        ...state,
+        slots,
+        enrollment: { ...enrollment, credential },
+      });
+      return credential;
+    } catch (error) {
+      if (!(error instanceof RetryableEnrollmentError) || attempt >= 2)
+        throw error;
+      log.warn(
+        { attempt, instanceId: token.instanceId, error: error.message },
+        "retrying host enrollment with the same proof key",
+      );
+      await setTimeout(250);
+    }
+  }
+}

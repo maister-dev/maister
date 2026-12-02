@@ -1919,6 +1919,21 @@ table execution_events {
   }
 }
 
+table execution_host_challenges {
+  id text [pk, not null]
+  instance_id text [not null]
+  action text [not null]
+  attempt_id text [not null]
+  nonce text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (instance_id, action, attempt_id) [name: 'execution_host_challenges_attempt_uq', unique]
+    expires_at [name: 'execution_host_challenges_expiry_idx']
+
+  }
+}
+
 table execution_host_credentials {
   id text [pk, not null]
   host_id text [not null]
@@ -7265,6 +7280,8 @@ ref execution_events_event_stream_id_execution_event_streams_id_fk: execution_ev
 ref execution_events_execution_assignment_id_execution_assignments_id_fk: execution_events.execution_assignment_id > execution_assignments.id [delete: set null, update: no action]
 
 ref execution_events_run_session_incarnation_id_run_session_incarnations_id_fk: execution_events.run_session_incarnation_id > run_session_incarnations.id [delete: set null, update: no action]
+
+ref execution_host_challenges_instance_id_execution_host_instances_instance_id_fk: execution_host_challenges.instance_id > execution_host_instances.instance_id [delete: restrict, update: no action]
 
 ref execution_host_credentials_host_id_execution_host_enrollments_host_id_fk: execution_host_credentials.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
 

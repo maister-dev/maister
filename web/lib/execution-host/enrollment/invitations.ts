@@ -38,7 +38,7 @@ export const inviteInput = z.strictObject({
   ttlSeconds: z.number().int().min(60).max(900).default(300),
 });
 
-function configuredOrigin(): string {
+export function configuredOrigin(): string {
   const origin = parseConfiguredAuthOrigin();
   if (!origin || !origin.startsWith("https://") || new URL(origin).port) {
     throw new MaisterError(
@@ -49,7 +49,7 @@ function configuredOrigin(): string {
   return origin;
 }
 
-async function lockPrincipals(
+export async function lockInvitationPrincipals(
   tx: Transaction,
   actorId: string,
   ownerId: string | null,
@@ -91,7 +91,7 @@ async function lockPrincipals(
     );
 }
 
-async function databaseNow(tx: Transaction): Promise<Date> {
+export async function databaseNow(tx: Transaction): Promise<Date> {
   const {
     rows: [clock],
   } = await tx.execute<{ milliseconds: string }>(
@@ -111,7 +111,7 @@ export async function issueInvitation(
   const ownerUserId =
     input.owner.kind === "personal" ? input.owner.userId : null;
   const issued = await db.transaction(async (tx) => {
-    await lockPrincipals(tx, actorId, ownerUserId);
+    await lockInvitationPrincipals(tx, actorId, ownerUserId);
     await tx
       .insert(executionHostInstances)
       .values({
@@ -175,7 +175,7 @@ export async function cancelInvitation(
 ): Promise<string> {
   const instanceOrigin = configuredOrigin();
   const { revision, changed } = await db.transaction(async (tx) => {
-    await lockPrincipals(tx, actorId, null);
+    await lockInvitationPrincipals(tx, actorId, null);
     const [invite] = await tx
       .select({
         revision: executionHostInvitations.revision,
