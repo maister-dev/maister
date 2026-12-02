@@ -1,4 +1,6 @@
 import type { Server, Socket } from "node:net";
+import type { ExecutionHostDescriptor } from "../../../../../../../runtime/execution-host-descriptor";
+import type { SupervisorRelease } from "../../../../../../../supervisor/src/release-manifest";
 
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
@@ -25,6 +27,38 @@ let database: StartedPostgresTestDb;
 let actorId: string;
 const exec = promisify(execFile);
 
+async function connectorFixtureEntry(): Promise<
+  Readonly<{
+    argv: string[];
+    manifest?: SupervisorRelease;
+  }>
+> {
+  const candidate = process.env.MAISTER_STAGE_D_PACKAGED_SUPERVISOR;
+  if (!candidate)
+    return {
+      argv: [
+        "--import",
+        import.meta.resolve("tsx"),
+        "--use-env-proxy",
+        resolve("../supervisor/src/main.ts"),
+      ],
+    };
+
+  const entry = resolve(candidate);
+  const { stdout } = await exec(process.execPath, [entry, "--release-info"], {
+    cwd: tmpdir(),
+  });
+  const manifest: SupervisorRelease = JSON.parse(stdout);
+  expect(manifest).toMatchObject({
+    release: expect.any(String),
+    buildId: expect.any(String),
+    revision: expect.stringMatching(/^[a-f0-9]{40}$/u),
+    target: `${process.platform}-${process.arch}`,
+    backend: { id: "host-process", version: "1" },
+  });
+  return { argv: ["--use-env-proxy", entry], manifest };
+}
+
 async function listenLoopback(server: Server): Promise<number> {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -47,6 +81,7 @@ afterAll(async () => {
 });
 
 it("recovers headless enrollment and rotation across certificate refusal and lost HTTPS replies", async () => {
+  const connector = await connectorFixtureEntry();
   const { POST: issue } = await import("../route");
   const { POST: challenge } =
     await import("@/app/api/execution-host/v1/challenge/route");
@@ -267,10 +302,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       const child = exec(
         process.execPath,
         [
-          "--import",
-          import.meta.resolve("tsx"),
-          "--use-env-proxy",
-          resolve("../supervisor/src/main.ts"),
+          ...connector.argv,
           ...(args[0] === "start-connector"
             ? ["--connector"]
             : ["--connector-cli", ...args]),
@@ -342,6 +374,15 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           [receipt.hostId],
         )
       ).rows;
+    const observedDescriptor = async (): Promise<
+      ExecutionHostDescriptor | undefined
+    > =>
+      (
+        await database.pool.query<{ descriptor: ExecutionHostDescriptor }>(
+          "SELECT descriptor FROM execution_host_observations WHERE host_id=$1",
+          [receipt.hostId],
+        )
+      ).rows[0]?.descriptor;
     try {
       await vi.waitFor(
         async () => {
@@ -360,6 +401,19 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         `Connector did not activate the WSS lease\n${diagnostic.stdout ?? ""}${diagnostic.stderr ?? ""}`,
         { cause: error },
       );
+    }
+    if (connector.manifest) {
+      const { backend, release, buildId, revision } = connector.manifest;
+      expect(await observedDescriptor()).toMatchObject({
+        supervisor: { release, buildId, revision },
+        backend,
+        daemonEnvironment: {
+          os: process.platform,
+          arch: process.arch,
+          version: expect.stringMatching(/\S/u),
+        },
+        negotiatedWireVersion: 1,
+      });
     }
     const { GET: diagnostics } =
       await import("@/app/api/admin/execution-hosts/[id]/diagnostics/route");
@@ -428,18 +482,15 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       { timeout: 12000, interval: 100 },
     );
     expect(blockedUpgrades).toBe(3);
-    const observed = await database.pool.query(
-      "SELECT descriptor->'transportFallback' AS fallback FROM execution_host_observations WHERE host_id=$1",
-      [receipt.hostId],
-    );
-    expect(observed.rows).toEqual([
-      {
-        fallback: {
-          reason: "upgrade_unavailable_observed",
-          observedStatus: 403,
-        },
+    expect(await observedDescriptor()).toMatchObject({
+      transportFallback: {
+        reason: "upgrade_unavailable_observed",
+        observedStatus: 403,
       },
-    ]);
+      ...(connector.manifest
+        ? { supervisor: { buildId: connector.manifest.buildId } }
+        : {}),
+    });
     const dispatchedAt = performance.now();
     const polled = await diagnostics(
       new Request(

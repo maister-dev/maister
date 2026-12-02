@@ -18,6 +18,10 @@ The inventory distinguishes offline, authenticated incompatible, reconciling and
 
 Read the release manifest from the installed artifact and negotiate wire and capabilities independently. Web timestamps each accepted observation. Page by stable key and use scoped SSE with replay authorization. EN and RU settings show mode, fallback reason, occupied and total slots, last contact and actionable readiness. Unknown legacy fields display as unknown, with the observation time that Web actually recorded.
 
+The admin page now reads the authenticated descriptor and delivery lease next to the original registry row. The lease is connected while it is current, unexpired and backed by an active credential and owner. Last contact follows the newest manager, observation or lease timestamp. The descriptor keeps its own observation timestamp. Credential revocation retains both timestamps and the last observed descriptor. An active read-only transport shows that required Run operations are unavailable.
+
+The displayed enrolled capacity uses the lower of the owner limit and any admin ceiling. Occupancy combines assignment reservations that still hold execution risk with provisional launch reservations. The signed connector reports the daemon environment and the private workload reports the execution environment. The existing direct registry version remains available for older supervisors. This admin read model refreshes on navigation or reload.
+
 ## Expectations
 
 - **HIN-01:** One row distinguishes host/store, boot/session, release/build, backend/version, daemon/workload environments, supported/negotiated protocol and observed time. Upgrade changes build under the original host. D-D.

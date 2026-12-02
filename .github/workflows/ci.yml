@@ -596,3 +596,10 @@ jobs:
                 assert.equal(observed.target.split("-")[0], "linux");
                 console.log(JSON.stringify(observed));
               ' "${candidate##*/}"
+      - name: Qualify installed connector over WSS and HTTPS fallback
+        env:
+          MAISTER_STAGE_D_PACKAGED_SUPERVISOR: /opt/maister-supervisor/current/supervisor/dist/main.js
+        run: >-
+          pnpm --filter maister-web exec vitest run --project integration
+          app/api/admin/execution-hosts/invitations/__tests__/route.integration.test.ts
+          -t 'recovers headless enrollment and rotation'
