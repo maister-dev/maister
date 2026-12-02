@@ -1609,6 +1609,7 @@ export async function* launchScratchRunStaged(
           branch,
           worktreePath,
           parentRepoPath: project.repoPath,
+          baseCommit,
         });
       } else {
         await reserveHostWorkspace(

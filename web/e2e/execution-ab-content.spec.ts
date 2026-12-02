@@ -477,18 +477,39 @@ test("E2E-MRV-01 renders a verified raster and keeps the original download at th
   expect(await scratchName()).toBe(scratchLaunchName);
 });
 
-test("E2E-MRV-02 opens author media on demand and reloads a pasted correction with the decision", async ({ browser, page, request }) => {
+test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correction across Run, Inbox and decisions", async ({ browser, page, request }) => {
   test.setTimeout(120_000);
   const layout = randomUUID();
+  const brainRecord = randomUUID();
   const credential = generateToken();
   const runName = `R3 layout review ${layout.slice(0, 8)}`;
+  const projectId = loadFixtures().byKey.scratch.projectId;
+  const task = randomUUID();
+  const brainAssertion = "The review uses the approved checkout layout.";
+  await withE2EDb(async (pool) => {
+    await pool.query("UPDATE projects SET brain_enabled=true WHERE id=$1", [projectId]);
+    await pool.query(
+      `INSERT INTO brain_items(id,project_id,kind,title,content,status,confidence,content_hash)
+       VALUES($1,$2,'lesson','Checkout layout context',$3,'active',0.5,$4)`,
+      [brainRecord, projectId, brainAssertion, sha256(utf8.encode(brainAssertion))],
+    );
+    await pool.query(
+      "UPDATE brain_items SET content=$2, content_hash=$3 WHERE id=$1",
+      [brainRecord, "A later revision.", sha256(utf8.encode("A later revision."))],
+    );
+    await pool.query(
+      `INSERT INTO tasks(id,project_id,number,title,prompt,status,stage)
+       VALUES($1,$2,42,'Review checkout layout','Review the pinned design.','Backlog','Backlog')`,
+      [task, projectId],
+    );
+  });
   const form = new FormData();
   form.append("payload", JSON.stringify({
-    projectId: loadFixtures().byKey.scratch.projectId,
+    projectId,
     baseBranch: "main",
     name: runName,
     runnerId: "claude-code",
-    prompt: 'fixture-output:{"terminalDelayMs":20000,"text":"Review required"}',
+    prompt: 'fixture-output:{"terminalDelayMs":20000,"text":"Review required","writeWorkspaceMarker":true}',
     attachments: [],
   }));
   form.append("files", new Blob([raster], { type: "image/png" }), "layout.png");
@@ -541,6 +562,12 @@ test("E2E-MRV-02 opens author media on demand and reloads a pasted correction wi
     );
   });
   const question = "Can we ship this layout?";
+  const taskKey = await singleValue<string>(
+    `SELECT p.task_key || '-' || t.number AS value
+     FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=$1`,
+    [task],
+  );
+  expect(taskKey).toBeTruthy();
   const created = await request.post("/api/v1/ext/scratch/human-asks", {
     headers: { Authorization: `Bearer ${credential.secret}` },
     data: {
@@ -548,6 +575,12 @@ test("E2E-MRV-02 opens author media on demand and reloads a pasted correction wi
       schema: { kind: "structured_ask", version: 2, sections: [{
         title: "Review", questions: [
           { id: "approve", label: "Approve", type: "boolean", required: true,
+            contextRefs: [
+              { kind: "task", key: taskKey },
+              { kind: "brain_record", recordId: brainRecord, revisionId: "1" },
+              { kind: "workspace_file", path: "README.md" },
+              { kind: "hunk", path: "acp-marker", startLine: 1, endLine: 1 },
+            ],
             attachments: [{ kind: "run_attachment", attachmentId: layout }] },
           { id: "correction", label: "Correction", type: "image", required: false },
         ],
@@ -561,6 +594,26 @@ test("E2E-MRV-02 opens author media on demand and reloads a pasted correction wi
     "SELECT scratch_question_ready_at IS NOT NULL AS value FROM hitl_requests WHERE id = $1", [questionId],
   ), { timeout: 30_000 }).toBe(true);
 
+  const member = loadFixtures().users.memberCandidate;
+  await withE2EDb((pool) => pool.query(
+    `INSERT INTO project_members(id,project_id,user_id,role)
+     SELECT $1,r.project_id,u.id,'member' FROM runs r, users u
+     WHERE r.id=$2 AND u.email=$3 ON CONFLICT(project_id,user_id) DO NOTHING`,
+    [randomUUID(), runId, member.email],
+  ));
+  const pendingObserver = await browser.newContext({ storageState: EMPTY_STORAGE });
+  try {
+    await signIn(pendingObserver, member);
+    const inbox = await pendingObserver.newPage();
+    await inbox.goto("/inbox");
+    await expect(inbox.getByTestId("hitl-card").filter({ hasText: question })).toHaveCount(0);
+    const gallery = await pendingObserver.request.get(`/api/runs/${runId}/attachments`);
+    expect(gallery.status()).toBe(404);
+    expect(await gallery.text()).not.toContain(layout);
+  } finally {
+    await pendingObserver.close();
+  }
+
   await page.setViewportSize({ width: 414, height: 850 });
   const loaded: string[] = [];
   page.on("request", (entry) => {
@@ -569,6 +622,31 @@ test("E2E-MRV-02 opens author media on demand and reloads a pasted correction wi
   await page.goto(`/scratch-runs/${runId}`);
   const ask = page.getByTestId("structured-ask-card").filter({ hasText: question });
   await expect(ask).toBeVisible();
+  await expect(ask.getByRole("link", { name: taskKey! })).toHaveAttribute("href", `/work/tasks/by-key/${taskKey}`);
+  const openContext = async (label: string | RegExp, content: string) => {
+    const link = ask.getByRole("link", { name: label });
+    await expect(link).toBeVisible();
+    const href = await link.getAttribute("href");
+    expect(href).toBeTruthy();
+    const target = await page.context().newPage();
+    try {
+      await target.goto(href!);
+      await expect(target.locator("pre")).toContainText(content);
+    } finally {
+      await target.close();
+    }
+  };
+  await openContext("README.md", "base");
+  await openContext(/acp-marker/u, "written by addressed ACP");
+  const brainLink = ask.getByRole("link", { name: `Brain record ${brainRecord}, revision 1` });
+  await expect(brainLink).toHaveAttribute("href", `/knowledge/${brainRecord}?revision=1`);
+  const brain = await page.context().newPage();
+  try {
+    await brain.goto(`/knowledge/${brainRecord}?revision=1`);
+    await expect(brain.getByText(brainAssertion, { exact: true })).toBeVisible();
+  } finally {
+    await brain.close();
+  }
   expect(loaded).toEqual([]);
   const authorPreview = ask.getByRole("button", { name: "Open attachment" });
   await authorPreview.focus();
@@ -581,6 +659,14 @@ test("E2E-MRV-02 opens author media on demand and reloads a pasted correction wi
     node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true }));
   }, Buffer.from(raster).toString("base64"));
   await expect(ask.getByText("correction.png", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/inbox");
+  const pending = page.getByTestId("hitl-card").filter({ hasText: question });
+  await pending.locator("button[aria-expanded]").first().click();
+  const inbox = pending.getByTestId("structured-ask-card");
+  await expect(inbox.getByTestId("structured-ask-approve-yes")).toHaveAttribute("aria-pressed", "true");
+  await expect(inbox.getByText("File ready", { exact: true })).toBeVisible();
+  await page.goto(`/scratch-runs/${runId}`);
   await page.reload();
   await expect(ask.getByTestId("structured-ask-approve-yes")).toHaveAttribute("aria-pressed", "true");
   await expect(ask.getByText("File ready", { exact: true })).toBeVisible();
@@ -602,13 +688,6 @@ test("E2E-MRV-02 opens author media on demand and reloads a pasted correction wi
   await correction.getByRole("button", { name: "Open attachment" }).press("Enter");
   await expect.poll(() => correction.locator("img").evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
 
-  const member = loadFixtures().users.memberCandidate;
-  await withE2EDb((pool) => pool.query(
-    `INSERT INTO project_members(id,project_id,user_id,role)
-     SELECT $1,r.project_id,u.id,'member' FROM runs r, users u
-     WHERE r.id=$2 AND u.email=$3 ON CONFLICT(project_id,user_id) DO NOTHING`,
-    [randomUUID(), runId, member.email],
-  ));
   const observer = await browser.newContext({ storageState: EMPTY_STORAGE });
   try {
     await signIn(observer, member);

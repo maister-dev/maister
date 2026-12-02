@@ -90,6 +90,16 @@ export function visibleFlowNodeQuestion() {
         AND NOT EXISTS (SELECT 1 FROM node_attempts later WHERE later.run_id=n.run_id AND later.node_id=n.node_id AND later.attempt>n.attempt))))`;
 }
 
+/** Structured Scratch questions follow their private conversation owner before any Inbox count. */
+export function visibleScratchQuestion(recipient?: KnowledgeRecipient) {
+  return or(
+    isNull(hitlRequests.scratchQuestionSource),
+    recipient?.kind === "user"
+      ? eq(runs.createdByUserId, recipient.userId)
+      : sql`false`,
+  );
+}
+
 function db(): NodePgDatabase<typeof schema> {
   return getDb();
 }
@@ -591,6 +601,7 @@ export async function getHitlInbox(
       and(
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
+        visibleScratchQuestion(deps?.recipient),
         eq(runs.projectId, projectId),
         runIdVisibleToViewerSql(runs.id, viewerUserId),
         or(
