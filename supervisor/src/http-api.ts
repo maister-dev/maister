@@ -262,6 +262,7 @@ export type RegisterRoutesOptions = {
   registry: SessionRegistry;
   logger: Logger;
   runtimeRoot: string;
+  softwareRelease?: string;
   killGraceMs?: number;
   // ADR-182: the host's bound on one steer; tests shorten it.
   steerTimeoutMs?: number;
@@ -678,6 +679,7 @@ async function computeSupervisorDiagnostics(
   runtimeRoot: string,
   logger: Logger,
   startedAt: number,
+  softwareRelease: string,
 ): Promise<SupervisorDiagnosticsResponse> {
   const smokeCache = await readAdapterSmokeCache(
     adapterSmokeCachePath(runtimeRoot),
@@ -685,7 +687,7 @@ async function computeSupervisorDiagnostics(
 
   return {
     status: "ready",
-    version: SUPERVISOR_VERSION,
+    version: softwareRelease,
     checkedAt: new Date(startedAt).toISOString(),
     adapters: await Promise.all(
       listAdapterRuntimes().map((runtime) =>
@@ -720,6 +722,7 @@ async function smokeCacheVersion(
 
 export function registerRoutes(opts: RegisterRoutesOptions): void {
   const { app, registry, logger, runtimeRoot } = opts;
+  const softwareRelease = opts.softwareRelease ?? SUPERVISOR_VERSION;
   const killGraceMs = opts.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const steerTimeoutMs = opts.steerTimeoutMs ?? STEER_ACP_TIMEOUT_MS;
   const producerPauseMaxMs = opts.producerPauseMaxMs ?? PRODUCER_PAUSE_MAX_MS;
@@ -2085,7 +2088,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         bootId: hostState.bootId,
         protocolVersion: EXECUTION_HOST_PROTOCOL_VERSION,
       },
-      version: SUPERVISOR_VERSION,
+      version: softwareRelease,
       uptimeMs: Math.max(0, Date.now() - SUPERVISOR_STARTED_AT_MS),
       checkedAt: new Date().toISOString(),
       sessions: countSessionsByStatus(registry.list()),
@@ -2717,7 +2720,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       DIAGNOSTICS_STALE_WHILE_REVALIDATE_MS,
     now: Date.now,
     compute: (startedAt) =>
-      computeSupervisorDiagnostics(runtimeRoot, logger, startedAt),
+      computeSupervisorDiagnostics(runtimeRoot, logger, startedAt, softwareRelease),
     sourceVersion: () => smokeCacheVersion(runtimeRoot, logger),
     logger: logger.child({ component: "diagnostics.cache" }),
   });

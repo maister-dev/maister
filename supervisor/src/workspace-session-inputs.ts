@@ -1,9 +1,16 @@
 import type { HostState } from "./host-state";
 import type { McpServerInput } from "./types";
 
+import { existsSync } from "node:fs";
+
 import { resolveFacadeLaunch } from "../../runtime/facade-launch";
 
+import { installedReleaseManifest } from "./release-manifest";
 import { SupervisorError } from "./types";
+
+const installedFacadeEntry = existsSync(installedReleaseManifest)
+  ? new URL("../mcp/dist/main.js", installedReleaseManifest)
+  : undefined;
 
 function trustedWebOrigin(value: string | undefined): string | null {
   const parsed = value ? URL.parse(value) : null;
@@ -53,7 +60,7 @@ function resolveNativeFacade(server: McpServerInput): McpServerInput {
         details: { reason: "workspace_rejected" },
       },
     );
-  const executable = resolveFacadeLaunch();
+  const executable = resolveFacadeLaunch(installedFacadeEntry);
   if (!executable)
     throw new SupervisorError(
       "EXECUTOR_UNAVAILABLE",

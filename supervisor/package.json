@@ -9,6 +9,7 @@
   "scripts": {
     "test:integration:ab": "sh ../scripts/heavy-check.sh node ../scripts/run-stage-ab-tests.mjs supervisor",
     "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
+    "package:release": "node --import tsx scripts/package-release.ts",
     "start": "node --import tsx --env-file-if-exists=.env src/main.ts",
     "smoke:acp": "tsx scripts/smoke-acp-adapter.ts",
     "lint": "eslint --fix",

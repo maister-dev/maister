@@ -3,6 +3,7 @@ import type { RegisterRoutesOptions } from "./http-api";
 
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import pino, { type Logger } from "pino";
@@ -35,6 +36,11 @@ import {
   permissionMaxHoursEnv,
 } from "./pending-permissions";
 import { SessionRegistry } from "./registry";
+import {
+  installedReleaseManifest,
+  readInstalledSupervisorRelease,
+  readSupervisorRelease,
+} from "./release-manifest";
 import { stopRegisteredSessions } from "./shutdown";
 import { runtimeLimitsFromEnv } from "./runtime-limits";
 import {
@@ -80,6 +86,7 @@ export function buildRegisterRoutesOptions(deps: {
   logger: Logger;
   runtimeRoot: string;
   killGraceMs: number;
+  softwareRelease?: string;
   // ADR-166: the execution-host state store + the realpath'd adoption roots,
   // both derived once here — registerRoutes has no fallback for either.
   hostState: HostState;
@@ -97,6 +104,7 @@ export function buildRegisterRoutesOptions(deps: {
     logger: deps.logger,
     runtimeRoot: deps.runtimeRoot,
     killGraceMs: deps.killGraceMs,
+    softwareRelease: deps.softwareRelease,
     ...(deps.producerPauseMaxMs === undefined
       ? {}
       : { producerPauseMaxMs: deps.producerPauseMaxMs }),
@@ -192,6 +200,11 @@ export async function start(): Promise<void> {
   };
 
   const logger = pino(loggerConfig);
+  const release = readInstalledSupervisorRelease();
+  logger.info(
+    release ? { release } : { source: "checkout" },
+    "supervisor-release-resolved",
+  );
 
   logger.info(
     { port, runtimeRoot: root, logLevel, heartbeatIntervalMs },
@@ -254,6 +267,7 @@ export async function start(): Promise<void> {
       hostState,
       workspaceRoots,
       producerPauseMaxMs: testProducerPauseMaxMs(),
+      softwareRelease: release?.release,
       dispatchStandRestart: standTransport?.dispatch,
       readStandReceipt: standTransport?.readReceipt,
       observeStandOperation: standTransport?.observe,
@@ -388,10 +402,20 @@ export async function start(): Promise<void> {
 // Guard the auto-start so tests can import buildRegisterRoutesOptions without
 // binding a port. Vitest sets process.env.VITEST in every test worker; prod and
 // dev (tsx) never set it.
-if (!process.env.VITEST) {
-  start().catch((err) => {
-    // eslint-disable-next-line no-console
-    console.error("supervisor failed to start:", err);
-    process.exit(1);
-  });
+async function runEntryPoint(): Promise<void> {
+  if (process.argv.slice(2).includes("--release-info")) {
+    const { values } = parseArgs({
+      options: { "release-info": { type: "boolean" }, "release-manifest": { type: "string" } },
+    });
+    const manifest = readSupervisorRelease(values["release-manifest"] ?? installedReleaseManifest);
+    process.stdout.write(`${JSON.stringify(manifest)}\n`);
+    return;
+  }
+  if (!process.env.VITEST) await start();
 }
+
+runEntryPoint().catch((err: unknown) => {
+  // eslint-disable-next-line no-console
+  console.error("supervisor failed to start:", err);
+  process.exit(1);
+});

@@ -1,0 +1,168 @@
+import { execFileSync } from "node:child_process";
+import { createHash, createPrivateKey, randomUUID, sign } from "node:crypto";
+import { createReadStream } from "node:fs";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+import { readSupervisorRelease } from "../src/release-manifest";
+
+const repo = fileURLToPath(new URL("../..", import.meta.url));
+const { values } = parseArgs({
+  options: {
+    release: { type: "string" },
+    revision: { type: "string" },
+    "output-dir": { type: "string" },
+    "signing-key-file": { type: "string" },
+    offline: { type: "boolean", default: false },
+  },
+});
+
+const release = values.release;
+const revision = values.revision;
+const output = values["output-dir"];
+const signingKeyFile = values["signing-key-file"];
+if (!release || !revision || !output || !signingKeyFile) {
+  throw new Error(
+    "Pass --release, --revision, --output-dir and --signing-key-file",
+  );
+}
+
+const root = await mkdtemp(join(tmpdir(), "maister-supervisor-package-"));
+const supervisorDir = join(root, "supervisor");
+const mcpDir = join(root, "mcp");
+const outDir = resolve(output);
+let publicationDir: string | undefined;
+
+function pnpm(...args: string[]): void {
+  execFileSync("pnpm", args, {
+    cwd: repo,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+}
+
+try {
+  const manifest = {
+    schemaVersion: 1,
+    release,
+    buildId: randomUUID(),
+    revision,
+    target: `${process.platform}-${process.arch}`,
+    backend: { id: "host-process", version: "1" },
+  };
+
+  const signingKey = createPrivateKey(await readFile(signingKeyFile));
+  if (signingKey.asymmetricKeyType !== "ed25519") {
+    throw new Error("The supervisor release signing key must be Ed25519");
+  }
+  const offline = values.offline ? ["--offline"] : [];
+  const deploymentOptions = [
+    "--config.inject-workspace-packages=true",
+    "deploy",
+    "--prod",
+    ...offline,
+  ];
+  pnpm("--filter", "@maister/supervisor", ...deploymentOptions, supervisorDir);
+  pnpm("--filter", "@maister/mcp", ...deploymentOptions, mcpDir);
+  await writeFile(
+    join(supervisorDir, "release-manifest.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+  readSupervisorRelease(join(supervisorDir, "release-manifest.json"));
+  for (const [packageName, deployedDir] of [
+    ["supervisor", supervisorDir],
+    ["mcp", mcpDir],
+  ]) {
+    const sourceManifest: { dependencies: Record<string, string> } = JSON.parse(
+      await readFile(join(repo, packageName, "package.json"), "utf8"),
+    );
+    // Dependencies declared only at the workspace root travel in the bundle.
+    // Every external import must resolve on the installed package itself.
+    const externals = Object.keys(sourceManifest.dependencies).map(
+      (name) => `--external:${name}`,
+    );
+    pnpm(
+      "--filter",
+      "@maister/mcp",
+      "exec",
+      "esbuild",
+      join(repo, packageName, "src/main.ts"),
+      "--bundle",
+      "--platform=node",
+      "--format=esm",
+      ...externals,
+      `--outfile=${join(deployedDir, "dist/main.js")}`,
+    );
+  }
+
+  const observed = execFileSync(
+    process.execPath,
+    [join(supervisorDir, "dist/main.js"), "--release-info"],
+    {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 10000,
+    },
+  );
+  if (JSON.parse(observed).buildId !== manifest.buildId) {
+    throw new Error(
+      "The staged supervisor entry point reported a different build",
+    );
+  }
+
+  const artifact = `maister-supervisor-${manifest.release}-${manifest.target}-${manifest.buildId}.tar.gz`;
+  const archive = join(root, artifact);
+  execFileSync(
+    "tar",
+    [
+      "-czf",
+      archive,
+      "-C",
+      root,
+      "supervisor/package.json",
+      "supervisor/release-manifest.json",
+      "supervisor/dist",
+      "supervisor/node_modules",
+      "mcp/package.json",
+      "mcp/dist",
+      "mcp/node_modules",
+    ],
+    {
+      stdio: "inherit",
+    },
+  );
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(archive)) hash.update(chunk);
+  const checksum = Buffer.from(`${hash.digest("hex")}  ${artifact}\n`, "utf8");
+  await mkdir(outDir, { recursive: true });
+  publicationDir = await mkdtemp(join(outDir, ".candidate-"));
+  await copyFile(archive, join(publicationDir, artifact));
+  await writeFile(join(publicationDir, `${artifact}.sha256`), checksum, {
+    flag: "wx",
+  });
+  await writeFile(
+    join(publicationDir, `${artifact}.sha256.sig`),
+    sign(null, checksum, signingKey),
+    { flag: "wx" },
+  );
+  const directory = join(outDir, manifest.buildId);
+  await rename(publicationDir, directory);
+  publicationDir = undefined;
+  process.stdout.write(
+    `${JSON.stringify({ artifact, directory, ...manifest })}\n`,
+  );
+} finally {
+  if (publicationDir)
+    await rm(publicationDir, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
+}
