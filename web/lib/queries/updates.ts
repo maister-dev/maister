@@ -25,20 +25,15 @@ import "server-only";
  */
 
 import type { GlobalRole } from "@/lib/db/schema";
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import pino from "pino";
 
 import { ATTENTION_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
-import { getActivityCursor } from "@/lib/queries/activity-cursor";
 import { humanActivityEventPredicate } from "@/lib/queries/human-activity";
 import { getDb } from "@/lib/db/client";
-import * as schema from "@/lib/db/schema";
-import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
-import { getOpenRelationBlockers } from "@/lib/social/relations";
-
-const { domainEvents, inboxItems, taskActivity } = schema;
+import { visibleProjectPredicate } from "@/lib/queries/visible-projects";
+import { openRelationBlockerEdges } from "@/lib/social/relations";
 
 const log = pino({
   name: "queries-updates",
@@ -57,107 +52,51 @@ export async function getUpdatesCount(
   globalRole: GlobalRole,
   now: Date = new Date(),
 ): Promise<number> {
-  const client = getDb() as NodePgDatabase<typeof schema>;
-  // ADR-169 D4: activity is filtered by CURRENT visibility and the cursor is
-  // never rewound, so a new member sees a project from joining forward and a
-  // removed one stops seeing it immediately.
-  const projectIds = await getVisibleProjectIds(userId, globalRole, client);
+  const firstVisitSince = new Date(now.getTime() - UPDATES_NO_CURSOR_WINDOW_MS);
+  const {
+    rows: [row],
+  } = await getDb().execute<{ count: string }>(sql`
+    WITH visible_projects AS (
+      SELECT id FROM projects WHERE ${visibleProjectPredicate(userId, globalRole)}
+    ), cutoff AS (
+      SELECT COALESCE(
+        (SELECT seen_through FROM user_activity_cursors WHERE user_id = ${userId}),
+        ${firstVisitSince.toISOString()}::timestamptz
+      ) AS since
+    ), blockers AS NOT MATERIALIZED (
+      ${openRelationBlockerEdges}
+    ), unread AS (
+      SELECT i.event_kind, NULLIF(i.source_ref->>'activityId', '') AS activity_id
+      FROM inbox_items i JOIN visible_projects p ON p.id = i.project_id
+      WHERE i.recipient_type = 'user' AND i.recipient_id = ${userId} AND i.read_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.task_id = i.task_id)
+    ), recent_by_task AS (
+      SELECT a.task_id, count(*) AS n
+      FROM task_activity a JOIN visible_projects p ON p.id = a.project_id
+      WHERE a.created_at > (SELECT since FROM cutoff)
+        AND (a.event_kind <> 'clarification_requested'
+          OR (a.actor_id IS DISTINCT FROM ${userId}
+            AND a.payload->>'recipientUserId' IS DISTINCT FROM ${userId}))
+        -- An unread clarification also represents its activity, even though
+        -- the clarification itself belongs to the decisions counter.
+        AND NOT EXISTS (SELECT 1 FROM unread WHERE unread.activity_id = a.id)
+      GROUP BY a.task_id
+      UNION ALL
+      SELECT domain_events.task_id, count(*) AS n
+      FROM domain_events JOIN visible_projects p ON p.id = domain_events.project_id
+      WHERE domain_events.occurred_at > (SELECT since FROM cutoff)
+        AND domain_events.kind = ANY(${sql.param(ATTENTION_EVENT_KINDS)}::text[])
+        AND ${humanActivityEventPredicate()}
+      GROUP BY domain_events.task_id
+    )
+    SELECT (SELECT count(*) FROM unread WHERE event_kind <> 'clarification_requested')
+      + COALESCE(sum(n), 0) AS count
+    FROM recent_by_task recent
+    WHERE NOT EXISTS (SELECT 1 FROM blockers b WHERE b.task_id = recent.task_id)
+  `);
+  const count = Number(row.count);
 
-  if (projectIds.length === 0) return 0;
-
-  const cursor = await getActivityCursor(userId, client);
-  const since = cursor ?? new Date(now.getTime() - UPDATES_NO_CURSOR_WINDOW_MS);
-
-  const [unreadRows, activityRows, eventRows] = await Promise.all([
-    client
-      .select({
-        id: inboxItems.id,
-        taskId: inboxItems.taskId,
-        eventKind: inboxItems.eventKind,
-        activityId: sql<string | null>`${inboxItems.sourceRef}->>'activityId'`,
-      })
-      .from(inboxItems)
-      .where(
-        and(
-          eq(inboxItems.recipientType, "user"),
-          eq(inboxItems.recipientId, userId),
-          isNull(inboxItems.readAt),
-          inArray(inboxItems.projectId, projectIds),
-        ),
-      ),
-    client
-      .select({
-        id: taskActivity.id,
-        taskId: taskActivity.taskId,
-        eventKind: taskActivity.eventKind,
-        actorId: taskActivity.actorId,
-        recipientUserId: sql<
-          string | null
-        >`${taskActivity.payload}->>'recipientUserId'`,
-      })
-      .from(taskActivity)
-      .where(
-        and(
-          inArray(taskActivity.projectId, projectIds),
-          gt(taskActivity.createdAt, since),
-        ),
-      ),
-    client
-      .select({ id: domainEvents.id, taskId: domainEvents.taskId })
-      .from(domainEvents)
-      .where(
-        and(
-          humanActivityEventPredicate(),
-          inArray(domainEvents.projectId, projectIds),
-          inArray(domainEvents.kind, [...ATTENTION_EVENT_KINDS]),
-          gt(domainEvents.occurredAt, since),
-        ),
-      ),
-  ]);
-
-  // ADR-169 D5 / ATN-04: a relation-blocked task counts in NEITHER counter.
-  const taskIds = [
-    ...new Set(
-      [...unreadRows, ...activityRows, ...eventRows].flatMap((row) =>
-        row.taskId ? [row.taskId] : [],
-      ),
-    ),
-  ];
-  const blockersByTask = await getOpenRelationBlockers(taskIds, client);
-  const unblocked = <T extends { taskId: string | null }>(row: T): boolean =>
-    row.taskId === null || (blockersByTask.get(row.taskId)?.length ?? 0) === 0;
-
-  const unread = unreadRows.filter(unblocked);
-  const representedActivityIds = new Set(
-    unread.flatMap((row) => (row.activityId ? [row.activityId] : [])),
-  );
-  const unrepresentedActivity = activityRows
-    .filter(unblocked)
-    .filter((row) => !representedActivityIds.has(row.id))
-    .filter(
-      (row) =>
-        row.eventKind !== "clarification_requested" ||
-        (row.actorId !== userId && row.recipientUserId !== userId),
-    );
-  const events = eventRows.filter(unblocked);
-  const count =
-    unread.filter((row) => row.eventKind !== "clarification_requested").length +
-    unrepresentedActivity.length +
-    events.length;
-
-  log.debug(
-    {
-      userId,
-      projectCount: projectIds.length,
-      hasCursor: cursor !== null,
-      unread: unread.length,
-      activity: activityRows.length,
-      overlap: activityRows.length - unrepresentedActivity.length,
-      events: events.length,
-      count,
-    },
-    "updates counter",
-  );
+  log.debug({ userId, count }, "updates counter");
 
   return count;
 }

@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -425,6 +425,17 @@ export async function removeTaskRelation(
 // M37 (ADR-098): (T requires Y) is SUCCESS-GATED — Y blocks T unless Y is Done
 // (Failed/Abandoned keep T blocked, unlike depends_on), so an auto-DAG only
 // releases a dependent on a successful dependency.
+export const openRelationBlockerEdges = sql`
+  SELECT r.to_task_id AS task_id, b.id AS blocker_id, b.number, b.project_id
+  FROM task_relations r JOIN tasks b ON b.id = r.from_task_id
+  WHERE r.kind = 'blocks' AND b.status IN ('Backlog', 'InFlight')
+  UNION ALL
+  SELECT r.from_task_id AS task_id, b.id AS blocker_id, b.number, b.project_id
+  FROM task_relations r JOIN tasks b ON b.id = r.to_task_id
+  WHERE (r.kind = 'depends_on' AND b.status IN ('Backlog', 'InFlight'))
+     OR (r.kind = 'requires' AND b.status <> 'Done')
+`;
+
 export async function getOpenRelationBlockers(
   taskIds: string[],
   db?: Db,
@@ -433,81 +444,22 @@ export async function getOpenRelationBlockers(
 
   if (taskIds.length === 0) return blockers;
 
-  const _db = (db ?? getDb()) as unknown as { select: any };
-
-  const incoming = (await _db
+  const client: Pick<ReturnType<typeof getDb>, "select"> = db ?? getDb();
+  const rows = await client
     .select({
-      taskId: taskRelations.toTaskId,
-      blockerId: tasks.id,
-      number: tasks.number,
-      key: projects.taskKey,
+      taskId: sql<string>`edge.task_id`,
+      blockerId: sql<string>`edge.blocker_id`,
+      number: sql<number>`edge.number`,
+      key: schemaModule.projects.taskKey,
     })
-    .from(taskRelations)
-    .innerJoin(tasks, eq(taskRelations.fromTaskId, tasks.id))
-    .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(
-      and(
-        eq(taskRelations.kind, "blocks"),
-        inArray(taskRelations.toTaskId, taskIds),
-        or(eq(tasks.status, "Backlog"), eq(tasks.status, "InFlight")),
-      ),
-    )) as Array<{
-    taskId: string;
-    blockerId: string;
-    number: number;
-    key: string;
-  }>;
+    .from(sql`(${openRelationBlockerEdges}) AS edge`)
+    .innerJoin(
+      schemaModule.projects,
+      sql`${schemaModule.projects.id} = edge.project_id`,
+    )
+    .where(sql`edge.task_id = ANY(${sql.param(taskIds)}::text[])`);
 
-  const outgoing = (await _db
-    .select({
-      taskId: taskRelations.fromTaskId,
-      blockerId: tasks.id,
-      number: tasks.number,
-      key: projects.taskKey,
-    })
-    .from(taskRelations)
-    .innerJoin(tasks, eq(taskRelations.toTaskId, tasks.id))
-    .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(
-      and(
-        eq(taskRelations.kind, "depends_on"),
-        inArray(taskRelations.fromTaskId, taskIds),
-        or(eq(tasks.status, "Backlog"), eq(tasks.status, "InFlight")),
-      ),
-    )) as Array<{
-    taskId: string;
-    blockerId: string;
-    number: number;
-    key: string;
-  }>;
-
-  // M37 (ADR-098): success-gated `requires` — (T requires Y) blocks T while Y
-  // is NOT Done. Unlike depends_on, an Abandoned/Failed Y keeps T blocked, so a
-  // dependent in an auto-DAG only releases on a SUCCESSFUL dependency.
-  const requiresOutgoing = (await _db
-    .select({
-      taskId: taskRelations.fromTaskId,
-      blockerId: tasks.id,
-      number: tasks.number,
-      key: projects.taskKey,
-    })
-    .from(taskRelations)
-    .innerJoin(tasks, eq(taskRelations.toTaskId, tasks.id))
-    .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(
-      and(
-        eq(taskRelations.kind, "requires"),
-        inArray(taskRelations.fromTaskId, taskIds),
-        ne(tasks.status, "Done"),
-      ),
-    )) as Array<{
-    taskId: string;
-    blockerId: string;
-    number: number;
-    key: string;
-  }>;
-
-  for (const row of [...incoming, ...outgoing, ...requiresOutgoing]) {
+  for (const row of rows) {
     const list = blockers.get(row.taskId) ?? [];
 
     if (!list.some((b) => b.taskId === row.blockerId)) {
