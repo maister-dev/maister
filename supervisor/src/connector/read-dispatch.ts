@@ -105,6 +105,17 @@ function privateControl(
                       Buffer.concat(chunks),
                     ),
                   );
+            if (request.operation === "deliverInput" && status === 200) {
+              resolve({
+                status,
+                body: {
+                  ...(body && typeof body === "object" ? body : {}),
+                  replayed:
+                    response.headers["x-maister-command-replayed"] === "true",
+                },
+              });
+              return;
+            }
             resolve({ status, body });
           } catch {
             reject(new Error("Workload read returned invalid JSON"));
@@ -125,10 +136,14 @@ function workloadRequest(request: ExecutionHostControl): {
     case "createSession":
       return { path: "/sessions", body: JSON.stringify(request.arguments[0]) };
     case "cancelPrompt":
+    case "deliverInput":
     case "startPrompt": {
       const [target, envelope] = request.arguments;
-      const action =
-        request.operation === "cancelPrompt" ? "cancel" : "prompts";
+      const action = {
+        cancelPrompt: "cancel",
+        deliverInput: "input",
+        startPrompt: "prompts",
+      }[request.operation];
 
       return {
         path: `/sessions/${encodeURIComponent(target)}/${action}`,

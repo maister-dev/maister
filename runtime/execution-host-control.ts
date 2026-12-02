@@ -14,7 +14,7 @@ import {
 } from "./execution-host-reads";
 
 type SessionControlKind =
-  "session.cancel" | "session.create" | "session.prompt";
+  "session.cancel" | "session.create" | "session.input" | "session.prompt";
 type SessionControlEnvelope<
   Kind extends SessionControlKind,
   Payload,
@@ -143,6 +143,57 @@ function parseSessionCreate(
   return { ...envelope, payload: { ...payload } };
 }
 
+export type ExecutionHostPermissionInput = Readonly<{
+  kind: "permission";
+  action: "select" | "cancel";
+  requestId: string;
+  optionId?: string;
+  reason?: string;
+}>;
+
+export function parsePermissionInput(
+  value: unknown,
+): ExecutionHostPermissionInput {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).some(
+      (key) =>
+        !["kind", "action", "requestId", "optionId", "reason"].includes(key),
+    ) ||
+    !("kind" in value) ||
+    value.kind !== "permission" ||
+    !("action" in value) ||
+    (value.action !== "select" && value.action !== "cancel") ||
+    !("requestId" in value) ||
+    typeof value.requestId !== "string" ||
+    !executionHostCommandIdPattern.test(value.requestId)
+  )
+    throw new Error("Invalid execution-host permission response");
+  const optionId = "optionId" in value ? value.optionId : undefined;
+  const reason = "reason" in value ? value.reason : undefined;
+  if (
+    (optionId !== undefined &&
+      (typeof optionId !== "string" || optionId.length === 0)) ||
+    (value.action === "select" && optionId === undefined) ||
+    (reason !== undefined &&
+      (typeof reason !== "string" ||
+        reason.length === 0 ||
+        reason.length > 256))
+  )
+    throw new Error(
+      "Invalid execution-host permission response option or reason",
+    );
+  return {
+    kind: value.kind,
+    action: value.action,
+    requestId: value.requestId,
+    ...(optionId === undefined ? {} : { optionId }),
+    ...(reason === undefined ? {} : { reason }),
+  };
+}
+
 type CancelPromptControl = Readonly<{
   operation: "cancelPrompt";
   arguments: [
@@ -163,9 +214,20 @@ type CreateSessionControl = Readonly<{
     envelope: SessionControlEnvelope<"session.create", Record<string, unknown>>,
   ];
 }>;
+type DeliverInputControl = Readonly<{
+  operation: "deliverInput";
+  arguments: [
+    target: string,
+    envelope: SessionControlEnvelope<
+      "session.input",
+      ExecutionHostPermissionInput
+    >,
+  ];
+}>;
 export const executionHostSessionOperations = [
   "cancelPrompt",
   "createSession",
+  "deliverInput",
   "startPrompt",
 ] as const;
 export type ExecutionHostSessionOperation =
@@ -174,6 +236,7 @@ export type ExecutionHostControl =
   | ExecutionHostRead
   | CancelPromptControl
   | CreateSessionControl
+  | DeliverInputControl
   | StartPromptControl;
 export type ExecutionHostSessionRelay = Readonly<{
   operation: ExecutionHostSessionOperation;
@@ -230,7 +293,8 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   }
   if (
     payload?.operation !== "cancelPrompt" &&
-    payload?.operation !== "startPrompt"
+    payload?.operation !== "startPrompt" &&
+    payload?.operation !== "deliverInput"
   )
     return readCommand(value);
   const args = payload.arguments;
@@ -241,6 +305,20 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
     !/^[A-Za-z0-9_-]{1,128}$/u.test(args[0])
   )
     throw new Error("Invalid execution-host session control arguments");
+  if (payload.operation === "deliverInput") {
+    const envelope = parseSessionControl(args[1], "session.input");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "deliverInput",
+        arguments: [
+          args[0],
+          { ...envelope, payload: parsePermissionInput(envelope.payload) },
+        ],
+      },
+    };
+  }
   return {
     ...context,
     kind: "command",
@@ -260,13 +338,11 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
 export function readWssReply(value: unknown): ExecutionHostControlReply {
   const { payload: body, ...context } = controlContext(value, "reply");
   const payload = exactRecord(body, ["operation", "result"]);
-  if (
-    payload?.operation !== "cancelPrompt" &&
-    payload?.operation !== "createSession" &&
-    payload?.operation !== "startPrompt"
-  )
-    return readReply(value);
-  const result = exactRecord(payload.result, ["status", "body"]);
+  const operation = executionHostSessionOperations.find(
+    (name) => name === payload?.operation,
+  );
+  if (!operation) return readReply(value);
+  const result = exactRecord(payload?.result, ["status", "body"]);
   if (
     !result ||
     typeof result.status !== "number" ||
@@ -279,7 +355,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
     ...context,
     kind: "reply",
     payload: {
-      operation: payload.operation,
+      operation,
       result: { status: result.status, body: result.body },
     },
   };

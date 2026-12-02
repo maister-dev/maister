@@ -280,10 +280,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const storeId = randomUUID();
     const commandId = randomUUID();
     const cancellationId = randomUUID();
+    const permissionCommandId = randomUUID();
     const promptId = randomUUID();
     const hostSessionId = randomUUID();
     const cancellationFrames: unknown[] = [];
     const createFrames: unknown[] = [];
+    const inputFrames: unknown[] = [];
     const promptFrames: unknown[] = [];
     let promptReplyId = randomUUID();
     let receiptReads = 0;
@@ -362,6 +364,19 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           response.end(
             JSON.stringify({ cancelled: true, sessionId: hostSessionId }),
           );
+        });
+        return;
+      }
+      if (
+        request.method === "POST" &&
+        request.url === `/sessions/${hostSessionId}/input`
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          inputFrames.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          response.setHeader("X-Maister-Command-Replayed", "true");
+          response.end(JSON.stringify({ ok: true }));
         });
         return;
       }
@@ -516,6 +531,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const assignmentId = randomUUID();
     const nodeAttemptId = randomUUID();
     const createdAt = new Date();
+    const permissionResponse = {
+      kind: "permission",
+      action: "select",
+      requestId: randomUUID(),
+      optionId: "allow_once",
+    };
     const promptEnvelope = {
       command: {
         id: asCommandId(promptId),
@@ -583,6 +604,20 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           ${hostSessionId}, 'delivering', 1, 2)
       `);
       await tx.insert(executionCommands).values({
+        id: permissionCommandId,
+        runId,
+        executionAssignmentId: assignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "session.input",
+        targetSessionId: hostSessionId,
+        payload: redactPayload("session.input", permissionResponse),
+        state: "delivering",
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+      });
+      await tx.insert(executionCommands).values({
         id: promptId,
         runId,
         executionAssignmentId: assignmentId,
@@ -621,6 +656,20 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       acpSessionId: "acp-session",
     });
     expect(createFrames).toEqual([createEnvelope]);
+    await expect(
+      requestingGateway.deliverInput(receipt.hostId, permissionCommandId),
+    ).resolves.toEqual({ ok: true, replayed: true });
+    expect(inputFrames).toEqual([
+      {
+        command: {
+          id: permissionCommandId,
+          kind: "session.input",
+          issuedAt: createdAt.toISOString(),
+        },
+        fence: promptEnvelope.fence,
+        payload: permissionResponse,
+      },
+    ]);
     await expect(
       requestingGateway.startPrompt(receipt.hostId, promptId),
     ).rejects.toMatchObject({ details: { reason: "invalid_prompt_reply" } });

@@ -17,11 +17,15 @@ import {
   cleanupRuntimeRoot,
   createEnvelope,
   envelope,
+  waitFor,
 } from "./_fixtures/boot-host";
 
 it("recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-"));
-  const host = await bootHost({ runtimeRoot: root, fixtureArgs: ["--hang"] });
+  const host = await bootHost({
+    runtimeRoot: root,
+    fixtureArgs: ["--hang", "--hang-permission", "--lines", "1"],
+  });
   const privateSocket = join(root, "workload.sock");
   const ipc = createServer((socket) => {
     host.app.server.emit("connection", socket);
@@ -33,6 +37,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     effectiveOperations: [
       "createSession",
       "startPrompt",
+      "deliverInput",
       "cancelPrompt",
       "getCommandReceipt",
     ],
@@ -136,6 +141,37 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       },
     });
     expect(await invoke(start)).toMatchObject(accepted);
+    const pendingPermission = () =>
+      host.registry
+        .snapshotEvents(sessionId)
+        .find((event) => event.type === "session.permission_request");
+    await waitFor(() => Boolean(pendingPermission()));
+    const permission = pendingPermission();
+    const option = permission?.options[0];
+    if (!permission || !option)
+      throw new Error("Expected selectable permission from the ACP child");
+    const answer = envelope(
+      "session.input",
+      { runId, hostKey: host.hostState.hostKey },
+      {
+        kind: "permission",
+        action: "select",
+        requestId: permission.requestId,
+        optionId: option.optionId,
+      },
+    );
+    const deliverInput = {
+      operation: "deliverInput",
+      arguments: [sessionId, answer],
+    };
+    expect(await invoke(deliverInput)).toMatchObject({
+      status: 200,
+      body: { ok: true, replayed: false },
+    });
+    expect(await invoke(deliverInput)).toMatchObject({
+      status: 200,
+      body: { ok: true, replayed: true },
+    });
     const command = envelope("session.cancel", {
       runId,
       hostKey: host.hostState.hostKey,

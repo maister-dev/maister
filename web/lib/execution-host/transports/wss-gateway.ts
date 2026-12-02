@@ -6,6 +6,7 @@ import type {
   WssAttachment,
 } from "@/lib/execution-host/enrollment/session-lease";
 import type { Client } from "pg";
+import type { InputDeliveryResult } from "@/lib/execution-host/contracts";
 import type {
   CreateSessionResult,
   PromptAccepted,
@@ -34,6 +35,7 @@ import {
 } from "../../../../runtime/execution-host-reads";
 import {
   executionHostControlTimeoutMs,
+  parsePermissionInput,
   readWssCommand,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
@@ -71,6 +73,7 @@ const attachmentHeader = "X-Maister-Attachment-Id";
 const sessionCommandKinds = {
   cancelPrompt: "session.cancel",
   createSession: "session.create",
+  deliverInput: "session.input",
   startPrompt: "session.prompt",
 } as const;
 
@@ -498,22 +501,37 @@ export function createExecutionHostWssGateway(
         arguments: [target, { command: identity, fence, payload }],
       });
     }
+    const fence = {
+      hostKey,
+      assignmentId: command.executionAssignmentId,
+      assignmentEpoch: command.assignmentEpoch,
+      runId: command.runId,
+    };
+    const identity = {
+      id: command.id,
+      issuedAt: command.createdAt.toISOString(),
+    };
+    if (request.operation === "deliverInput") {
+      return dispatchLocal(current, {
+        operation: "deliverInput",
+        arguments: [
+          target,
+          {
+            command: { ...identity, kind: "session.input" },
+            fence,
+            payload: parsePermissionInput(command.payload),
+          },
+        ],
+      });
+    }
+
     return dispatchLocal(current, {
       operation: "cancelPrompt",
       arguments: [
         target,
         {
-          command: {
-            id: command.id,
-            kind: "session.cancel",
-            issuedAt: command.createdAt.toISOString(),
-          },
-          fence: {
-            hostKey,
-            assignmentId: command.executionAssignmentId,
-            assignmentEpoch: command.assignmentEpoch,
-            runId: command.runId,
-          },
+          command: { ...identity, kind: "session.cancel" },
+          fence,
           payload: {},
         },
       ],
@@ -545,6 +563,8 @@ export function createExecutionHostWssGateway(
       readPromptRequest(owner.command, owner.hostKey);
     if (request.operation === "createSession")
       readCreateIntent(owner.command, owner.hostKey);
+    if (request.operation === "deliverInput")
+      parsePermissionInput(owner.command.payload);
     const lease = await readActiveDeliveryLease(db, hostId);
     if (
       !lease ||
@@ -563,12 +583,27 @@ export function createExecutionHostWssGateway(
     const result = await delivery.catch((cause: unknown) => {
       throw unknownSessionOutcome(request.operation, "network", cause);
     });
-    if (result.status >= 400)
-      throw supervisorErrorToMaister(
+    if (result.status >= 400) {
+      const refusal = supervisorErrorToMaister(
         result.status,
         result.body,
         "ACP_PROTOCOL",
       );
+      if (request.operation === "deliverInput") {
+        if (
+          (result.status === 404 || result.status === 410) &&
+          refusal.details?.reason !== "assignment_fenced"
+        )
+          throw new MaisterError("HITL_TIMEOUT", refusal.message, {
+            details: refusal.details,
+          });
+        if (result.status >= 500)
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", refusal.message, {
+            details: refusal.details,
+          });
+      }
+      throw refusal;
+    }
     return { result, target };
   }
 
@@ -657,6 +692,28 @@ export function createExecutionHostWssGateway(
         ? { steeringSupported: body.steeringSupported }
         : {}),
     };
+  }
+
+  async function deliverInput(
+    hostId: string,
+    commandId: string,
+  ): Promise<InputDeliveryResult> {
+    const { result } = await sendSessionCommand(hostId, {
+      operation: "deliverInput",
+      arguments: [commandId],
+    });
+    const body = result.body;
+    if (
+      result.status !== 200 ||
+      !body ||
+      typeof body !== "object" ||
+      !("ok" in body) ||
+      body.ok !== true ||
+      !("replayed" in body) ||
+      typeof body.replayed !== "boolean"
+    )
+      throw unknownSessionOutcome("deliverInput", "invalid_input_reply");
+    return { ok: true, replayed: body.replayed };
   }
 
   const relay = createWssReadRelay({
@@ -773,6 +830,7 @@ export function createExecutionHostWssGateway(
     read,
     cancelPrompt,
     createSession,
+    deliverInput,
     startPrompt,
     subscribeReceive: relay.subscribeReceive,
   };
