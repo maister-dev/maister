@@ -75,6 +75,26 @@ const decisionInput = z.strictObject({
     .max(2000)
     .refine((value) => value.isWellFormed() && !value.includes("\0"))
     .optional(),
+  acceptAndConfirm: z.boolean().optional(),
+  confirmWitnessIds: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(128)
+        .refine((value) => value.isWellFormed() && !value.includes("\0")),
+    )
+    .max(64)
+    .optional(),
+  confirmReason: z
+    .string()
+    .min(1)
+    .max(2000)
+    .refine(
+      (value) =>
+        /\S/.test(value) && value.isWellFormed() && !value.includes("\0"),
+    )
+    .optional(),
 });
 const batch = z.strictObject({
   items: z
@@ -82,7 +102,10 @@ const batch = z.strictObject({
       reviewSelector
         .extend(decisionInput.shape)
         .refine(
-          (item) => item.kind !== "knowledge" || item.reason !== undefined,
+          (item) =>
+            (item.kind !== "knowledge" || item.reason !== undefined) &&
+            (item.acceptAndConfirm !== true ||
+              (item.kind === "knowledge" && item.decision === "accept")),
         ),
     )
     .min(1)
@@ -157,6 +180,14 @@ export function parseSingleReviewDecision(
     throw new MaisterError(
       "CONFIG",
       "A reason is required for this review decision",
+    );
+  if (
+    input.acceptAndConfirm === true &&
+    (selector.kind !== "knowledge" || input.decision !== "accept")
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "acceptAndConfirm requires a knowledge proposal with decision accept",
     );
 
   return { ...selector, ...input };

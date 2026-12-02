@@ -323,7 +323,7 @@ flowchart TD
 ### Phase 4 (Wave 2 — Lane B): Direct Human Authoring, Mark Stale & Atomic Accept & Confirm *(Parallel with Lane A)*
 > Parallelism: Runs concurrently with Phase 2 (Lane A) once Wave 1 lands. Exit Gate: Direct human authoring, non-destructive Mark Stale, atomic Accept & Confirm, strict `CB*` contract validation, and agent refusals all green.
 
-- [ ] **Task 10: Direct human create/edit (`human_direct`) & non-destructive Mark Stale (`brain_freshness_overrides`) (TDD)** (depends on 5)
+- [x] **Task 10: Direct human create/edit (`human_direct`) & non-destructive Mark Stale (`brain_freshness_overrides`) (TDD)** (depends on 5)
   - **Spec Ref**: ADR-233, SDD Contract Tables A, B, C.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/direct-authoring.integration.test.ts`):
     - Write failing tests for:
@@ -340,7 +340,7 @@ flowchart TD
   - **Logging**: `[KnowledgeDirect.create|update|freshness]` DEBUG `{ userId, ownerKind, recordId, expectedRevision, kind }`, INFO `{ recordId, revision, provenance }`, WARN on CAS/authz refusal `{ reason }`, ERROR on failure.
   - **Files**: `web/lib/brain/knowledge-direct.ts`, `web/lib/brain/knowledge-records.ts`, `web/lib/brain/knowledge-read-types.ts`, `web/app/api/knowledge/records/route.ts`, `web/app/api/knowledge/[recordId]/route.ts`, `web/app/api/knowledge/[recordId]/freshness/route.ts`, `web/app/api/knowledge/status/route.ts`, `web/lib/brain/__tests__/direct-authoring.integration.test.ts`.
 
-- [ ] **Task 11: Atomic "Accept & Confirm" across Session, Inbox & External/MCP contracts (TDD)** (depends on 5)
+- [x] **Task 11: Atomic "Accept & Confirm" across Session, Inbox & External/MCP contracts (TDD)** (depends on 5)
   - **Spec Ref**: ADR-233, SDD Contract Tables B, C.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/atomic-accept-confirm.integration.test.ts`):
     - Write failing tests for:

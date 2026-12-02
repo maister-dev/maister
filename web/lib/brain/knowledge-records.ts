@@ -203,6 +203,11 @@ export async function readKnowledgeRecord(
   ];
 
   const fresh = row.freshness as KnowledgeRecordDto["freshness"];
+  const freshnessOverride = (
+    await tx.execute(
+      sql`SELECT state FROM brain_freshness_overrides WHERE record_id=${selector.recordId} AND record_revision=${revision} ORDER BY override_sequence DESC LIMIT 1`,
+    )
+  ).rows[0];
   const parsed = knowledgeRecordSchema.safeParse({
     id: row.id,
     owner: knowledgeOwner(row),
@@ -220,6 +225,9 @@ export async function readKnowledgeRecord(
     attribution: row.attribution,
     freshness: {
       ...fresh,
+      ...(typeof freshnessOverride?.state === "string"
+        ? { state: freshnessOverride.state }
+        : {}),
       observedAt: knowledgeTimestamp(fresh.observedAt),
       sourceAt: knowledgeTimestamp(fresh.sourceAt),
       capturedAt: knowledgeTimestamp(fresh.capturedAt),
@@ -387,6 +395,7 @@ function retainedLimitations(
     );
   if (
     provenance !== "submitted" &&
+    provenance !== "human_direct" &&
     provenance !== "legacy_migration" &&
     provenance !== "legacy_writer"
   )

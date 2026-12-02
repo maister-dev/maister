@@ -54,6 +54,7 @@ import {
 } from "./knowledge-witnesses";
 import { evidenceSummary } from "./knowledge-records";
 import { resolveKnowledgeRecordCapture } from "./knowledge-record-capture";
+import { knowledgeRecordGrant } from "./knowledge-record-grant";
 
 import { ownerSchema } from "@/lib/company/types";
 import { postgresTextSchema } from "@/lib/text-schema";
@@ -131,6 +132,7 @@ async function readProposal(
   proposal: KnowledgeProposalView;
   access: KnowledgeAccessWalk;
   canReview: boolean;
+  canAcceptAndConfirm: boolean;
 }> {
   const actor = await resolveKnowledgePrincipal(
     tx,
@@ -302,7 +304,51 @@ async function readProposal(
       "Retained proposal does not match its explicit read projection",
     );
 
-  return { proposal: value.data, access, canReview: row.can_review === true };
+  const canReview = row.can_review === true;
+  const hasAvailableSupport = value.data.evidence.some(
+    (entry) =>
+      entry.relation === "supports" &&
+      "witness" in entry &&
+      entry.witness.availability === "available",
+  );
+  let canAcceptAndConfirm = false;
+
+  if (canReview && actor.kind === "user" && hasAvailableSupport) {
+    try {
+      const confirmAuth = await authorizeKnowledge(
+        tx,
+        proposalInspectionCredential(principal),
+        owner,
+        "knowledge:confirm",
+      );
+
+      if (confirmAuth.actor.kind === "user") {
+        if (
+          row.kind === "knowledge_correct" &&
+          typeof row.target_record_id === "string"
+        ) {
+          const [targetGrant] = (
+            await tx.execute(
+              sql`SELECT (visibility = 'owner_grants' OR ${knowledgeRecordGrant(sql`id`, confirmAuth.actor, "knowledge:confirm")}) AS allowed FROM brain_items WHERE id=${row.target_record_id} FOR SHARE`,
+            )
+          ).rows;
+
+          canAcceptAndConfirm = targetGrant?.allowed === true;
+        } else {
+          canAcceptAndConfirm = true;
+        }
+      }
+    } catch (error) {
+      if (!isMaisterError(error) || error.code !== "UNAUTHORIZED") throw error;
+    }
+  }
+
+  return {
+    proposal: value.data,
+    access,
+    canReview,
+    canAcceptAndConfirm,
+  };
 }
 
 export async function inspectKnowledgeProposal(
@@ -310,7 +356,11 @@ export async function inspectKnowledgeProposal(
   principal: KnowledgePrincipal,
   proposalId: string,
   options?: Readonly<{ historyRead: true }>,
-): Promise<{ proposal: KnowledgeProposalView; canReview: boolean }> {
+): Promise<{
+  proposal: KnowledgeProposalView;
+  canReview: boolean;
+  canAcceptAndConfirm: boolean;
+}> {
   if (!identity.safeParse(proposalId).success)
     throw new MaisterError("CONFIG", "Invalid knowledge proposal identity");
   try {
@@ -344,7 +394,11 @@ export async function inspectKnowledgeProposal(
         "knowledge proposal disclosed",
       );
 
-      return { proposal: result.proposal, canReview: result.canReview };
+      return {
+        proposal: result.proposal,
+        canReview: result.canReview,
+        canAcceptAndConfirm: result.canAcceptAndConfirm,
+      };
     });
   } catch (error) {
     throw redactQueryError(error);

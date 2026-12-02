@@ -1977,6 +1977,34 @@
         "maxLength": 128,
         "pattern": "^[A-Za-z0-9._:-]+$"
       },
+      "acceptAndConfirm": {
+        "type": "boolean"
+      },
+      "confirmWitnessIds": {
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+        }
+      },
+      "confirmReason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "allOf": [
+          {
+            "type": "string",
+            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+          },
+          {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        ]
+      },
       "proposalId": {
         "type": "string",
         "minLength": 1,

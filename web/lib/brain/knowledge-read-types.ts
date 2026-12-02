@@ -152,6 +152,13 @@ export const knowledgeRecordSchema = z
     updatedAt: z.string().datetime(),
   })
   .strict();
+export const knowledgeSnippetSegmentSchema = z
+  .object({
+    text: z.string(),
+    match: z.boolean(),
+  })
+  .strict();
+
 export const knowledgeSummarySchema = knowledgeRecordSchema
   .pick({
     id: true,
@@ -170,6 +177,7 @@ export const knowledgeSummarySchema = knowledgeRecordSchema
     assertionTruncated: z.boolean(),
     confirmationState: z.enum(["unconfirmed", "confirmed", "revoked"]),
     freshnessState: z.enum(["current", "stale", "unknown"]),
+    snippet: z.array(knowledgeSnippetSegmentSchema).optional(),
   })
   .strict();
 export const knowledgeSearchSchema = z
