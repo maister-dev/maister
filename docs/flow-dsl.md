@@ -13,6 +13,10 @@ store invalid draft YAML while an author is working, but publish/export/install
 requires the manifest and graph validation described in this document. Authoring
 does not run `setup.sh`, scripts, agents, or hooks.
 
+### Media forms (Designed)
+
+A package using a Structured Ask v2 declaration will require engine 3.17.0 and admission for its declared media bindings. Named outputs resolve to a sealed attachment before the form opens. A file answer becomes a canonical attachment ID in the native output. A declared and authorized consumer gets the verified file. The advertised engine is still 3.16.0. [Media question contract](system-analytics/media-questions.md)
+
 ### Structured Ask forms
 
 A `form` node can use a version 1 Structured Ask document in

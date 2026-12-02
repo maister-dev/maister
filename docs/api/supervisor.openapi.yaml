@@ -3651,7 +3651,465 @@ paths:
                   reason: host_unavailable
       x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/ChangePreviewQuery
 
+  /v1/workspaces/{id}/attachment-captures:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    post:
+      summary: Seal authorized worktree capture
+      description: Designed in ADR-233. The manager sends an assignment-fenced command. Capture exactly
+        the selected witness or return stale_witness.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - commandId
+                - runId
+                - assignmentId
+                - assignmentEpoch
+                - payload
+              properties:
+                commandId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                runId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                assignmentId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                assignmentEpoch:
+                  type: integer
+                  minimum: 1
+                payload:
+                  type: object
+                  additionalProperties: false
+                  required:
+                    - intentKey
+                    - workspaceGeneration
+                    - witness
+                    - path
+                    - side
+                  properties:
+                    intentKey:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    workspaceGeneration:
+                      type: integer
+                      minimum: 1
+                    witness:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    path:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    side:
+                      type: string
+                      enum:
+                        - base
+                        - index
+                        - worktree
+      responses:
+        "200":
+          description: Fenced capture receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - objectId
+                  - generation
+                  - sha256
+                  - byteSize
+                properties:
+                  objectId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  generation:
+                    type: integer
+                    minimum: 1
+                  sha256:
+                    type: string
+                    pattern: ^[a-f0-9]{64}$
+                  byteSize:
+                    type: integer
+                    minimum: 0
+        "202":
+          description: Accepted. Reconcile using the durable status resource.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "413":
+          $ref: "#/components/responses/R3MediaError413"
+        "422":
+          $ref: "#/components/responses/R3MediaError422"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+
 components:
+  responses:
+    R3MediaError400:
+      description: malformed
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: malformed
+    R3MediaError401:
+      description: unauthenticated
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: unauthenticated
+    R3MediaError403:
+      description: operation_denied
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: operation_denied
+    R3MediaError404:
+      description: not_found
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: NOT_FOUND
+            message: Media operation refused
+            details:
+              reason: not_found
+    R3MediaError409:
+      description: intent_conflict
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: intent_conflict
+    R3MediaError413:
+      description: too_large
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: too_large
+    R3MediaError422:
+      description: invalid_media
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: invalid_media
+    R3MediaError503:
+      description: host_unavailable
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: host_unavailable
   parameters:
     RuntimeObjectId:
       name: objectId

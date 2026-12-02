@@ -1,0 +1,136 @@
+# Media questions
+
+**Status:** Designed. Release gates and primary evidence are tracked in [R3 traceability](r3-files-media-traceability.md).
+
+## Purpose
+
+A Structured Ask v2 declaration can point to a source, display immutable author material and request a file from a person. Each native HITL owner still controls first acceptance and continuation.
+
+## Domain entities
+
+- **Declaration revision** pins the unprojected grammar for draft identity.
+- **Use, stage and draft** associate a field with an immutable file and its responder. See the [designed data model](../db/media-domain.md).
+- **Acceptance and delivery** reuse the native [HITL request and receipts](../db/hitl-domain.md).
+
+## State machine
+
+A question opens after admission and any native checkpoint. First acceptance commits the canonical answer, provenance, use and delivery intent. The winning answer remains accepted while dispatch is pending. A receipt for the intended attempt, prompt or declared downstream consumer settles delivery. A native terminal refusal retains the accepted decision.
+
+## Process flows
+
+The owner admits the declaration and its source pins. The reviewer can reserve, upload, reopen or abandon one field draft. First acceptance claims all selected seals in one transaction. The consumer gets the canonical answer and can read the local materialization after digest verification.
+
+### F declaration and answer
+
+A scoped producer publishes this declaration. The package form uses the inner `schema` document and a new engine floor.
+
+```json
+{
+  "requestKey": "checkout-review-1",
+  "question": "Can we ship the checkout screen?",
+  "schema": {
+    "kind": "structured_ask",
+    "version": 2,
+    "contextRefs": [{"kind":"task","key":"SHOP-42"}],
+    "sections": [{
+      "title": "Checkout",
+      "questions": [
+        {
+          "id": "approve", "type": "boolean", "label": "Ship this layout?", "required": true,
+          "contextRefs": [{"kind":"hunk","path":"src/checkout.tsx","startLine":41,"endLine":56}],
+          "attachments": [{"kind":"run_attachment","attachmentId":"att_checkout_png"}]
+        },
+        {"id":"correction","type":"image","label":"Attach a corrected layout","required":false}
+      ]
+    }]
+  }
+}
+```
+
+After staging an image, the browser submits the following Run envelope. The native owner stores canonical `response` and the separate note. Omitting `correction` entirely is valid. The same `{attachmentId}` value works for a generic `file` field such as a JSON example.
+
+```json
+{"response":{"answers":{"approve":false,"correction":{"attachmentId":"att_reply_png"}}},"additionalNote":"Use the wider button."}
+```
+
+This authorized Run transcript projection shows the accepted answer while delivery is pending. The proposed `attachmentDetails` map supplies display metadata for readable answers. The native delivery receipt later clears `pendingDelivery`.
+
+```json
+{
+  "id":"ask_42", "prompt":"Can we ship the checkout screen?",
+  "schema":{"kind":"structured_ask","version":2,"contextRefs":[{"kind":"task","key":"SHOP-42"}],"sections":[{"title":"Checkout","questions":[{"id":"approve","type":"boolean","label":"Ship this layout?","required":true,"contextRefs":[{"kind":"hunk","path":"src/checkout.tsx","startLine":41,"endLine":56}],"attachments":[{"kind":"run_attachment","attachmentId":"att_checkout_png"}]},{"id":"correction","type":"image","label":"Attach a corrected layout","required":false}]}]},
+  "closed":false, "pendingDelivery":true,
+  "answer":{
+    "response":{"answers":{"approve":false,"correction":{"attachmentId":"att_reply_png"}}},
+    "note":"Use the wider button.",
+    "attribution":{"version":1,"answeredVia":"session","ownerUserId":"user_17"},
+    "attachmentDetails":{"correction":{"name":"checkout-corrected.png","mediaType":"image/png","sizeBytes":73108}}
+  }
+}
+```
+
+Before projecting history, recheck source and owner access. Withhold restricted attachment IDs, labels, declarations' attachment entries and preview metadata together. The same source-aware projection supplies the separate Human Decisions row, preserving its existing responder, step, acceptance/closure timestamps and cursor. A delivery retry reads the owner's accepted record. Replay never depends on reconstructing the submitted payload from this display view. Existing v1 and legacy forms keep their grammar and behavior. Advertise v2 only for supported owner/channel combinations. A legacy reader gets a supported browser entry point or an explicit version refusal. Verify a real runner can read a known value from the delivered file. Image interpretation additionally requires a successful visual check on the named adapter and model. [Ask envelopes](../../web/lib/services/agent-question-contract.ts) · [Transcript projection](../../web/lib/runs/structured-ask-transcript.ts) · [Host resolution](../../supervisor/src/prompt-runtime-objects.ts)
+
+## Expectations
+
+- **MQ-01:** The advertised grammar round-trips each supported v1/v2 envelope; an incompatible package/owner/host refuses before opening a v2 request.
+- **MQ-02:** A field resolves its task, Brain revision, exact file or new-side hunk through the source owner. An unchanged tracked file opens its witnessed contents. An obsolete witness cannot open a different revision.
+- **MQ-03:** Reload recovers only the current stage for the same responder, request and field. Competing tabs use a versioned replacement so stale writes leave the current stage intact. Capacity is reserved before reading; over-budget streams, including bodies without a declared length, cannot create a seal.
+- **MQ-04:** First acceptance atomically binds the submitted seals and answer; optional omission succeeds. Concurrent answers and lost responses yield one accepted payload with the original responder.
+- **MQ-05:** Replaying the winning Scratch answer reaches the same continuation with the pinned file. A real runner returns a fact present only in those bytes. Native image capability separately requires a visual-only fact on that adapter/model.
+- **MQ-06:** A direct Flow ask resumes its exact attempt and prompt ordinal once, with a verified resource that the recipient can read after restart.
+- **MQ-07:** A package form stores the canonical ID under its native output. Only its declared downstream consumer receives a materialized file with the same digest.
+- **MQ-08:** Browser history projects the same accepted answer and actual delivery state in Inbox, Run and Human Decisions; after revocation protected identifiers, labels, counts, and preview bytes disappear under current authorization.
+- **MQ-09:** A task clarification delivers to the directed successor, triage recipient or original operational Run identified by the native trigger. A different Run cannot adopt its resources.
+- **MQ-10:** Specialist input attests the admitted assignment and input revision/digest; a competing revision cannot consume that file.
+- **MQ-11:** Private owners requeue the same Librarian card or the authorized next Space turn. Exercise each native owner with its actual recipient and prove a stale Space generation/context is refused. Enable each owner independently.
+- **MQ-12:** A personal client stages/reads only within its exact media grants and uses native answer authority. A browser-only decision rejects a new token answer while authorized replay preserves first attribution.
+
+## Edge cases
+
+- **EDGE-MQ-01:** Revocation or an epoch change between acceptance and dispatch withholds the transfer and records the native pending or terminal reason. The accepted answer survives.
+
+## Linked artifacts
+
+[Structured Ask v1](structured-ask.md) · [HITL](hitl.md) · [Scratch](scratch-runs.md) · [External operations](../api/external/operations.openapi.yaml) · [Web](../api/web.openapi.yaml) · [Traceability](r3-files-media-traceability.md) · [ADR-233](../decisions/adr-233.md)
+
+### Admission and version discovery
+
+The v2 envelope retains the v1 section and non-file question rules. It adds
+optional `contextRefs` and `attachments` to individual questions. Form-level
+`contextRefs` remain supported. The combined limit is 16 entries in all
+reference and attachment arrays. V2 keeps the existing 64 KiB declaration and
+32 KiB answer budgets, subject to lower native owner limits. Unknown keys,
+unknown versions, duplicate field IDs and unsupported types fail validation
+before the request opens. A `file` or `image` field has an explicit `required`
+flag and no default, suggestion or lookup. An answer is exactly
+`{"attachmentId":"…"}`; a missing optional field is valid and null is invalid.
+
+The author supplies `run_attachment` or `product_artifact_revision` selections
+with immutable IDs. A `workspace_file` reference has a repo-relative `path`
+and opens the recorded witness. A `file` reference retains patch navigation,
+and a `hunk` retains an ordered positive range on its pinned new side. Task,
+Brain and workspace selections are resolved under their native source grant.
+Omit protected entries before projection. For a reader who can still view the
+source, a stale witness returns `409 stale_witness` and supplies no substitute.
+
+Web computes the available grammar from the producer, native owner, adapter,
+assigned host and consumer. Advertise supported versions explicitly with the
+owner's producer discovery. A v1-only client receives v1 declarations or the
+native unsupported-version refusal with a browser entry point when available.
+Never coerce a v2 answer into the v1 grammar. Package validation requires
+`compat.engine_min >= 3.17.0` and an explicit recipient binding for a file input.
+The first delivery supports project Scratch, direct project Flow node asks and
+declared project Flow forms. Additional owners have separate release gates.
+
+### Integration vectors
+
+| Scenario | Expected outcome |
+| --- | --- |
+| Valid v2 choice with an omitted optional image | One answer, no upload claim, ordinary continuation. |
+| Valid v2 choice with an active sealed draft | One winning answer claims the exact seal and queues the fenced delivery. |
+| V2 on a v1-only owner or host | Unsupported-version refusal before writing a request or suspending the agent. |
+| Unknown key, duplicate field, missing required upload, null, or stale stage | Validation or sealed-stage conflict. Leave the request open and create no claims or continuation. |
+| Another responder's upload, foreign source or withdrawn source grant | Hide the protected object and save no new answer. |
+| Winning client loses response and retries | Return the authorized native accepted receipt without changing attribution or issuing a second continuation. |
+| Owner accepted the answer and delivery stops | Preserve accepted history and show pending delivery or the terminal native reason. |

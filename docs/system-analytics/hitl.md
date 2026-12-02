@@ -1744,3 +1744,7 @@ lock. Gate chat remains attached to the parent and never resolves a child.
   `web/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route.ts`,
   `mcp/src/tools.ts`.
 - SDD: [`../../.ai-factory/specs/feature-user-access-tokens.md`](../../.ai-factory/specs/feature-user-access-tokens.md).
+
+## Media questions
+
+Media claims participate in first acceptance and are delivered by the native owner. A separate consumer receipt establishes delivery. This extension is Designed. [Media question contract](media-questions.md)

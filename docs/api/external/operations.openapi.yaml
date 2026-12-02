@@ -267,6 +267,7 @@ paths:
                     - { $ref: "#/components/schemas/StructuredAsk" }
   /api/v1/ext/flow-node/human-asks:
     post:
+      x-adr-233-designed-example: {"requestKey":"checkout-1","question":"Ship this layout?","schema":{"kind":"structured_ask","version":2,"sections":[{"title":"Checkout","questions":[{"id":"correction","type":"image","label":"Attach a correction","required":false}]}]}}
       operationId: createFlowAttemptQuestion
       summary: Request human input for the current appointed Flow node
       description: >-
@@ -10530,6 +10531,7 @@ paths:
                   reason: host_unavailable
   /api/v1/ext/scratch/human-asks:
     post:
+      x-adr-233-designed-example: {"requestKey":"checkout-1","question":"Ship this layout?","schema":{"kind":"structured_ask","version":2,"sections":[{"title":"Checkout","questions":[{"id":"correction","type":"image","label":"Attach a correction","required":false}]}]}}
       operationId: extCreateScratchHumanAsk
       summary: Ask from the credential-bound Scratch prompt
       security:
@@ -10671,6 +10673,266 @@ paths:
                 message: host unavailable
                 details:
                   reason: host_unavailable
+
+  /api/v1/ext/runs/{runId}/attachments:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    post:
+      summary: Publish Run material
+      description: Designed in ADR-233. Only the originating Run-bound producer with
+        run_attachment:publish can publish.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - intentKey
+                - name
+                - source
+              properties:
+                intentKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                source:
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - kind
+                        - name
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - named_output
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - kind
+                        - workspaceId
+                        - witness
+                        - path
+                        - side
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - workspace_capture
+                        workspaceId:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                        witness:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                        path:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                        side:
+                          type: string
+                          enum:
+                            - base
+                            - index
+                            - worktree
+            example:
+              intentKey: output-1
+              name: Checkout
+              source:
+                kind: named_output
+                name: checkout_screen
+      responses:
+        "200":
+          description: Immutable publication or exact replay.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "201":
+          description: Immutable publication or exact replay.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "202":
+          description: Accepted. Reconcile using the durable status resource.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/v1/ext/runs/{runId}/attachments/intents/{intentKey}:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: intentKey
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    get:
+      summary: Read the producer publication intent
+      description: Designed in ADR-233. Current native owner and original source authority apply.
+      responses:
+        "200":
+          description: Immutable publication or exact replay.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "202":
+          description: Accepted. Reconcile using the durable status resource.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
 
 components:
   securitySchemes:
@@ -10825,6 +11087,240 @@ components:
         type: string
         enum: ["true"]
   responses:
+    R3MediaError400:
+      description: malformed
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: malformed
+    R3MediaError401:
+      description: unauthenticated
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: unauthenticated
+    R3MediaError403:
+      description: operation_denied
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: operation_denied
+    R3MediaError404:
+      description: not_found
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: NOT_FOUND
+            message: Media operation refused
+            details:
+              reason: not_found
+    R3MediaError409:
+      description: intent_conflict
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: intent_conflict
+    R3MediaError503:
+      description: host_unavailable
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: host_unavailable
     AgentVault401:
       description: Active authentication required.
       headers:

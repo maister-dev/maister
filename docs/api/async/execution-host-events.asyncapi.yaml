@@ -53,6 +53,8 @@ servers:
     protocol: http
     description: Default single-host loopback supervisor; no remote enrollment or relay is required.
 defaultContentType: application/json
+x-adr-233-designed-media: The existing runtime_object.available and runtime_object.state events will carry the verified generation for a media publication. Web will associate the matching seal with the fenced publication intent.
+
 channels:
   /runtime-events:
     bindings:

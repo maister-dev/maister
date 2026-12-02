@@ -41,3 +41,7 @@ Open a Space from the Conversations rail to see shared conversations and active 
 - [Presentation decision](../../decisions/adr-226.md)
 - [Product scope](../../system-analytics/product-workspace.md)
 - [Multi-project Spaces screen](multi-project-spaces.md)
+
+## Media review (Designed)
+
+The shared viewer opens the exact authorized Product revision without moving element feedback to a successor. Standalone HTML keeps its existing sandbox and size limits. [Media screen behavior and acceptance](../../system-analytics/media-review.md)

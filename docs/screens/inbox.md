@@ -449,3 +449,7 @@ Open a proposal to inspect its pending diff or evidence. Select eligible rows
 and accept or reject them together. Knowledge decisions require a reason.
 Each row commits independently and displays its own outcome. The project
 Brain, Knowledge proposals and agent Memory screens link to the group.
+
+## Media review (Designed)
+
+Recover the signed-in reviewer’s draft when opening the same question in Run. Show context links and attachment cards only after source authorization. Use the shared card for picker, drop, paste, removal and retry. [Media screen behavior and acceptance](../system-analytics/media-questions.md)

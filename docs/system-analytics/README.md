@@ -22,6 +22,12 @@ One row per file — this table is the **canonical index** of the folder
 
 | Domain | File | What it covers |
 | ------ | ---- | -------------- |
+| Media questions | [`media-questions.md`](media-questions.md) | Designed. A Structured Ask v2 declaration can point to a source, display immutable author material and request a file from a person. Each native HITL owner still controls first acceptance and continuation. |
+| Media publications | [`media-publications.md`](media-publications.md) | Designed. A publication ties a source, producer and verified byte generation to an immutable ID. The selected supervisor owns writes to its persistent object volume. Shared storage later adds a verified read location. |
+| Visual file review | [`media-review.md`](media-review.md) | Designed. Reviewers open an authorized representation of an exact file generation in Run, Inbox, Changes, Artifacts or Product. Feedback and Flow evidence have separate native write paths. |
+| Preview environments | [`preview-environments.md`](preview-environments.md) | Designed. MAIster displays a static document, sealed application bundle or reviewed live application with isolation appropriate to its content and lifecycle. |
+| R3 traceability | [`r3-files-media-traceability.md`](r3-files-media-traceability.md) | Release requirements, implementation tasks and primary tests. |
+
 | Product workspace | [`product-workspace.md`](product-workspace.md) | Implemented. Account mode, project conversations, work overview and reviewed material. |
 | Multi-project Spaces | [`multi-project-spaces.md`](multi-project-spaces.md) | Implemented ([ADR-229](../decisions/adr-229.md), [ADR-230](../decisions/adr-230.md)): Space aggregate, membership, orphan recovery, confirmation, review and T03 qualification contract. |
 | Space discussions | [`space-discussions.md`](space-discussions.md) | Implemented ([ADR-229](../decisions/adr-229.md)): unbound/bound discussions, bind CAS, scoped `space_librarian` turns, source disclosure, proposal drafts and pointer-only SSE. |

@@ -334,3 +334,7 @@ Results and checks is the primary evidence view. The provenance graph remains av
 Results show every effective blocker, including a gate recorded before a newer
 check in the same slot. An artifact preview shows up to 64 KiB. When clipped it
 shows plain text, an explicit truncation label and the original download link.
+
+## Media review (Designed)
+
+Changes opens the witnessed before and after sides with fit and actual-size controls. Artifacts opens the verified published revision on demand. Keep original download available under current source access. [Media screen behavior and acceptance](../../system-analytics/media-review.md)

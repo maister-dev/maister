@@ -16,6 +16,13 @@ import {
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
 
+test("the R3 specification maps all four media domains and their implementation tasks", () => {
+  const group = COVERAGE_GROUPS["r3-files-media"];
+  assert.ok(group, "R3 must be registered in the coverage command");
+  const result = checkGroupCoverage(group);
+  assert.deepEqual(result.failures, []);
+});
+
 test("CT-CBX-05 qualification migration units resolve to their actual journal tags", () => {
   const manifest = readFileSync(
     join(

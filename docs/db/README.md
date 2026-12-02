@@ -29,6 +29,7 @@ migration that adds, replaces or drops a function or trigger, regenerate with
 
 | File | Scope |
 | ---- | ----- |
+| [media-domain.md](media-domain.md) | Designed. Publication seals, staged uploads and retention. |
 | [`task-launch-domain.md`](task-launch-domain.md) | Designed: immutable launch intents, ordinary reservations and preparation ownership. |
 | [`agent-activity-domain.md`](agent-activity-domain.md) | Designed: frozen history, incidents, trigger attempts and retry ownership. |
 | [`task-qualification-domain.md`](task-qualification-domain.md) | Designed: qualification inputs, immutable assessments and delivery admission. |

@@ -30,6 +30,15 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "r3-files-media": {
+    label: "R3 files and media",
+    planPath: ".ai-factory/plans/feature-r3-files-media-visual-review.md",
+    documents: ["media-questions.md", "media-publications.md", "media-review.md", "preview-environments.md"],
+    prefixes: ["MQ", "MP", "MRV", "PVE"],
+    matrixPath: "docs/system-analytics/r3-files-media-traceability.md",
+    implementationPhases: /^T(?:0[4-9]|[12]\d|3[0-5])$/,
+    testRoots: ["web", "supervisor", "mcp", "scripts"],
+  },
   "oidc-federation": {
     label: "OIDC and OAuth2 federation",
     planPath: ".ai-factory/plans/oidc_provider_support_plan.md",
