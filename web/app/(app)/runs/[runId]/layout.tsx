@@ -2080,6 +2080,15 @@ export default async function RunDetailLayout({
             {waitId ? (
               <RunWaitCard key={waitId} runId={detail.runId} waitId={waitId} />
             ) : null}
+            {detail.projectId && canReadRepoFiles ? (
+              <Link
+                className="text-sm font-medium text-accent underline underline-offset-2"
+                href={`/work/runs/${encodeURIComponent(runId)}/decisions`}
+                prefetch={false}
+              >
+                {t("humanDecisionHistory.title")}
+              </Link>
+            ) : null}
             {detail.projectId ? (
               <RunAutonomousDecisions
                 canAct={canAct}

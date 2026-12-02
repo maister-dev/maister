@@ -71,6 +71,7 @@ for (const locale of ["en", "ru"] as const) {
     page,
     request,
     baseURL,
+    browser,
   }) => {
     test.setTimeout(90_000);
     const fixtures = loadFixtures();
@@ -430,6 +431,102 @@ for (const locale of ["en", "ru"] as const) {
       await expect(
         answered.locator("dd").getByText("Roll out").first(),
       ).toBeVisible();
+
+      if (locale === "en") {
+        const reviewer = fixtures.users.member;
+        const reviewPrompt = "Approve the next rollout stage?";
+
+        await withE2EDb((pool) =>
+          pool.query(
+            `INSERT INTO hitl_requests
+             (id,run_id,step_id,kind,prompt,schema,response,decision,created_at,
+              responded_at,answer_attribution,additional_note)
+             SELECT gen_random_uuid()::text,$1,'review','human',
+                    CASE WHEN n = 0 THEN $2 ELSE 'Previous review ' || n END,
+                    '{"review":true}','{"decision":"approve"}','approve',
+                    now() - n * interval '1 day',now() - n * interval '1 day',$3,
+                    CASE WHEN n = 0 THEN 'Proceed with the rollout.' END
+             FROM generate_series(0,11) AS n`,
+            [
+              runId,
+              reviewPrompt,
+              JSON.stringify({
+                version: 1,
+                answeredVia: "session",
+                ownerUserId: reviewer.id,
+              }),
+            ],
+          ),
+        );
+        await page.goto(`/runs/${runId}?node=implement&inspector=open`);
+        const inspector = page
+          .getByTestId("run-shell-inspector")
+          .filter({ visible: true });
+        const decisionsLink = inspector.getByRole("link", {
+          name: "Human decisions",
+        });
+
+        await expect(decisionsLink).toBeVisible();
+        await decisionsLink.click();
+        await expect(page).toHaveURL(`/work/runs/${runId}/decisions`);
+        const history = page.getByRole("main").filter({ visible: true });
+        const tokenAnswer = history.getByTestId("structured-ask-answered");
+
+        await expect(tokenAnswer).toContainText(
+          `Answered by ${fixtures.users.admin.name}`,
+        );
+        await expect(tokenAnswer).toContainText("via API token");
+        await expect(tokenAnswer).toContainText(note);
+        await tokenAnswer.locator("summary").click();
+        await expect(
+          tokenAnswer.locator("dd").getByText(taskTitle, { exact: true }),
+        ).toBeVisible();
+
+        const review = history
+          .getByRole("article")
+          .filter({ hasText: reviewPrompt });
+
+        await expect(review).toContainText("Approve");
+        await expect(review).toContainText(`Answered by ${reviewer.name}`);
+        await expect(review).toContainText("Proceed with the rollout.");
+        await expect(review.getByText("via API token")).toHaveCount(0);
+        await expect(
+          history.getByText("Previous review 11", { exact: true }),
+        ).toHaveCount(0);
+        await history.getByRole("link", { name: "Older decisions" }).click();
+        await expect(
+          history.getByText("Previous review 11", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          history.getByText("Previous review 10", { exact: true }),
+        ).toHaveCount(0);
+
+        const viewer = await browser.newContext({
+          storageState: { cookies: [], origins: [] },
+        });
+
+        try {
+          const viewerPage = await viewer.newPage();
+          const { viewerEmail, viewerPassword } = fixtures.byKey.m22;
+
+          await viewerPage.goto(`${origin}/login`);
+          await viewerPage.locator('input[name="email"]').fill(viewerEmail);
+          await viewerPage
+            .locator('input[name="password"]')
+            .fill(viewerPassword);
+          await viewerPage.locator('form button[type="submit"]').click();
+          await viewerPage.waitForURL(
+            (url) => !url.pathname.startsWith("/login"),
+          );
+          await viewerPage.goto(`${origin}/work/runs/${runId}/decisions`);
+          await expect(
+            viewerPage.getByRole("heading", { name: "Human decisions" }),
+          ).toHaveCount(0);
+          await expect(viewerPage.getByText(reviewPrompt)).toHaveCount(0);
+        } finally {
+          await viewer.close();
+        }
+      }
     } finally {
       await withE2EDb(async (pool) => {
         await pool.query("DELETE FROM runs WHERE id=$1", [runId]);

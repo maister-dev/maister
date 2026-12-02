@@ -3057,6 +3057,19 @@
     "closeAndSync": "Close & sync from upstream"
   },
   "run": {
+    "humanDecisionHistory": {
+      "title": "Human decisions",
+      "empty": "No attributed decisions have been recorded for this Run.",
+      "asked": "Asked",
+      "accepted": "Answer accepted",
+      "closed": "Request closed",
+      "step": "Step {name}",
+      "takeover": "Take over",
+      "reworkTarget": "Rework target: {name}",
+      "newest": "Newest decisions",
+      "older": "Older decisions",
+      "cursorUnavailable": "This page is unavailable. Start from the newest decisions."
+    },
     "originalInput": {
       "title": "Original delegated input",
       "origin": "Originating execution",
