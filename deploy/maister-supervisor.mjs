@@ -312,12 +312,17 @@ async function main() {
     connectorCommand(["enroll", ...args]);
     return;
   }
-  if (command === "set-slots" || command === "pause" || command === "resume") {
+  if (
+    command === "rotate" ||
+    command === "set-slots" ||
+    command === "pause" ||
+    command === "resume"
+  ) {
     connectorCommand([command, ...args]);
     return;
   }
   throw new Error(
-    "Usage: maister-supervisor install-service|enroll|service|status|pause|resume|set-slots",
+    "Usage: maister-supervisor install-service|enroll|rotate|service|status|pause|resume|set-slots",
   );
 }
 

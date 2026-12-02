@@ -12,11 +12,26 @@ export const credentialShape = z.strictObject({
   credentialId: z.string().min(1).max(128),
   credentialGeneration: z.string().regex(/^[1-9][0-9]{0,18}$/u),
 });
+export const pendingRotationShape = z.strictObject({
+  kind: z.literal("pending"),
+  attemptId: z.uuid(),
+  credentialId: z.string().min(1).max(128),
+  credentialGeneration: z.string().regex(/^[1-9][0-9]{0,18}$/u),
+  expiresAt: z.iso.datetime(),
+});
 
 const stateShape = z.strictObject({
   version: z.literal(1),
   slots: slotCount,
   paused: z.boolean(),
+  rotation: z
+    .strictObject({
+      attemptId: z.uuid(),
+      publicKey: z.string().regex(/^[A-Za-z0-9_-]{59}$/u),
+      privateKey: z.string().regex(/^[A-Za-z0-9_-]{64}$/u),
+      pending: pendingRotationShape.optional(),
+    })
+    .optional(),
   enrollment: z
     .strictObject({
       origin: z.string().url(),

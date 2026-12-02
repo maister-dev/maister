@@ -22,6 +22,8 @@ An enrollment challenge expires after 60 seconds and binds one attempt at the co
 
 Revocation locks the enrolled host revision, revokes active and pending keys, closes the persisted delivery lease, and emits a Postgres notification on commit. The host row and the closed lease retain their identities and last observation. Assignments and accepted work remain available for reconciliation. Gateway closure and transfer admission must also fence against the committed credential state.
 
+Rotation accepts a successor generated and stored under the connector UID. The predecessor signs the begin request. The successor signs confirmation within five minutes. Confirmation atomically activates the successor, revokes the predecessor and fences its delivery lease. Fresh proof with the same successor recovers a lost confirmation. If the pending successor expires before activation, the predecessor remains active and a new attempt can start.
+
 ## Process flows
 
 The headless installer verifies the release, installs the workload account, service and MCP façade, and stores the key outside the immutable artifact. Web commits the redemption and host together after proof of possession. An active project administrator can approve an offered host and credential-free source. Host-local checks under the workload UID verify Git and the named runner. Web revokes active sessions and transfer tickets on credential revoke and preserves receipts already accepted.

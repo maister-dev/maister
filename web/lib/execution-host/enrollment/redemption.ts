@@ -2,21 +2,16 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import {
-  createHash,
-  createPublicKey,
-  randomBytes,
-  randomUUID,
-  timingSafeEqual,
-  verify,
-} from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual, verify } from "node:crypto";
 
 import { and, count, eq, lte } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import {
+  decodeMachinePublicKey,
   enrollmentProofBytes,
+  machineProofActions,
   parseEnrollmentInvitation,
 } from "../../../../runtime/execution-host-enrollment";
 import { isUniqueViolation } from "@/lib/db/pg-error";
@@ -41,11 +36,10 @@ const log = pino({ name: "execution-host-redemption" });
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const challengeLifetimeMs = 60_000;
 const maxOutstandingChallenges = 1_024;
-const ed25519SpkiPrefix = Buffer.from("302a300506032b6570032100", "hex");
 
 export const enrollmentChallengeInput = z.strictObject({
   instanceId: identifier,
-  action: z.literal("enroll"),
+  action: z.enum(["enroll", ...machineProofActions]),
   attemptId: identifier,
 });
 
@@ -155,20 +149,17 @@ function identityConflict(): EnrollmentProblem {
 }
 
 function decodeProofKey(input: Proof) {
-  const der = Buffer.from(input.publicKey, "base64url");
+  const publicKey = decodeMachinePublicKey(input.publicKey);
   const signature = Buffer.from(input.signature, "base64url");
   if (
-    der.length !== ed25519SpkiPrefix.length + 32 ||
-    !der.subarray(0, ed25519SpkiPrefix.length).equals(ed25519SpkiPrefix) ||
-    der.toString("base64url") !== input.publicKey ||
+    !publicKey ||
     signature.length !== 64 ||
     signature.toString("base64url") !== input.signature
   )
     throw invalidProof();
   return {
-    key: createPublicKey({ key: der, format: "der", type: "spki" }),
+    ...publicKey,
     signature,
-    keyFingerprint: createHash("sha256").update(der).digest("hex"),
   };
 }
 

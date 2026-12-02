@@ -17,9 +17,36 @@ import { MaisterError } from "@/lib/errors";
 
 import { databaseNow, lockInvitationPrincipals } from "./invitations";
 
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export const HOST_CREDENTIAL_FENCE_CHANNEL =
   "execution_host_credential_changed";
 const log = pino({ name: "execution-host-revoke" });
+
+export async function fenceHostDelivery(
+  tx: Transaction,
+  hostId: string,
+  revision: bigint,
+  now: Date,
+  reason: "credential_revoked" | "credential_rotated",
+): Promise<void> {
+  await tx
+    .update(executionHostDelivery)
+    .set({ closedAt: now })
+    .where(
+      and(
+        eq(executionHostDelivery.hostId, hostId),
+        isNull(executionHostDelivery.closedAt),
+      ),
+    );
+  const payload = JSON.stringify({
+    hostId,
+    revision: revision.toString(),
+    reason,
+  });
+  await tx.execute(
+    sql`SELECT pg_notify(${HOST_CREDENTIAL_FENCE_CHANNEL}, ${payload})`,
+  );
+}
 
 export async function revokeHostCredential(
   db: Db,
@@ -71,15 +98,7 @@ export async function revokeHostCredential(
           isNull(executionHostCredentials.revokedAt),
         ),
       );
-    await tx
-      .update(executionHostDelivery)
-      .set({ closedAt: now })
-      .where(
-        and(
-          eq(executionHostDelivery.hostId, hostId),
-          isNull(executionHostDelivery.closedAt),
-        ),
-      );
+    await fenceHostDelivery(tx, hostId, revision, now, "credential_revoked");
     await tx
       .update(executionHosts)
       .set({
@@ -90,14 +109,6 @@ export async function revokeHostCredential(
       .where(eq(executionHosts.id, hostId));
 
     const revisionText = revision.toString();
-    const payload = JSON.stringify({
-      hostId,
-      revision: revisionText,
-      reason: "credential_revoked",
-    });
-    await tx.execute(
-      sql`SELECT pg_notify(${HOST_CREDENTIAL_FENCE_CHANNEL}, ${payload})`,
-    );
     return { changed: true, revision: revisionText };
   });
   if (result.changed)

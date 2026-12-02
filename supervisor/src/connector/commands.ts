@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { withSqliteFileLock } from "../sqlite-file-lock";
 
 import { enrollConnector } from "./enrollment";
+import { rotateConnectorCredential } from "./rotation";
 import {
   connectorDirectory,
   readConnectorState,
@@ -91,6 +92,14 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     output(credential);
     return;
   }
+  if (command === "rotate" && options.length === 0) {
+    const credential = await withSqliteFileLock(
+      join(directory, "connector"),
+      () => rotateConnectorCredential(directory),
+    );
+    output(credential);
+    return;
+  }
   if ((command === "pause" || command === "resume") && options.length === 0) {
     const paused = command === "pause";
     await withSqliteFileLock(join(directory, "connector"), async () => {
@@ -112,6 +121,6 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     return;
   }
   throw new Error(
-    "Usage: maister-supervisor enroll|status|pause|resume|set-slots",
+    "Usage: maister-supervisor enroll|rotate|status|pause|resume|set-slots",
   );
 }

@@ -172,6 +172,15 @@ paths:
     post:
       operationId: stageDHostRotate
       summary: Issue, confirm or recover successor credential
+      description: >
+        Use Authorization Bearer ehp1.<instanceId>.<hostId>.<credentialId>.<generation>
+        as a credential selector and supply a fresh Ed25519 signature over the
+        UTF-8 JSON array ["maister-execution-host-proof-v1",action,instanceId,
+        instanceOrigin,challengeId,nonce,attemptId,hostId,credentialId,generation,
+        payloadWitness]. The action is beginRotation, confirmRotation or
+        recoverRotation. The payload witness is the successor public key for
+        beginRotation and the empty string for the other two actions. Begin
+        uses the active predecessor. Confirm and recover use the successor.
       security:
         - MachineProof: []
       requestBody:
@@ -1695,6 +1704,7 @@ components:
             - kind
             - attemptId
             - credentialId
+            - credentialGeneration
             - expiresAt
           properties:
             kind:
@@ -1709,6 +1719,9 @@ components:
               type: string
               minLength: 1
               maxLength: 128
+            credentialGeneration:
+              type: string
+              pattern: ^[1-9][0-9]{0,18}$
             expiresAt:
               type: string
               format: date-time

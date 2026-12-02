@@ -1,7 +1,72 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 
 const inviteTokenPattern =
   /^eh1\.([0-9a-f-]{36})\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/u;
+
+export const machineProofActions = [
+  "authenticate",
+  "beginRotation",
+  "confirmRotation",
+  "recoverRotation",
+] as const;
+export type MachineProofAction = (typeof machineProofActions)[number];
+export type MachineCredentialScope = Readonly<{
+  instanceId: string;
+  hostId: string;
+  credentialId: string;
+  credentialGeneration: string;
+}>;
+
+export function machineProofAuthorization(
+  scope: MachineCredentialScope,
+): string {
+  return `Bearer ehp1.${scope.instanceId}.${scope.hostId}.${scope.credentialId}.${scope.credentialGeneration}`;
+}
+
+export function machineCredentialProofBytes(
+  scope: MachineCredentialScope,
+  proof: Readonly<{
+    action: MachineProofAction;
+    instanceOrigin: string;
+    challengeId: string;
+    nonce: string;
+    attemptId: string;
+    payloadWitness: string;
+  }>,
+): Buffer {
+  return Buffer.from(
+    JSON.stringify([
+      "maister-execution-host-proof-v1",
+      proof.action,
+      scope.instanceId,
+      proof.instanceOrigin,
+      proof.challengeId,
+      proof.nonce,
+      proof.attemptId,
+      scope.hostId,
+      scope.credentialId,
+      scope.credentialGeneration,
+      proof.payloadWitness,
+    ]),
+    "utf8",
+  );
+}
+
+const ed25519SpkiPrefix = Buffer.from("302a300506032b6570032100", "hex");
+
+export function decodeMachinePublicKey(publicKey: string) {
+  const der = Buffer.from(publicKey, "base64url");
+  if (
+    der.length !== ed25519SpkiPrefix.length + 32 ||
+    !der.subarray(0, ed25519SpkiPrefix.length).equals(ed25519SpkiPrefix) ||
+    der.toString("base64url") !== publicKey
+  )
+    return undefined;
+  return {
+    key: createPublicKey({ key: der, format: "der", type: "spki" }),
+    keyFingerprint: createHash("sha256").update(der).digest("hex"),
+  };
+}
 
 export function parseEnrollmentInvitation(invitation: string):
   | {

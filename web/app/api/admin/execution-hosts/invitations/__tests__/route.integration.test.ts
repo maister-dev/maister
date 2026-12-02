@@ -43,12 +43,14 @@ afterAll(async () => {
   await database?.stop();
 });
 
-it("recovers the headless HTTPS exchange across certificate refusal and a lost redemption reply", async () => {
+it("recovers headless enrollment and rotation across certificate refusal and lost HTTPS replies", async () => {
   const { POST: issue } = await import("../route");
   const { POST: challenge } =
     await import("@/app/api/execution-host/v1/challenge/route");
   const { POST: enroll } =
     await import("@/app/api/execution-host/v1/enroll/route");
+  const { POST: rotate } =
+    await import("@/app/api/execution-host/v1/credentials/rotate/route");
   const origin = "https://maister.example.test";
   vi.stubEnv("AUTH_URL", origin);
   actorId = randomUUID();
@@ -93,24 +95,44 @@ it("recovers the headless HTTPS exchange across certificate refusal and a lost r
     ]);
 
     const redemptionStatuses: number[] = [];
+    const confirmationStatuses: number[] = [];
     const tls = httpsServer(
       { cert: await readFile(certFile), key: await readFile(keyFile) },
       (request, response) => {
         void (async () => {
           const input: Buffer[] = [];
           for await (const chunk of request) input.push(Buffer.from(chunk));
+          const body = Buffer.concat(input).toString("utf8");
           const isEnrollment = request.url === "/api/execution-host/v1/enroll";
-          const handler = isEnrollment ? enroll : challenge;
+          const isRotation =
+            request.url === "/api/execution-host/v1/credentials/rotate";
+          const handler = isEnrollment
+            ? enroll
+            : isRotation
+              ? rotate
+              : challenge;
           const reply = await handler(
             new Request(origin + request.url, {
               method: "POST",
-              headers: { "content-type": "application/json" },
-              body: Buffer.concat(input).toString("utf8"),
+              headers: {
+                "content-type": "application/json",
+                ...(request.headers.authorization
+                  ? { authorization: request.headers.authorization }
+                  : {}),
+              },
+              body,
             }),
           );
           if (isEnrollment) {
             redemptionStatuses.push(reply.status);
             if (reply.status === 201) {
+              request.socket.destroy();
+              return;
+            }
+          }
+          if (isRotation && JSON.parse(body).kind === "confirm") {
+            confirmationStatuses.push(reply.status);
+            if (reply.ok && confirmationStatuses.length === 1) {
               request.socket.destroy();
               return;
             }
@@ -226,6 +248,15 @@ it("recovers the headless HTTPS exchange across certificate refusal and a lost r
     expect(active.enrollment.publicKey).toBe(
       JSON.parse(pending).enrollment.publicKey,
     );
+    const rotated = JSON.parse((await run(["rotate"], certFile)).stdout);
+    expect(rotated).toMatchObject({
+      hostId: receipt.hostId,
+      credentialGeneration: "2",
+    });
+    expect(confirmationStatuses).toEqual([200, 200]);
+    const rotatedState = await readFile(file, "utf8");
+    expect(rotatedState).not.toContain(active.enrollment.privateKey);
+    expect(JSON.parse(rotatedState).enrollment.credential).toEqual(rotated);
     await run(["pause"]);
     const status = (await run(["status"])).stdout;
     expect(status).not.toContain(active.enrollment.privateKey);
@@ -400,21 +431,138 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
      VALUES ($1,1,1,$2,'fixture-boot','fixture-gateway','httpsPoll',$3,$4,'fixture-key',now(),now()+interval '1 minute')`,
     [credential.hostId, randomUUID(), randomUUID(), "a".repeat(64)],
   );
+  const { POST: rotate } =
+    await import("@/app/api/execution-host/v1/credentials/rotate/route");
+  const renewal = generateKeyPairSync("ed25519");
+  const successorPublicKey = renewal.publicKey
+    .export({ type: "spki", format: "der" })
+    .toString("base64url");
+  const rotationAttemptId = randomUUID();
+  async function rotateWith(
+    kind: "begin" | "confirm" | "recover",
+    credentialId: string,
+    generation: string,
+    key: typeof renewal.privateKey,
+  ): Promise<Response> {
+    const action = {
+      begin: "beginRotation",
+      confirm: "confirmRotation",
+      recover: "recoverRotation",
+    }[kind];
+    const offered = await send(challenge, challengePath, {
+      instanceId,
+      attemptId: rotationAttemptId,
+      action,
+    });
+    expect(offered.status).toBe(200);
+    const { challengeId, nonce } = await offered.json();
+    const bytes = Buffer.from(
+      JSON.stringify([
+        "maister-execution-host-proof-v1",
+        action,
+        instanceId,
+        origin,
+        challengeId,
+        nonce,
+        rotationAttemptId,
+        credential.hostId,
+        credentialId,
+        generation,
+        kind === "begin" ? successorPublicKey : "",
+      ]),
+    );
+    return rotate(
+      new Request(origin + "/api/execution-host/v1/credentials/rotate", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ehp1.${instanceId}.${credential.hostId}.${credentialId}.${generation}`,
+        },
+        body: JSON.stringify({
+          kind,
+          attemptId: rotationAttemptId,
+          challengeId,
+          signature: sign(null, bytes, key).toString("base64url"),
+          ...(kind === "begin" ? { successorPublicKey } : {}),
+        }),
+      }),
+    );
+  }
+  const begin = await rotateWith(
+    "begin",
+    credential.credentialId,
+    "1",
+    contenders[winnerIndex].privateKey,
+  );
+  expect(begin.status).toBe(200);
+  const pending = await begin.json();
+  expect(pending).toMatchObject({
+    kind: "pending",
+    attemptId: rotationAttemptId,
+    credentialGeneration: "2",
+  });
+  expect(
+    await (
+      await rotateWith(
+        "begin",
+        credential.credentialId,
+        "1",
+        contenders[winnerIndex].privateKey,
+      )
+    ).json(),
+  ).toEqual(pending);
+  const confirmation = await rotateWith(
+    "confirm",
+    pending.credentialId,
+    "2",
+    renewal.privateKey,
+  );
+  expect(confirmation.status).toBe(200);
+  const recoveredRotation = await rotateWith(
+    "recover",
+    pending.credentialId,
+    "2",
+    renewal.privateKey,
+  );
+  expect(recoveredRotation.status).toBe(200);
+  expect(await recoveredRotation.json()).toEqual(await confirmation.json());
+  expect(
+    (
+      await rotateWith(
+        "begin",
+        credential.credentialId,
+        "1",
+        contenders[winnerIndex].privateKey,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await database.pool.query(
+        "SELECT generation, closed_at IS NOT NULL AS closed FROM execution_host_delivery WHERE host_id=$1",
+        [credential.hostId],
+      )
+    ).rows,
+  ).toEqual([{ generation: "1", closed: true }]);
   const revokeNow = () =>
     revoke(
       new Request(
         `${origin}/api/admin/execution-hosts/${credential.hostId}/revoke`,
         {
           method: "POST",
-          headers: { origin, "if-match": '"1"' },
+          headers: { origin, "if-match": '"2"' },
         },
       ),
       { params: Promise.resolve({ id: credential.hostId }) },
     );
   const revoked = await revokeNow();
   expect(revoked.status).toBe(200);
-  expect(await revoked.json()).toEqual({ revision: "2" });
-  expect(await (await revokeNow()).json()).toEqual({ revision: "2" });
+  expect(await revoked.json()).toEqual({ revision: "3" });
+  expect(await (await revokeNow()).json()).toEqual({ revision: "3" });
+  expect(
+    (await rotateWith("recover", pending.credentialId, "2", renewal.privateKey))
+      .status,
+  ).toBe(403);
   const forbidden = await send(
     enroll,
     enrollPath,

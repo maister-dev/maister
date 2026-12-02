@@ -25,7 +25,7 @@ import {
 
 const log = pino({ name: "connector-enrollment" }, pino.destination(2));
 const replyLimit = 4096;
-const challengeShape = z.strictObject({
+export const challengeShape = z.strictObject({
   instanceId: z.uuid(),
   challengeId: z.uuid(),
   nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
@@ -51,7 +51,21 @@ const tlsFailures = new Set([
 
 class RetryableEnrollmentError extends Error {}
 
-function workloadIdentity(): Promise<z.infer<typeof workloadIdentityShape>> {
+export class ConnectorRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly reason: string | undefined,
+    operation: string,
+  ) {
+    super(
+      `Host credential ${operation} rejected (HTTP ${status}${reason ? `, ${reason}` : ""})`,
+    );
+  }
+}
+
+export function workloadIdentity(): Promise<
+  z.infer<typeof workloadIdentityShape>
+> {
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error(
@@ -130,10 +144,11 @@ async function readReply(response: Response): Promise<unknown> {
   );
 }
 
-async function post(
+export async function post(
   origin: string,
-  path: "challenge" | "enroll",
+  path: "challenge" | "enroll" | "credentials/rotate",
   payload: unknown,
+  authorization?: string,
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -141,7 +156,10 @@ async function post(
       method: "POST",
       redirect: "manual",
       signal: AbortSignal.timeout(8000),
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(authorization ? { authorization } : {}),
+      },
       body: JSON.stringify(payload),
     });
   } catch (error) {
@@ -185,11 +203,32 @@ async function post(
   }
   if (!response.ok) {
     const parsed = problemShape.safeParse(body);
-    throw new Error(
-      `Enrollment ${path} rejected (HTTP ${response.status}${parsed.success ? `, ${parsed.data.reason}` : ""})`,
+    throw new ConnectorRequestError(
+      response.status,
+      parsed.success ? parsed.data.reason : undefined,
+      path,
     );
   }
   return body;
+}
+
+export async function retryCredentialExchange<T>(
+  instanceId: string,
+  request: () => Promise<T>,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request();
+    } catch (error) {
+      if (!(error instanceof RetryableEnrollmentError) || attempt >= 2)
+        throw error;
+      log.warn(
+        { attempt, instanceId, error: error.message },
+        "retrying host credential exchange with the same key",
+      );
+      await setTimeout(250);
+    }
+  }
 }
 
 async function exchangeKey(enrollment: Enrollment, invitation: string) {
@@ -296,23 +335,14 @@ export async function enrollConnector(
     await saveConnectorState(directory, { ...state, slots, enrollment });
   }
 
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const credential = await exchangeKey(enrollment, invitation);
-      await saveConnectorState(directory, {
-        ...state,
-        slots,
-        enrollment: { ...enrollment, credential },
-      });
-      return credential;
-    } catch (error) {
-      if (!(error instanceof RetryableEnrollmentError) || attempt >= 2)
-        throw error;
-      log.warn(
-        { attempt, instanceId: token.instanceId, error: error.message },
-        "retrying host enrollment with the same proof key",
-      );
-      await setTimeout(250);
-    }
-  }
+  const pending = enrollment;
+  const credential = await retryCredentialExchange(token.instanceId, () =>
+    exchangeKey(pending, invitation),
+  );
+  await saveConnectorState(directory, {
+    ...state,
+    slots,
+    enrollment: { ...pending, credential },
+  });
+  return credential;
 }
