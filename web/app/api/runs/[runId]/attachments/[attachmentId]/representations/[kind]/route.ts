@@ -1,0 +1,118 @@
+import "server-only";
+
+import { z } from "zod";
+
+import { objectDigest } from "../../../../../../../../../runtime/object-integrity";
+
+import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
+import { requireActiveSession } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
+import { isMaisterError } from "@/lib/errors";
+import {
+  mediaPreviewResponse,
+  validatePassiveMedia,
+} from "@/lib/execution-host/media-representation";
+import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import { readPublishedRunMedia } from "@/lib/services/workspace-media";
+import { safeDownloadHeaders } from "@/lib/http/safe-download";
+
+const passiveType = z.enum([
+  "image/png",
+  "image/jpeg",
+  "text/plain",
+  "application/json",
+  "text/html",
+]);
+
+export async function GET(
+  request: Request,
+  {
+    params,
+  }: { params: Promise<{ runId: string; attachmentId: string; kind: string }> },
+) {
+  try {
+    const { runId, attachmentId, kind } = await params;
+    const user = await requireActiveSession();
+    if (!z.uuid().safeParse(attachmentId).success)
+      return privateJson({ message: "not found" }, 404);
+    const db = getDb();
+    const publication = await readPublishedRunMedia(db, {
+      runId,
+      attachmentId,
+      userId: user.id,
+    });
+    if (kind === "original" && publication.sourceKind !== "responder_upload")
+      return new Response(null, {
+        status: 307,
+        headers: {
+          "Cache-Control": "private, no-store",
+          Vary: "Cookie, Authorization",
+          Location: `/api/runs/${encodeURIComponent(runId)}/runtime-objects/${encodeURIComponent(publication.objectId)}/content`,
+        },
+      });
+
+    if (kind === "original") {
+      const { content } = await readRuntimeObjectContent({
+        db,
+        runId,
+        objectId: publication.objectId,
+        signal: request.signal,
+      });
+      await db.transaction(publication.authorize);
+
+      return new Response(new Uint8Array(content.bytes), {
+        headers: {
+          ...safeDownloadHeaders({
+            fileName: publication.name,
+            mediaClass: "opaque",
+          }),
+          "Content-Digest": objectDigest(publication.sha256),
+          Vary: "Cookie, Authorization",
+        },
+      });
+    }
+    const type = passiveType.safeParse(publication.mediaType);
+    if (kind !== "preview" || !type.success)
+      return privateJson(
+        {
+          message: "Representation is unavailable",
+          details: { reason: "unsupported_representation" },
+        },
+        415,
+      );
+
+    const { content } = await readRuntimeObjectContent({
+      db,
+      runId,
+      objectId: publication.objectId,
+      signal: request.signal,
+    });
+    const representation = await validatePassiveMedia(
+      Buffer.from(content.bytes),
+      type.data,
+    );
+    await db.transaction(publication.authorize);
+
+    return mediaPreviewResponse(representation);
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      error.details?.reason === "resource_unavailable"
+    )
+      return privateJson({ message: "not found" }, 404);
+    if (isMaisterError(error) && error.details?.reason === "invalid_media")
+      return privateJson(
+        {
+          code: error.code,
+          message: error.message,
+          details: { reason: "invalid_media" },
+        },
+        422,
+      );
+
+    return privateErrorResponse(
+      error,
+      "GET /api/runs/[runId]/attachments/[attachmentId]/representations/[kind]",
+    );
+  }
+}

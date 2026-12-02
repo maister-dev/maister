@@ -291,6 +291,10 @@ components:
                 `result.parentCommandId` / `error.details.parentCommandId`.
             stdoutSegment: { $ref: "#/components/schemas/StdoutSegmentMetadata" }
             workspaceWorkloadCommandId: { type: string, format: uuid }
+            mediaCaptureCommandId:
+              type: string
+              format: uuid
+              description: Identifies a workspace capture and must match its reserved runtime object ID.
           additionalProperties: true
           description: Open JSON only after a known eventType/payloadSchema validator and deterministic redactor accepts it.
       example:

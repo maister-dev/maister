@@ -1983,6 +1983,7 @@ table execution_runtime_objects {
   retention_hold jsonb
 
   indexes {
+    (run_id, id, generation) [name: 'execution_runtime_objects_run_generation_uq', unique]
     source_event_id [name: 'execution_runtime_objects_source_event_uq', unique]
     (run_id, state) [name: 'execution_runtime_objects_run_state_idx']
     expires_at [name: 'execution_runtime_objects_expiry_idx']
@@ -2163,6 +2164,64 @@ table gate_results {
   }
 }
 
+table hitl_media_drafts {
+  request_id text [not null]
+  field_id text [not null]
+  responder_id text [not null]
+  upload_id text
+  version integer [not null, default: 0]
+
+  indexes {
+    (request_id, field_id, responder_id) [pk]
+
+
+  }
+}
+
+table hitl_media_uploads {
+  id text [pk, not null]
+  run_id text [not null]
+  request_id text [not null]
+  field_id text [not null]
+  responder_id text [not null]
+  publication_id text [not null]
+  intent_key text [not null]
+  request_digest text [not null]
+  size_bytes integer [not null]
+  sha256 text [not null]
+  state text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+
+
+    (request_id, field_id, responder_id, intent_key) [name: 'hitl_media_uploads_intent_uq', unique]
+    (request_id, field_id, responder_id, id) [name: 'hitl_media_uploads_draft_owner_uq', unique]
+    publication_id [name: 'hitl_media_uploads_publication_idx']
+    (expires_at, id) [name: 'hitl_media_uploads_deadline_idx']
+    (request_id, field_id) [name: 'hitl_media_uploads_claimed_uq', unique]
+
+  }
+}
+
+table hitl_media_uses {
+  request_id text [not null]
+  field_id text [not null]
+  role text [not null]
+  ordinal integer [not null]
+  source_kind text [not null]
+  source_id text [not null]
+  publication_id text
+  product_revision_id text
+
+  indexes {
+    (request_id, field_id, role, ordinal) [pk]
+    publication_id [name: 'hitl_media_uses_publication_idx']
+    product_revision_id [name: 'hitl_media_uses_revision_idx']
+
+  }
+}
+
 table hitl_requests {
   id text [pk, not null]
   run_id text [not null]
@@ -2205,6 +2264,7 @@ table hitl_requests {
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    (run_id, id) [name: 'hitl_requests_run_id_uq', unique]
 
 
     run_id [name: 'hitl_requests_run_idx']
@@ -2579,6 +2639,34 @@ table local_packages {
 
   indexes {
     project_id [name: 'local_packages_default_per_project', unique]
+  }
+}
+
+table media_publications {
+  id text [pk, not null]
+  run_id text [not null]
+  producer_scope text [not null]
+  intent_key text [not null]
+  request_digest text [not null]
+  source_kind text [not null]
+  source_witness jsonb [not null]
+  reserved_object_id text [not null]
+  object_id text
+  generation integer
+  size_bytes bigint
+  sha256 text
+  verified_media_type text
+  state text [not null, default: 'pending']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, producer_scope, intent_key) [name: 'media_publications_producer_intent_uq', unique]
+    (run_id, id) [name: 'media_publications_run_id_uq', unique]
+    reserved_object_id [name: 'media_publications_reserved_object_uq', unique]
+
+
+
+
   }
 }
 
@@ -6819,6 +6907,24 @@ ref gate_results_run_id_runs_id_fk: gate_results.run_id > runs.id [delete: casca
 
 ref gate_results_node_attempt_id_node_attempts_id_fk: gate_results.node_attempt_id > node_attempts.id [delete: cascade, update: no action]
 
+ref hitl_media_drafts_request_id_hitl_requests_id_fk: hitl_media_drafts.request_id > hitl_requests.id [delete: cascade, update: no action]
+
+ref hitl_media_drafts_responder_id_users_id_fk: hitl_media_drafts.responder_id > users.id [delete: cascade, update: no action]
+
+ref hitl_media_drafts_upload_fk: hitl_media_drafts.(request_id, field_id, responder_id, upload_id) > hitl_media_uploads.(request_id, field_id, responder_id, id) [delete: no action, update: no action]
+
+ref hitl_media_uploads_responder_id_users_id_fk: hitl_media_uploads.responder_id > users.id [delete: cascade, update: no action]
+
+ref hitl_media_uploads_request_fk: hitl_media_uploads.(run_id, request_id) > hitl_requests.(run_id, id) [delete: cascade, update: no action]
+
+ref hitl_media_uploads_publication_fk: hitl_media_uploads.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
+
+ref hitl_media_uses_request_id_hitl_requests_id_fk: hitl_media_uses.request_id > hitl_requests.id [delete: cascade, update: no action]
+
+ref hitl_media_uses_publication_id_media_publications_id_fk: hitl_media_uses.publication_id > media_publications.id [delete: set null, update: no action]
+
+ref hitl_media_uses_product_revision_id_product_artifact_revisions_id_fk: hitl_media_uses.product_revision_id > product_artifact_revisions.id [delete: set null, update: no action]
+
 ref hitl_requests_run_id_runs_id_fk: hitl_requests.run_id > runs.id [delete: cascade, update: no action]
 
 ref hitl_requests_task_id_tasks_id_fk: hitl_requests.task_id > tasks.id [delete: cascade, update: no action]
@@ -6918,6 +7024,10 @@ ref local_packages_locked_by_user_id_users_id_fk: local_packages.locked_by_user_
 ref local_packages_created_by_users_id_fk: local_packages.created_by > users.id [delete: set null, update: no action]
 
 ref local_packages_project_id_projects_id_fk: local_packages.project_id > projects.id [delete: cascade, update: no action]
+
+ref media_publications_run_id_runs_id_fk: media_publications.run_id > runs.id [delete: cascade, update: no action]
+
+ref media_publications_object_generation_fk: media_publications.(run_id, object_id, generation) > execution_runtime_objects.(run_id, id, generation) [delete: cascade, update: no action]
 
 ref node_attempt_cost_rollups_run_id_runs_id_fk: node_attempt_cost_rollups.run_id > runs.id [delete: cascade, update: no action]
 

@@ -337,6 +337,9 @@ export function createLocalDirectTransport(
     getWorkspaceChangePreview(...args) {
       return call(wire.getWorkspaceChangePreview, ...args);
     },
+    captureWorkspaceAttachment(...args) {
+      return call(wire.captureWorkspaceAttachment, ...args);
+    },
     getWorkspaceReviewFingerprint(...args) {
       return call(wire.getWorkspaceReviewFingerprint, ...args);
     },

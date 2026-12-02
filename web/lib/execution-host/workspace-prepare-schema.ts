@@ -42,6 +42,7 @@ const changeSource = { workspaceId: handle, sourceWitness: digest };
 export const WorkspaceChangePreviewSchema = z.union([
   z.strictObject({
     ...changeSource,
+    indexWitness: digest.optional(),
     items: z.array(changeEntry).max(50),
     nextCursor: z.string().max(2048).nullable(),
   }),

@@ -1,7 +1,9 @@
 import "server-only";
 
-import type { Db } from "./db";
+import type { Db, ExecutionDbTransaction } from "./db";
 import type { workspaces } from "@/lib/db/schema";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal } from "../../../runtime/workspace-change-preview";
+import type { MediaPublication } from "./media-publication-evidence";
 import type {
   WorkspaceDiffQuery,
   WorkspaceInputObject,
@@ -21,15 +23,19 @@ import {
   WORKSPACE_LOG_OBJECT_NAME,
   WORKSPACE_REVIEW_MAX_BYTES,
   WORKSPACE_REVIEW_OBJECT_NAME,
+  workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
 
 import { WorkspaceGitReviewFileSchema } from "./workspace-prepare-schema";
+import { getActiveAssignment } from "./assignments";
 import { runEventWakeBus } from "./events/run-wake";
+import { reserveMediaPublicationIntent } from "./media-publication-evidence";
 import {
   getRuntimeObjectForRun,
   readRuntimeObjectContent,
 } from "./runtime-objects";
 import {
+  captureAddressedWorkspaceAttachment,
   readAddressedWorkspaceDiff,
   readAddressedWorkspaceLog,
   readAddressedWorkspaceStatus,
@@ -42,6 +48,65 @@ type WorkspaceReview = Readonly<{
   workspace: typeof workspaces.$inferSelect;
   signal: AbortSignal;
 }>;
+
+type WorktreeMediaSelection = Pick<WorkspaceAttachmentCapture["payload"], "intentKey" | "witness" | "path" | "side"> &
+  Readonly<{ displayName: string }>;
+
+/** Reserve locally before dispatch so only the corresponding host event can register the object. */
+export async function captureAddressedWorkspaceMedia(
+  input: WorkspaceReview & Readonly<{
+    producerScope: string;
+    selection: WorktreeMediaSelection;
+    authorize: (tx: ExecutionDbTransaction) => Promise<void>;
+    producer?: { attemptId: string; outputName: string };
+  }>,
+): Promise<{ publication: MediaPublication; replayed: boolean; seal: WorkspaceAttachmentSeal }> {
+  const { db, workspace, selection, producerScope, signal, authorize, producer } = input;
+  const { baseCommit, executionHostId, workspaceGeneration, runId } = workspace;
+  if (!baseCommit || !GIT_OBJECT_ID.test(baseCommit) || !executionHostId || !workspaceGeneration ||
+      workspace.ownershipKind !== "host_owned" || workspace.removedAt)
+    throw new MaisterError("PRECONDITION", "Workspace capture has no retained source", { details: { reason: "workspace_released" } });
+
+  signal.throwIfAborted();
+  const { publication, assignment, replayed } = await db.transaction(async (tx) => {
+    await authorize(tx);
+    const active = await getActiveAssignment(tx, runId);
+    if (!active || active.id !== workspace.preparationAssignmentId || active.executionHostId !== executionHostId)
+      throw new MaisterError("CONFLICT", "Workspace capture has no current assignment", { details: { reason: "stale_witness" } });
+    const witness = {
+      workspaceId: workspace.id,
+      workspaceGeneration,
+      witness: selection.witness,
+      path: selection.path,
+      side: selection.side,
+      displayName: selection.displayName,
+      base: baseCommit,
+      executionHostId,
+      assignmentId: active.id,
+      assignmentEpoch: active.epoch,
+    };
+    const source = producer ? { ...witness, kind: "named_output" as const, ...producer }
+      : { ...witness, kind: "workspace_capture" as const };
+    const receipt = await reserveMediaPublicationIntent(tx, {
+      runId, producerScope, intentKey: selection.intentKey, source,
+      requestDigest: workspaceEvidenceDigest(source),
+    });
+
+    return { assignment: active, ...receipt };
+  });
+  signal.throwIfAborted();
+  const seal = await captureAddressedWorkspaceAttachment(db, workspace, {
+    commandId: publication.reservedObjectId,
+    runId,
+    assignmentId: assignment.id,
+    assignmentEpoch: assignment.epoch,
+    payload: { intentKey: selection.intentKey, path: selection.path, side: selection.side,
+      witness: selection.witness, workspaceGeneration, base: baseCommit },
+  });
+  await db.transaction(authorize);
+
+  return { publication, replayed, seal };
+}
 
 const logPage = z
   .object({

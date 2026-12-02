@@ -1,11 +1,14 @@
 import type {
   WorkspaceChangePreview,
   WorkspaceChangeQuery,
+  WorkspaceChangeSource,
   WorkspacePreviewReason,
 } from "../../runtime/workspace-change-preview";
 import type { HostState } from "./host-state";
 
-import { realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
 
 import {
   disableGitPreviewFilters,
@@ -14,6 +17,7 @@ import {
 import {
   boundedGitPreviewOutput,
   readGitChangePreview,
+  readWitnessedGitSide,
   publicRepositoryTreePaths,
   repositoryTreeArgs,
   REPOSITORY_TREE_MAX_BYTES,
@@ -37,6 +41,92 @@ export async function readOwnedWorkspaceChangePreview(
   query: WorkspaceChangeQuery,
 ): Promise<WorkspaceChangePreview | null> {
   const { generation, base, ...selection } = query;
+  return readOwnedWorkspaceSnapshot(
+    state,
+    handle,
+    generation,
+    base,
+    query.includeIndexWitness === true,
+    (source) => readGitChangePreview(source, selection),
+  );
+}
+
+export async function readOwnedWorkspaceFileBytes(
+  state: HostState,
+  handle: string,
+  query: {
+    generation: number;
+    base: string;
+    sourceWitness: string;
+    path: string;
+    side: "base" | "index" | "worktree";
+  },
+): Promise<Buffer | null> {
+  return readOwnedWorkspaceSnapshot(
+    state,
+    handle,
+    query.generation,
+    query.base,
+    query.side === "index",
+    async (source, realPath) => {
+      const bytes = await readWitnessedGitSide(source, query);
+
+      if (query.side === "worktree") {
+        const path = join(realPath, query.path);
+        if ((await realpath(path)) !== path) return source.fail("stale_source");
+        const descriptor = await open(
+          path,
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+
+        try {
+          const before = await descriptor.stat({ bigint: true });
+          if (!before.isFile() || before.size !== BigInt(bytes.byteLength))
+            return source.fail("stale_source");
+          const actual = Buffer.alloc(bytes.byteLength);
+          let offset = 0;
+          while (offset < actual.length) {
+            const { bytesRead } = await descriptor.read(
+              actual,
+              offset,
+              actual.length - offset,
+              offset,
+            );
+            if (bytesRead === 0) return source.fail("stale_source");
+            offset += bytesRead;
+          }
+          const after = await descriptor.stat({ bigint: true });
+          const current = await stat(path, { bigint: true });
+          if (
+            !actual.equals(bytes) ||
+            before.ctimeNs !== after.ctimeNs ||
+            before.mtimeNs !== after.mtimeNs ||
+            before.size !== after.size ||
+            after.ino !== current.ino ||
+            after.dev !== current.dev ||
+            after.mtimeNs !== current.mtimeNs ||
+            after.ctimeNs !== current.ctimeNs ||
+            (await realpath(path)) !== path
+          )
+            return source.fail("stale_source");
+        } finally {
+          await descriptor.close();
+        }
+      }
+
+      return bytes;
+    },
+  );
+}
+
+async function readOwnedWorkspaceSnapshot<T>(
+  state: HostState,
+  handle: string,
+  generation: number,
+  base: string,
+  includeIndex: boolean,
+  read: (source: WorkspaceChangeSource, realPath: string) => Promise<T>,
+): Promise<T | null> {
   const owned = loadPreparedWorkspace(state, handle, generation);
 
   if (!owned) return null;
@@ -94,6 +184,18 @@ export async function readOwnedWorkspaceChangePreview(
           repositoryObjects,
         );
 
+        const writeTree = async (): Promise<string> =>
+          (
+            await executeWorkspaceGitBytes([...git, "write-tree"], {
+              indexFile,
+              previewObjects,
+              timeout: 4000,
+            })
+          )
+            .toString("utf8")
+            .trim();
+        const indexTree = includeIndex ? await writeTree() : undefined;
+
         await executeWorkspaceGitBytes(
           [...git, ...disabledFilters, "add", "-A", "--", "."],
           {
@@ -102,17 +204,9 @@ export async function readOwnedWorkspaceChangePreview(
             timeout: 4000,
           },
         );
-        const tree = (
-          await executeWorkspaceGitBytes([...git, "write-tree"], {
-            indexFile,
-            previewObjects,
-            timeout: 4000,
-          })
-        )
-          .toString("utf8")
-          .trim();
+        const tree = await writeTree();
 
-        return readGitChangePreview(
+        return read(
           {
             workspaceId: handle,
             identity: [
@@ -123,6 +217,7 @@ export async function readOwnedWorkspaceChangePreview(
             ],
             base,
             tree,
+            indexTree,
             fail,
             git: (args, max) => {
               const remaining = deadline - Date.now();
@@ -140,7 +235,7 @@ export async function readOwnedWorkspaceChangePreview(
               );
             },
           },
-          selection,
+          workspace.realPath,
         );
       },
     );

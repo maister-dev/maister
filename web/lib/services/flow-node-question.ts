@@ -12,7 +12,8 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { storeHumanAskForm } from "./agent-question-contract";
+import { isMediaStructuredAsk, storeHumanAskForm } from "./agent-question-contract";
+import { assertMediaQuestionAssignment } from "./structured-ask-media";
 
 import { flowQuestionTokenPrefix } from "@/lib/agents/tokens";
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
@@ -361,6 +362,8 @@ function writeFlowNodeQuestion(
         incarnationId: source.flowQuestion.incarnationId,
       };
 
+    if (isMediaStructuredAsk(body.schema))
+      await assertMediaQuestionAssignment(tx, run.executionAssignmentId);
     signal?.throwIfAborted();
     const questionId = randomUUID();
 

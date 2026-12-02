@@ -33,10 +33,12 @@ import {
   type NodeMcpsConfig,
 } from "@/lib/config.schema";
 import {
+  MEDIA_STRUCTURED_ASK_ENGINE_MIN,
   STRUCTURED_ASK_ENGINE_MIN,
   structuredAskDeclaration,
-  structuredAskPublicationSchema,
+  versionedStructuredAskPublicationSchema,
   type StructuredAsk,
+  type MediaStructuredAsk,
 } from "@/lib/structured-ask";
 import { MaisterError } from "@/lib/errors";
 import { FLOW_NATIVE_CONTRACT_ENGINE_MIN } from "@/lib/run-results/flow-native-contract";
@@ -2349,7 +2351,7 @@ export async function readHitlFormSchemaDoc(
   flowInstallPath: string,
   relPath: string,
   engineMin: string | undefined,
-): Promise<FormSchema | StructuredAsk> {
+): Promise<FormSchema | StructuredAsk | MediaStructuredAsk> {
   const { data, resolvedPath } = await readFlowSchemaDocument(
     flowInstallPath,
     relPath,
@@ -2358,15 +2360,18 @@ export async function readHitlFormSchemaDoc(
   if (structuredAskDeclaration(data) === undefined) {
     return parseFormSchemaDoc(data, `invalid form_schema (${resolvedPath})`);
   }
-  if (!semverGte(engineMin ?? "", STRUCTURED_ASK_ENGINE_MIN))
-    throw new MaisterError(
-      "CONFIG",
-      `Structured Ask requires compat.engine_min >= ${STRUCTURED_ASK_ENGINE_MIN}`,
-    );
-  const parsed = structuredAskPublicationSchema.safeParse(data);
+  const parsed = versionedStructuredAskPublicationSchema.safeParse(data);
 
   if (!parsed.success)
     throw new MaisterError("CONFIG", "Invalid Structured Ask form document");
+  const requiredEngine = parsed.data.version === 2
+    ? MEDIA_STRUCTURED_ASK_ENGINE_MIN
+    : STRUCTURED_ASK_ENGINE_MIN;
+  if (!semverGte(engineMin ?? "", requiredEngine))
+    throw new MaisterError(
+      "CONFIG",
+      `Structured Ask requires compat.engine_min >= ${requiredEngine}`,
+    );
 
   return parsed.data;
 }

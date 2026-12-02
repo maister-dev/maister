@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -1053,7 +1054,7 @@ function addressedRequest(
   });
 }
 
-it("C-06 observes an approved Git ref and replays pinned workspace preparation across a host restart", async () => {
+it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace preparation across a host restart", async () => {
   const root = await mkdtemp(join(tmpdir(), "stage-c-workspace-host-"));
   roots.push(root);
   const repository = join(root, "source");
@@ -1210,7 +1211,7 @@ it("C-06 observes an approved Git ref and replays pinned workspace preparation a
   } finally {
     priorStore.close();
   }
-  const rebooted = await bootHost({ runtimeRoot: root });
+  let rebooted = await bootHost({ runtimeRoot: root });
   hosts.push(rebooted);
   expect(rebooted.hostState.bootId).not.toBe(host.hostState.bootId);
   const replay = await addressedRequest(
@@ -1329,6 +1330,114 @@ it("C-06 observes an approved Git ref and replays pinned workspace preparation a
   expect(await terminal.json()).toMatchObject({
     preview: { text: "new untracked work\n", truncated: false },
   });
+  const literal = await addressedRequest(
+    rebooted,
+    `${previewPath}&mode=literal&path=input.txt&sourceWitness=${source.sourceWitness}`,
+  );
+  expect(literal.status).toBe(200);
+  expect(await literal.json()).toMatchObject({
+    sourceWitness: source.sourceWitness,
+    preview: { text: "dirty first workspace\n", truncated: false },
+  });
+  // MP-01 exercises binary selection on the addressed host before publication.
+  const { readOwnedWorkspaceFileBytes } = await import("../workspace-change-preview");
+  const mediaPath = "evidence.png";
+  const binary = await readFile(new URL("../../../web/app/apple-icon.png", import.meta.url));
+  await writeFile(join(workspace.realPath, mediaPath), binary);
+  const capturePage = await addressedRequest(rebooted, `${previewPath}&mode=changes&includeIndexWitness=1`);
+  expect(capturePage.status).toBe(200);
+  const { sourceWitness, indexWitness } = await capturePage.json() as {
+    sourceWitness: string;
+    indexWitness: string;
+  };
+  expect(indexWitness).toMatch(/^[0-9a-f]{64}$/);
+  const capture = (path: string, side: "base" | "index" | "worktree") =>
+    readOwnedWorkspaceFileBytes(rebooted.hostState, workspace.id, {
+      base: commit, generation: 1, path, side, sourceWitness: side === "index" ? indexWitness : sourceWitness,
+    });
+
+  expect(await capture("input.txt", "base")).toEqual(Buffer.from("first\n"));
+  expect(await capture("input.txt", "index")).toEqual(Buffer.from("first\n"));
+  expect(await capture("input.txt", "worktree")).toEqual(Buffer.from("dirty first workspace\n"));
+  expect(await capture(mediaPath, "worktree")).toEqual(binary);
+  const capturePath = `${workspaceQuery}/attachment-captures`;
+  const captureCommand = {
+    commandId: randomUUID(),
+    runId: command.owner.runId,
+    assignmentId: command.owner.assignmentId,
+    assignmentEpoch: command.owner.assignmentEpoch,
+    payload: {
+      intentKey: "review-image",
+      workspaceGeneration: 1,
+      base: commit,
+      witness: sourceWitness,
+      path: mediaPath,
+      side: "worktree",
+    },
+  };
+  const captureResponse = await addressedRequest(rebooted, capturePath, captureCommand);
+  expect(captureResponse.status).toBe(200);
+  await captureResponse.body?.cancel();
+  const captureReceipt = {
+    objectId: captureCommand.commandId,
+    generation: 1,
+    sha256: createHash("sha256").update(binary).digest("hex"),
+    byteSize: binary.byteLength,
+  };
+  await expect(capture(mediaPath, "base")).rejects.toMatchObject({
+    details: { reason: "resource_unavailable" },
+  });
+  await writeFile(join(workspace.realPath, mediaPath), Buffer.from([4, 5, 6]));
+  await expect(capture(mediaPath, "worktree")).rejects.toMatchObject({
+    details: { reason: "stale_source" },
+  });
+  await rm(join(workspace.realPath, mediaPath));
+  const staleCapture = await addressedRequest(rebooted, capturePath, { ...captureCommand, commandId: randomUUID() });
+  expect(staleCapture.status).toBe(409);
+  expect(await staleCapture.json()).toMatchObject({ details: { reason: "stale_witness" } });
+  const refusedPath = await addressedRequest(rebooted, capturePath, {
+    ...captureCommand, commandId: randomUUID(), payload: { ...captureCommand.payload, path: ".env" },
+  });
+  expect(refusedPath.status).toBe(400);
+  await rebooted.stop();
+  hosts.pop();
+  rebooted = await bootHost({ runtimeRoot: root });
+  hosts.push(rebooted);
+  const replayedCapture = await addressedRequest(rebooted, capturePath, captureCommand);
+  expect(replayedCapture.status).toBe(200);
+  expect(await replayedCapture.json()).toEqual(captureReceipt);
+  const captured = await addressedRequest(rebooted, `/runtime-objects/${captureCommand.commandId}/content`);
+  expect(captured.status).toBe(200);
+  expect(Buffer.from(await captured.arrayBuffer())).toEqual(binary);
+  const conflictingCapture = await addressedRequest(rebooted, capturePath, {
+    ...captureCommand, payload: { ...captureCommand.payload, path: "input.txt" },
+  });
+  expect(conflictingCapture.status).toBe(409);
+  const oldName = join(workspace.realPath, "input.txt");
+  const renamed = "renamed-input.txt";
+  const newName = join(workspace.realPath, renamed);
+  await writeFile(oldName, "first\n");
+  await rename(oldName, newName);
+  const afterRename = await addressedRequest(rebooted, `${previewPath}&mode=changes`);
+  const renamedPage = await afterRename.json() as { sourceWitness: string; items: unknown[] };
+  expect(renamedPage.items).toContainEqual({ path: renamed, oldPath: "input.txt", status: "renamed" });
+  const exactSide = (file: string, side: "base" | "worktree", witness: string) => addressedRequest(rebooted, capturePath, {
+    ...captureCommand, commandId: randomUUID(), payload: { ...captureCommand.payload, path: file, side, witness },
+  });
+  const beforeRename = await exactSide("input.txt", "base", renamedPage.sourceWitness);
+  const afterRenameCapture = await exactSide(renamed, "worktree", renamedPage.sourceWitness);
+  expect(beforeRename.status).toBe(200);
+  expect(afterRenameCapture.status).toBe(200);
+  expect(await beforeRename.json()).toMatchObject({ sha256: createHash("sha256").update("first\n").digest("hex") });
+  expect(await afterRenameCapture.json()).toMatchObject({ sha256: createHash("sha256").update("first\n").digest("hex") });
+  await rm(newName);
+  const deletion = await addressedRequest(rebooted, `${previewPath}&mode=changes`);
+  const deleted = await deletion.json() as { sourceWitness: string; items: unknown[] };
+  expect(deleted.items).toContainEqual({ path: "input.txt", status: "deleted" });
+  expect((await exactSide("input.txt", "base", deleted.sourceWitness)).status).toBe(200);
+  expect((await exactSide("input.txt", "worktree", deleted.sourceWitness)).status).toBe(404);
+  await writeFile(oldName, "dirty first workspace\n");
+
   const binaryName = "binary\tasset.bin";
   await writeFile(join(workspace.realPath, binaryName), Buffer.from([0, 255, 3]));
   const review = await addressedRequest(rebooted,

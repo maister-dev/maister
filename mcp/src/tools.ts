@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { installationToolNames } from "../../runtime/installation-agent-tools";
 import taskQualificationSchema from "../../runtime/task-qualification.schema.json";
+import versionedScopedAskHumanInputSchema from "../../runtime/versioned-scoped-ask-human-input.schema.json";
 import scopedAskHumanInputSchema from "../../runtime/scoped-ask-human-input.schema.json";
 import askHumanInputSchema from "../../runtime/ask-human-input.schema.json";
 import agentMemorySchema from "../../runtime/agent-memory.schema.json";
@@ -1111,6 +1112,24 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       },
     },
   },
+  run_attachment_publish: {
+    description: "Publish a file declared by the current Run node or capture an exact Git side. Reuse the intent key after an uncertain response. Use the sealed attachmentId in Structured Ask.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["runId", "intentKey", "name", "source"],
+      properties: {
+        runId: { type: "string" }, intentKey: { type: "string", minLength: 1, maxLength: 256 }, name: { type: "string", minLength: 1, maxLength: 256 },
+        source: { oneOf: [
+          { type: "object", additionalProperties: false, required: ["kind", "name"], properties: {
+            kind: { const: "named_output" }, name: { type: "string", minLength: 1, maxLength: 256 },
+          } },
+          { type: "object", additionalProperties: false, required: ["kind", "workspaceId", "witness", "path", "side"], properties: {
+            kind: { const: "workspace_capture" }, workspaceId: { type: "string" }, witness: { type: "string", pattern: "^[a-f0-9]{64}$" },
+            path: { type: "string", minLength: 1, maxLength: 4096 }, side: { enum: ["base", "index", "worktree"] },
+          } },
+        ] },
+      },
+    },
+  },
   run_collect: {
     description:
       "Collect results, status, and produced artifacts from the orchestrator's delegated child runs. Pass exactly one of childRunId (one child) or all:true (every child). result.value is the validated public result — use it, not outputText (deprecated); resultStatus says why it is absent (pending|valid|absent|missing|stale|invalid|unavailable) and resultFailure carries the reason. Collect is idempotent and shows only your DIRECT children. Research flow children finish by themselves when they publish a result and change nothing; collect BEFORE run_cancel — a failure-terminal child reports unavailable. Operational agents (engine >=3.9.0) return operationalOutcome with reported/effective outcomes, counts, references, diagnostics, integrity and cleanup evidence. Partial/blocked/failed operations remain failure-terminal with resultStatus unavailable; operationalOutcome is diagnostic evidence, never a success substitute. Operational delegation cannot use persistent, shared writable workspace, or resultProfile. Native children also return assignmentWork with exact work, input and business revisions for rework. A project caller with only assignment scope must name the exact childRunId. Returns an array of { childRunId, status, settled, resultStatus, result, resultRevision, assignmentWork?, resultFailure, operationalOutcome, artifacts, diffRef?, outputText? }.",
@@ -1738,6 +1757,7 @@ export async function dispatchTool(opts: {
   signal?: AbortSignal;
   toolset?: string;
   askHumanOrigin?: string;
+  askHumanVersion?: string;
 }): Promise<DispatchResult> {
   const { name, args, ctx, baseUrl, signal } = opts;
 
@@ -1826,7 +1846,7 @@ export async function dispatchTool(opts: {
   // never the body — the ext routes validate their bodies strictly.
   const { operationKey, ...routedArgs } = nativeArguments;
   const normalizedArgs = coerceNumericArgs(
-    toolSpecForToolset(name, opts.toolset, opts.askHumanOrigin)?.inputSchema,
+    toolSpecForToolset(name, opts.toolset, opts.askHumanOrigin, opts.askHumanVersion)?.inputSchema,
     routedArgs,
   );
   const installationPage =
@@ -2681,6 +2701,11 @@ function resolveRouting(
         body: { ...input, version: 1, turnId: "current" },
       };
     }
+    case "run_attachment_publish": {
+      const { runId, ...input } = args as { runId: string } & Record<string, unknown>;
+
+      return { method: "POST", path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/attachments`, body: input };
+    }
     case "run_collect": {
       const { childRunId, all } = args as {
         childRunId?: string;
@@ -3169,9 +3194,10 @@ export function toolNamesForToolset(
   toolset: string | undefined,
   scopes: readonly string[] = [],
   askHumanOrigin?: string,
+  mediaPublisher?: string,
 ): string[] {
   const names = Object.keys(TOOL_SPECS).filter(
-    (name) => toolset === "space-librarian" || !isSpaceRepositoryTool(name),
+    (name) => (toolset === "space-librarian" || !isSpaceRepositoryTool(name)) && name !== "run_attachment_publish",
   );
 
   if (!isToolsetName(toolset)) {
@@ -3181,6 +3207,7 @@ export function toolNamesForToolset(
       (name) => !personal.has(name) && name !== "product_artifact_publish",
     );
   }
+  if (mediaPublisher === "1" && (toolset === "product-flow" || toolset === "product-artifact")) names.push("run_attachment_publish");
 
   const selection =
     toolset === "installation"
@@ -3194,6 +3221,7 @@ export function toolNamesForToolset(
   }
 
   const allowed = new Set<string>(selection);
+  if (toolset === "product-artifact" && mediaPublisher === "1") allowed.add("run_attachment_publish");
 
   if (toolset === "vault" && askHumanOrigin === "flow-node")
     allowed.add("ask_human");
@@ -3216,15 +3244,24 @@ export function toolSpecForToolset(
   name: string,
   toolset: string | undefined,
   askHumanOrigin?: string,
+  askHumanVersion?: string,
 ): ToolSpec {
   const standard = TOOL_SPECS[name];
+  const origin = questionOrigin(toolset, askHumanOrigin);
 
-  if (name === "ask_human" && questionOrigin(toolset, askHumanOrigin))
+  if (name === "ask_human" && origin) {
+    const media = origin !== "librarian" && askHumanVersion === "2";
+
     return {
-      description:
-        "Ask a human to clarify this execution. Supply a stable requestKey and Structured Ask v1 (kind structured_ask, version 1, ordered sections). Ask one independent round, then end the turn. After the answer arrives, ask any dependent questions in a new round. Legacy MAIster forms are also accepted.",
-      inputSchema: { ...scopedAskHumanInputSchema, type: "object" },
+      description: media
+        ? "Ask a human about this execution with a stable requestKey and a Structured Ask form. Version 2 supports per-question context, published attachments and optional file or image answers. Use verified publication IDs for author material. Ask one independent round, then end the turn."
+        : "Ask a human to clarify this execution. Supply a stable requestKey and Structured Ask v1 (kind structured_ask, version 1, ordered sections). Ask one independent round, then end the turn. After the answer arrives, ask any dependent questions in a new round. Legacy MAIster forms are also accepted.",
+      inputSchema: {
+        ...(media ? versionedScopedAskHumanInputSchema : scopedAskHumanInputSchema),
+        type: "object",
+      },
     };
+  }
   if (toolset === "librarian" && name === "memory_propose") {
     return {
       ...standard,
@@ -3269,9 +3306,10 @@ export function isToolInToolset(
   toolset: string | undefined,
   scopes: readonly string[] = [],
   askHumanOrigin?: string,
+  mediaPublisher?: string,
 ): boolean {
   return (
     Object.hasOwn(TOOL_SPECS, name) &&
-    toolNamesForToolset(toolset, scopes, askHumanOrigin).includes(name)
+    toolNamesForToolset(toolset, scopes, askHumanOrigin, mediaPublisher).includes(name)
   );
 }

@@ -28931,6 +28931,47 @@ paths:
         "404":
           $ref: "#/components/responses/CBFailure"
 
+  /api/runs/{runId}/artifacts/{artifactId}/representation:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 256 }
+      - in: path
+        name: artifactId
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 256 }
+    get:
+      summary: Read a passive artifact representation
+      description: Authorizes the Run and execution-object source before and after loading the sealed bytes. The raw payload route serves the original download.
+      responses:
+        "200":
+          description: Validated representation with its own digest.
+          headers:
+            Repr-Digest:
+              schema: { type: string }
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            text/plain: { schema: { type: string } }
+            application/json: { schema: {} }
+            text/html: { schema: { type: string } }
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "410":
+          $ref: "#/components/responses/R3MediaError410"
+        "415":
+          $ref: "#/components/responses/R3MediaError415"
+        "416":
+          description: The passive representation does not accept a Range header.
+        "422":
+          $ref: "#/components/responses/R3MediaError422"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
   /api/runs/{runId}/attachments:
     parameters:
       - in: path
@@ -29301,6 +29342,11 @@ paths:
               schema:
                 type: string
                 format: binary
+        "307":
+          description: Redirect to the existing original download for a capture or named output.
+          headers:
+            Location:
+              schema: { type: string }
         "401":
           $ref: "#/components/responses/R3MediaError401"
         "403":

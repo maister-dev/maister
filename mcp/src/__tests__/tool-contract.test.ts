@@ -183,6 +183,10 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
     method: "post",
     path: "/api/v1/ext/runs/{runId}/product-artifacts",
   },
+  run_attachment_publish: {
+    method: "post",
+    path: "/api/v1/ext/runs/{runId}/attachments",
+  },
   assignment_question_ask: {
     method: "post",
     path: "/api/v1/ext/specialist-assignments/{assignmentId}/questions",

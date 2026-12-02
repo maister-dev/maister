@@ -20,6 +20,18 @@ Reserved → verified → available publishes the seal once. A lost effect respo
 
 For a worktree capture, the selected host opens the witnessed side of a regular file, verifies that the selected bytes are stable and seals them. Web links the seal from the canonical host event. The shared store release copies and verifies the exact generation before moving the catalog pointer.
 
+The filesystem capture binds an active assignment, the approved base commit,
+the workspace generation and the selected repository side. The index has its
+own witness. The host records the command before reading bytes, seals under
+the reserved runtime object ID and writes the terminal receipt with the
+available event. Web checks its reservation and the canonical event before
+validating the representation and making the attachment addressable. Capture
+replay returns the sealed generation after a restart or checkout cleanup.
+
+A scoped Flow publisher resolves a named file against `output.produces` in
+the Run's pinned package revision and exact node attempt. The producer grant
+is independent of the Product HTML grant. A personal credential cannot use it.
+
 ## Expectations
 
 - **MP-01:** Capture binds one exact workspace, witness, Git side and regular file. Added, deleted, renamed, modified and untracked selections yield the expected blob/bytes or an explicit stale/absent-side refusal.

@@ -3,13 +3,12 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 
 import { getDb } from "@/lib/db/client";
-import { MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { requestScratchQuestion } from "@/lib/scratch-runs/structured-question";
 import { SCRATCH_QUESTION_SCOPE } from "@/lib/scratch-runs/structured-ask-contract";
 import {
   SCOPED_HUMAN_ASK_MAX_BYTES,
-  scopedHumanAskBodySchema,
+  parseScopedHumanAsk,
 } from "@/lib/services/agent-question-contract";
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
 import { privateErrorResponse } from "@/lib/api/private-json";
@@ -25,16 +24,14 @@ export function POST(req: NextRequest): Promise<NextResponse> {
       endpoint,
     },
     async ({ actor }) => {
-      const parsed = scopedHumanAskBodySchema.safeParse(
+      const parsed = parseScopedHumanAsk(
         await readBoundedJson(req, SCOPED_HUMAN_ASK_MAX_BYTES),
+        "Invalid scoped Scratch question",
       );
-
-      if (!parsed.success)
-        throw new MaisterError("CONFIG", "Invalid scoped Scratch question");
       const receipt = await requestScratchQuestion(
         getDb(),
         actor.tokenId,
-        parsed.data,
+        parsed,
       );
 
       return NextResponse.json(receipt, {

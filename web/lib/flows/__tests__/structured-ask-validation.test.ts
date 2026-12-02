@@ -141,3 +141,48 @@ it("refuses an oversized multibyte Space declaration while retaining its ordinar
     question: null,
   });
 });
+
+it("CT-MQ-01 preserves the combined decision and exact v2 attachment reference at the answer boundary", () => {
+  const form = {
+    kind: "structured_ask",
+    version: 2,
+    sections: [
+      {
+        title: "Review",
+        questions: [
+          { id: "approve", type: "boolean", label: "Ship?", required: true },
+          {
+            id: "correction",
+            type: "image",
+            label: "Correction",
+            required: false,
+          },
+        ],
+      },
+    ],
+  };
+  const approval = { answers: { approve: false } };
+  const corrected = {
+    answers: { approve: false, correction: { attachmentId: "sealed-1" } },
+  };
+
+  expect(validateHitlResponse(approval, form)).toEqual({ ok: true });
+  expect(validateHitlResponse(corrected, form)).toEqual({ ok: true });
+  expect(canonicalStructuredAskResponse(form, corrected)).toEqual(corrected);
+
+  for (const correction of [
+    null,
+    "sealed-1",
+    { attachmentId: "sealed-1", bytes: "payload" },
+    { attachmentId: "" },
+  ]) {
+    expect(
+      validateHitlResponse(
+        {
+          answers: { ...approval.answers, correction },
+        },
+        form,
+      ),
+    ).toMatchObject({ ok: false });
+  }
+});

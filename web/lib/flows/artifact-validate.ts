@@ -33,9 +33,10 @@ import {
 import { semverGte } from "@/lib/flows/semver";
 import { shellLintFindings } from "@/lib/flows/shell-lint";
 import {
+  MEDIA_STRUCTURED_ASK_ENGINE_MIN,
   STRUCTURED_ASK_ENGINE_MIN,
   structuredAskDeclaration,
-  structuredAskPublicationSchema,
+  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
 // NEW content-validation codes (spec §6.1), kept disjoint from the existing
@@ -245,7 +246,7 @@ function validateSchemaFile(
   const grammar =
     structuredAskDeclaration(parsed) === undefined
       ? formSchemaSchema.safeParse(parsed)
-      : structuredAskPublicationSchema.safeParse(parsed);
+      : versionedStructuredAskPublicationSchema.safeParse(parsed);
 
   if (grammar.success) return;
 
@@ -312,13 +313,16 @@ function validateReferencedSchemaDocument(
   }
 
   if (structuredAskDeclaration(parsed) !== undefined) {
-    const schema = structuredAskPublicationSchema.safeParse(parsed);
+    const schema = versionedStructuredAskPublicationSchema.safeParse(parsed);
+    const requiredEngine = schema.success && schema.data.version === 2
+      ? MEDIA_STRUCTURED_ASK_ENGINE_MIN
+      : STRUCTURED_ASK_ENGINE_MIN;
     const problem = outputReference
       ? "cannot be used as an execution result schema"
-      : !semverGte(engineMin ?? "", STRUCTURED_ASK_ENGINE_MIN)
-        ? `requires compat.engine_min >= ${STRUCTURED_ASK_ENGINE_MIN}`
-        : !schema.success
-          ? "is not a valid Structured Ask declaration"
+      : !schema.success
+        ? "is not a valid Structured Ask declaration"
+        : !semverGte(engineMin ?? "", requiredEngine)
+          ? `requires compat.engine_min >= ${requiredEngine}`
           : null;
 
     if (problem)

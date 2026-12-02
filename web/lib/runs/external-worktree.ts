@@ -48,7 +48,7 @@ const selection = z.strictObject({
   limit: z.coerce.number().int().min(1).max(50).optional(),
 });
 
-function fromQuery(params: URLSearchParams, resource: "changes" | "diff") {
+function fromQuery(params: URLSearchParams, resource: "changes" | "diff" | "literal") {
   const keys = [...params.keys()];
   const parsed = selection.safeParse(Object.fromEntries(params));
 
@@ -57,10 +57,10 @@ function fromQuery(params: URLSearchParams, resource: "changes" | "diff") {
       details: { reason: "invalid_request" },
     });
   const { workspaceId, ...values } = parsed.data;
-  const mode = resource === "diff" ? "diff" : values.path ? "file" : "changes";
+  const mode = resource === "changes" ? (values.path ? "file" : "changes") : resource;
 
   if (
-    (mode === "file" && !values.sourceWitness) ||
+    ((mode === "file" || mode === "literal") && (!values.path || !values.sourceWitness)) ||
     (mode !== "changes" &&
       (values.cursor !== undefined || values.limit !== undefined))
   )
@@ -244,7 +244,7 @@ export async function readExternalWorktree(input: {
   db: Db;
   run: typeof runs.$inferSelect;
   principal: KnowledgeRecipient;
-  resource: "changes" | "diff";
+  resource: "changes" | "diff" | "literal";
   params: URLSearchParams;
   signal: AbortSignal;
 }): Promise<WorkspaceChangePreview> {

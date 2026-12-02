@@ -21,6 +21,9 @@ import {
   assignments,
   projectTokens,
   executionEvents,
+  executionRuntimeObjects,
+  hitlMediaUses,
+  mediaPublications,
   executionCommands,
   runSessionIncarnations,
 } from "@/lib/db/schema";
@@ -116,6 +119,86 @@ function askRequest(body: unknown, secret?: string): NextRequest {
     body: JSON.stringify(body),
   });
 }
+
+it("CT-MQ-01 opens one v2 question with sealed author material on a supporting Flow host", async () => {
+  const fake = createFakeExecutionHost();
+  const projectId = await seedProject(database.db);
+  await seedLocalHost(database.db, fake.identity);
+  const runId = await seedRun(database.db, { projectId, runKind: "flow", status: "Running" });
+  await seedWorkspace(database.db, {
+    runId, projectId,
+    worktreePath: "/tmp/flow-media/work",
+    parentRepoPath: "/tmp/flow-media",
+  });
+  const { host, assignment, hosts } = await fakeExecutionHosts(db, { fake, runId });
+  if (!assignment) throw new Error("Missing fixture assignment");
+  await db.update(registeredHosts)
+    .set({ capabilities: { structuredAskMediaVersion: 2 } })
+    .where(eq(registeredHosts.id, host.id));
+  const client = await hosts.forAssignment(assignment);
+  const hold = Promise.withResolvers<{ stopReason: "end_turn"; meta: null }>();
+  fake.setPromptBehavior(() => hold.promise);
+  try {
+    const stepId = "review";
+    const session = await client.createSession({
+      stepId, sessionName: stepId, executor: { agent: "claude", model: "mock" },
+    });
+    await client.prompt(session.hostSessionId, { stepId, prompt: "Review the layout" }, {
+      admitOwner: await seedNodePromptOwner(db, client, session.hostSessionId, { stepId }),
+    });
+    const [attempt] = await db.select().from(nodeAttempts).where(eq(nodeAttempts.runId, runId));
+    const token = await issueFlowQuestionNodeToken({
+      projectId, runId, nodeAttemptId: attempt.id, agentId: "reviewer",
+      assignmentId: assignment.id, promptOrdinal: 0, db,
+    });
+    const attachmentId = randomUUID();
+    const objectId = randomUUID();
+    const sha256 = "a".repeat(64);
+    await db.insert(executionRuntimeObjects).values({
+      id: objectId, runId, executionHostId: host.id,
+      kind: "diagnostic", logicalName: "layout.json", mimeType: "application/json",
+      state: "available", sizeBytes: 2n, sha256, generation: 1,
+      sealedAt: new Date(), retentionClass: "run",
+    });
+    await db.insert(mediaPublications).values({
+      id: attachmentId, runId, producerScope: "flow:review", intentKey: "layout",
+      requestDigest: sha256, sourceKind: "named_output",
+      sourceWitness: { attemptId: attempt.id, outputName: "layout" },
+      objectId, reservedObjectId: objectId, state: "available",
+      sizeBytes: 2n, sha256, generation: 1, verifiedMediaType: "application/json",
+    });
+    const input = {
+      requestKey: "layout-review", question: "Approve?",
+      schema: { kind: "structured_ask", version: 2, sections: [{
+        title: "Layout", questions: [{
+          id: "approve", label: "Approve?", type: "boolean", required: true,
+          attachments: [{ kind: "run_attachment", attachmentId }],
+        }],
+      }] },
+    };
+    const rejected = await postFlowNodeHumanAsk(askRequest({
+      ...input, schema: { ...input.schema, sections: [{
+        title: "Layout", questions: input.schema.sections[0].questions.map((question) => ({
+          ...question, attachments: [{ kind: "run_attachment", attachmentId: randomUUID() }],
+        })),
+      }] },
+    }, token.secret));
+    expect(rejected.status).toBe(409);
+    expect(await db.select().from(hitlRequests).where(eq(hitlRequests.runId, runId))).toEqual([]);
+
+    const response = await postFlowNodeHumanAsk(askRequest(input, token.secret));
+    expect(response.status).toBe(202);
+    const receipt = await response.json();
+    const replay = await postFlowNodeHumanAsk(askRequest(input, token.secret));
+    expect(await replay.json()).toEqual(receipt);
+    expect(await db.select().from(hitlRequests).where(eq(hitlRequests.runId, runId)))
+      .toMatchObject([{ id: receipt.questionId, schema: { structuredAsk: input.schema } }]);
+    expect(await db.select().from(hitlMediaUses).where(eq(hitlMediaUses.requestId, receipt.questionId)))
+      .toMatchObject([{ role: "author", publicationId: attachmentId, fieldId: "approve" }]);
+  } finally {
+    hold.resolve({ stopReason: "end_turn", meta: null });
+  }
+});
 
 it("IT-ASK-03 / IT-ASK-04 / IT-EDGE-ASK-04 recovers both sibling answers from their exact checkpoint witnesses", async () => {
   const fake = createFakeExecutionHost();
@@ -220,6 +303,46 @@ it("IT-ASK-03 / IT-ASK-04 / IT-EDGE-ASK-04 recovers both sibling answers from th
           ),
         ),
       ).resolves.toMatchObject({ status: 413 });
+      const versionsBefore = await db
+        .select({ id: hitlRequests.id })
+        .from(hitlRequests)
+        .where(eq(hitlRequests.runId, runId));
+      const unavailableMedia = await postFlowNodeHumanAsk(
+        askRequest(
+          {
+            ...input,
+            schema: {
+              kind: "structured_ask",
+              version: 2,
+              sections: [
+                {
+                  title: "Layout",
+                  questions: [
+                    {
+                      id: "image",
+                      label: "Correction",
+                      type: "image",
+                      required: false,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          token.secret,
+        ),
+      );
+      expect(unavailableMedia.status).toBe(409);
+      expect(await unavailableMedia.json()).toMatchObject({
+        details: { reason: "structured_ask_version_unavailable" },
+      });
+      expect(
+        await db
+          .select({ id: hitlRequests.id })
+          .from(hitlRequests)
+          .where(eq(hitlRequests.runId, runId)),
+      ).toEqual(versionsBefore);
+
       const accepted = await postFlowNodeHumanAsk(
         askRequest(input, token.secret),
       );

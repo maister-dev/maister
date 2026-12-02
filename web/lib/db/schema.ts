@@ -5971,6 +5971,7 @@ export const executionRuntimeObjects = pgTable(
     retentionHold: jsonb("retention_hold").$type<RuntimeObjectRetentionHold>(),
   },
   (t) => ({
+    runGeneration: unique("execution_runtime_objects_run_generation_uq").on(t.runId, t.id, t.generation),
     uniqSourceEvent: uniqueIndex("execution_runtime_objects_source_event_uq")
       .on(t.sourceEventId)
       .where(sql`${t.sourceEventId} IS NOT NULL`),
@@ -9004,6 +9005,7 @@ export const hitlRequests = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    runOwner: unique("hitl_requests_run_id_uq").on(t.runId, t.id),
     answerAttributionShape: check(
       "hitl_requests_answer_attribution_check",
       humanAnswerAttributionShape(t.answerAttribution),
@@ -16664,5 +16666,223 @@ export const spaceReleaseObservations = pgTable(
     AND ${t.sourceKind} IN ('native_package_attachment','external_observer','human_attestation')
     AND ${t.verdict} IN ('verified','mismatch','failed') AND length(${t.observedRef}) BETWEEN 1 AND 256`,
     ),
+  }),
+);
+
+export const mediaPublications = pgTable(
+  "media_publications",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    producerScope: text("producer_scope").notNull(),
+    intentKey: text("intent_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    sourceKind: text("source_kind", {
+      enum: ["named_output", "workspace_capture", "responder_upload"],
+    }).notNull(),
+    sourceWitness: jsonb("source_witness")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    reservedObjectId: text("reserved_object_id").notNull(),
+    objectId: text("object_id"),
+    generation: integer("generation"),
+    sizeBytes: bigint("size_bytes", { mode: "bigint" }),
+    sha256: text("sha256"),
+    verifiedMediaType: text("verified_media_type"),
+    state: text("state", { enum: ["pending", "available"] })
+      .notNull()
+      .default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    producerIntent: uniqueIndex("media_publications_producer_intent_uq").on(
+      t.runId,
+      t.producerScope,
+      t.intentKey,
+    ),
+    runOwner: unique("media_publications_run_id_uq").on(t.runId, t.id),
+    reservedObject: unique("media_publications_reserved_object_uq").on(
+      t.reservedObjectId,
+    ),
+    objectGeneration: foreignKey({
+      name: "media_publications_object_generation_fk",
+      columns: [t.runId, t.objectId, t.generation],
+      foreignColumns: [
+        executionRuntimeObjects.runId,
+        executionRuntimeObjects.id,
+        executionRuntimeObjects.generation,
+      ],
+    }).onDelete("cascade"),
+    digest: check(
+      "media_publications_request_digest_check",
+      sql`${t.requestDigest} ~ '^[0-9a-f]{64}$'`,
+    ),
+    source: check(
+      "media_publications_source_check",
+      sql`jsonb_typeof(${t.sourceWitness}) = 'object' AND
+        CASE ${t.sourceKind}
+          WHEN 'named_output' THEN ${t.sourceWitness} ?| array['attemptId', 'turnId']
+          WHEN 'workspace_capture' THEN ${t.sourceWitness} ?& array['workspaceId', 'workspaceGeneration', 'witness', 'path', 'side']
+          WHEN 'responder_upload' THEN ${t.sourceWitness} ?& array['requestId', 'fieldId', 'responderId']
+          ELSE false
+        END`,
+    ),
+    seal: check(
+      "media_publications_seal_check",
+      sql`(${t.state} = 'pending' AND ${t.objectId} IS NULL AND ${t.generation} IS NULL
+          AND ${t.sizeBytes} IS NULL AND ${t.sha256} IS NULL AND ${t.verifiedMediaType} IS NULL)
+        OR (${t.state} = 'available' AND ${t.objectId} IS NOT NULL AND ${t.objectId} = ${t.reservedObjectId}
+          AND ${t.generation} IS NOT NULL AND ${t.generation} >= 1
+          AND ${t.sizeBytes} IS NOT NULL AND ${t.sizeBytes} >= 0
+          AND ${t.sha256} IS NOT NULL AND ${t.sha256} ~ '^[0-9a-f]{64}$'
+          AND ${t.verifiedMediaType} IS NOT NULL)`,
+    ),
+  }),
+);
+
+export const hitlMediaUses = pgTable(
+  "hitl_media_uses",
+  {
+    requestId: text("request_id")
+      .notNull()
+      .references(() => hitlRequests.id, { onDelete: "cascade" }),
+    fieldId: text("field_id").notNull(),
+    role: text("role", { enum: ["author", "answer"] }).notNull(),
+    ordinal: integer("ordinal").notNull(),
+    sourceKind: text("source_kind", {
+      enum: ["publication", "product_revision"],
+    }).notNull(),
+    sourceId: text("source_id").notNull(),
+    publicationId: text("publication_id").references(
+      () => mediaPublications.id,
+      { onDelete: "set null" },
+    ),
+    productRevisionId: text("product_revision_id").references(
+      () => productArtifactRevisions.id,
+      { onDelete: "set null" },
+    ),
+  },
+  (t) => ({
+    position: primaryKey({
+      name: "hitl_media_uses_position_pk",
+      columns: [t.requestId, t.fieldId, t.role, t.ordinal],
+    }),
+    publication: index("hitl_media_uses_publication_idx").on(t.publicationId),
+    productRevision: index("hitl_media_uses_revision_idx").on(
+      t.productRevisionId,
+    ),
+    target: check(
+      "hitl_media_uses_source_check",
+      sql`${t.ordinal} >= 0 AND ${t.role} IN ('author','answer')
+        AND ((${t.sourceKind} = 'publication' AND ${t.productRevisionId} IS NULL
+          AND (${t.publicationId} IS NULL OR ${t.publicationId} = ${t.sourceId}))
+        OR (${t.sourceKind} = 'product_revision' AND ${t.role} = 'author' AND ${t.publicationId} IS NULL
+          AND (${t.productRevisionId} IS NULL OR ${t.productRevisionId} = ${t.sourceId})))`,
+    ),
+  }),
+);
+
+export const hitlMediaUploads = pgTable(
+  "hitl_media_uploads",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id").notNull(),
+    requestId: text("request_id").notNull(),
+    fieldId: text("field_id").notNull(),
+    responderId: text("responder_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    publicationId: text("publication_id").notNull(),
+    intentKey: text("intent_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    sha256: text("sha256").notNull(),
+    state: text("state", {
+      enum: [
+        "reserved",
+        "uploading",
+        "sealed",
+        "claimed",
+        "released",
+        "superseded",
+        "expired",
+      ],
+    }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    owner: foreignKey({
+      name: "hitl_media_uploads_request_fk",
+      columns: [t.runId, t.requestId],
+      foreignColumns: [hitlRequests.runId, hitlRequests.id],
+    }).onDelete("cascade"),
+    publication: foreignKey({
+      name: "hitl_media_uploads_publication_fk",
+      columns: [t.runId, t.publicationId],
+      foreignColumns: [mediaPublications.runId, mediaPublications.id],
+    }).onDelete("cascade"),
+    intent: unique("hitl_media_uploads_intent_uq").on(
+      t.requestId,
+      t.fieldId,
+      t.responderId,
+      t.intentKey,
+    ),
+    draftOwner: unique("hitl_media_uploads_draft_owner_uq").on(
+      t.requestId,
+      t.fieldId,
+      t.responderId,
+      t.id,
+    ),
+    publicationIndex: index("hitl_media_uploads_publication_idx").on(
+      t.publicationId,
+    ),
+    deadline: index("hitl_media_uploads_deadline_idx")
+      .on(t.expiresAt, t.id)
+      .where(sql`${t.state} IN ('reserved','uploading','sealed')`),
+    claimed: uniqueIndex("hitl_media_uploads_claimed_uq")
+      .on(t.requestId, t.fieldId)
+      .where(sql`${t.state} = 'claimed'`),
+    shape: check(
+      "hitl_media_uploads_shape_check",
+      sql`${t.sizeBytes} BETWEEN 0 AND 8388608 AND ${t.sha256} ~ '^[0-9a-f]{64}$' AND
+        ${t.requestDigest} ~ '^[0-9a-f]{64}$' AND
+        ${t.state} IN ('reserved','uploading','sealed','claimed','released','superseded','expired')`,
+    ),
+  }),
+);
+
+export const hitlMediaDrafts = pgTable(
+  "hitl_media_drafts",
+  {
+    requestId: text("request_id")
+      .notNull()
+      .references(() => hitlRequests.id, { onDelete: "cascade" }),
+    fieldId: text("field_id").notNull(),
+    responderId: text("responder_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    uploadId: text("upload_id"),
+    version: integer("version").notNull().default(0),
+  },
+  (t) => ({
+    owner: primaryKey({
+      name: "hitl_media_drafts_owner_pk",
+      columns: [t.requestId, t.fieldId, t.responderId],
+    }),
+    stage: foreignKey({
+      name: "hitl_media_drafts_upload_fk",
+      columns: [t.requestId, t.fieldId, t.responderId, t.uploadId],
+      foreignColumns: [
+        hitlMediaUploads.requestId,
+        hitlMediaUploads.fieldId,
+        hitlMediaUploads.responderId,
+        hitlMediaUploads.id,
+      ],
+    }),
+    version: check("hitl_media_drafts_version_check", sql`${t.version} >= 0`),
   }),
 );

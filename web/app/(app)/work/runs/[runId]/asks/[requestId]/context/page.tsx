@@ -27,6 +27,7 @@ export default async function StructuredAskContextPage({
     path?: string;
     startLine?: string;
     endLine?: string;
+    representation?: string;
   }>;
 }): Promise<ReactElement> {
   const user = await getSessionUser();
@@ -69,7 +70,13 @@ export default async function StructuredAskContextPage({
                 })
               : ref.path}
           </p>
-          <RawDiff diff={context.patch} />
+          {ref.kind === "workspace_file" ? (
+            <pre className="max-w-full overflow-auto rounded border border-line p-3 text-sm">
+              {context.patch}
+            </pre>
+          ) : (
+            <RawDiff diff={context.patch} />
+          )}
         </>
       ) : (
         <p className="text-sm text-mute" role="status">

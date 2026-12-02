@@ -2108,12 +2108,20 @@ async function runNewSession(
             facade.name,
           );
         }
+        const questionVersion = nodeQuestion
+          ? await (await import("@/lib/services/structured-ask-media"))
+              .readMediaQuestionVersion(ctx.db ?? getDb(), client.assignment.id)
+          : undefined;
         sessionCapabilities.mcpServers = [
           ...(sessionCapabilities.mcpServers ?? []),
           nodeQuestion
             ? {
                 ...facade,
-                env: { ...facade.env, MAISTER_ASK_HUMAN_ORIGIN: "flow-node" },
+                env: {
+                  ...facade.env,
+                  MAISTER_ASK_HUMAN_ORIGIN: "flow-node",
+                  ...(questionVersion && { MAISTER_SCOPED_ASK_VERSION: questionVersion }),
+                },
               }
             : facade,
         ];

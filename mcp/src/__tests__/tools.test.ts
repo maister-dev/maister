@@ -142,6 +142,7 @@ describe("TOOL_SPECS registry", () => {
         "run_artifact_text",
         "run_activity",
         "run_cancel",
+        "run_attachment_publish",
         "run_collect",
         "run_delegate",
         "run_discard",

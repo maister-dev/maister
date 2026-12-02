@@ -38,6 +38,7 @@ import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } fr
 import { ensureLocalExecutionHost } from "../registrar";
 import { createLocalDirectTransport } from "../transports/local-direct";
 import {
+  readAddressedWorkspaceChangePreview,
   readAddressedWorkspaceStatus,
   reserveHostWorkspace,
   workspacePreparationReadySql,
@@ -63,9 +64,11 @@ import {
   agents,
   capabilityImports,
   executionEventStreams,
+  executionHosts,
   flows,
   flowRevisions,
   gateResults,
+  mediaPublications,
   nodeAttempts,
   packageInstalls,
   platformAcpRunners,
@@ -91,6 +94,7 @@ import {
 } from "@/test-support/librarian-seed";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { freePort, startRealSupervisor } from "@/test-support/real-supervisor";
+import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
 let root: string | undefined;
 let supervisor: RealSupervisor | undefined;
@@ -170,7 +174,7 @@ it.each([
   { probe: "node --version", probeExit: 0 },
   { probe: "exit 42", probeExit: 42 },
 ])(
-  "C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-MP-02 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
@@ -1148,6 +1152,135 @@ async function assertAddressedRequirement({
     workingTree: "clean",
     headState: "detached",
   });
+  if (probeExit === 0) {
+    const page = await readAddressedWorkspaceChangePreview(db, workspace, {
+      base: commit, mode: "changes", includeIndexWitness: true,
+    }, transport);
+    expect(page).toMatchObject({ indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    const { POST } = await import("@/app/api/runs/[runId]/attachments/route");
+    const { GET } = await import("@/app/api/runs/[runId]/attachments/intents/[intentKey]/route");
+    const intentKey = "capture-case";
+    const path = `/api/runs/${runId}/attachments`;
+    const statusPath = `${path}/intents/${intentKey}`;
+    const declaration = { intentKey, name: "Source", source: {
+      kind: "workspace_capture", workspaceId: workspace.id, witness: page.sourceWitness,
+      path: "input.txt", side: "worktree",
+    } };
+    const capture = (name = declaration.name) => POST(new Request(web.origin + path, {
+      method: "POST", headers: { origin: web.origin, "content-type": "application/json" },
+      body: JSON.stringify({ ...declaration, name }),
+    }), { params: Promise.resolve({ runId }) });
+    const status = () => GET(new Request(web.origin + statusPath), { params: Promise.resolve({ runId, intentKey }) });
+    const admitted = await capture();
+    expect(admitted.status).toBe(202);
+    expect(admitted.headers.get("location")).toBe(statusPath);
+    const { intentId } = await admitted.json();
+    expect(await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport,
+      owner: "fixture", maxEvents: 1, signal: AbortSignal.timeout(15_000),
+    })).toMatchObject({ received: 1 });
+    await projectCanonicalRuntimeObjects({ db, runId });
+    const resolved = await status();
+    expect(resolved.status).toBe(200);
+    expect(await resolved.json()).toEqual({ intentId, attachmentId: intentId, state: "sealed" });
+    expect((await capture()).status).toBe(200);
+    expect((await capture("Changed name")).status).toBe(409);
+    const [publication] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, intentId));
+    expect(publication).toMatchObject({ state: "available", verifiedMediaType: "text/plain" });
+    const { GET: metadata } = await import("@/app/api/runs/[runId]/attachments/[attachmentId]/route");
+    const { GET: representation } = await import("@/app/api/runs/[runId]/attachments/[attachmentId]/representations/[kind]/route");
+    const mediaParams = { runId, attachmentId: intentId };
+    const mediaUrl = `${web.origin}${path}/${intentId}`;
+    const open = (kind: string) => representation(new Request(`${mediaUrl}/representations/${kind}`), {
+      params: Promise.resolve({ ...mediaParams, kind }),
+    });
+    expect(await (await metadata(new Request(mediaUrl), { params: Promise.resolve(mediaParams) })).json()).toMatchObject({
+      attachmentId: intentId, name: "Source", representations: [{ kind: "original", mediaType: "text/plain" }],
+    });
+    const preview = await open("preview");
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("content-type")).toBe("text/plain");
+    expect(preview.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await preview.text()).toBe("original source\n");
+    const raw = await open("original");
+    expect(raw.status).toBe(307);
+    expect(raw.headers.get("location")).toContain(`/runtime-objects/${publication.reservedObjectId}/content`);
+    expect(await readRuntimeObjectContent({ db, runId, objectId: publication.reservedObjectId,
+      transportForHost: async () => transport,
+    })).toMatchObject({ object: { sourceEventId: expect.any(String), sha256: publication.sha256 },
+      content: { bytes: new TextEncoder().encode("original source\n") },
+    });
+    const projectMembership = { userId, projectId: project.id, role: "member" } as const;
+    const maskedHost = await startSupervisorFaultProxy(supervisor.url);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", maskedHost.url);
+    const delayed = maskedHost.arm({ caseId: "preview-revoked-after-read", method: "GET",
+      path: new RegExp(`^/runtime-objects/${publication.reservedObjectId}/content$`),
+    }, "hold-response");
+    try {
+      const lateRead = open("preview");
+      await delayed.awaitReached(10_000);
+      try {
+        await removeProjectMember(database.db, projectMembership);
+      } finally {
+        delayed.release();
+      }
+      expect((await lateRead).status).toBe(404);
+      expect((await metadata(new Request(mediaUrl), { params: Promise.resolve(mediaParams) })).status).toBe(404);
+      await addProjectMember(database.db, projectMembership);
+    } finally {
+      await maskedHost.close();
+    }
+    try {
+      expect((await open("preview")).status).toBe(503);
+    } finally {
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+    }
+
+    const namedAttemptId = randomUUID();
+    const revisionId = randomUUID();
+    const nodeId = "capture-producer";
+    await db.insert(flowRevisions).values({
+      id: revisionId, flowRefId: "attachment-capture", source, versionLabel: "fixture",
+      resolvedRevision: commit, manifestDigest: "b".repeat(64), schemaVersion: 1,
+      manifest: { nodes: [{ id: nodeId, output: { produces: [{ id: "source", path: "input.txt" }] } }] },
+      installedPath: installed, packageStatus: "Installed", setupStatus: "not_required",
+    });
+    await db.insert(nodeAttempts).values({ id: namedAttemptId, runId, nodeId, nodeType: "ai_coding",
+      attempt: 1, status: "Running", executionAssignmentId: assignment.id,
+    });
+    await db.update(runs).set({ status: "Running", currentStepId: nodeId, flowRevisionId: revisionId }).where(eq(runs.id, runId));
+    await db.update(executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
+    const { issueProductPublicationNodeToken } = await import("@/lib/agents/tokens");
+    const credential = await issueProductPublicationNodeToken({ runId, projectId: project.id,
+      nodeAttemptId: namedAttemptId, publicationAssignmentId: assignment.id, db,
+    });
+    const { POST: scopedPublish } = await import("@/app/api/v1/ext/runs/[runId]/attachments/route");
+    const { GET: scopedStatus } = await import("@/app/api/v1/ext/runs/[runId]/attachments/intents/[intentKey]/route");
+    const scopedUrl = web.origin + `/api/v1/ext/runs/${runId}/attachments`;
+    const headers = { authorization: `Bearer ${credential.secret}`, "content-type": "application/json" };
+    const named = (name = "source") => scopedPublish(new Request(scopedUrl, { method: "POST", headers,
+      body: JSON.stringify({ intentKey: "named-source", name: "Declared source", source: { kind: "named_output", name } }),
+    }), { params: Promise.resolve({ runId }) });
+    expect((await named("unlisted")).status).toBe(404);
+    const pending = await named();
+    expect(pending.status, await pending.clone().text()).toBe(202);
+    expect(await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport,
+      owner: "fixture", maxEvents: 1, signal: AbortSignal.timeout(15_000),
+    })).toMatchObject({ received: 1 });
+    await projectCanonicalRuntimeObjects({ db, runId });
+    const namedResult = await scopedStatus(new Request(`${scopedUrl}/intents/named-source`, { headers }),
+      { params: Promise.resolve({ runId, intentKey: "named-source" }) });
+    expect(namedResult.status, await namedResult.clone().text()).toBe(200);
+    const namedReceipt = await namedResult.json();
+    expect(namedReceipt).toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
+    const [namedPublication] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, namedReceipt.attachmentId));
+    expect(namedPublication).toMatchObject({ sourceKind: "named_output", sha256: publication.sha256,
+      sourceWitness: { attemptId: namedAttemptId, outputName: "source" },
+    });
+    expect(await (await named()).json()).toEqual(namedReceipt);
+    await db.delete(nodeAttempts).where(eq(nodeAttempts.id, namedAttemptId));
+    await db.update(runs).set({ status: "Pending", currentStepId: null, flowRevisionId: null }).where(eq(runs.id, runId));
+    await db.update(executionHosts).set({ capabilities: host.capabilities }).where(eq(executionHosts.id, host.id));
+  }
   const gitPanel = await loadGitState({
     db,
     runId,
@@ -1196,7 +1329,7 @@ async function assertAddressedRequirement({
      WHERE execution_host_id = $1 AND state = 'active'`,
     [host.id],
   );
-  expect(confirmed.rows).toEqual([{ confirmed: "9" }]);
+  expect(confirmed.rows).toEqual([{ confirmed: probeExit === 0 ? "11" : "9" }]);
   await projectExecutionEvents({
     db,
     projector: canonicalLifecycleProjector,

@@ -1,0 +1,267 @@
+import "server-only";
+
+import type { Db } from "@/lib/execution-host/db";
+import type { MediaPublication } from "@/lib/execution-host/media-publication-evidence";
+
+import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import {
+  isLiteralRepositoryPath,
+  isPublicChangePath,
+} from "../../../runtime/workspace-change-preview";
+
+import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  hitlMediaUses,
+  hitlRequests,
+  mediaPublications,
+  runs,
+  workspaces,
+} from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { settleWorkspaceMedia } from "@/lib/execution-host/workspace-media-publication";
+import { captureAddressedWorkspaceMedia } from "@/lib/execution-host/workspace-review";
+import { lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
+
+export const mediaIntentKey = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/);
+const mediaPublicationBase = z.strictObject({
+  intentKey: mediaIntentKey,
+  name: z
+    .string()
+    .min(1)
+    .max(256)
+    .regex(/^[^\x00-\x1f\x7f/\\]+$/u),
+});
+const worktreeSource = z.strictObject({
+  kind: z.literal("workspace_capture"),
+  workspaceId: z.string().min(1).max(256),
+  witness: z.string().regex(/^[a-f0-9]{64}$/),
+  path: z.string().refine(isLiteralRepositoryPath).refine(isPublicChangePath),
+  side: z.enum(["base", "index", "worktree"]),
+});
+export const workspaceMediaPublicationInput = mediaPublicationBase.extend({
+  source: worktreeSource,
+});
+export const scopedMediaPublicationInput = mediaPublicationBase.extend({
+  source: z.discriminatedUnion("kind", [
+    worktreeSource,
+    z.strictObject({
+      kind: z.literal("named_output"),
+      name: z.string().min(1).max(256),
+    }),
+  ]),
+});
+type PublicationInput = z.infer<typeof workspaceMediaPublicationInput>;
+
+function unavailable(): MaisterError {
+  return new MaisterError("PRECONDITION", "Attachment source is unavailable", {
+    details: { reason: "resource_unavailable" },
+  });
+}
+
+export function workspaceMediaReceipt(publication: MediaPublication) {
+  return publication.state === "available"
+    ? {
+        intentId: publication.id,
+        state: "sealed" as const,
+        attachmentId: publication.id,
+      }
+    : { intentId: publication.id, state: "pending" as const };
+}
+
+function authorizeReader(
+  runId: string,
+  userId: string,
+): (db: Db) => Promise<void> {
+  return async (db) => {
+    const [run] = await db
+      .select({
+        kind: runs.runKind,
+        projectId: runs.projectId,
+        creator: runs.createdByUserId,
+      })
+      .from(runs)
+      .where(eq(runs.id, runId));
+    if (
+      !run?.projectId ||
+      (run.kind === "scratch" && run.creator !== userId) ||
+      !(await lockProjectRepositoryReadGrant(db, run.projectId, userId))
+    )
+      throw unavailable();
+    await authorizeRunsKnowledgeDisclosure(db, { kind: "user", userId }, [
+      runId,
+    ]);
+  };
+}
+
+export async function publishUserWorkspaceMedia(
+  db: Db,
+  input: Readonly<{
+    runId: string;
+    userId: string;
+    declaration: PublicationInput;
+    signal: AbortSignal;
+  }>,
+) {
+  const { runId, userId, declaration, signal } = input;
+  const authorize = authorizeReader(runId, userId);
+  const existing = await db.transaction(async (tx) => {
+    await authorize(tx);
+
+    return readUserWorkspaceIntent(tx, runId, userId, declaration.intentKey);
+  });
+  if (existing) {
+    const witness = existing.sourceWitness;
+    const { workspaceId, path, side } = declaration.source;
+    if (
+      witness.workspaceId !== workspaceId ||
+      witness.path !== path ||
+      witness.side !== side ||
+      witness.witness !== declaration.source.witness ||
+      witness.displayName !== declaration.name
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "Media intent conflicts with an existing publication",
+        { details: { reason: "intent_conflict" } },
+      );
+    const prior = await settleWorkspaceMedia({
+      db,
+      publication: existing,
+      authorize,
+      signal,
+    });
+    if (prior.state === "available")
+      return { publication: prior, replayed: true };
+  }
+  const [workspace] = await db
+    .select()
+    .from(workspaces)
+    .where(
+      and(
+        eq(workspaces.id, declaration.source.workspaceId),
+        eq(workspaces.runId, runId),
+      ),
+    );
+  if (!workspace) throw unavailable();
+  const { publication, replayed, seal } = await captureAddressedWorkspaceMedia({
+    db,
+    workspace,
+    producerScope: `user:${userId}`,
+    selection: {
+      ...declaration.source,
+      intentKey: declaration.intentKey,
+      displayName: declaration.name,
+    },
+    signal,
+    authorize,
+  });
+
+  const settled = await settleWorkspaceMedia({
+    db,
+    publication,
+    authorize,
+    signal,
+    hostSeal: seal,
+  });
+
+  return { publication: settled, replayed };
+}
+
+async function readUserWorkspaceIntent(
+  tx: Db,
+  runId: string,
+  userId: string,
+  intentKey: string,
+) {
+  const [entry] = await tx
+    .select()
+    .from(mediaPublications)
+    .where(
+      and(
+        eq(mediaPublications.runId, runId),
+        eq(mediaPublications.intentKey, intentKey),
+        eq(mediaPublications.producerScope, `user:${userId}`),
+        eq(mediaPublications.sourceKind, "workspace_capture"),
+      ),
+    );
+
+  return entry ?? null;
+}
+
+export async function recoverUserWorkspaceMedia(
+  db: Db,
+  input: Readonly<{
+    runId: string;
+    userId: string;
+    intentKey: string;
+    signal: AbortSignal;
+  }>,
+) {
+  const { runId, userId, intentKey, signal } = input;
+  const authorize = authorizeReader(runId, userId);
+  const publication = await db.transaction(async (tx) => {
+    await authorize(tx);
+    const entry = await readUserWorkspaceIntent(tx, runId, userId, intentKey);
+    if (!entry) throw unavailable();
+
+    return entry;
+  });
+
+  return settleWorkspaceMedia({ db, publication, authorize, signal });
+}
+
+export async function readPublishedRunMedia(
+  db: Db,
+  input: Readonly<{
+    runId: string;
+    userId: string;
+    attachmentId: string;
+  }>,
+) {
+  const { runId, userId, attachmentId } = input;
+  const authorize = authorizeReader(runId, userId);
+  return db.transaction(async (tx) => {
+    await authorize(tx);
+    const [publication] = await tx
+      .select()
+      .from(mediaPublications)
+      .where(
+        and(
+          eq(mediaPublications.runId, runId),
+          eq(mediaPublications.id, attachmentId),
+          eq(mediaPublications.state, "available"),
+          sql`(${mediaPublications.sourceKind} <> 'responder_upload' OR EXISTS (
+        SELECT 1 FROM ${hitlMediaUses} JOIN ${hitlRequests} ON ${hitlRequests.id} = ${hitlMediaUses.requestId}
+        WHERE ${hitlMediaUses.publicationId} = ${mediaPublications.id} AND ${hitlMediaUses.role} = 'answer'
+          AND ${hitlRequests.runId} = ${runId} AND ${hitlRequests.response} IS NOT NULL
+      ))`,
+        ),
+      );
+    const name =
+      publication?.sourceWitness.displayName ?? publication?.sourceWitness.name;
+    if (
+      !publication?.objectId ||
+      !publication.sha256 ||
+      !publication.verifiedMediaType ||
+      publication.sizeBytes === null ||
+      typeof name !== "string"
+    )
+      throw unavailable();
+
+    return {
+      authorize,
+      name,
+      objectId: publication.objectId,
+      sourceKind: publication.sourceKind,
+      sha256: publication.sha256,
+      mediaType: publication.verifiedMediaType,
+      byteSize: Number(publication.sizeBytes),
+    };
+  });
+}

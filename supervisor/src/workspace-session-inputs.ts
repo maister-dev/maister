@@ -27,15 +27,19 @@ function resolveNativeFacade(server: McpServerInput): McpServerInput {
   const token = server.env?.MAISTER_PROJECT_TOKEN;
   const toolset = server.env?.MAISTER_MCP_TOOLSET;
   const askHumanOrigin = server.env?.MAISTER_ASK_HUMAN_ORIGIN;
+  const askHumanVersion = server.env?.MAISTER_SCOPED_ASK_VERSION;
+  const mediaPublisher = server.env?.MAISTER_RUN_ATTACHMENT_PUBLISH;
   if (
     server.transport !== "stdio" ||
     !webOrigin ||
     declaredOrigin !== webOrigin ||
     !token ||
     !/^mai_[A-Za-z0-9_-]{43}$/.test(token) ||
-    (toolset && !["project-run", "company", "vault", "flow-node"].includes(toolset)) ||
+    (toolset && !["project-run", "company", "vault", "flow-node", "product-flow", "product-artifact"].includes(toolset)) ||
     (askHumanOrigin !== undefined &&
-      (askHumanOrigin !== "flow-node" || (toolset !== "flow-node" && toolset !== "vault")))
+      (askHumanOrigin !== "flow-node" || (toolset !== "flow-node" && toolset !== "vault"))) ||
+    (askHumanVersion !== undefined && (askHumanVersion !== "2" || askHumanOrigin !== "flow-node")) ||
+    (mediaPublisher !== undefined && (mediaPublisher !== "1" || !["product-flow", "product-artifact"].includes(toolset ?? "")))
   )
     throw new SupervisorError(
       "PRECONDITION",
@@ -64,6 +68,8 @@ function resolveNativeFacade(server: McpServerInput): McpServerInput {
       MAISTER_PROJECT_TOKEN: token,
       ...(toolset ? { MAISTER_MCP_TOOLSET: toolset } : {}),
       ...(askHumanOrigin ? { MAISTER_ASK_HUMAN_ORIGIN: askHumanOrigin } : {}),
+      ...(askHumanVersion ? { MAISTER_SCOPED_ASK_VERSION: askHumanVersion } : {}),
+      ...(mediaPublisher ? { MAISTER_RUN_ATTACHMENT_PUBLISH: mediaPublisher } : {}),
     },
   };
 }

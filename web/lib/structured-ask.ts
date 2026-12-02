@@ -1,8 +1,11 @@
 import { z } from "zod";
 
+import { isLiteralRepositoryPath } from "../../runtime/repository-path";
+
 import { postgresTextSchema } from "@/lib/text-schema";
 
 export const STRUCTURED_ASK_ENGINE_MIN = "3.16.0";
+export const MEDIA_STRUCTURED_ASK_ENGINE_MIN = "3.17.0";
 
 const MAX_QUESTIONS = 32;
 const MAX_TEXT_LENGTH = 4096;
@@ -355,8 +358,11 @@ function instant(value: string | undefined): number | undefined {
   return value === undefined ? undefined : Date.parse(value);
 }
 
-function validAnswer(value: unknown, question: AskQuestion): boolean {
+function validAnswer(value: unknown, question: VersionedQuestion): boolean {
   switch (question.type) {
+    case "file":
+    case "image":
+      return attachmentAnswerSchema.safeParse(value).success;
     case "single_select":
       return validChoice(value, question);
     case "multi_select":
@@ -443,80 +449,195 @@ function validQuestion(question: AskQuestion): boolean {
   }
 }
 
-export const structuredAskSchema = z
-  .strictObject({
-    kind: z.literal("structured_ask"),
-    version: z.literal(1),
-    sections: z
-      .array(
+const v1Declaration = z.strictObject({
+  kind: z.literal("structured_ask"),
+  version: z.literal(1),
+  sections: z
+    .array(
+      z.strictObject({
+        title: label,
+        description: description.optional(),
+        questions: z.array(questionSchema).min(1).max(MAX_QUESTIONS),
+      }),
+    )
+    .min(1)
+    .max(8),
+  contextRefs: z.array(contextReference).max(16).optional(),
+});
+
+const literalMediaPath = repoPath.refine(
+  isLiteralRepositoryPath,
+  "Expected a literal repository path",
+);
+const [fileRef, hunkRef, ...otherRefs] = contextReference.options;
+const mediaContextReference = z.discriminatedUnion("kind", [
+  fileRef.extend({ path: literalMediaPath }),
+  hunkRef.extend({ path: literalMediaPath }),
+  ...otherRefs,
+  z.strictObject({ kind: z.literal("workspace_file"), path: literalMediaPath }),
+]);
+const mediaFieldEvidence = {
+  contextRefs: z.array(mediaContextReference).max(16).optional(),
+  attachments: z
+    .array(
+      z.discriminatedUnion("kind", [
         z.strictObject({
-          title: label,
-          description: description.optional(),
-          questions: z.array(questionSchema).min(1).max(MAX_QUESTIONS),
+          kind: z.literal("run_attachment"),
+          attachmentId: valueId,
         }),
-      )
-      .min(1)
-      .max(8),
-    contextRefs: z.array(contextReference).max(16).optional(),
-  })
-  .superRefine((form, ctx) => {
-    const questions = form.sections.flatMap((section) => section.questions);
+        z.strictObject({
+          kind: z.literal("product_artifact_revision"),
+          revisionId: valueId,
+        }),
+      ]),
+    )
+    .max(16)
+    .optional(),
+};
+const mediaQuestionSchema = z.discriminatedUnion("type", [
+  z.strictObject({ ...core, ...mediaFieldEvidence, type: z.literal("file") }),
+  z.strictObject({ ...core, ...mediaFieldEvidence, type: z.literal("image") }),
+  ...questionSchema.options.map((question) =>
+    question.extend(mediaFieldEvidence),
+  ),
+]);
+const v2Declaration = z.strictObject({
+  kind: z.literal("structured_ask"),
+  version: z.literal(2),
+  sections: z
+    .array(
+      z.strictObject({
+        title: label,
+        description: description.optional(),
+        questions: z.array(mediaQuestionSchema).min(1).max(MAX_QUESTIONS),
+      }),
+    )
+    .min(1)
+    .max(8),
+  contextRefs: z.array(mediaContextReference).max(16).optional(),
+});
 
-    if (
-      questions.length > MAX_QUESTIONS ||
-      !unique(questions.map(({ id }) => id))
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["sections"],
-        message: "Expected at most 32 uniquely named questions",
-      });
-    }
-    for (const [sectionIndex, section] of form.sections.entries()) {
-      for (const [questionIndex, question] of section.questions.entries()) {
-        const path = ["sections", sectionIndex, "questions", questionIndex];
+const attachmentAnswerSchema = z.strictObject({ attachmentId: valueId });
+type VersionedQuestion = AskQuestion | z.infer<typeof mediaQuestionSchema>;
 
-        if (!validQuestion(question)) {
-          ctx.addIssue({
-            code: "custom",
-            path,
-            message: "Question contains invalid bounds or duplicate options",
-          });
-        }
-        for (const key of ["defaultValue", "recommended"] as const) {
-          if (
-            question[key] !== undefined &&
-            !validAnswer(question[key], question)
-          ) {
-            ctx.addIssue({
-              code: "custom",
-              path: [...path, key],
-              message: "Suggested value does not match the question",
-            });
-          }
-        }
-      }
-    }
-    for (const [index, ref] of (form.contextRefs ?? []).entries()) {
-      if (ref.kind === "hunk" && ref.startLine > ref.endLine) {
+export type MediaStructuredAsk = z.infer<typeof v2Declaration>;
+type VersionedDeclaration = z.infer<typeof v1Declaration> | MediaStructuredAsk;
+
+function refineDeclaration(
+  form: VersionedDeclaration,
+  ctx: z.RefinementCtx,
+): void {
+  const questionIds = form.sections.flatMap<string>(({ questions }) =>
+    questions.map(({ id }) => id),
+  );
+
+  if (questionIds.length > MAX_QUESTIONS || !unique(questionIds)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["sections"],
+      message: "Expected at most 32 uniquely named questions",
+    });
+  }
+
+  for (const [sectionIndex, section] of form.sections.entries()) {
+    for (const [questionIndex, question] of section.questions.entries()) {
+      const path = ["sections", sectionIndex, "questions", questionIndex];
+
+      if (question.type === "file" || question.type === "image") continue;
+      if (!validQuestion(question)) {
         ctx.addIssue({
           code: "custom",
-          path: ["contextRefs", index, "endLine"],
-          message: "Hunk ends before its first line",
+          path,
+          message: "Question contains invalid bounds or duplicate options",
         });
       }
+      for (const key of ["defaultValue", "recommended"] as const) {
+        if (
+          question[key] !== undefined &&
+          !validAnswer(question[key], question)
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: [...path, key],
+            message: "Suggested value does not match the question",
+          });
+        }
+      }
     }
-  });
+  }
+  checkHunks(form.contextRefs, ["contextRefs"], ctx);
+  if (form.version === 1) return;
+  const headerRefs = form.contextRefs?.length ?? 0;
+  const questionRefs = form.sections.reduce(
+    (total, section, sectionIndex) =>
+      total +
+      section.questions.reduce((count, question, questionIndex) => {
+        checkHunks(
+          question.contextRefs,
+          ["sections", sectionIndex, "questions", questionIndex, "contextRefs"],
+          ctx,
+        );
+        return (
+          count +
+          (question.contextRefs?.length ?? 0) +
+          (question.attachments?.length ?? 0)
+        );
+      }, 0),
+    0,
+  );
+  if (headerRefs + questionRefs > 16)
+    ctx.addIssue({
+      code: "custom",
+      path: ["sections"],
+      message: "Expected at most 16 references and attachments",
+    });
+}
+
+function checkHunks(
+  refs: z.infer<typeof mediaContextReference>[] | undefined,
+  path: (string | number)[],
+  ctx: z.RefinementCtx,
+): void {
+  for (const [index, ref] of (refs ?? []).entries()) {
+    if (ref.kind === "hunk" && ref.startLine > ref.endLine) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path, index, "endLine"],
+        message: "Hunk ends before its first line",
+      });
+    }
+  }
+}
+
+export const structuredAskSchema = v1Declaration.superRefine(refineDeclaration);
+const versionedStructuredAskSchema = z
+  .discriminatedUnion("version", [v1Declaration, v2Declaration])
+  .superRefine(refineDeclaration);
+
+/** Package authoring validation can inspect v2 before an execution host advertises it. */
+export const versionedStructuredAskPublicationSchema =
+  versionedStructuredAskSchema.refine(
+    withinDeclarationBytes,
+    "Structured Ask declaration exceeds 64 KiB of UTF-8 JSON",
+  );
 
 export type StructuredAsk = z.infer<typeof structuredAskSchema>;
+export type VersionedStructuredAsk = StructuredAsk | MediaStructuredAsk;
+export type VersionedStructuredAskQuestion = VersionedQuestion;
 export const STRUCTURED_ASK_DECLARATION_MAX_BYTES = 64 * 1024;
+function withinDeclarationBytes(value: VersionedDeclaration): boolean {
+  return (
+    new TextEncoder().encode(JSON.stringify(value)).byteLength <=
+    STRUCTURED_ASK_DECLARATION_MAX_BYTES
+  );
+}
+
 export const structuredAskPublicationSchema = structuredAskSchema.refine(
-  (value) => new TextEncoder().encode(JSON.stringify(value)).byteLength <=
-    STRUCTURED_ASK_DECLARATION_MAX_BYTES,
+  withinDeclarationBytes,
   "Structured Ask declaration exceeds 64 KiB of UTF-8 JSON",
 );
 
-export function structuredAskUsesRepositoryFiles(form: StructuredAsk): boolean {
+export function structuredAskUsesRepositoryFiles(form: VersionedDeclaration): boolean {
   return form.sections.some(({ questions }) =>
     questions.some(
       (question) =>
@@ -607,10 +728,10 @@ export function canonicalStructuredAskResponse(
   const raw = structuredAskDeclaration(schema);
 
   if (raw === undefined) return response;
-  const form = structuredAskSchema.parse(raw);
+  const form = versionedStructuredAskSchema.parse(raw);
   const { answers } = structuredAskResponseSchema.parse(response);
   const canonical = form.sections
-    .flatMap(({ questions }) => questions)
+    .flatMap<VersionedQuestion>(({ questions }) => questions)
     .filter(({ id }) => Object.hasOwn(answers, id))
     .map((field) => {
       const value = answers[field.id];
@@ -643,7 +764,7 @@ export function validateStructuredAskResponse(
   form: unknown,
   answer: unknown,
 ): { ok: true } | { ok: false; message: string } {
-  const definition = structuredAskSchema.safeParse(form);
+  const definition = versionedStructuredAskSchema.safeParse(form);
 
   if (!definition.success)
     return { ok: false, message: "Invalid Structured Ask declaration" };
@@ -652,7 +773,7 @@ export function validateStructuredAskResponse(
   if (!response.success)
     return { ok: false, message: "Expected a Structured Ask answers object" };
   const { answers } = response.data;
-  const questions = definition.data.sections.flatMap(
+  const questions = definition.data.sections.flatMap<VersionedQuestion>(
     (section) => section.questions,
   );
   const known = new Set(questions.map(({ id }) => id));

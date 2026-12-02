@@ -16,6 +16,7 @@ import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { generateToken } from "@/lib/tokens/secret";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 
 export async function scratchQuestionFacade(db: Db, client: BoundClient) {
   const { runId, id: assignmentId, epoch } = client.assignment;
@@ -77,8 +78,17 @@ export async function scratchQuestionFacade(db: Db, client: BoundClient) {
       expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
     });
 
-    return true;
+    return { version: await readMediaQuestionVersion(tx, assignment.id) };
   });
 
-  return valid ? { ...facade, name: "maister-ask" } : null;
+  return valid
+    ? {
+        ...facade,
+        name: "maister-ask",
+        env: {
+          ...facade.env,
+          ...(valid.version && { MAISTER_SCOPED_ASK_VERSION: valid.version }),
+        },
+      }
+    : null;
 }

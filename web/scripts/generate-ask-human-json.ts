@@ -6,16 +6,19 @@ import { z } from "zod";
 import {
   askHumanToolInputSchema,
   scopedHumanAskBodySchema,
+  versionedScopedHumanAskBodySchema,
 } from "../lib/services/agent-question-contract";
 
 for (const [file, input] of [
   ["ask-human-input.schema.json", askHumanToolInputSchema],
   ["scoped-ask-human-input.schema.json", scopedHumanAskBodySchema],
+  ["versioned-scoped-ask-human-input.schema.json", versionedScopedHumanAskBodySchema],
 ] as const) {
   const schema = z.toJSONSchema(input, {
     target: "draft-07",
     io: "input",
     unrepresentable: "any",
+    ...(file === "versioned-scoped-ask-human-input.schema.json" && { reused: "ref" as const }),
   });
   const target = resolve(process.cwd(), "../runtime", file);
   const content = JSON.stringify(schema, null, 2) + "\n";

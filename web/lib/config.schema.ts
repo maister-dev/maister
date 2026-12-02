@@ -912,6 +912,13 @@ export const humanSettingsSchema = z
 export const formSettingsSchema = z
   .object({
     form_schema: z.string().min(1),
+    form_attachment_bindings: z.record(
+      z.string().min(1).max(128),
+      z.strictObject({
+        node: z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+        output: z.string().min(1).max(128),
+      }),
+    ).refine((value) => Object.keys(value).length <= 16).optional(),
     roles: z.array(z.string().min(1)).optional(),
     criticality: z.enum(["low", "medium", "high", "critical"]).optional(),
   })

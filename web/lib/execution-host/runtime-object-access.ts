@@ -2,6 +2,8 @@ import "server-only";
 
 import type { RuntimeObjectWithRun } from "@/lib/execution-host/runtime-objects";
 
+import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+
 import { requireProjectAction } from "@/lib/authz";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import { MaisterError } from "@/lib/errors";
@@ -16,8 +18,15 @@ function runtimeObjectNotFound(): MaisterError {
   });
 }
 
-function assertNotIsolatedLibrarianRun(loaded: RuntimeObjectWithRun): void {
+function assertNativeObjectVisibility(loaded: RuntimeObjectWithRun, userId: string): void {
   if (loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
+    throw runtimeObjectNotFound();
+  }
+  if (
+    loaded.runKind === "scratch" &&
+    loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME &&
+    loaded.createdByUserId !== userId
+  ) {
     throw runtimeObjectNotFound();
   }
 }
@@ -26,7 +35,7 @@ export async function authorizeRuntimeObjectActor(
   loaded: RuntimeObjectWithRun,
   userId: string,
 ): Promise<void> {
-  assertNotIsolatedLibrarianRun(loaded);
+  assertNativeObjectVisibility(loaded, userId);
 
   if (loaded.companyId) {
     try {
@@ -94,7 +103,7 @@ export async function authorizeRuntimeObjectContentActor(
   loaded: RuntimeObjectWithRun,
   userId: string,
 ): Promise<void> {
-  await assertNotIsolatedLibrarianRun(loaded);
+  assertNativeObjectVisibility(loaded, userId);
 
   if (loaded.projectId) {
     if (loaded.runKind === "scratch") {

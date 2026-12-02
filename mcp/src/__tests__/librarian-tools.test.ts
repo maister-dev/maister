@@ -281,6 +281,10 @@ describe("CT-LAU-06 the librarian toolset lists only librarian-permitted tools",
 
   it("keeps every registered tool when no toolset is named", () => {
     expect(toolNamesForToolset(undefined)).toContain("hitl_respond");
+    expect(toolNamesForToolset(undefined)).not.toContain("run_attachment_publish");
+    expect(toolNamesForToolset("product-artifact")).not.toContain("run_attachment_publish");
+    expect(toolNamesForToolset("product-artifact", [], undefined, "1")).toContain("run_attachment_publish");
+    expect(toolNamesForToolset("product-flow", [], undefined, "1")).toContain("run_attachment_publish");
     expect(isToolInToolset("hitl_respond", undefined)).toBe(true);
   });
 });
@@ -305,6 +309,27 @@ describe("IT-ASK-01 owner-scoped questions", () => {
     });
     expect(call().url).toBe(BASE_URL + "/api/v1/ext/flow-node/human-asks");
     expect(JSON.parse(String(call().init.body))).toEqual(args);
+  });
+
+  it("advertises v2 only for a qualified native Run origin", async () => {
+    const origin = "flow-node";
+    const v1 = toolSpecForToolset("ask_human", origin);
+    const qualified = toolSpecForToolset("ask_human", origin, undefined, "2");
+
+    expect(qualified.description).toContain("Version 2");
+    expect(qualified.inputSchema).not.toEqual(v1.inputSchema);
+    expect(toolSpecForToolset("ask_human", "librarian", undefined, "2").inputSchema)
+      .toEqual(toolSpecForToolset("ask_human", "librarian").inputSchema);
+    const body = {
+      requestKey: "layout",
+      question: "Approve?",
+      schema: { kind: "structured_ask", version: 2, sections: [{
+        title: "Layout", questions: [{ id: "approve", type: "boolean", required: true, label: "Approve?" }],
+      }] },
+    };
+    await dispatchTool({ name: "ask_human", args: body, toolset: origin, askHumanVersion: "2", ctx, baseUrl: BASE_URL });
+    expect(call().url).toBe(BASE_URL + "/api/v1/ext/flow-node/human-asks");
+    expect(JSON.parse(String(call().init.body))).toEqual(body);
   });
 
   it.each(["librarian", "flow-node"] as const)(

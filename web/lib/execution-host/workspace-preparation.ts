@@ -13,7 +13,7 @@ import type {
   WorkspacePullRequestQuery,
   WorkspacePullRequestStatus,
 } from "../../../runtime/workspace-prepare";
-import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
 import type { Db } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
@@ -305,6 +305,21 @@ export async function readAddressedWorkspaceChangePreview(
     );
 
   return transport.getWorkspaceChangePreview(handle, { ...query, generation });
+}
+
+export async function captureAddressedWorkspaceAttachment(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  input: WorkspaceAttachmentCapture,
+  defaultHostTransport = defaultTransport(),
+): Promise<WorkspaceAttachmentSeal> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(db, workspace, defaultHostTransport);
+  if (generation !== input.payload.workspaceGeneration || workspace.preparationAssignmentId !== input.assignmentId)
+    throw new MaisterError("CONFLICT", "Workspace capture assignment changed", { details: { reason: "stale_witness" } });
+  if (!transport.captureWorkspaceAttachment)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot capture workspace attachments");
+
+  return transport.captureWorkspaceAttachment(handle, input);
 }
 
 export async function readAddressedWorkspacePublicationTarget(

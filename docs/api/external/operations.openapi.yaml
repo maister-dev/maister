@@ -344,7 +344,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ExtErrorBody"
         "409":
-          description: Revision, owner or replay conflict
+          description: Revision, owner or replay conflict. A host without Structured Ask v2 support returns structured_ask_version_unavailable before a question opens.
           content:
             application/json:
               schema:
@@ -10630,7 +10630,7 @@ paths:
                 details:
                   reason: resource_unavailable
         "409":
-          description: stale source.
+          description: stale source. A host without Structured Ask v2 support returns structured_ask_version_unavailable before a question opens.
           content:
             application/json:
               schema:
@@ -10685,8 +10685,7 @@ paths:
           maxLength: 256
     post:
       summary: Publish Run material
-      description: Designed in ADR-233. Only the originating Run-bound producer with
-        run_attachment:publish can publish.
+      description: Only the originating Run-bound producer with run_attachment:publish can publish. Named Flow files resolve through the exact attempt and its pinned output declaration.
       requestBody:
         required: true
         content:

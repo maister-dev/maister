@@ -19,7 +19,7 @@ import type {
   WorkspaceSourceRefPage,
 } from "../../runtime/workspace-prepare";
 import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
-import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../runtime/workspace-change-preview";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
 import type {
   WorkspacePublicationRequest,
@@ -2215,10 +2215,12 @@ export async function getWorkspaceChangePreview(
   input: WorkspaceChangeQuery,
 ): Promise<WorkspaceChangePreview> {
   const query = new URLSearchParams();
+  const { includeIndexWitness, ...selection } = input;
 
-  for (const [key, value] of Object.entries(input)) {
+  for (const [key, value] of Object.entries(selection)) {
     if (value !== undefined) query.set(key, String(value));
   }
+  if (includeIndexWitness) query.set("includeIndexWitness", "1");
   const result = await request<unknown>({
     method: "GET",
     path: `/v1/workspaces/${encodeURIComponent(handle)}/change-preview?${query}`,
@@ -2234,6 +2236,8 @@ export async function getWorkspaceChangePreview(
     (input.sourceWitness !== undefined &&
       preview.data.sourceWitness !== input.sourceWitness) ||
     (input.mode === "changes") !== "items" in preview.data ||
+    ("items" in preview.data &&
+      (preview.data.indexWitness !== undefined) !== Boolean(includeIndexWitness)) ||
     ("preview" in preview.data &&
       (input.mode === "file") !== (preview.data.entry !== undefined))
   )
@@ -2273,6 +2277,28 @@ export async function getWorkspaceRepositoryFiles(
     );
 
   return catalog.data.paths;
+}
+
+export async function captureWorkspaceAttachment(
+  handle: string,
+  input: WorkspaceAttachmentCapture,
+): Promise<WorkspaceAttachmentSeal> {
+  const result = await request<unknown>({
+    method: "POST",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/attachment-captures`,
+    body: input,
+    ctx: "captureWorkspaceAttachment",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: 15_000,
+  });
+  const receipt = z.strictObject({
+    objectId: z.uuid(), generation: z.literal(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/), byteSize: z.int().nonnegative(),
+  }).safeParse(result.body);
+  if (!receipt.success || receipt.data.objectId !== input.commandId)
+    throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid attachment capture seal");
+
+  return receipt.data;
 }
 
 async function getWorkspaceEvidence(handle: string, resource: "diff" | "log", query: URLSearchParams, generation: number): Promise<WorkspaceEvidenceObject> {

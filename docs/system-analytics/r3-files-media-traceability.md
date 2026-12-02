@@ -17,8 +17,8 @@ All rows are Planned until the named primary test passes at the documented bound
 | MQ-11 | X · [Media questions](media-questions.md#expectations) | T18 | IT-MQ-11 · Librarian and Space native DB suites, separately titled owner cases | Planned |
 | MQ-12 | X · [Media questions](media-questions.md#expectations) | T19 | IT-MQ-12 · external HTTP and stdio MCP backed by the native owner | Planned |
 | EDGE-MQ-01 | F/X · [Media questions](media-questions.md#edge-cases) | T09, T10, T17, T18 | IT-EDGE-MQ-01 · DB with resumed/reallocated supervisor | Planned |
-| MP-01 | F · [Media publications](media-publications.md#expectations) | T06 | IT-MP-01 · Host and Git | Planned |
-| MP-02 | F · [Media publications](media-publications.md#expectations) | T04, T06 | IT-MP-02 · Host receipt/event replay | Planned |
+| MP-01 | F · [Media publications](media-publications.md#expectations) | T06 | IT-MP-01 · Host and Git | Implemented |
+| MP-02 | F · [Media publications](media-publications.md#expectations) | T04, T06 | IT-MP-02 · Host receipt/event replay | Implemented |
 | MP-03 | F · [Media publications](media-publications.md#expectations) | T07, T12 | E2E-MP-03 · execution-data browser with real supervisor | Planned |
 | MP-04 | F · [Media publications](media-publications.md#expectations) | T04, T08 | IT-MP-04 · runtime-object retention with concurrent DB transactions | Planned |
 | MP-05 | F/S · [Media publications](media-publications.md#expectations) | T12, T20 | IT-MP-05 · split-service execution-host lane | Planned |
@@ -26,7 +26,7 @@ All rows are Planned until the named primary test passes at the documented bound
 | MP-07 | S · [Media publications](media-publications.md#expectations) | T22 | IT-MP-07 · Provider and two supervisors with independent roots | Planned |
 | MP-08 | S · [Media publications](media-publications.md#expectations) | T23 | IT-MP-08 · Provider move/restore with active reader | Planned |
 | EDGE-MP-01 | F · [Media publications](media-publications.md#edge-cases) | T02, T04, T12 | IT-EDGE-MP-01 · populated migration and recovery DB lane | Planned |
-| MRV-01 | F · [Visual file review](media-review.md#expectations) | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Planned |
+| MRV-01 | F · [Visual file review](media-review.md#expectations) | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Implemented |
 | MRV-02 | F · [Visual file review](media-review.md#expectations) | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Planned |
 | MRV-03 | V · [Visual file review](media-review.md#expectations) | T13 | E2E-MRV-03 · Workbench/Product browser with valid and over-budget fixtures | Planned |
 | MRV-04 | V · [Visual file review](media-review.md#expectations) | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Planned |

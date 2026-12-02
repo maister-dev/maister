@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
 
 import { redactEvidenceText } from "./evidence-redaction";
+import { isLiteralRepositoryPath } from "./repository-path";
 import { GIT_OBJECT_ID } from "./wait-head";
+import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
+
+export { isLiteralRepositoryPath } from "./repository-path";
 
 export const TEXT_PREVIEW_MAX_BYTES = 65_536;
+export const WORKSPACE_CAPTURE_OBJECT_NAME = "workspace-attachment";
 export const TEXT_PREVIEW_LOOKAHEAD_BYTES = TEXT_PREVIEW_MAX_BYTES + 4096;
 const INVENTORY_MAX_BYTES = 256 * 1024;
 
@@ -14,17 +19,40 @@ export type TextPreview = Readonly<{
   byteLimit: typeof TEXT_PREVIEW_MAX_BYTES;
 }>;
 
-export type WorkspaceChangeMode = "changes" | "diff" | "file";
+export type WorkspaceChangeMode = "changes" | "diff" | "file" | "literal";
 export type WorkspaceChangeSelection = Readonly<{
   mode: WorkspaceChangeMode;
   path?: string;
   sourceWitness?: string;
   cursor?: string;
   limit?: number;
+  includeIndexWitness?: boolean;
 }>;
 export type WorkspaceChangeQuery = WorkspaceChangeSelection & Readonly<{
   generation: number;
   base: string;
+}>;
+
+export type WorkspaceAttachmentCapture = Readonly<{
+  commandId: string;
+  runId: string;
+  assignmentId: string;
+  assignmentEpoch: number;
+  payload: Readonly<{
+    intentKey: string;
+    workspaceGeneration: number;
+    base: string;
+    witness: string;
+    path: string;
+    side: "base" | "index" | "worktree";
+  }>;
+}>;
+
+export type WorkspaceAttachmentSeal = Readonly<{
+  objectId: string;
+  generation: 1;
+  sha256: string;
+  byteSize: number;
 }>;
 export type WorkspaceChangeEntry = Readonly<{
   path: string;
@@ -33,7 +61,7 @@ export type WorkspaceChangeEntry = Readonly<{
 }>;
 type ChangeSource = Readonly<{ workspaceId: string; sourceWitness: string }>;
 export type WorkspaceChangePreview = ChangeSource & (
-  | { items: WorkspaceChangeEntry[]; nextCursor: string | null }
+  | { items: WorkspaceChangeEntry[]; nextCursor: string | null; indexWitness?: string }
   | { preview: TextPreview; entry?: WorkspaceChangeEntry }
 );
 export type WorkspacePreviewReason =
@@ -49,11 +77,12 @@ type ReadGit = (args: readonly string[], maxBytes: number) => Promise<{
   bytes: Buffer;
   truncated: boolean;
 }>;
-type ChangeSourceInput = {
+export type WorkspaceChangeSource = {
   workspaceId: string;
   identity: readonly (string | number | null)[];
   base: string;
   tree: string;
+  indexTree?: string;
   git: ReadGit;
   fail: (reason: WorkspacePreviewReason) => never;
 };
@@ -77,12 +106,6 @@ const statusByGit = {
   A: "added", C: "added", D: "deleted",
   M: "modified", R: "renamed", T: "type_changed",
 } as const;
-
-export function isLiteralRepositoryPath(path: string): boolean {
-  return Boolean(path.length && path.length <= 4096 &&
-    !/[\\:\u0000-\u001f\u007f\ufffd]/u.test(path) &&
-    path.split("/").every((part) => part && part !== "." && part !== ".."));
-}
 
 export function isPublicChangePath(path: string): boolean {
   if (!isLiteralRepositoryPath(path) || redactEvidenceText(path).redactions > 0) return false;
@@ -115,7 +138,7 @@ export function publicRepositoryTreePaths(raw: Buffer): string[] {
 function decodeText(
   bytes: Uint8Array,
   cut: boolean,
-  fail: ChangeSourceInput["fail"],
+  fail: WorkspaceChangeSource["fail"],
 ): string {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, { stream: cut });
@@ -129,7 +152,7 @@ function decodeText(
 export function screenedTextPreview(
   bytes: Uint8Array,
   cut: boolean,
-  fail: ChangeSourceInput["fail"],
+  fail: WorkspaceChangeSource["fail"],
 ): TextPreview {
   const full = decodeText(bytes, cut, fail);
   if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/u.test(full)
@@ -147,7 +170,7 @@ type BlobChange = WorkspaceChangeEntry & { blob: string | null; eligible: boolea
 
 function parseChanges(
   bytes: Buffer,
-  fail: ChangeSourceInput["fail"],
+  fail: WorkspaceChangeSource["fail"],
 ): BlobChange[] {
   if (bytes.byteLength === 0) return [];
   const fields = decodeText(bytes, false, fail).split("\0");
@@ -174,7 +197,7 @@ function parseChanges(
   return changes.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
 }
 
-function cursorOffset(value: string, sourceWitness: string, fail: ChangeSourceInput["fail"]): number {
+function cursorOffset(value: string, sourceWitness: string, fail: WorkspaceChangeSource["fail"]): number {
   const decoded = Buffer.from(value, "base64url").toString("utf8");
   const supplied = /^([a-f0-9]{64}):([0-9]{1,6})$/.exec(decoded);
   if (!supplied) return fail("invalid_request");
@@ -182,17 +205,83 @@ function cursorOffset(value: string, sourceWitness: string, fail: ChangeSourceIn
   return Number(supplied[2]);
 }
 
+async function readRegularTreeBlob(
+  source: WorkspaceChangeSource,
+  tree: string,
+  path: string,
+  maximum: number,
+): Promise<{ bytes: Buffer; truncated: boolean }> {
+  const { git, fail } = source;
+  if (!isPublicChangePath(path)) return fail("resource_unavailable");
+  const listing = await git(
+    ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", tree, "--", path],
+    8192,
+  );
+  if (listing.truncated) return fail("resource_unavailable");
+  const entry = decodeText(listing.bytes, false, fail);
+  const tab = entry.indexOf("\t");
+  const header = /^100(?:644|755) blob ([a-f0-9]+)$/.exec(entry.slice(0, tab));
+
+  if (
+    tab < 0 ||
+    entry.slice(tab + 1) !== path + "\0" ||
+    !header ||
+    !GIT_OBJECT_ID.test(header[1])
+  ) {
+    return fail("resource_unavailable");
+  }
+
+  return git(["cat-file", "blob", header[1]], maximum);
+}
+
+function workspaceSourceWitness(source: WorkspaceChangeSource): string {
+  const { workspaceId, identity, base, tree } = source;
+
+  return createHash("sha256")
+    .update(JSON.stringify([workspaceId, ...identity, base, tree]))
+    .digest("hex");
+}
+
+function workspaceIndexWitness(source: WorkspaceChangeSource): string {
+  return createHash("sha256")
+    .update(JSON.stringify([workspaceSourceWitness(source), source.indexTree]))
+    .digest("hex");
+}
+
+/** Read binary bytes from a protected Git tree under the selected source witness. */
+export async function readWitnessedGitSide(
+  source: WorkspaceChangeSource,
+  input: { path: string; sourceWitness: string; side: "base" | "index" | "worktree" },
+): Promise<Buffer> {
+  const indexed = input.side === "index";
+  const witness = indexed ? workspaceIndexWitness(source) : workspaceSourceWitness(source);
+  if (witness !== input.sourceWitness) return source.fail("stale_source");
+  const tree = indexed ? source.indexTree : input.side === "base" ? source.base : source.tree;
+  if (!tree || !GIT_OBJECT_ID.test(tree)) return source.fail("stale_source");
+  const result = await readRegularTreeBlob(source, tree, input.path, MAX_OBJECT_RESPONSE_BYTES);
+  if (result.truncated) return source.fail("unsupported_representation");
+
+  return result.bytes;
+}
+
 export async function readGitChangePreview(
-  source: ChangeSourceInput,
+  source: WorkspaceChangeSource,
   query: WorkspaceChangeSelection,
 ): Promise<WorkspaceChangePreview> {
-  const { workspaceId, identity, base, tree, git, fail } = source;
+  const { workspaceId, base, tree, git, fail } = source;
   if (!GIT_OBJECT_ID.test(base) || !GIT_OBJECT_ID.test(tree)) fail("stale_source");
   if (query.path !== undefined && !isLiteralRepositoryPath(query.path)) fail("invalid_request");
-  if (query.mode === "file" && (!query.path || !query.sourceWitness)) fail("invalid_request");
+  if ((query.mode === "file" || query.mode === "literal") && (!query.path || !query.sourceWitness)) fail("invalid_request");
 
-  const sourceWitness = createHash("sha256").update(JSON.stringify([workspaceId, ...identity, base, tree])).digest("hex");
+  const sourceWitness = workspaceSourceWitness(source);
   if (query.sourceWitness !== undefined && query.sourceWitness !== sourceWitness) fail("stale_source");
+  if (query.mode === "literal") {
+    if (!query.path || query.cursor !== undefined || query.limit !== undefined)
+      return fail("invalid_request");
+
+    const { bytes, truncated } = await readRegularTreeBlob(source, tree, query.path, TEXT_PREVIEW_LOOKAHEAD_BYTES);
+    return { workspaceId, sourceWitness, preview: screenedTextPreview(bytes, truncated, fail) };
+  }
   const range = [base, tree, "--"];
   const native = await git(["diff", "--raw", "--no-ext-diff", "--no-textconv", "--no-abbrev", "--find-renames", "-z", ...range], INVENTORY_MAX_BYTES);
   if (native.truncated) fail("change_inventory_too_large");
@@ -204,6 +293,7 @@ export async function readGitChangePreview(
     const upper = offset + (query.limit ?? 20);
     return {
       workspaceId, sourceWitness,
+      ...(query.includeIndexWitness && source.indexTree && { indexWitness: workspaceIndexWitness(source) }),
       items: entries.slice(offset, upper).map(({ blob: _blob, eligible: _eligible, ...entry }) => entry),
       nextCursor: upper < entries.length
         ? Buffer.from(sourceWitness + ":" + upper).toString("base64url")

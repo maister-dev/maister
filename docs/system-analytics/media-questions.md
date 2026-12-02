@@ -134,3 +134,24 @@ declared project Flow forms. Additional owners have separate release gates.
 | Another responder's upload, foreign source or withdrawn source grant | Hide the protected object and save no new answer. |
 | Winning client loses response and retries | Return the authorized native accepted receipt without changing attribution or issuing a second continuation. |
 | Owner accepted the answer and delivery stops | Preserve accepted history and show pending delivery or the terminal native reason. |
+
+### Package author material
+
+A v2 form node can supply `settings.form_attachment_bindings`. Each key is a
+placeholder used as a `run_attachment.attachmentId` in its package form document.
+Its value has `node` and `output` strings. Before saving the form or opening the
+question, the runner selects the latest attempt for the named node in the same
+Run and requires it to have succeeded. The named output must have one available
+publication from that attempt. The saved declaration contains its immutable
+attachment ID. Missing, ambiguous, or stale output refuses the form. An unused
+placeholder binding is invalid. Scoped questions supply the immutable ID directly.
+
+### Native version negotiation
+
+The manager reads `structuredAskMediaVersion` from the selected active
+host assignment. When its value is 2, the native Run facade can advertise the
+versioned scoped schema to that process. The route checks the assignment again
+before opening the question. Other facade origins retain their existing grammar.
+The recorded host capability is reserved for combinations qualified in the
+first release. Fixture host registrations can exercise the v2 contract before
+that release advertises it.

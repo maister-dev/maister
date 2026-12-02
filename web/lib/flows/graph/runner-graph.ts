@@ -208,7 +208,8 @@ import {
   readHitlFormSchemaDoc,
   validateFormSchemaVersion,
 } from "@/lib/config";
-import { storeHumanAskForm } from "@/lib/services/agent-question-contract";
+import { bindFormAuthorMedia } from "@/lib/services/structured-ask-media";
+import { isMediaStructuredAsk, storeHumanAskForm } from "@/lib/services/agent-question-contract";
 import { semverGte } from "@/lib/flows/engine-version";
 import {
   assertNodeLaunchable,
@@ -1446,7 +1447,14 @@ export async function runFormCollect(
   );
 
   if ("schemaVersion" in document) validateFormSchemaVersion(document, FORM_SCHEMA_VERSION);
-  const schema = storeHumanAskForm(document);
+  const v2 = isMediaStructuredAsk(document);
+  if (!v2 && settings.form_attachment_bindings !== undefined)
+    throw new MaisterError("CONFIG", "Form attachments require a Structured Ask v2 document");
+  const schema = storeHumanAskForm(
+    v2
+      ? await bindFormAuthorMedia(ctx.db, loaded.run.id, document, settings.form_attachment_bindings ?? {})
+      : document,
+  );
 
   const prompt = `Awaiting form input for "${node.id}"`;
   const needsInputPath = path.join(dir, "needs-input.json");
@@ -4400,7 +4408,7 @@ export async function runGraph(
                         ...projectTokenInput,
                         publicationAssignmentId,
                       });
-              const facadeServer = await agentFacadeMcpServerForRun(
+              const descriptor = await agentFacadeMcpServerForRun(
                 db,
                 runId,
                 issued.secret,
@@ -4412,6 +4420,11 @@ export async function runGraph(
                       ? "product-flow"
                       : "project-run",
               );
+              const { readMediaQuestionVersion } = await import("@/lib/services/structured-ask-media");
+              const mediaPublisher = publicationAssignmentId && await readMediaQuestionVersion(db, publicationAssignmentId) === "2";
+              const facadeServer = descriptor && mediaPublisher ? {
+                ...descriptor, env: { ...descriptor.env, MAISTER_RUN_ATTACHMENT_PUBLISH: "1" },
+              } : descriptor;
 
               if (!facadeServer && productTaskNode)
                 throw new MaisterError(

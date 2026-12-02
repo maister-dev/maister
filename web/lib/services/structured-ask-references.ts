@@ -3,9 +3,9 @@ import "server-only";
 import type { KnowledgePrincipal } from "@/lib/brain/knowledge-types";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import type { Db } from "@/lib/execution-host/db";
-import type { StructuredAsk } from "@/lib/structured-ask";
+import type { MediaStructuredAsk, StructuredAsk } from "@/lib/structured-ask";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { requireProjectActionForUser } from "@/lib/authz";
@@ -16,7 +16,17 @@ import {
 import { readKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { parseDiffLineIndex } from "@/lib/diff/line-index";
 import { knowledgeRevisionSchema } from "@/lib/brain/knowledge-types";
-import { hitlRequests, projects, runs, tasks } from "@/lib/db/schema";
+import {
+  artifactInstances,
+  executionRuntimeObjects,
+  hitlRequests,
+  mediaPublications,
+  productArtifactRevisions,
+  projects,
+  runs,
+  scratchRuns,
+  tasks,
+} from "@/lib/db/schema";
 import {
   lockProjectReadGrant,
   lockProjectRepositoryReadGrant,
@@ -32,11 +42,17 @@ import {
 import {
   projectUnresolvedStructuredAsk,
   structuredAskDeclaration,
-  structuredAskSchema,
+  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
 type Reference = NonNullable<StructuredAsk["contextRefs"]>[number];
+type MediaReference = NonNullable<MediaStructuredAsk["contextRefs"]>[number];
 type WorktreeReference = Extract<Reference, { kind: "file" | "hunk" }>;
+type LiteralReference = Extract<
+  NonNullable<MediaStructuredAsk["contextRefs"]>[number],
+  { kind: "workspace_file" }
+>;
+type StoredWorktreeReference = WorktreeReference | LiteralReference;
 
 const pinnedSource = z.strictObject({
   workspaceId: z.string().min(1).max(192),
@@ -52,7 +68,9 @@ async function pinnedWorktreeReader(
     principal: KnowledgeRecipient;
     storedSchema: unknown;
   },
-): Promise<((ref: WorktreeReference) => Promise<string | null>) | undefined> {
+): Promise<
+  ((ref: StoredWorktreeReference) => Promise<string | null>) | undefined
+> {
   const { runId, projectId, userId, principal, storedSchema } = input;
   const parsed = pinnedSource.safeParse(
     storedSchema &&
@@ -78,30 +96,32 @@ async function pinnedWorktreeReader(
   const patches = new Map<string, string | null>();
 
   return async (ref) => {
-    if (!patches.has(ref.path)) {
+    const resource = ref.kind === "workspace_file" ? "literal" : "diff";
+    const key = resource + ":" + ref.path;
+    if (!patches.has(key)) {
       try {
         const result = await readExternalWorktree({
           db,
           run,
           principal,
-          resource: "diff",
+          resource,
           params: new URLSearchParams({ ...parsed.data, path: ref.path }),
           signal: AbortSignal.timeout(5_000),
         });
 
         patches.set(
-          ref.path,
+          key,
           "preview" in result && (await canRead()) ? result.preview.text : null,
         );
       } catch (error) {
         if (!isUnavailableReferenceSource(error)) throw error;
-        patches.set(ref.path, null);
+        patches.set(key, null);
       }
     }
-    const patch = patches.get(ref.path);
+    const patch = patches.get(key);
 
-    if (!patch) return null;
-    if (ref.kind === "file") return patch;
+    if (patch == null) return null;
+    if (ref.kind !== "hunk") return patch;
 
     const headerEnd = patch.indexOf("\n@@ ");
 
@@ -138,8 +158,13 @@ export async function readPinnedStructuredAskContext(
   userId: string,
   runId: string,
   requestId: string,
-  input: { path?: string; startLine?: string; endLine?: string },
-): Promise<{ ref: WorktreeReference; patch: string } | null> {
+  input: {
+    path?: string;
+    startLine?: string;
+    endLine?: string;
+    representation?: string;
+  },
+): Promise<{ ref: StoredWorktreeReference; patch: string } | null> {
   const [row] = await db
     .select({
       schema: hitlRequests.schema,
@@ -154,21 +179,30 @@ export async function readPinnedStructuredAskContext(
   const principal = { kind: "user" as const, userId };
 
   await assertRunKnowledgeDisclosure(db, principal, runId);
-  const form = structuredAskSchema.safeParse(
+  const form = versionedStructuredAskPublicationSchema.safeParse(
     structuredAskDeclaration(row.schema),
   );
 
   if (!form.success) return null;
-  const ref = form.data.contextRefs?.find(
-    (value): value is WorktreeReference =>
-      (value.kind === "file" || value.kind === "hunk") &&
-      value.path === input.path &&
-      (value.kind === "file"
+  const fieldRefs =
+    form.data.version === 2
+      ? form.data.sections.flatMap((section) =>
+          section.questions.flatMap((question) => question.contextRefs ?? []),
+        )
+      : [];
+  const ref = [...(form.data.contextRefs ?? []), ...fieldRefs].find(
+    (value): value is StoredWorktreeReference => {
+      if (!("path" in value) || value.path !== input.path) return false;
+      if (value.kind === "workspace_file")
+        return input.representation === "file";
+      if (input.representation !== undefined) return false;
+
+      return value.kind === "file"
         ? input.startLine === undefined && input.endLine === undefined
         : String(value.startLine) === input.startLine &&
-          String(value.endLine) === input.endLine),
+            String(value.endLine) === input.endLine;
+    },
   );
-
   if (!ref) return null;
   const read = await pinnedWorktreeReader(db, {
     runId,
@@ -179,30 +213,55 @@ export async function readPinnedStructuredAskContext(
   });
   const patch = await read?.(ref);
 
-  if (!patch) return null;
+  if (patch == null) return null;
   await assertRunKnowledgeDisclosure(db, principal, runId);
 
   return { ref, patch };
 }
 
+type ReferenceAuthority = {
+  userId: string;
+  principal: KnowledgePrincipal;
+  projectIds: readonly string[];
+  companyId?: string | null;
+  allowTasks: boolean;
+  allowBrain: boolean;
+};
+
 export async function projectStructuredAskReferences(
   db: Db,
   form: StructuredAsk,
-  authority: {
-    userId: string;
-    principal: KnowledgePrincipal;
-    projectIds: readonly string[];
-    companyId?: string | null;
-    allowTasks: boolean;
-    allowBrain: boolean;
+  authority: ReferenceAuthority & {
     allowWorktree?: (ref: WorktreeReference) => Promise<boolean>;
   },
 ): Promise<StructuredAsk> {
   const definition = projectUnresolvedStructuredAsk(form);
-  const contextRefs: Reference[] = [];
+  const contextRefs = await visibleReferences(db, form.contextRefs, {
+    ...authority,
+    allowWorktree: (ref) =>
+      ref.kind === "workspace_file"
+        ? Promise.resolve(false)
+        : (authority.allowWorktree?.(ref) ?? Promise.resolve(false)),
+  });
 
-  for (const ref of form.contextRefs ?? []) {
-    if (ref.kind === "file" || ref.kind === "hunk") {
+  return contextRefs.length ? { ...definition, contextRefs } : definition;
+}
+
+async function visibleReferences<Ref extends MediaReference>(
+  db: Db,
+  refs: readonly Ref[] | undefined,
+  authority: ReferenceAuthority & {
+    allowWorktree?: (ref: StoredWorktreeReference) => Promise<boolean>;
+  },
+): Promise<Ref[]> {
+  const contextRefs: Ref[] = [];
+
+  for (const ref of refs ?? []) {
+    if (
+      ref.kind === "file" ||
+      ref.kind === "hunk" ||
+      ref.kind === "workspace_file"
+    ) {
       if (await authority.allowWorktree?.(ref)) contextRefs.push(ref);
       continue;
     }
@@ -262,7 +321,166 @@ export async function projectStructuredAskReferences(
     }
   }
 
-  return contextRefs.length ? { ...definition, contextRefs } : definition;
+  return contextRefs;
+}
+
+async function projectSessionMediaDefinition(
+  db: Db,
+  userId: string,
+  scope: { runId: string; projectId: string | null; companyId?: string | null },
+  storedSchema: unknown,
+  form: MediaStructuredAsk,
+): Promise<MediaStructuredAsk> {
+  const principal = { kind: "user" as const, userId };
+  await assertRunKnowledgeDisclosure(db, principal, scope.runId);
+  const reader = await pinnedWorktreeReader(db, {
+    ...scope,
+    userId,
+    principal,
+    storedSchema,
+  });
+  const authority = {
+    principal,
+    userId,
+    companyId: scope.companyId,
+    projectIds: scope.projectId ? [scope.projectId] : [],
+    allowTasks: true,
+    allowBrain: true,
+    allowWorktree: async (ref: StoredWorktreeReference) =>
+      (await reader?.(ref)) != null,
+  };
+  const questions = form.sections.flatMap(({ questions }) => questions);
+  const attachments = questions.flatMap((field) => field.attachments ?? []);
+  const publicationIds = [
+    ...new Set(
+      attachments.flatMap((item) =>
+        item.kind === "run_attachment" ? [item.attachmentId] : [],
+      ),
+    ),
+  ];
+  const revisionIds = [
+    ...new Set(
+      attachments.flatMap((item) =>
+        item.kind === "product_artifact_revision" ? [item.revisionId] : [],
+      ),
+    ),
+  ];
+  const projectId = scope.projectId;
+  const canReadRepository = () =>
+    projectId
+      ? db.transaction((tx) =>
+          lockProjectRepositoryReadGrant(tx, projectId, userId),
+        )
+      : Promise.resolve(false);
+  const publications = publicationIds.length
+    ? await db
+        .select({
+          id: mediaPublications.id,
+          kind: mediaPublications.sourceKind,
+        })
+        .from(mediaPublications)
+        .innerJoin(
+          executionRuntimeObjects,
+          and(
+            eq(executionRuntimeObjects.id, mediaPublications.objectId),
+            eq(executionRuntimeObjects.runId, scope.runId),
+            eq(
+              executionRuntimeObjects.generation,
+              mediaPublications.generation,
+            ),
+            eq(executionRuntimeObjects.sha256, mediaPublications.sha256),
+            eq(executionRuntimeObjects.sizeBytes, mediaPublications.sizeBytes),
+          ),
+        )
+        .where(
+          and(
+            eq(mediaPublications.runId, scope.runId),
+            inArray(mediaPublications.id, publicationIds),
+            eq(mediaPublications.state, "available"),
+            eq(executionRuntimeObjects.state, "available"),
+            ne(mediaPublications.sourceKind, "responder_upload"),
+          ),
+        )
+    : [];
+  const revisions = revisionIds.length
+    ? await db
+        .select({ id: productArtifactRevisions.id })
+        .from(productArtifactRevisions)
+        .innerJoin(
+          artifactInstances,
+          eq(artifactInstances.id, productArtifactRevisions.artifactId),
+        )
+        .where(
+          and(
+            eq(productArtifactRevisions.runId, scope.runId),
+            eq(artifactInstances.runId, scope.runId),
+            inArray(productArtifactRevisions.id, revisionIds),
+            isNotNull(productArtifactRevisions.artifactId),
+            isNull(productArtifactRevisions.abandonedAt),
+          ),
+        )
+    : [];
+  const { contextRefs: header, ...declaration } = form;
+  const contextRefs = await visibleReferences(db, header, authority);
+  const resolvedSections = await Promise.all(
+    declaration.sections.map(async (section) => ({
+      ...section,
+      questions: await Promise.all(
+        section.questions.map(async (question) => ({
+          ...question,
+          contextRefs: await visibleReferences(
+            db,
+            question.contextRefs,
+            authority,
+          ),
+        })),
+      ),
+    })),
+  );
+
+  await assertRunKnowledgeDisclosure(db, principal, scope.runId);
+  const repositoryAllowed = await canReadRepository();
+  const visiblePublications = new Set(
+    publications
+      .filter(({ kind }) => kind !== "workspace_capture" || repositoryAllowed)
+      .map(({ id }) => id),
+  );
+  const visibleRevisions = new Set(revisions.map(({ id }) => id));
+  const currentReferences = (refs: MediaReference[]) =>
+    repositoryAllowed ? refs : refs.filter((ref) => !("path" in ref));
+  const visible = currentReferences(contextRefs);
+  const sections = resolvedSections.map((section) => ({
+    ...section,
+    questions: section.questions.map((question) => {
+      const {
+        contextRefs: refs,
+        attachments: material,
+        ...definition
+      } = question;
+      const contextRefs = currentReferences(refs);
+      const author = material?.filter((item) =>
+        item.kind === "run_attachment"
+          ? visiblePublications.has(item.attachmentId)
+          : visibleRevisions.has(item.revisionId),
+      );
+      const safe =
+        definition.type === "lookup" && definition.source.kind === "server"
+          ? { ...definition, defaultValue: undefined, recommended: undefined }
+          : definition;
+
+      return {
+        ...safe,
+        ...(contextRefs.length ? { contextRefs } : {}),
+        ...(author?.length ? { attachments: author } : {}),
+      };
+    }),
+  }));
+
+  return {
+    ...declaration,
+    ...(visible.length ? { contextRefs: visible } : {}),
+    sections,
+  };
 }
 
 export async function projectSessionRunStructuredAsk(
@@ -272,11 +490,23 @@ export async function projectSessionRunStructuredAsk(
   storedSchema: unknown,
   response?: unknown,
 ) {
-  const form = structuredAskSchema.safeParse(
+  const form = versionedStructuredAskPublicationSchema.safeParse(
     structuredAskDeclaration(storedSchema),
   );
 
   if (!form.success) return undefined;
+  const reader = { version: 1 as const, answeredVia: "session" as const, ownerUserId: userId };
+  const owner = { id: scope.runId, projectId: scope.projectId, companyId: scope.companyId };
+  if (form.data.version === 2) {
+    const [native] = await db.select({ kind: runs.runKind, scratchOwner: scratchRuns.createdByUserId })
+      .from(runs).leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id)).where(eq(runs.id, scope.runId));
+    if (!native || (native.kind === "scratch" && native.scratchOwner !== userId)) return undefined;
+    return {
+      schema: await projectSessionMediaDefinition(db, userId, scope, storedSchema, form.data),
+      displayedAskResponse: undefined,
+      lookupLabels: undefined,
+    };
+  }
   const principal = { kind: "user" as const, userId };
   const definition = await projectStructuredAskReferences(db, form.data, {
     userId,
@@ -293,16 +523,6 @@ export async function projectSessionRunStructuredAsk(
     }),
   });
 
-  const reader = {
-    version: 1 as const,
-    answeredVia: "session" as const,
-    ownerUserId: userId,
-  };
-  const owner = {
-    id: scope.runId,
-    projectId: scope.projectId,
-    companyId: scope.companyId,
-  };
   const [schema, answer] = await Promise.all([
     projectStructuredAskDefaults(db, reader, owner, form.data, definition),
     projectStructuredAskAnswer(db, reader, owner, form.data, response),

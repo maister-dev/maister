@@ -10,6 +10,10 @@ import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import {
+  bindMediaPublicationSeal,
+  reserveMediaPublication,
+} from "@/lib/execution-host/media-publication-evidence";
 import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
 import { MaisterError } from "@/lib/errors";
 import { sweepExpiredRuntimeObjects } from "@/lib/execution-host/runtime-object-retention";
@@ -917,6 +921,214 @@ describe("fair runtime object retention (AT-14)", () => {
         state: "available",
         retention_hold: { reason: "referenced_artifact" },
       });
+  });
+
+  it.each(["publication", "delete"] as const)(
+    "IT-MP-04 serializes a canonical media seal and deletion when %s wins",
+    async (winner) => {
+      const { runId, client, fake } = await runWithHost();
+      const intent = {
+        runId,
+        producerScope: "flow:fixture",
+        intentKey: "checkout-report",
+        requestDigest: "a".repeat(64),
+        source: {
+          kind: "named_output" as const,
+          attemptId: "fixture",
+          outputName: "report",
+        },
+      };
+      const publication = await reserveMediaPublication(fairDb, intent);
+      expect(await reserveMediaPublication(fairDb, intent)).toEqual(
+        publication,
+      );
+      await expect(
+        reserveMediaPublication(fairDb, {
+          ...intent,
+          requestDigest: "b".repeat(64),
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "intent_conflict" },
+      });
+      const objectId = publication.reservedObjectId;
+
+      await publishRuntimeObject({
+        client,
+        objectId,
+        kind: "generated_artifact",
+        logicalName: "report.txt",
+        mimeType: "text/plain",
+        retentionClass: "ephemeral",
+        expiresAt: "2026-09-04T11:59:00.000Z",
+        bytes: new TextEncoder().encode("published fixture"),
+      });
+
+      const [object] = await fairDb
+        .select()
+        .from(fullSchema.executionRuntimeObjects)
+        .where(eq(fullSchema.executionRuntimeObjects.id, objectId));
+
+      if (object?.sizeBytes == null || object.sha256 === null) {
+        throw new Error("Fixture must have a canonical seal before the race");
+      }
+
+      const expected = {
+        generation: object.generation,
+        sizeBytes: object.sizeBytes,
+        sha256: object.sha256,
+        verifiedMediaType: "text/plain",
+      };
+      const deletion = () =>
+        client.deleteRuntimeObject({ objectId, generation: object.generation });
+      const finish = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+
+      if (winner === "publication") {
+        const writer = fairDb.transaction(async (tx) => {
+          await bindMediaPublicationSeal(tx, publication, expected);
+          entered.resolve();
+          await finish.promise;
+        });
+        let deleteResult: Promise<unknown> | undefined;
+        try {
+          await Promise.race([entered.promise, writer]);
+          deleteResult = deletion().catch((error: unknown) => error);
+          await expect
+            .poll(async () => {
+              const blocked = await fairDatabase.pool.query(
+                "SELECT 1 FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 AND query ILIKE '%execution_runtime_objects%for update%'",
+              );
+              return blocked.rowCount;
+            })
+            .toBeGreaterThan(0);
+        } finally {
+          finish.resolve();
+          await writer;
+          await deleteResult;
+        }
+        expect(await deleteResult).toMatchObject({
+          details: { reason: "runtime_object_retained" },
+        });
+        expect(await stateOf(objectId)).toMatchObject({ state: "available" });
+        expect(fake.callsOf("deleteRuntimeObject")).toHaveLength(0);
+        expect(
+          await fairDb.transaction((tx) =>
+            bindMediaPublicationSeal(tx, publication, expected),
+          ),
+        ).toMatchObject({
+          id: publication.id,
+          state: "available",
+          sha256: object.sha256,
+        });
+        await expect(
+          fairDb.transaction((tx) =>
+            bindMediaPublicationSeal(tx, publication, {
+              ...expected,
+              verifiedMediaType: "application/json",
+            }),
+          ),
+        ).rejects.toMatchObject({ details: { reason: "seal_conflict" } });
+        return;
+      }
+
+      const originalDelete = fake.transport.deleteRuntimeObject.bind(
+        fake.transport,
+      );
+      fake.transport.deleteRuntimeObject = async (...args) => {
+        entered.resolve();
+        await finish.promise;
+        return originalDelete(...args);
+      };
+      const deleteResult = deletion();
+      try {
+        await Promise.race([entered.promise, deleteResult]);
+        await expect(
+          fairDb.transaction((tx) =>
+            bindMediaPublicationSeal(tx, publication, expected),
+          ),
+        ).rejects.toMatchObject({ details: { reason: "seal_unavailable" } });
+      } finally {
+        finish.resolve();
+        await deleteResult;
+      }
+      expect(await stateOf(objectId)).toMatchObject({ state: "deleted" });
+      expect(fake.callsOf("deleteRuntimeObject")).toHaveLength(1);
+      expect(await reserveMediaPublication(fairDb, intent)).toEqual(
+        publication,
+      );
+    },
+  );
+
+  it("IT-MP-04 holds an active staged generation and releases the hold after expiry", async () => {
+    const { runId, client, fake } = await runWithHost();
+    const requestId = randomUUID();
+    const responderId = randomUUID();
+    const uploadId = randomUUID();
+    await fairDb.insert(fullSchema.users).values({
+      id: responderId,
+      email: `${responderId}@example.invalid`,
+    });
+    await fairDb.insert(fullSchema.hitlRequests).values({
+      id: requestId,
+      runId,
+      stepId: "form",
+      kind: "form",
+      prompt: "Choose",
+    });
+    const publication = await reserveMediaPublication(fairDb, {
+      runId,
+      producerScope: "responder:fixture",
+      intentKey: uploadId,
+      requestDigest: "a".repeat(64),
+      source: {
+        kind: "responder_upload",
+        requestId,
+        fieldId: "correction",
+        responderId,
+      },
+    });
+    const bytes = new TextEncoder().encode("{}");
+    await fairDb.insert(fullSchema.hitlMediaUploads).values({
+      id: uploadId,
+      runId,
+      requestId,
+      fieldId: "correction",
+      responderId,
+      publicationId: publication.id,
+      intentKey: uploadId,
+      requestDigest: "a".repeat(64),
+      sizeBytes: bytes.byteLength,
+      sha256:
+        "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      state: "uploading",
+      expiresAt: new Date("2099-01-01T00:00:00.000Z"),
+    });
+    await publishRuntimeObject({
+      client,
+      bytes,
+      objectId: publication.reservedObjectId,
+      kind: "attachment",
+      logicalName: "reply.json",
+      mimeType: "application/json",
+      retentionClass: "ephemeral",
+      expiresAt: "2026-09-04T11:59:00.000Z",
+    });
+
+    const target = { objectId: publication.reservedObjectId, generation: 1 };
+    await expect(client.deleteRuntimeObject(target)).rejects.toMatchObject({
+      details: { reason: "runtime_object_retained" },
+    });
+    expect(fake.callsOf("deleteRuntimeObject")).toHaveLength(0);
+
+    await fairDb
+      .update(fullSchema.hitlMediaUploads)
+      .set({ expiresAt: new Date("2000-01-01T00:00:00.000Z") })
+      .where(eq(fullSchema.hitlMediaUploads.id, uploadId));
+
+    await client.deleteRuntimeObject(target);
+    expect((await stateOf(target.objectId)).state).toBe("deleted");
+    expect(fake.callsOf("deleteRuntimeObject")).toHaveLength(1);
   });
 
   it("cannot delete an object while a reference is being recorded under the object lock", async () => {

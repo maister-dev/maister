@@ -39,6 +39,8 @@ const BASE_URL = process.env.MAISTER_API_BASE_URL ?? "http://localhost:3000";
 // Named company/librarian processes expose only their declared tool subset.
 // Current token, owner and action authority are still enforced by the routes.
 const TOOLSET = process.env.MAISTER_MCP_TOOLSET;
+const ASK_HUMAN_VERSION = process.env.MAISTER_SCOPED_ASK_VERSION;
+const MEDIA_PUBLISHER = process.env.MAISTER_RUN_ATTACHMENT_PUBLISH;
 const ASK_HUMAN_ORIGIN = process.env.MAISTER_ASK_HUMAN_ORIGIN;
 const INSTALLATION_SCOPES = (
   process.env.MAISTER_INSTALLATION_SCOPES ?? ""
@@ -59,9 +61,10 @@ function buildServer(transportType: "stdio" | "http"): Server {
       TOOLSET,
       INSTALLATION_SCOPES,
       ASK_HUMAN_ORIGIN,
+      MEDIA_PUBLISHER,
     ).map((name) => ({
       name,
-      ...toolSpecForToolset(name, TOOLSET, ASK_HUMAN_ORIGIN),
+      ...toolSpecForToolset(name, TOOLSET, ASK_HUMAN_ORIGIN, ASK_HUMAN_VERSION),
       execution: { taskSupport: "forbidden" as const },
     })),
   }));
@@ -70,7 +73,7 @@ function buildServer(transportType: "stdio" | "http"): Server {
     const toolName = params.name;
 
     if (
-      !isToolInToolset(toolName, TOOLSET, INSTALLATION_SCOPES, ASK_HUMAN_ORIGIN)
+      !isToolInToolset(toolName, TOOLSET, INSTALLATION_SCOPES, ASK_HUMAN_ORIGIN, MEDIA_PUBLISHER)
     ) {
       return {
         isError: true,
@@ -113,6 +116,7 @@ function buildServer(transportType: "stdio" | "http"): Server {
       signal: extra.signal,
       toolset: TOOLSET,
       askHumanOrigin: ASK_HUMAN_ORIGIN,
+      askHumanVersion: ASK_HUMAN_VERSION,
     });
 
     if (result.isError) {

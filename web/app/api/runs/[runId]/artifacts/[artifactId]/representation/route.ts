@@ -1,0 +1,100 @@
+import "server-only";
+
+import { and, eq } from "drizzle-orm";
+
+import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
+import { requireActiveSession } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
+import { artifactInstances } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
+import {
+  mediaPreviewResponse,
+  passiveMediaProfile,
+  validatePassiveMedia,
+} from "@/lib/execution-host/media-representation";
+import { authorizeRuntimeObjectContentActor } from "@/lib/execution-host/runtime-object-access";
+import {
+  getRuntimeObjectForRun,
+  readRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
+
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ runId: string; artifactId: string }> },
+): Promise<Response> {
+  try {
+    const { runId, artifactId } = await params;
+    const user = await requireActiveSession();
+    const db = getDb();
+    const [artifact] = await db
+      .select({ locator: artifactInstances.locator })
+      .from(artifactInstances)
+      .where(
+        and(
+          eq(artifactInstances.runId, runId),
+          eq(artifactInstances.id, artifactId),
+        ),
+      );
+    if (artifact?.locator.kind !== "execution-object")
+      return privateJson({ message: "not found" }, 404);
+    const objectId = artifact.locator.objectId;
+    const loaded = await getRuntimeObjectForRun({ db, runId, objectId });
+    if (!loaded) return privateJson({ message: "not found" }, 404);
+    await authorizeRuntimeObjectContentActor(loaded, user.id);
+    if (request.headers.has("range"))
+      return privateJson(
+        { message: "The selected preview does not support ranges" },
+        416,
+      );
+    const { content } = await readRuntimeObjectContent({
+      db,
+      runId,
+      objectId,
+      signal: request.signal,
+    });
+    const bytes = Buffer.from(content.bytes);
+    const profile = passiveMediaProfile(loaded.object.logicalName, bytes);
+    if (!profile)
+      return privateJson(
+        {
+          message: "Representation is unavailable",
+          details: { reason: "unsupported_representation" },
+        },
+        415,
+      );
+    const representation = await validatePassiveMedia(bytes, profile);
+    await authorizeRuntimeObjectContentActor(loaded, user.id);
+
+    return mediaPreviewResponse(representation);
+  } catch (error) {
+    if (isMaisterError(error) && error.details?.reason === "invalid_media")
+      return privateJson(
+        {
+          code: error.code,
+          message: error.message,
+          details: { reason: "invalid_media" },
+        },
+        422,
+      );
+    if (
+      isMaisterError(error) &&
+      ["runtime_object_not_found", "runtime_object_missing"].includes(
+        String(error.details?.reason),
+      )
+    )
+      return privateJson({ message: "not found" }, 404);
+    if (
+      isMaisterError(error) &&
+      error.details?.reason === "runtime_object_deleted"
+    )
+      return privateJson(
+        { message: "This artifact is no longer available" },
+        410,
+      );
+
+    return privateErrorResponse(
+      error,
+      "GET /api/runs/[runId]/artifacts/[artifactId]/representation",
+    );
+  }
+}

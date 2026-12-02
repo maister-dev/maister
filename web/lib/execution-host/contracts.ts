@@ -11,7 +11,7 @@ import type {
   WaitHeadObservation,
   WaitHeadObservationRequest,
 } from "../../../runtime/wait-head";
-import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
 import type {
   CreateSessionInput,
   CreateSessionResult,
@@ -349,6 +349,10 @@ export interface ExecutionHostTransport {
     handle: string,
     query: WorkspaceChangeQuery,
   ): Promise<WorkspaceChangePreview>;
+  captureWorkspaceAttachment?(
+    handle: string,
+    input: WorkspaceAttachmentCapture,
+  ): Promise<WorkspaceAttachmentSeal>;
   getWorkspacePublicationTarget?(handle: string, input: Omit<WorkspacePublicationTarget, "priorTarget">): Promise<WorkspacePublicationTarget>;
   getWorkspacePullRequest?(handle: string, input: WorkspacePullRequestQuery): Promise<WorkspacePullRequestStatus>;
   observeWorkspaceRevision?(repositoryId: string, ref: string): Promise<string>;

@@ -5,3 +5,4 @@ import type * as schema from "@/lib/db/schema";
 // PgTransaction structurally satisfies NodePgDatabase, so this one alias covers
 // both the pooled client (getDb()) and the `tx` handle inside db.transaction().
 export type Db = NodePgDatabase<typeof schema>;
+export type ExecutionDbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];

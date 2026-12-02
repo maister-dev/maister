@@ -2,8 +2,11 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
+
+import { MAX_OBJECT_RESPONSE_BYTES } from "../../../../runtime/object-integrity";
+import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../runtime/workspace-change-preview";
 
 import {
   SessionContentReferenceSchema,
@@ -31,6 +34,7 @@ import {
   executionCommands,
   executionAssignments,
   executionRuntimeObjects,
+  mediaPublications,
   runs,
   type ExecutionEvent,
 } from "@/lib/db/schema";
@@ -47,7 +51,8 @@ export const canonicalRuntimeObjectProjector: ExecutionEventProjector = {
     for (const event of events)
       if (
         carriesWorkspaceGitEvidence(event.payload ?? {}) ||
-        event.payload?.workspaceWorkloadCommandId !== undefined
+        event.payload?.workspaceWorkloadCommandId !== undefined ||
+        event.payload?.mediaCaptureCommandId !== undefined
       )
         runEventWakeBus.wake(event.runId);
   },
@@ -329,6 +334,30 @@ async function applyRuntimeObjectEvent(
     return;
   }
   if (event.eventType === "runtime_object.available") {
+    if (event.payload?.mediaCaptureCommandId !== undefined) {
+      const metadata = sealForEvent(event);
+      const binding = bindingForEvent(event, metadata.objectId, metadata.generation);
+      if (
+        event.payload.mediaCaptureCommandId !== metadata.objectId ||
+        !z.uuid().safeParse(metadata.objectId).success ||
+        event.hostSessionId || metadata.kind !== "diagnostic" ||
+        metadata.retentionClass !== "run" || metadata.generation !== 1 ||
+        metadata.logicalName !== WORKSPACE_CAPTURE_OBJECT_NAME ||
+        metadata.mimeType !== "application/octet-stream" ||
+        metadata.sizeBytes === null || metadata.sizeBytes > MAX_OBJECT_RESPONSE_BYTES ||
+        carriesWorkspaceGitEvidence(event.payload) ||
+        event.payload.workspaceWorkloadCommandId !== undefined || event.payload.stdoutSegment !== undefined
+      ) throw permanent("Workspace capture has invalid seal evidence");
+      const [publication] = await tx.select({ source: mediaPublications.sourceWitness })
+        .from(mediaPublications)
+        .where(and(eq(mediaPublications.reservedObjectId, binding.objectId),
+          eq(mediaPublications.runId, binding.runId), inArray(mediaPublications.sourceKind, ["workspace_capture", "named_output"])));
+      const source = publication?.source;
+      if (!source || source.assignmentId !== binding.executionAssignmentId ||
+          source.assignmentEpoch !== binding.assignmentEpoch || source.executionHostId !== binding.executionHostId)
+        throw permanent("Workspace capture has no matching reserved publication and assignment");
+      await catalogueContentIntent(tx, event);
+    }
     if (carriesWorkspaceGitEvidence(event.payload ?? {})) {
       const evidence = workspaceGitEvidence(event.payload ?? {});
       const binding = sealForEvent(event);

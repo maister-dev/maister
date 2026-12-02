@@ -52,6 +52,7 @@ type Upload = {
 };
 
 const utf8 = new TextEncoder();
+const raster = new Uint8Array(await readFile(new URL("../app/apple-icon.png", import.meta.url)));
 
 const UPLOADS: readonly Upload[] = [
   {
@@ -73,6 +74,8 @@ const UPLOADS: readonly Upload[] = [
     mimeType: "text/plain",
     bytes: utf8.encode("ordinary attachment bytes\n"),
   },
+  { fileName: "layout.png", mimeType: "image/png", bytes: raster },
+  { fileName: "spoofed.png", mimeType: "image/png", bytes: utf8.encode("not a PNG") },
 ];
 
 type ScratchAttachment = {
@@ -440,4 +443,34 @@ test("C4: anonymous, non-member and foreign-run access to the object is refused"
   );
 
   expect(foreign.status()).toBe(404);
+});
+
+test("E2E-MRV-01 renders a verified raster and keeps the original download at the addressed object", async ({ page, request }) => {
+  const revisions = await Promise.all(["layout.png", "spoofed.png", "evil.html"].map(async (name) => {
+    const artifactId = randomUUID();
+    await withE2EDb((pool) => pool.query(
+      `INSERT INTO artifact_instances (id, run_id, kind, producer, locator, validity)
+       VALUES ($1, $2, 'generic_file', 'runner', $3::jsonb, 'current')`,
+      [artifactId, runId, JSON.stringify({ kind: "execution-object", objectId: objectIds.get(name) })],
+    ));
+
+    return `/api/runs/${runId}/artifacts/${artifactId}`;
+  }));
+  const [image, invalid, html] = revisions;
+  const response = await page.goto(`${image}/representation`);
+  expect(response?.status()).toBe(200);
+  expect(response?.headers()["content-type"]).toBe("image/png");
+  expect(response?.headers()["x-content-type-options"]).toBe("nosniff");
+  await expect.poll(() => page.locator("img").evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  expect((await request.get(`${invalid}/representation`)).status()).toBe(422);
+  expect((await request.get(`${image}/representation`, { headers: { Range: "bytes=2-4" } })).status()).toBe(416);
+  await expectExactDownload(request, `${image}/payload`, "layout.png", logicalNames.get("layout.png")!);
+
+  const requests: string[] = [];
+  page.on("request", (entry) => { if (entry.url().includes(MARKER)) requests.push(entry.url()); });
+  const sanitized = await page.goto(`${html}/representation`);
+  expect(sanitized?.status()).toBe(200);
+  expect(sanitized?.headers()["content-security-policy"]).toContain("default-src 'none'");
+  expect(requests).toEqual([]);
+  expect(await scratchName()).toBe(scratchLaunchName);
 });

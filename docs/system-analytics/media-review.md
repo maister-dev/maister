@@ -20,6 +20,14 @@ The viewer opens metadata, then fetches the chosen bytes. A failed or withdrawn 
 
 Resolve both destination owner and source before rendering a label, count or preview. Decode a bounded representation and open it on demand. Submit feedback to its native owner with the selected representation digest and oriented coordinates. Record evidence roles separately from validation and the Flow verdict.
 
+The passive representation route authorizes the source, loads the original
+through the integrity-checked runtime object reader and rechecks authorization
+before returning decoded bytes. PNG and JPEG render from an oriented,
+metadata-free rendition. The response carries the digest of that rendition.
+JSON and text are bounded UTF-8. Standalone HTML uses the Product sanitizer
+under a sandboxed content policy. The existing artifact download serves the
+original bytes and their original digest, with the existing 200 and 206 policy.
+
 ## Expectations
 
 - **MRV-01:** Preview authorizes and validates a passive representation before exposing bytes. Invalid raster data or excessive dimensions fail explicitly. Original 200/206 downloads retain the existing safe headers.

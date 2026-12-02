@@ -3501,7 +3501,7 @@ paths:
     get:
       operationId: stageCGetWorkspaceChangePreview
       summary: Read file inventory or bounded UTF-8 from an addressed workspace
-      description: The addressed owner and generation must match. Exact base and source witness select the workspace tree. This preview does not replace the strong review fingerprint.
+      description: The addressed owner and generation must match. Exact base and source witness select the workspace tree. Literal mode requires a path and source witness and also opens unchanged regular files. Preview witnesses are distinct from the strong review fingerprint.
       parameters:
         - name: id
           in: path
@@ -3539,6 +3539,13 @@ paths:
               - changes
               - diff
               - file
+              - literal
+        - name: includeIndexWitness
+          in: query
+          description: Request the witnessed index tree for capture. Available with changes mode.
+          schema:
+            type: string
+            enum: ["1"]
         - name: path
           in: query
           schema:
@@ -3662,8 +3669,9 @@ paths:
           maxLength: 256
     post:
       summary: Seal authorized worktree capture
-      description: Designed in ADR-233. The manager sends an assignment-fenced command. Capture exactly
-        the selected witness or return stale_witness.
+      description: The manager sends an assignment-fenced command under ADR-233. The command ID is the
+        reserved runtime object ID. Repeating the command returns its original seal. The host captures
+        exactly the selected witness or returns stale_witness.
       requestBody:
         required: true
         content:
@@ -3680,16 +3688,14 @@ paths:
               properties:
                 commandId:
                   type: string
-                  minLength: 1
-                  maxLength: 256
+                  format: uuid
                 runId:
                   type: string
                   minLength: 1
                   maxLength: 256
                 assignmentId:
                   type: string
-                  minLength: 1
-                  maxLength: 256
+                  format: uuid
                 assignmentEpoch:
                   type: integer
                   minimum: 1
@@ -3699,6 +3705,7 @@ paths:
                   required:
                     - intentKey
                     - workspaceGeneration
+                    - base
                     - witness
                     - path
                     - side
@@ -3710,14 +3717,16 @@ paths:
                     workspaceGeneration:
                       type: integer
                       minimum: 1
+                    base:
+                      type: string
+                      pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$'
                     witness:
                       type: string
-                      minLength: 1
-                      maxLength: 256
+                      pattern: '^[a-f0-9]{64}$'
                     path:
                       type: string
                       minLength: 1
-                      maxLength: 256
+                      maxLength: 4096
                     side:
                       type: string
                       enum:
@@ -3740,11 +3749,10 @@ paths:
                 properties:
                   objectId:
                     type: string
-                    minLength: 1
-                    maxLength: 256
+                    format: uuid
                   generation:
                     type: integer
-                    minimum: 1
+                    enum: [1]
                   sha256:
                     type: string
                     pattern: ^[a-f0-9]{64}$
@@ -4265,6 +4273,7 @@ components:
           minLength: 1
           maxLength: 192
         sourceWitness: *a2
+        indexWitness: *a2
         items:
           type: array
           items:

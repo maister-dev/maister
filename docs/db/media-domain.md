@@ -1,6 +1,6 @@
 # Media publication and HITL file claims
 
-**Status:** Designed. The consolidated ERD records the schema after migrations land.
+**Status:** Migration `0435_r3_media_publications` installs the ledger tables. The question, viewer and delivery journeys remain Designed.
 
 The diagram shows how a native request claims one immutable media generation.
 
@@ -40,8 +40,8 @@ writers. Retain compatible readers, reconcilers and hold-aware sweepers on flag
 rollback. Existing history has no backfilled seal without independently verified
 bytes.
 
-The selected supervisor's predecessor is SQLite `user_version = 23`. If the
-release adds durable host fields, apply the new schema to both bootstrap and
+The first catalog migration reuses the supervisor’s SQLite v23 object and
+receipt store. If a later release adds durable host fields, apply the new schema to both bootstrap and
 the ordered upgrade in one transaction with the SQLite version update.
 Qualify replay of existing receipts and refusal to open a newer store with an
 older supervisor. Install capable readers before enabling producers.
