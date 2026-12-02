@@ -24,6 +24,12 @@ const stateShape = z.strictObject({
   version: z.literal(1),
   slots: slotCount,
   paused: z.boolean(),
+  unpaired: z
+    .strictObject({
+      origin: z.string().url(),
+      hostId: z.string().min(1).max(128),
+    })
+    .optional(),
   rotation: z
     .strictObject({
       attemptId: z.uuid(),

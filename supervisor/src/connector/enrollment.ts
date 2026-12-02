@@ -146,7 +146,7 @@ async function readReply(response: Response): Promise<unknown> {
 
 export async function post(
   origin: string,
-  path: "challenge" | "enroll" | "credentials/rotate",
+  path: "challenge" | "enroll" | "credentials/rotate" | "credentials/unpair",
   payload: unknown,
   authorization?: string,
 ): Promise<unknown> {
@@ -303,6 +303,10 @@ export async function enrollConnector(
     throw new Error("Expected a versioned MAIster invitation on stdin");
   const { hostKey, storeId } = await workloadIdentity();
   const state = await readConnectorState(directory);
+  if (state.unpaired)
+    throw new Error(
+      "This store has been unpaired. Use an administrator-approved recovery workflow.",
+    );
   let enrollment = state.enrollment;
   if (enrollment) {
     if (

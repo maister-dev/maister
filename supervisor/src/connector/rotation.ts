@@ -171,6 +171,7 @@ export async function rotateConnectorCredential(
   directory: string,
 ): Promise<MachineCredentialScope> {
   const state = await readConnectorState(directory);
+  if (state.unpaired) throw new Error("This connector is unpaired");
   const enrollment = state.enrollment;
   const predecessor = enrollment?.credential;
   if (!enrollment || !predecessor)

@@ -8,6 +8,7 @@ export const machineProofActions = [
   "beginRotation",
   "confirmRotation",
   "recoverRotation",
+  "unpair",
 ] as const;
 export type MachineProofAction = (typeof machineProofActions)[number];
 const proofPaths: Readonly<Record<MachineProofAction, string>> = {
@@ -15,6 +16,7 @@ const proofPaths: Readonly<Record<MachineProofAction, string>> = {
   beginRotation: "/api/execution-host/v1/credentials/rotate",
   confirmRotation: "/api/execution-host/v1/credentials/rotate",
   recoverRotation: "/api/execution-host/v1/credentials/rotate",
+  unpair: "/api/execution-host/v1/credentials/unpair",
 };
 export type MachineCredentialScope = Readonly<{
   instanceId: string;

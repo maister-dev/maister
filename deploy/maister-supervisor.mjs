@@ -314,6 +314,7 @@ async function main() {
   }
   if (
     command === "rotate" ||
+    command === "unpair" ||
     command === "set-slots" ||
     command === "pause" ||
     command === "resume"
@@ -322,7 +323,7 @@ async function main() {
     return;
   }
   throw new Error(
-    "Usage: maister-supervisor install-service|enroll|rotate|service|status|pause|resume|set-slots",
+    "Usage: maister-supervisor install-service|enroll|rotate|unpair|service|status|pause|resume|set-slots",
   );
 }
 

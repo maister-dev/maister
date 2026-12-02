@@ -48,6 +48,40 @@ export async function fenceHostDelivery(
   );
 }
 
+export async function recordHostRevocation(
+  tx: Transaction,
+  hostId: string,
+  previousRevision: bigint,
+  now: Date,
+): Promise<bigint> {
+  const revision = previousRevision + 1n;
+  await declareStageDHostRegistryWriter(tx);
+  await tx
+    .update(executionHostEnrollments)
+    .set({ credentialRevokedAt: now, revision })
+    .where(eq(executionHostEnrollments.hostId, hostId));
+  await tx
+    .update(executionHostCredentials)
+    .set({ state: "revoked", revokedAt: now })
+    .where(
+      and(
+        eq(executionHostCredentials.hostId, hostId),
+        isNull(executionHostCredentials.revokedAt),
+      ),
+    );
+  await fenceHostDelivery(tx, hostId, revision, now, "credential_revoked");
+  await tx
+    .update(executionHosts)
+    .set({
+      readiness: "unavailable",
+      readinessReason: "credential_revoked",
+      updatedAt: now,
+    })
+    .where(eq(executionHosts.id, hostId));
+
+  return revision;
+}
+
 export async function revokeHostCredential(
   db: Db,
   actorId: string,
@@ -82,32 +116,12 @@ export async function revokeHostCredential(
         },
       );
 
-    const now = await databaseNow(tx);
-    const revision = host.revision + 1n;
-    await declareStageDHostRegistryWriter(tx);
-    await tx
-      .update(executionHostEnrollments)
-      .set({ credentialRevokedAt: now, revision })
-      .where(eq(executionHostEnrollments.hostId, hostId));
-    await tx
-      .update(executionHostCredentials)
-      .set({ state: "revoked", revokedAt: now })
-      .where(
-        and(
-          eq(executionHostCredentials.hostId, hostId),
-          isNull(executionHostCredentials.revokedAt),
-        ),
-      );
-    await fenceHostDelivery(tx, hostId, revision, now, "credential_revoked");
-    await tx
-      .update(executionHosts)
-      .set({
-        readiness: "unavailable",
-        readinessReason: "credential_revoked",
-        updatedAt: now,
-      })
-      .where(eq(executionHosts.id, hostId));
-
+    const revision = await recordHostRevocation(
+      tx,
+      hostId,
+      host.revision,
+      await databaseNow(tx),
+    );
     const revisionText = revision.toString();
     return { changed: true, revision: revisionText };
   });

@@ -52,6 +52,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await import("@/app/api/execution-host/v1/enroll/route");
   const { POST: rotate } =
     await import("@/app/api/execution-host/v1/credentials/rotate/route");
+  const { POST: unpair } =
+    await import("@/app/api/execution-host/v1/credentials/unpair/route");
   const origin = "https://maister.example.test";
   vi.stubEnv("AUTH_URL", origin);
   actorId = randomUUID();
@@ -97,6 +99,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
 
     const redemptionStatuses: number[] = [];
     const confirmationStatuses: number[] = [];
+    const unpairStatuses: number[] = [];
     const tls = httpsServer(
       { cert: await readFile(certFile), key: await readFile(keyFile) },
       (request, response) => {
@@ -107,11 +110,15 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           const isEnrollment = request.url === "/api/execution-host/v1/enroll";
           const isRotation =
             request.url === "/api/execution-host/v1/credentials/rotate";
+          const isUnpair =
+            request.url === "/api/execution-host/v1/credentials/unpair";
           const handler = isEnrollment
             ? enroll
             : isRotation
               ? rotate
-              : challenge;
+              : isUnpair
+                ? unpair
+                : challenge;
           const reply = await handler(
             new Request(origin + request.url, {
               method: "POST",
@@ -133,7 +140,14 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           }
           if (isRotation && JSON.parse(body).kind === "confirm") {
             confirmationStatuses.push(reply.status);
-            if (reply.ok && confirmationStatuses.length === 1) {
+            if (reply.ok && confirmationStatuses.length <= 2) {
+              request.socket.destroy();
+              return;
+            }
+          }
+          if (isUnpair) {
+            unpairStatuses.push(reply.status);
+            if (reply.ok && unpairStatuses.length === 1) {
               request.socket.destroy();
               return;
             }
@@ -249,12 +263,21 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(active.enrollment.publicKey).toBe(
       JSON.parse(pending).enrollment.publicKey,
     );
+    await expect(run(["rotate"], certFile)).rejects.toMatchObject({
+      stderr: expect.stringContaining(
+        "Enrollment HTTPS credentials/rotate failed",
+      ),
+    });
+    expect(
+      JSON.parse(await readFile(file, "utf8")).rotation.pending
+        .credentialGeneration,
+    ).toBe("2");
     const rotated = JSON.parse((await run(["rotate"], certFile)).stdout);
     expect(rotated).toMatchObject({
       hostId: receipt.hostId,
       credentialGeneration: "2",
     });
-    expect(confirmationStatuses).toEqual([200, 200]);
+    expect(confirmationStatuses).toEqual([200, 200, 200]);
     const rotatedState = await readFile(file, "utf8");
     expect(rotatedState).not.toContain(active.enrollment.privateKey);
     expect(JSON.parse(rotatedState).enrollment.credential).toEqual(rotated);
@@ -267,6 +290,23 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       slots: 2,
       hostId: receipt.hostId,
     });
+    expect(JSON.parse((await run(["unpair"], certFile)).stdout)).toEqual({
+      kind: "unpaired",
+    });
+    expect(unpairStatuses).toEqual([200, 200]);
+    expect(JSON.parse((await run(["status"])).stdout)).toMatchObject({
+      enrollment: "unpaired",
+      hostId: receipt.hostId,
+      slots: 2,
+    });
+    expect(
+      (
+        await database.pool.query(
+          "SELECT credential_revoked_at IS NOT NULL AS revoked FROM execution_host_enrollments WHERE host_id=$1",
+          [receipt.hostId],
+        )
+      ).rows,
+    ).toEqual([{ revoked: true }]);
   } finally {
     for (const socket of sockets) socket.destroy();
     await Promise.all(
@@ -425,6 +465,34 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       )
     ).status,
   ).toBe(401);
+
+  const { DELETE: cancel } = await import("../[inviteId]/route");
+  const cancelledInvite = await (await create()).json();
+  expect(
+    (
+      await cancel(
+        new Request(
+          origin +
+            "/api/admin/execution-hosts/invitations/" +
+            cancelledInvite.inviteId,
+          {
+            method: "DELETE",
+            headers: { origin, "if-match": '"1"' },
+          },
+        ),
+        { params: Promise.resolve({ inviteId: cancelledInvite.inviteId }) },
+      )
+    ).status,
+  ).toBe(200);
+  const cancelledProof = await send(
+    enroll,
+    enrollPath,
+    await prove(contenders[0], cancelledInvite.invitation),
+  );
+  expect(cancelledProof.status).toBe(403);
+  expect(await cancelledProof.json()).toMatchObject({
+    reason: "invitation_cancelled",
+  });
 
   const { POST: revoke } =
     await import("@/app/api/admin/execution-hosts/[id]/revoke/route");
@@ -699,7 +767,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
   ).toEqual([{ generation: "1", closed: true }]);
 });
 
-it("issues private instance-bound invitations and fences cancellation through the admin routes", async () => {
+it("IT-HEN-01 issues private instance-bound invitations and fences cancellation through the admin routes", async () => {
   const { POST } = await import("../route");
   const { DELETE } = await import("../[inviteId]/route");
   const origin = "https://maister.example.test";

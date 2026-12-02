@@ -9,6 +9,7 @@ import type {
 import { verify } from "node:crypto";
 
 import { and, eq } from "drizzle-orm";
+import { z } from "zod";
 
 import {
   decodeMachinePublicKey,
@@ -28,6 +29,17 @@ import { EnrollmentProblem } from "./redemption";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export const MAX_CREDENTIAL_GENERATION = 9_223_372_036_854_775_807n;
+export const machineChallengeProofFields = {
+  challengeId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  attemptId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/u),
+};
+
+export class VerifiedHostRevocation extends EnrollmentProblem {
+  constructor() {
+    super(403, "credential_revoked", "This host has been revoked");
+  }
+}
 
 export function invalidCredential(): EnrollmentProblem {
   return new EnrollmentProblem(
@@ -131,7 +143,13 @@ export async function proveMachineCredential(
     !verify(null, bytes, key.key, signature)
   )
     throw invalidCredential();
-  if (host.revokedAt || credential.state === "revoked")
+  const now = await databaseNow(tx);
+  if (challenge.expiresAt <= now) throw invalidCredential();
+  await tx
+    .delete(executionHostChallenges)
+    .where(eq(executionHostChallenges.id, challenge.id));
+  if (host.revokedAt) throw new VerifiedHostRevocation();
+  if (credential.state === "revoked")
     throw new EnrollmentProblem(
       403,
       "credential_revoked",
@@ -150,10 +168,5 @@ export async function proveMachineCredential(
         "The personal host owner must have an active account",
       );
   }
-  const now = await databaseNow(tx);
-  if (challenge.expiresAt <= now) throw invalidCredential();
-  await tx
-    .delete(executionHostChallenges)
-    .where(eq(executionHostChallenges.id, challenge.id));
   return { host, credential, now };
 }

@@ -257,6 +257,62 @@ paths:
                 type: integer
                 minimum: 1
                 maximum: 60
+  /api/execution-host/v1/credentials/unpair:
+    post:
+      operationId: stageDHostUnpair
+      summary: Revoke this host with its active machine proof
+      description: >
+        The connector signs a fresh unpair challenge with the active credential.
+        The credential proof binds POST to this path with an empty payload
+        witness. A valid proof after a committed host-wide revocation returns
+        the same unpaired status. Assignments and workspaces remain available
+        for reconciliation.
+      security:
+        - MachineProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, challengeId, signature]
+              properties:
+                attemptId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                challengeId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                signature:
+                  type: string
+                  minLength: 86
+                  maxLength: 86
+      responses:
+        "200":
+          description: Host-wide revocation recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [kind]
+                properties:
+                  kind:
+                    type: string
+                    enum: [unpaired]
+        "400":
+          description: Malformed unpair proof
+        "401":
+          description: Missing or invalid proof
+        "403":
+          description: Predecessor or pending key has no unpair authority
+        "413":
+          description: Proof exceeds the request limit
+        "503":
+          description: Web unavailable
   /api/execution-host/v1/sessions:
     post:
       operationId: stageDHostSession
@@ -1515,6 +1571,7 @@ components:
             - beginRotation
             - confirmRotation
             - recoverRotation
+            - unpair
         attemptId:
           type: string
           minLength: 1

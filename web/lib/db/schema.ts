@@ -3341,7 +3341,7 @@ export const executionHostChallenges = pgTable(
     instanceId: text("instance_id").notNull()
       .references(() => executionHostInstances.instanceId, { onDelete: "restrict" }),
     action: text("action", {
-      enum: ["enroll", "authenticate", "beginRotation", "confirmRotation", "recoverRotation"],
+      enum: ["enroll", "authenticate", "beginRotation", "confirmRotation", "recoverRotation", "unpair"],
     }).notNull(),
     attemptId: text("attempt_id").notNull(),
     nonce: text("nonce").notNull(),
@@ -3350,7 +3350,7 @@ export const executionHostChallenges = pgTable(
   (t) => ({
     attemptScope: unique("execution_host_challenges_attempt_uq").on(t.instanceId, t.action, t.attemptId),
     expiry: index("execution_host_challenges_expiry_idx").on(t.expiresAt),
-    action: check("execution_host_challenges_action_ck", sql`${t.action} IN ('enroll', 'authenticate', 'beginRotation', 'confirmRotation', 'recoverRotation')`),
+    action: check("execution_host_challenges_action_ck", sql`${t.action} IN ('enroll', 'authenticate', 'beginRotation', 'confirmRotation', 'recoverRotation', 'unpair')`),
   }),
 );
 

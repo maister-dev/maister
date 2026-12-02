@@ -24,6 +24,8 @@ Revocation locks the enrolled host revision, revokes active and pending keys, cl
 
 Rotation accepts a successor generated and stored under the connector UID. The predecessor signs the begin request. The successor signs confirmation within five minutes. Confirmation atomically activates the successor, revokes the predecessor and fences its delivery lease. Fresh proof with the same successor recovers a lost confirmation. If the pending successor expires before activation, the predecessor remains active and a new attempt can start.
 
+The local operator can run `maister-supervisor unpair` with the active credential. The connector clears its private keys from local state after Web acknowledges the revocation and retains the host identity for status. A fresh signed retry recovers the acknowledgement after a lost reply.
+
 ## Process flows
 
 The headless installer verifies the release, installs the workload account, service and MCP façade, and stores the key outside the immutable artifact. Web commits the redemption and host together after proof of possession. An active project administrator can approve an offered host and credential-free source. Host-local checks under the workload UID verify Git and the named runner. Web revokes active sessions and transfer tickets on credential revoke and preserves receipts already accepted.
