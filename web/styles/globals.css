@@ -84,6 +84,14 @@
   --radius: 6px;
   --radius-lg: 10px;
   --radius-xl: 14px;
+
+  --memory-surface: #f2f6f4;
+  --memory-surface-hover: #e7efe9;
+  --memory-border: #bfd1c4;
+  --memory-accent: #2c5e43;
+  --memory-chip-bg: #e0ebe3;
+  --memory-ink: #102017;
+  --memory-muted: #43594c;
 }
 
 .font-sans-system {
@@ -152,6 +160,14 @@
     0 12px 24px -16px rgba(0, 0, 0, 0.5);
   --shadow-glow: 0 0 0 1px rgba(255, 255, 255, 0.04),
     0 20px 50px -20px rgba(0, 0, 0, 0.8);
+
+  --memory-surface: #111c17;
+  --memory-surface-hover: #172720;
+  --memory-border: #284235;
+  --memory-accent: #8cc9a3;
+  --memory-chip-bg: #1a2d24;
+  --memory-ink: #e8f1ec;
+  --memory-muted: #9eb5a7;
 }
 
 /* Expose design tokens as Tailwind utilities (runtime-switchable via @theme inline).
@@ -196,6 +212,14 @@
   --radius-md: var(--radius);
   --radius-lg: var(--radius-lg);
   --radius-xl: var(--radius-xl);
+
+  --color-memory-surface: var(--memory-surface);
+  --color-memory-surface-hover: var(--memory-surface-hover);
+  --color-memory-border: var(--memory-border);
+  --color-memory-accent: var(--memory-accent);
+  --color-memory-chip-bg: var(--memory-chip-bg);
+  --color-memory-ink: var(--memory-ink);
+  --color-memory-muted: var(--memory-muted);
 }
 
 /* ── base ─────────────────────────────────────────────────────── */

@@ -430,7 +430,7 @@ flowchart TD
 ### Phase 5A (Wave 3 — Lane E): Live-RBAC Disclosure API & Shared UI Primitives *(Parallel with Lanes C & D)*
 > Parallelism: Runs concurrently with Lanes C & D after Wave 2. Exit Gate: Live-RBAC masking verified across all 4 revocation classes; semantic light/dark tokens + i18n namespaces + DOM unit tests green.
 
-- [ ] **Task 16: Live-RBAC `loadInjectedMemoryForViewer`, Run Memory Context API & Snapshot Feedback (TDD)** *(Wave 3 — Lane E)* (depends on 8, 10)
+- [x] **Task 16: Live-RBAC `loadInjectedMemoryForViewer`, Run Memory Context API & Snapshot Feedback (TDD)** *(Wave 3 — Lane E)* (depends on 8, 10)
   - **Spec Ref**: ADR-232, SDD Contract Tables C & D.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/injected-memory-disclosure.integration.test.ts`):
     - Write failing tests verifying:
@@ -445,7 +445,7 @@ flowchart TD
   - **Logging**: `[InjectedMemoryRead.load]` DEBUG `{ targetKind, targetId, viewerId, snapshotCount, visibleItems, maskedItems }`, WARN when `maskedItems > 0` (never logging masked IDs/titles); `[SnapshotFeedback.record]` INFO `{ snapshotId, userId, action }`.
   - **Files**: `web/lib/brain/injected-memory-read.ts`, `web/app/api/runs/[runId]/memory-context/route.ts`, `web/app/api/brain/snapshots/[snapshotId]/feedback/route.ts`, `web/lib/brain/__tests__/injected-memory-disclosure.integration.test.ts`.
 
-- [ ] **Task 17: Semantic memory tokens, EN/RU i18n keys & shared UI primitives (`<InjectedMemoryDisclosure>`, `<BrainStatusStrip>`, `<DirectKnowledgeEditor>`) (TDD)** *(Wave 3 — Lane E)* (depends on 10, 16)
+- [x] **Task 17: Semantic memory tokens, EN/RU i18n keys & shared UI primitives (`<InjectedMemoryDisclosure>`, `<BrainStatusStrip>`, `<DirectKnowledgeEditor>`) (TDD)** *(Wave 3 — Lane E)* (depends on 10, 16)
   - **Spec Ref**: ADR-232, ADR-233, `web/CLAUDE.md` i18n & UI affordance conventions.
   - **RED** (Vitest `unit` DOM tests — `web/components/brain/__tests__/injected-memory-disclosure.dom.test.ts`, `direct-knowledge-editor.dom.test.ts`, `brain-status-strip.dom.test.ts`):
     - Write failing DOM tests asserting:
