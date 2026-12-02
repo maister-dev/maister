@@ -6,9 +6,12 @@ import type {
   WssAttachment,
 } from "@/lib/execution-host/enrollment/session-lease";
 import type { Client } from "pg";
+import type { PromptAccepted } from "@/lib/supervisor-client";
 import type {
   ExecutionHostControl,
   ExecutionHostControlCommand,
+  ExecutionHostSessionOperation,
+  ExecutionHostSessionRelay,
 } from "../../../../runtime/execution-host-control";
 import type {
   ExecutionHostRead,
@@ -36,6 +39,7 @@ import {
   executionCommands,
   executionHosts,
 } from "@/lib/db/schema";
+import { readPromptRequest } from "@/lib/execution-host/command-request";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import {
@@ -381,7 +385,15 @@ export function createExecutionHostWssGateway(
     });
   }
 
-  async function resolveCancellation(hostId: string, commandId: string) {
+  async function resolveSessionCommand(
+    hostId: string,
+    request: ExecutionHostSessionRelay,
+  ) {
+    const [commandId] = request.arguments;
+    const kind =
+      request.operation === "cancelPrompt"
+        ? "session.cancel"
+        : "session.prompt";
     const [owner] = await db
       .select({ command: executionCommands, hostKey: executionHosts.hostKey })
       .from(executionCommands)
@@ -406,7 +418,7 @@ export function createExecutionHostWssGateway(
         and(
           eq(executionCommands.id, commandId),
           eq(executionCommands.executionHostId, hostId),
-          eq(executionCommands.kind, "session.cancel"),
+          eq(executionCommands.kind, kind),
           eq(executionCommands.state, "delivering"),
           gt(executionCommands.attempts, 0),
         ),
@@ -414,23 +426,23 @@ export function createExecutionHostWssGateway(
     const target = owner?.command.targetSessionId;
     if (!owner || !target) {
       log.debug(
-        { hostId, commandId },
-        "execution host cancellation has no committed owner",
+        { hostId, commandId, kind },
+        "execution host session command has no committed owner",
       );
       throw unavailable(
         "execution_host_command_not_owned",
-        "The cancellation is not delivering for an active assignment on this host",
+        "The session command has no active assignment on this host",
       );
     }
     return { owner, target };
   }
 
-  async function cancelLocal(
+  async function dispatchSessionCommandLocal(
     lease: ActiveDeliveryLease,
-    commandId: string,
+    request: ExecutionHostSessionRelay,
   ): Promise<ExecutionHostReadResult> {
     const hostId = lease.hostId;
-    const { owner, target } = await resolveCancellation(hostId, commandId);
+    const { owner, target } = await resolveSessionCommand(hostId, request);
     const current = await readActiveDeliveryLease(db, hostId);
     if (
       !current ||
@@ -440,19 +452,31 @@ export function createExecutionHostWssGateway(
     ) {
       throw unavailable(
         "execution_host_lease_changed",
-        "Execution host authority changed before cancellation",
+        "Execution host authority changed before command delivery",
       );
     }
     const { command, hostKey } = owner;
     log.debug(
       {
         hostId,
-        commandId,
+        commandId: command.id,
+        operation: request.operation,
         assignmentId: command.executionAssignmentId,
         generation: lease.generation.toString(),
       },
-      "sending fenced execution host cancellation",
+      "sending fenced execution host session command",
     );
+    if (request.operation === "startPrompt") {
+      const {
+        command: identity,
+        fence,
+        payload,
+      } = readPromptRequest(command, hostKey);
+      return dispatchLocal(current, {
+        operation: "startPrompt",
+        arguments: [target, { command: identity, fence, payload }],
+      });
+    }
     return dispatchLocal(current, {
       operation: "cancelPrompt",
       arguments: [
@@ -475,38 +499,46 @@ export function createExecutionHostWssGateway(
     });
   }
 
-  async function cancelPrompt(
+  function unknownSessionOutcome(
+    operation: ExecutionHostSessionOperation,
+    reason: string,
+    cause?: unknown,
+  ): MaisterError {
+    return new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The execution host session command outcome requires reconciliation",
+      {
+        cause: cause instanceof Error ? cause : undefined,
+        details: { transport: UNKNOWN_OUTCOME_TRANSPORT, reason, operation },
+      },
+    );
+  }
+
+  async function sendSessionCommand(
     hostId: string,
-    commandId: string,
-  ): Promise<{ cancelled: boolean }> {
-    const { target } = await resolveCancellation(hostId, commandId);
+    request: ExecutionHostSessionRelay,
+  ) {
+    const { target, owner } = await resolveSessionCommand(hostId, request);
+    // Validate the stored snapshot before asking a peer to deliver it.
+    if (request.operation === "startPrompt")
+      readPromptRequest(owner.command, owner.hostKey);
     const lease = await readActiveDeliveryLease(db, hostId);
     if (
       !lease ||
       lease.mode !== "wss" ||
-      !lease.effectiveOperations.includes("cancelPrompt")
+      !lease.effectiveOperations.includes(request.operation)
     ) {
       throw unavailable(
         "execution_host_operation_unavailable",
-        "The active transport cannot deliver this cancellation",
+        "The active transport cannot deliver this session command",
       );
     }
     const delivery =
       lease.gatewayId === gatewayId
-        ? cancelLocal(lease, commandId)
-        : relay.request(hostId, lease, {
-            operation: "cancelPrompt",
-            arguments: [commandId],
-          });
+        ? dispatchSessionCommandLocal(lease, request)
+        : relay.request(hostId, lease, request);
     const result = await delivery.catch((cause: unknown) => {
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "Execution host cancellation outcome requires reconciliation",
-        {
-          cause: cause instanceof Error ? cause : undefined,
-          details: { transport: UNKNOWN_OUTCOME_TRANSPORT, reason: "network" },
-        },
-      );
+      throw unknownSessionOutcome(request.operation, "network", cause);
     });
     if (result.status >= 400)
       throw supervisorErrorToMaister(
@@ -514,6 +546,17 @@ export function createExecutionHostWssGateway(
         result.body,
         "ACP_PROTOCOL",
       );
+    return { result, target };
+  }
+
+  async function cancelPrompt(
+    hostId: string,
+    commandId: string,
+  ): Promise<{ cancelled: boolean }> {
+    const { result, target } = await sendSessionCommand(hostId, {
+      operation: "cancelPrompt",
+      arguments: [commandId],
+    });
     const body = result.body;
     if (
       result.status !== 200 ||
@@ -524,25 +567,39 @@ export function createExecutionHostWssGateway(
       !("cancelled" in body) ||
       typeof body.cancelled !== "boolean"
     ) {
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "The cancellation reply does not identify the expected session",
-        {
-          details: {
-            transport: UNKNOWN_OUTCOME_TRANSPORT,
-            reason: "invalid_cancellation_reply",
-          },
-        },
-      );
+      throw unknownSessionOutcome("cancelPrompt", "invalid_cancellation_reply");
     }
     return { cancelled: body.cancelled };
+  }
+
+  async function startPrompt(
+    hostId: string,
+    commandId: string,
+  ): Promise<PromptAccepted> {
+    const { result } = await sendSessionCommand(hostId, {
+      operation: "startPrompt",
+      arguments: [commandId],
+    });
+    const body = result.body;
+    if (
+      result.status !== 202 ||
+      !body ||
+      typeof body !== "object" ||
+      !("commandId" in body) ||
+      body.commandId !== commandId ||
+      !("state" in body) ||
+      body.state !== "accepted"
+    ) {
+      throw unknownSessionOutcome("startPrompt", "invalid_prompt_reply");
+    }
+    return { commandId, state: "accepted" };
   }
 
   const relay = createWssReadRelay({
     db,
     gatewayId,
     readLocal,
-    cancelLocal,
+    dispatchSessionCommandLocal,
     createListener,
   });
   async function read(
@@ -651,6 +708,7 @@ export function createExecutionHostWssGateway(
     shutdown,
     read,
     cancelPrompt,
+    startPrompt,
     subscribeReceive: relay.subscribeReceive,
   };
 }

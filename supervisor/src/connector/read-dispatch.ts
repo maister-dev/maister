@@ -50,11 +50,12 @@ function privateControl(
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
-  const cancelling = request.operation === "cancelPrompt";
-  const path = cancelling
-    ? `/sessions/${encodeURIComponent(request.arguments[0])}/cancel`
+  const effect =
+    request.operation === "cancelPrompt" || request.operation === "startPrompt";
+  const path = effect
+    ? `/sessions/${encodeURIComponent(request.arguments[0])}/${request.operation === "cancelPrompt" ? "cancel" : "prompts"}`
     : workloadReadPath(request);
-  const body = cancelling ? JSON.stringify(request.arguments[1]) : undefined;
+  const body = effect ? JSON.stringify(request.arguments[1]) : undefined;
   const signal = AbortSignal.any([
     connection,
     AbortSignal.timeout(request.operation === "diagnostics" ? 14_000 : 4_000),
@@ -66,7 +67,7 @@ function privateControl(
         path,
         agent: false,
         signal,
-        method: cancelling ? "POST" : "GET",
+        method: effect ? "POST" : "GET",
         ...(body === undefined
           ? {}
           : {
@@ -162,9 +163,12 @@ export function bindWorkloadControl(
         try {
           result = await privateControl(command.payload, disconnected.signal);
         } catch (error) {
-          if (command.payload.operation === "cancelPrompt") {
+          if (
+            command.payload.operation === "cancelPrompt" ||
+            command.payload.operation === "startPrompt"
+          ) {
             // A lost IPC response can follow a committed SQLite receipt.
-            socket.close(1011, "Workload cancellation reply unavailable");
+            socket.close(1011, "Workload command reply unavailable");
             return;
           }
           log.warn(

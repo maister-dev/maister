@@ -13,18 +13,33 @@ import {
   readReply,
 } from "./execution-host-reads";
 
-type CancelPromptEnvelope = Readonly<{
-  command: Readonly<{ id: string; kind: "session.cancel"; issuedAt: string }>;
+type SessionControlKind = "session.cancel" | "session.prompt";
+type SessionControlEnvelope<
+  Kind extends SessionControlKind,
+  Payload,
+> = Readonly<{
+  command: Readonly<{ id: string; kind: Kind; issuedAt: string }>;
   fence: Readonly<{
     hostKey: string;
     assignmentId: string;
     assignmentEpoch: number;
     runId: string;
   }>;
-  payload: Record<string, never>;
+  payload: Payload;
 }>;
 
-function parseCancellation(value: unknown): CancelPromptEnvelope {
+type StartPromptPayload = Readonly<{
+  stepId: string;
+  prompt: string;
+  nodeAttemptId?: unknown;
+  contentBlocks?: unknown;
+  readOnlyTurn?: unknown;
+}>;
+
+function parseSessionControl<Kind extends SessionControlKind>(
+  value: unknown,
+  kind: Kind,
+) {
   const envelope = exactRecord(value, ["command", "fence", "payload"]);
   const command = exactRecord(envelope?.command, ["id", "kind", "issuedAt"]);
   const fence = exactRecord(envelope?.fence, [
@@ -34,7 +49,7 @@ function parseCancellation(value: unknown): CancelPromptEnvelope {
     "runId",
   ]);
   if (
-    command?.kind !== "session.cancel" ||
+    command?.kind !== kind ||
     typeof command.id !== "string" ||
     !executionHostCommandIdPattern.test(command.id) ||
     typeof command.issuedAt !== "string" ||
@@ -48,33 +63,95 @@ function parseCancellation(value: unknown): CancelPromptEnvelope {
     typeof fence.assignmentEpoch !== "number" ||
     !Number.isSafeInteger(fence.assignmentEpoch) ||
     fence.assignmentEpoch < 1 ||
+    fence.assignmentEpoch > 2_147_483_647 ||
     typeof fence.runId !== "string" ||
-    !/^[A-Za-z0-9_-]{1,128}$/u.test(fence.runId) ||
-    !exactRecord(envelope?.payload, [])
+    !/^[A-Za-z0-9_-]{1,128}$/u.test(fence.runId)
   ) {
-    throw new Error("Invalid execution-host cancellation envelope");
+    throw new Error("Invalid execution-host session control envelope");
   }
   return {
-    command: { kind: command.kind, id: command.id, issuedAt: command.issuedAt },
+    command: { kind, id: command.id, issuedAt: command.issuedAt },
     fence: {
       hostKey: fence.hostKey,
       assignmentId: fence.assignmentId,
       assignmentEpoch: fence.assignmentEpoch,
       runId: fence.runId,
     },
-    payload: {},
+    payload: envelope?.payload,
   };
 }
 
-export type CancelPromptControl = Readonly<{
+function parseCancellation(
+  value: unknown,
+): SessionControlEnvelope<"session.cancel", Record<string, never>> {
+  const envelope = parseSessionControl(value, "session.cancel");
+  if (!exactRecord(envelope.payload, []))
+    throw new Error("Invalid execution-host cancellation payload");
+  return { ...envelope, payload: {} };
+}
+
+function parseStartPrompt(
+  value: unknown,
+): SessionControlEnvelope<"session.prompt", StartPromptPayload> {
+  const envelope = parseSessionControl(value, "session.prompt");
+  const payload = envelope.payload;
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    !("stepId" in payload) ||
+    typeof payload.stepId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/u.test(payload.stepId) ||
+    !("prompt" in payload) ||
+    typeof payload.prompt !== "string" ||
+    payload.prompt.length > 1_000_000 ||
+    Object.keys(payload).some(
+      (key) =>
+        ![
+          "stepId",
+          "prompt",
+          "nodeAttemptId",
+          "contentBlocks",
+          "readOnlyTurn",
+        ].includes(key),
+    )
+  ) {
+    throw new Error("Invalid execution-host prompt payload");
+  }
+  // The existing prompt handler validates content blocks and their authority.
+  return {
+    ...envelope,
+    payload: { ...payload, stepId: payload.stepId, prompt: payload.prompt },
+  };
+}
+
+type CancelPromptControl = Readonly<{
   operation: "cancelPrompt";
-  arguments: [target: string, envelope: CancelPromptEnvelope];
+  arguments: [
+    target: string,
+    envelope: SessionControlEnvelope<"session.cancel", Record<string, never>>,
+  ];
 }>;
-export type ExecutionHostControl = ExecutionHostRead | CancelPromptControl;
-export type ExecutionHostRelayOperation = ExecutionHostRead | Readonly<{
-  operation: "cancelPrompt";
+type StartPromptControl = Readonly<{
+  operation: "startPrompt";
+  arguments: [
+    target: string,
+    envelope: SessionControlEnvelope<"session.prompt", StartPromptPayload>,
+  ];
+}>;
+export const executionHostSessionOperations = [
+  "cancelPrompt",
+  "startPrompt",
+] as const;
+export type ExecutionHostSessionOperation =
+  (typeof executionHostSessionOperations)[number];
+export type ExecutionHostControl =
+  ExecutionHostRead | CancelPromptControl | StartPromptControl;
+export type ExecutionHostSessionRelay = Readonly<{
+  operation: ExecutionHostSessionOperation;
   arguments: [commandId: string];
 }>;
+export type ExecutionHostRelayOperation =
+  ExecutionHostRead | ExecutionHostSessionRelay;
 export type ExecutionHostControlCommand = Readonly<{
   kind: "command";
   sessionId: string;
@@ -95,13 +172,17 @@ export type ExecutionHostControlReply = Readonly<{
 
 export const executionHostWssOperations = [
   ...executionHostReadOperations,
-  "cancelPrompt",
+  ...executionHostSessionOperations,
 ] as const;
 
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
-  if (payload?.operation !== "cancelPrompt") return readCommand(value);
+  if (
+    payload?.operation !== "cancelPrompt" &&
+    payload?.operation !== "startPrompt"
+  )
+    return readCommand(value);
   const args = payload.arguments;
   if (
     !Array.isArray(args) ||
@@ -109,21 +190,31 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
     typeof args[0] !== "string" ||
     !/^[A-Za-z0-9_-]{1,128}$/u.test(args[0])
   )
-    throw new Error("Invalid execution-host cancellation arguments");
+    throw new Error("Invalid execution-host session control arguments");
   return {
     ...context,
     kind: "command",
-    payload: {
-      operation: "cancelPrompt",
-      arguments: [args[0], parseCancellation(args[1])],
-    },
+    payload:
+      payload.operation === "cancelPrompt"
+        ? {
+            operation: "cancelPrompt",
+            arguments: [args[0], parseCancellation(args[1])],
+          }
+        : {
+            operation: "startPrompt",
+            arguments: [args[0], parseStartPrompt(args[1])],
+          },
   };
 }
 
 export function readWssReply(value: unknown): ExecutionHostControlReply {
   const { payload: body, ...context } = controlContext(value, "reply");
   const payload = exactRecord(body, ["operation", "result"]);
-  if (payload?.operation !== "cancelPrompt") return readReply(value);
+  if (
+    payload?.operation !== "cancelPrompt" &&
+    payload?.operation !== "startPrompt"
+  )
+    return readReply(value);
   const result = exactRecord(payload.result, ["status", "body"]);
   if (
     !result ||
@@ -132,12 +223,12 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
     result.status < 200 ||
     result.status > 599
   )
-    throw new Error("Invalid execution-host cancellation reply");
+    throw new Error("Invalid execution-host session control reply");
   return {
     ...context,
     kind: "reply",
     payload: {
-      operation: "cancelPrompt",
+      operation: payload.operation,
       result: { status: result.status, body: result.body },
     },
   };

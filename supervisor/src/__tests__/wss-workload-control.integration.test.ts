@@ -20,7 +20,7 @@ import {
   postJson,
 } from "./_fixtures/boot-host";
 
-it("replays WSS cancellation through the real SQLite receipt and emits one completion", async () => {
+it("recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-"));
   const host = await bootHost({ runtimeRoot: root, fixtureArgs: ["--hang"] });
   const privateSocket = join(root, "workload.sock");
@@ -31,7 +31,7 @@ it("replays WSS cancellation through the real SQLite receipt and emits one compl
   const lease = {
     sessionId: randomUUID(),
     generation: "1",
-    effectiveOperations: ["cancelPrompt", "getCommandReceipt"],
+    effectiveOperations: ["startPrompt", "cancelPrompt", "getCommandReceipt"],
   };
   let manager: WebSocket | undefined;
   let connector: WebSocket | undefined;
@@ -43,25 +43,33 @@ it("replays WSS cancellation through the real SQLite receipt and emits one compl
     const endpoint = server.address();
     if (!endpoint || typeof endpoint === "string")
       throw new Error("Expected loopback WebSocket server");
-    const peer = once(server, "connection");
-    connector = new WebSocket(`ws://127.0.0.1:${endpoint.port}`);
-    bindWorkloadControl(connector, Promise.resolve(lease));
-    [manager] = (await peer) as [WebSocket];
-    const socket = manager;
-    const invoke = async (payload: unknown) => {
-      const pending = once(socket, "message");
+    async function connect(currentLease: typeof lease) {
+      const peer = once(server, "connection");
+      connector = new WebSocket(`ws://127.0.0.1:${endpoint.port}`);
+      bindWorkloadControl(connector, Promise.resolve(currentLease));
+      [manager] = (await peer) as [WebSocket];
+      return manager;
+    }
+    function exchange(
+      socket: WebSocket,
+      currentLease: typeof lease,
+      payload: unknown,
+    ) {
+      const pending = once(socket, "message", {
+        signal: AbortSignal.timeout(3_000),
+      });
       socket.send(
         JSON.stringify({
           kind: "command",
-          sessionId: lease.sessionId,
-          generation: lease.generation,
+          sessionId: currentLease.sessionId,
+          generation: currentLease.generation,
           correlationId: randomUUID(),
           payload,
         }),
       );
-      const [message] = await pending;
-      return readWssReply(decodeControlJson(message)).payload.result;
-    };
+      return pending;
+    }
+    const original = await connect(lease);
 
     const runId = randomUUID();
     const created = await postJson(
@@ -70,6 +78,40 @@ it("replays WSS cancellation through the real SQLite receipt and emits one compl
     );
     expect(created.status).toBe(201);
     const sessionId: string = created.body.sessionId;
+    const prompt = envelope(
+      "session.prompt",
+      { runId, hostKey: host.hostState.hostKey },
+      { stepId: "wss-prompt", prompt: "start one ACP turn" },
+    );
+    const start = {
+      operation: "startPrompt",
+      arguments: [sessionId, prompt],
+    };
+    const accepted = {
+      status: 202,
+      body: { state: "accepted", commandId: prompt.command.id },
+    };
+    await exchange(original, lease, start);
+    const disconnected = once(original, "close");
+    original.terminate();
+    await disconnected;
+
+    const nextLease = { ...lease, sessionId: randomUUID(), generation: "2" };
+    const recovered = await connect(nextLease);
+    const invoke = async (payload: unknown) => {
+      const [message] = await exchange(recovered, nextLease, payload);
+      return readWssReply(decodeControlJson(message)).payload.result;
+    };
+    expect(
+      await invoke({
+        operation: "getCommandReceipt",
+        arguments: [prompt.command.id],
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { phase: "accepted", commandId: prompt.command.id, runId },
+    });
+    expect(await invoke(start)).toMatchObject(accepted);
     const command = envelope("session.cancel", {
       runId,
       hostKey: host.hostState.hostKey,
@@ -103,6 +145,16 @@ it("replays WSS cancellation through the real SQLite receipt and emits one compl
             event.type === "session.command" &&
             event.commandId === command.command.id &&
             event.phase === "completed",
+        ),
+    ).toHaveLength(1);
+    expect(
+      host.registry
+        .snapshotEvents(sessionId)
+        .filter(
+          (event) =>
+            event.type === "session.command" &&
+            event.commandId === prompt.command.id &&
+            event.phase === "accepted",
         ),
     ).toHaveLength(1);
   } finally {

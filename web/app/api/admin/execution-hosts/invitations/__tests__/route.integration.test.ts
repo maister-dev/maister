@@ -19,7 +19,10 @@ import { WebSocket } from "ws";
 import { sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
+import { executionCommands } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { storePromptRequest } from "@/lib/execution-host/command-request";
+import { asAssignmentId, asCommandId } from "@/lib/execution-host/types";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
@@ -271,8 +274,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const storeId = randomUUID();
     const commandId = randomUUID();
     const cancellationId = randomUUID();
+    const promptId = randomUUID();
     const hostSessionId = randomUUID();
     const cancellationFrames: unknown[] = [];
+    const promptFrames: unknown[] = [];
+    let promptReplyId = randomUUID();
     let receiptReads = 0;
     const workloadSocket = join(root, "host.sock");
     let holdDiagnostics = false;
@@ -303,6 +309,21 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
         response.end(JSON.stringify({ commandId, phase: "completed" }));
+        return;
+      }
+      if (
+        request.method === "POST" &&
+        request.url === `/sessions/${hostSessionId}/prompts`
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          promptFrames.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          response.writeHead(202);
+          response.end(
+            JSON.stringify({ commandId: promptReplyId, state: "accepted" }),
+          );
+        });
         return;
       }
       if (
@@ -470,6 +491,26 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const project = await seedProjectRow(database.db);
     const runId = await seedRun(database.db, { projectId: project.id });
     const assignmentId = randomUUID();
+    const nodeAttemptId = randomUUID();
+    const createdAt = new Date();
+    const promptEnvelope = {
+      command: {
+        id: asCommandId(promptId),
+        kind: "session.prompt" as const,
+        issuedAt: createdAt.toISOString(),
+      },
+      fence: {
+        hostKey,
+        assignmentId: asAssignmentId(assignmentId),
+        assignmentEpoch: 1,
+        runId,
+      },
+      payload: {
+        stepId: "outbound-prompt",
+        nodeAttemptId,
+        prompt: "use the original snapshot",
+      },
+    };
     await database.db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       await tx.execute(sql`
@@ -487,7 +528,45 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         values (${cancellationId}, ${runId}, ${assignmentId}, ${receipt.hostId}, 1, 'session.cancel',
           ${hostSessionId}, 'delivering', 1, 2)
       `);
+      await tx.insert(executionCommands).values({
+        id: promptId,
+        runId,
+        executionAssignmentId: assignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "session.prompt",
+        targetSessionId: hostSessionId,
+        state: "delivering",
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+        ownerKind: "flow_node_attempt",
+        ownerRef: {
+          version: 1,
+          variant: "node",
+          runId,
+          assignmentId,
+          assignmentEpoch: 1,
+          runSessionId: randomUUID(),
+          incarnationId: randomUUID(),
+          nodeAttemptId,
+          promptOrdinal: 0,
+        },
+        logicalOperationKey: `flow_node_attempt:node:${nodeAttemptId}:0`,
+        ...storePromptRequest({
+          envelope: promptEnvelope,
+          targetSessionId: hostSessionId,
+        }),
+      });
     });
+    await expect(
+      requestingGateway.startPrompt(receipt.hostId, promptId),
+    ).rejects.toMatchObject({ details: { reason: "invalid_prompt_reply" } });
+    promptReplyId = promptId;
+    await expect(
+      requestingGateway.startPrompt(receipt.hostId, promptId),
+    ).resolves.toEqual({ state: "accepted", commandId: promptId });
+    expect(promptFrames).toEqual([promptEnvelope, promptEnvelope]);
     await expect(
       requestingGateway.read(receipt.hostId, {
         operation: "getCommandReceipt",

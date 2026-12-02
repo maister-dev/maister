@@ -3,7 +3,10 @@ import "server-only";
 import type { Client } from "pg";
 import type { Db } from "@/lib/execution-host/db";
 import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
-import type { ExecutionHostRelayOperation } from "../../../../runtime/execution-host-control";
+import type {
+  ExecutionHostRelayOperation,
+  ExecutionHostSessionRelay,
+} from "../../../../runtime/execution-host-control";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -15,6 +18,7 @@ import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { executionHostSessionOperations } from "../../../../runtime/execution-host-control";
 import { readCommand } from "../../../../runtime/execution-host-reads";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import {
@@ -32,8 +36,8 @@ const wakeChannel = EXECUTION_HOST_READ_WAKE_CHANNEL;
 const relayPumpIntervalMs = 1000;
 const maxInFlight = 16;
 type ReadRelay = typeof executionHostReadRelays.$inferSelect;
-const cancelRelaySchema = z.strictObject({
-  operation: z.literal("cancelPrompt"),
+const sessionRelaySchema = z.strictObject({
+  operation: z.enum(executionHostSessionOperations),
   arguments: z.tuple([z.guid()]),
 });
 
@@ -62,9 +66,9 @@ export function createWssReadRelay(
       lease: ActiveDeliveryLease,
       request: ExecutionHostRead,
     ) => Promise<ExecutionHostReadResult>;
-    cancelLocal: (
+    dispatchSessionCommandLocal: (
       lease: ActiveDeliveryLease,
-      commandId: string,
+      request: ExecutionHostSessionRelay,
     ) => Promise<ExecutionHostReadResult>;
     createListener?: () => Client;
   }>,
@@ -129,11 +133,11 @@ export function createWssReadRelay(
         await report(row, null);
         return;
       }
-      const cancellation = cancelRelaySchema.safeParse(row.request);
-      if (cancellation.success) {
+      const sessionCommand = sessionRelaySchema.safeParse(row.request);
+      if (sessionCommand.success) {
         await report(
           row,
-          await input.cancelLocal(lease, cancellation.data.arguments[0]),
+          await input.dispatchSessionCommandLocal(lease, sessionCommand.data),
         );
         return;
       }

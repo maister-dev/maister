@@ -296,6 +296,7 @@ export async function registerNodeRuntime(): Promise<void> {
     upgradeExecutionHost: executionHostGateway.upgrade,
     readExecutionHost: executionHostGateway.read,
     cancelExecutionHostPrompt: executionHostGateway.cancelPrompt,
+    startExecutionHostPrompt: executionHostGateway.startPrompt,
     subscribeExecutionHostReceive: executionHostGateway.subscribeReceive,
     quiesce: () => {
       // Stop and join workers and direct HTTP applications concurrently. Keep

@@ -23,6 +23,10 @@ export type ApplicationLifecycle = Readonly<{
     hostId: string,
     commandId: string,
   ) => Promise<{ cancelled: boolean }>;
+  startExecutionHostPrompt?: (
+    hostId: string,
+    commandId: string,
+  ) => Promise<{ state: "accepted"; commandId: string }>;
   subscribeExecutionHostReceive?: (
     gatewayId: string,
     wake: () => void,
