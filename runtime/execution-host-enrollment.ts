@@ -10,6 +10,12 @@ export const machineProofActions = [
   "recoverRotation",
 ] as const;
 export type MachineProofAction = (typeof machineProofActions)[number];
+const proofPaths: Readonly<Record<MachineProofAction, string>> = {
+  authenticate: "/api/execution-host/v1/sessions",
+  beginRotation: "/api/execution-host/v1/credentials/rotate",
+  confirmRotation: "/api/execution-host/v1/credentials/rotate",
+  recoverRotation: "/api/execution-host/v1/credentials/rotate",
+};
 export type MachineCredentialScope = Readonly<{
   instanceId: string;
   hostId: string;
@@ -38,6 +44,8 @@ export function machineCredentialProofBytes(
     JSON.stringify([
       "maister-execution-host-proof-v1",
       proof.action,
+      "POST",
+      proofPaths[proof.action],
       scope.instanceId,
       proof.instanceOrigin,
       proof.challengeId,
@@ -101,6 +109,8 @@ export function enrollmentProofBytes(
     JSON.stringify([
       "maister-execution-host-proof-v1",
       "enroll",
+      "POST",
+      "/api/execution-host/v1/enroll",
       input.instanceId,
       input.instanceOrigin,
       input.challengeId,

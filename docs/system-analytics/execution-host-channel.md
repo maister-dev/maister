@@ -14,6 +14,8 @@ PostgreSQL owns delivery session, generation, gateway, expiry, consumer claim an
 
 A compatible offer can activate a reconciling lease. An activated lease publishes eligibility once continuity and readiness are proved. A handover fences the old generation in the same transaction that activates its successor. Authenticated incompatibility remains an observation without a delivery lease.
 
+Migration [0441](../../web/lib/db/migrations/0441_stage_d_session_offers.sql) persists a 30-second offer per host and mode. The offer binds the enrolled store, proof scope, hello digest and negotiated wire version. Fresh proof for the original attempt recovers the same offer while it remains valid. The latest authenticated observation is retained while the host has no live lease. Active delivery keeps its authoritative observation.
+
 ## Process flows
 
 The live host prefers WSS and can switch to HTTPS after authenticated same-origin negotiation establishes an upgrade-only refusal. It keeps one receive outstanding during execution. Both modes prioritize cancellation, human input and receipts over bulk traffic. A reconnect first reconciles the committed command ID and payload digest, then resumes events and acknowledges contiguous progress. Byte ranges use a bounded data lane under the applicable authorization and integrity contract.

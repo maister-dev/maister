@@ -1,4 +1,5 @@
 import type { ExecutionHostDescriptor } from "../../../runtime/execution-host-descriptor";
+import type { ExecutionHostHello } from "../../../runtime/execution-host-hello";
 import type { OidcSyncedClaimsSummary } from "@/lib/auth/types";
 import type {
   SpaceProposalPayload,
@@ -3416,6 +3417,36 @@ export const executionHostDelivery = pgTable(
       AND ${t.expiresAt} > ${t.lastContactAt}
       AND ((${t.mode} = 'wss' AND ${t.attachmentId} IS NOT NULL AND ${t.pollNonce} IS NULL)
         OR (${t.mode} = 'httpsPoll' AND ${t.attachmentId} IS NULL))
+    ) IS TRUE`),
+  }),
+);
+
+export const executionHostSessionOffers = pgTable(
+  "execution_host_session_offers",
+  {
+    id: text("id").primaryKey(),
+    hostId: text("host_id").notNull().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
+    credentialGeneration: bigint("credential_generation", { mode: "bigint" }).notNull(),
+    attemptId: text("attempt_id").notNull(),
+    mode: text("mode", { enum: ["wss", "httpsPoll"] }).notNull(),
+    hello: jsonb("hello").$type<ExecutionHostHello>().notNull(),
+    helloDigest: text("hello_digest").notNull(),
+    wireVersion: integer("wire_version").notNull(),
+    effectiveOperations: jsonb("effective_operations").$type<string[]>().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    hostMode: unique("execution_host_session_offers_mode_uq").on(t.hostId, t.mode),
+    credential: foreignKey({
+      name: "execution_host_session_offers_credential_fk",
+      columns: [t.hostId, t.credentialGeneration],
+      foreignColumns: [executionHostCredentials.hostId, executionHostCredentials.generation],
+    }).onDelete("restrict"),
+    shape: check("execution_host_session_offers_shape_ck", sql`(
+      ${t.mode} IN ('wss', 'httpsPoll') AND ${t.wireVersion} BETWEEN 1 AND 65535
+      AND ${t.helloDigest} ~ '^[a-f0-9]{64}$'
+      AND jsonb_typeof(${t.hello}) = 'object' AND octet_length(${t.hello}::text) <= 32768
+      AND jsonb_typeof(${t.effectiveOperations}) = 'array' AND octet_length(${t.effectiveOperations}::text) <= 32768
     ) IS TRUE`),
   }),
 );

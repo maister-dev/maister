@@ -3,33 +3,30 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { MachineCredentialScope } from "../../../../runtime/execution-host-enrollment";
 
-import { randomUUID, verify } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import { and, desc, eq, or } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import {
-  decodeMachinePublicKey,
-  machineCredentialProofBytes,
-} from "../../../../runtime/execution-host-enrollment";
+import { decodeMachinePublicKey } from "../../../../runtime/execution-host-enrollment";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import {
-  executionHostChallenges,
   executionHostCredentials,
   executionHostEnrollments,
-  executionHostInstances,
-  users,
 } from "@/lib/db/schema";
 
-import { configuredOrigin, databaseNow } from "./invitations";
+import {
+  invalidCredential,
+  MAX_CREDENTIAL_GENERATION,
+  proveMachineCredential,
+} from "./proof";
 import { EnrollmentProblem } from "./redemption";
 import { fenceHostDelivery } from "./revoke";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type StoredCredential = typeof executionHostCredentials.$inferSelect;
 const log = pino({ name: "execution-host-rotation" });
-const maxGeneration = 9_223_372_036_854_775_807n;
 const pendingTtlMs = 5 * 60_000;
 const proofFields = {
   challengeId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
@@ -63,24 +60,6 @@ type RotationReply =
       expiresAt: Date;
     }
   | { kind: "active"; credential: MachineCredentialScope };
-
-function invalidCredential(): EnrollmentProblem {
-  return new EnrollmentProblem(
-    401,
-    "invalid_credential_proof",
-    "Provide a fresh challenge signed by this host credential",
-  );
-}
-
-export function credentialScope(header: string | null): MachineCredentialScope {
-  const match =
-    /^Bearer ehp1\.([A-Za-z0-9_-]{1,128})\.([A-Za-z0-9_-]{1,128})\.([A-Za-z0-9_-]{1,128})\.([1-9][0-9]{0,18})$/u.exec(
-      header ?? "",
-    );
-  if (!match || BigInt(match[4]) > maxGeneration) throw invalidCredential();
-  const [, instanceId, hostId, credentialId, credentialGeneration] = match;
-  return { instanceId, hostId, credentialId, credentialGeneration };
-}
 
 function rotationConflict(message: string): EnrollmentProblem {
   return new EnrollmentProblem(409, "rotation_conflict", message);
@@ -158,7 +137,7 @@ async function beginRotation(
     .where(eq(executionHostCredentials.hostId, scope.hostId))
     .orderBy(desc(executionHostCredentials.generation))
     .limit(1);
-  if (!latest || latest.generation >= maxGeneration)
+  if (!latest || latest.generation >= MAX_CREDENTIAL_GENERATION)
     throw rotationConflict("No successor generation is available");
   const [credential] = await tx
     .insert(executionHostCredentials)
@@ -179,118 +158,23 @@ async function beginRotation(
   return pendingReply(credential);
 }
 
-async function lockRotationCredential(
-  tx: Transaction,
-  scope: MachineCredentialScope,
-  instanceOrigin: string,
-) {
-  const [host] = await tx
-    .select({
-      revision: executionHostEnrollments.revision,
-      revokedAt: executionHostEnrollments.credentialRevokedAt,
-      ownerId: executionHostEnrollments.ownerUserId,
-    })
-    .from(executionHostEnrollments)
-    .innerJoin(
-      executionHostInstances,
-      eq(
-        executionHostEnrollments.instanceId,
-        executionHostInstances.instanceId,
-      ),
-    )
-    .where(
-      and(
-        eq(executionHostEnrollments.hostId, scope.hostId),
-        eq(executionHostInstances.instanceId, scope.instanceId),
-        eq(executionHostInstances.origin, instanceOrigin),
-      ),
-    )
-    .for("update", { of: executionHostEnrollments });
-  if (!host) throw invalidCredential();
-  const [credential] = await tx
-    .select()
-    .from(executionHostCredentials)
-    .where(
-      and(
-        eq(executionHostCredentials.hostId, scope.hostId),
-        eq(executionHostCredentials.id, scope.credentialId),
-        eq(
-          executionHostCredentials.generation,
-          BigInt(scope.credentialGeneration),
-        ),
-      ),
-    );
-  if (!credential) throw invalidCredential();
-  return { host, credential };
-}
-
 export async function rotateCredential(
   db: Db,
   scope: MachineCredentialScope,
   input: Rotation,
 ): Promise<RotationReply> {
-  const instanceOrigin = configuredOrigin();
   try {
     return await db.transaction(async (tx) => {
-      const { host, credential } = await lockRotationCredential(
+      const { host, credential, now } = await proveMachineCredential(
         tx,
         scope,
-        instanceOrigin,
+        {
+          ...input,
+          action: actions[input.kind],
+          payloadWitness:
+            input.kind === "begin" ? input.successorPublicKey : "",
+        },
       );
-      const action = actions[input.kind];
-      const [challenge] = await tx
-        .select()
-        .from(executionHostChallenges)
-        .where(
-          and(
-            eq(executionHostChallenges.id, input.challengeId),
-            eq(executionHostChallenges.instanceId, scope.instanceId),
-            eq(executionHostChallenges.action, action),
-            eq(executionHostChallenges.attemptId, input.attemptId),
-          ),
-        )
-        .for("update");
-      if (!challenge) throw invalidCredential();
-      const key = decodeMachinePublicKey(credential.publicKey);
-      const signature = Buffer.from(input.signature, "base64url");
-      const bytes = machineCredentialProofBytes(scope, {
-        action,
-        instanceOrigin,
-        challengeId: challenge.id,
-        nonce: challenge.nonce,
-        attemptId: input.attemptId,
-        payloadWitness: input.kind === "begin" ? input.successorPublicKey : "",
-      });
-      if (
-        !key ||
-        signature.toString("base64url") !== input.signature ||
-        !verify(null, bytes, key.key, signature)
-      )
-        throw invalidCredential();
-      if (host.revokedAt || credential.state === "revoked")
-        throw new EnrollmentProblem(
-          403,
-          "credential_revoked",
-          "This host credential has been revoked",
-        );
-      if (host.ownerId) {
-        const [owner] = await tx
-          .select({ accountStatus: users.accountStatus })
-          .from(users)
-          .where(eq(users.id, host.ownerId))
-          .for("share");
-        if (owner?.accountStatus !== "active")
-          throw new EnrollmentProblem(
-            403,
-            "host_owner_inactive",
-            "The personal host owner must have an active account",
-          );
-      }
-      const now = await databaseNow(tx);
-      if (challenge.expiresAt <= now) throw invalidCredential();
-      await tx
-        .delete(executionHostChallenges)
-        .where(eq(executionHostChallenges.id, challenge.id));
       if (input.kind === "begin") {
         if (credential.state !== "active") throw invalidCredential();
         return beginRotation(tx, scope, input, now);

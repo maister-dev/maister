@@ -2109,6 +2109,25 @@ table execution_host_project_readiness {
   }
 }
 
+table execution_host_session_offers {
+  id text [pk, not null]
+  host_id text [not null]
+  credential_generation bigint [not null]
+  attempt_id text [not null]
+  mode text [not null]
+  hello jsonb [not null]
+  hello_digest text [not null]
+  wire_version integer [not null]
+  effective_operations jsonb [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (host_id, mode) [name: 'execution_host_session_offers_mode_uq', unique]
+
+
+  }
+}
+
 table execution_host_slot_reservations {
   assignment_id text [pk, not null]
   reserved_at "timestamp with time zone" [not null, default: `now()`]
@@ -7320,6 +7339,10 @@ ref execution_host_project_offers_host_id_execution_host_enrollments_host_id_fk:
 ref execution_host_project_offers_project_id_projects_id_fk: execution_host_project_offers.project_id > projects.id [delete: cascade, update: no action]
 
 ref execution_host_project_readiness_grant_fk: execution_host_project_readiness.(host_id, project_id, grant_revision) > execution_host_project_grants.(host_id, project_id, revision) [delete: cascade, update: no action]
+
+ref execution_host_session_offers_host_id_execution_host_enrollments_host_id_fk: execution_host_session_offers.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_session_offers_credential_fk: execution_host_session_offers.(host_id, credential_generation) > execution_host_credentials.(host_id, generation) [delete: restrict, update: no action]
 
 ref execution_host_slot_reservations_assignment_id_execution_assignments_id_fk: execution_host_slot_reservations.assignment_id > execution_assignments.id [delete: cascade, update: no action]
 

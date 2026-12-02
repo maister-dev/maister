@@ -4,8 +4,8 @@ import {
   enrollmentJson,
 } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { credentialScope } from "@/lib/execution-host/enrollment/proof";
 import {
-  credentialScope,
   rotateCredential,
   rotationInput,
 } from "@/lib/execution-host/enrollment/rotation";

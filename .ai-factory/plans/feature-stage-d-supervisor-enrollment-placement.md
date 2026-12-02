@@ -301,7 +301,9 @@ The admin revocation mutation now atomically revokes keys, closes the durable de
 
 The rotation API and `maister-supervisor rotate` persist the successor before contacting Web and use distinct challenges to begin, confirm and recover. Migration 0440 admits those proof actions. PostgreSQL verified one successor activation, refusal of the former key and preservation of the fenced lease generation. The TLS CLI fixture discarded the first committed confirmation response and recovered the same generation before persisting the replacement key.
 
-T04 remains open for the hosted archive-pair and installed systemd receipts. T05 remains open for the outbound connector service, macOS/container layouts, readiness and the accepted-workload boundary. T06 remains open for session proof and the owner unpair path, with live rotation and revocation races required in P3/P4.
+The signed session offer verifies the active key and stable store, bounds the hello, negotiates the wire version, and persists the offer across Web replicas in migration 0441. PostgreSQL verified incompatible-wire refusal, wrong-store refusal, fresh proof and one-use nonce consumption. The versioned offer can retain last-known inventory evidence before the gateway activates the delivery lease.
+
+T04 remains open for the hosted archive-pair and installed systemd receipts. T05 remains open for the outbound connector service, macOS/container layouts, readiness and the accepted-workload boundary. T06 remains open for the owner unpair path, with live rotation and revocation races required in P3/P4.
 
 - [ ] **T04. Build distinguishable supervisor artifacts** Add a versioned supervisor-only archive/build target and supervisor-only OCI target with a common release-manifest contract. Wire build/publish tooling to a reviewed release tag, bind per-platform artifacts/checksums/digests to the build ID, include runtime and façade dependencies, fail shipping an unidentifiable artifact. Generate two independently distinguishable builds in CI. Verify health/hello from direct Node, installed service and container. Keep publishing actual releases an operator action.
 - [ ] **T05. Install and run the headless service** Implement install, service, status, cap/pause and key handling in `supervisor/`, `deploy/`, Compose and the installer. Persist operational roots, separate connector/workload identities and verify executable discovery, Git, host-native login and façade/stdin from the installed working directory. Run the actual service on fresh users/volumes. Verify restricted job access to connector state, FDs, IPC and diagnostics. Gate with V2.
@@ -403,6 +405,8 @@ pnpm --filter @maister/mcp build
 pnpm --filter @maister/mcp verify:stdio-contract
 pnpm --filter @maister/mcp test:integration
 pnpm --filter @maister/supervisor exec vitest run --project integration src/__tests__/host-identity.integration.test.ts src/__tests__/diagnostics-route.integration.test.ts src/__tests__/workspace-preparation.integration.test.ts
+pnpm --filter @maister/supervisor exec vitest run --project integration src/__tests__/workload-listener.integration.test.ts src/__tests__/release-manifest.integration.test.ts
+pnpm --filter maister-web exec vitest run --project integration app/api/admin/execution-hosts/invitations/__tests__/route.integration.test.ts
 pnpm --filter maister-web test:integration lib/execution-host/__tests__/registrar.integration.test.ts lib/execution-host/__tests__/admin-status.integration.test.ts
 ```
 

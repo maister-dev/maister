@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -337,6 +338,8 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     const signed = [
       "maister-execution-host-proof-v1",
       "enroll",
+      "POST",
+      enrollPath,
       instanceId,
       origin,
       challengeId,
@@ -460,6 +463,8 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       JSON.stringify([
         "maister-execution-host-proof-v1",
         action,
+        "POST",
+        "/api/execution-host/v1/credentials/rotate",
         instanceId,
         origin,
         challengeId,
@@ -544,6 +549,118 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       )
     ).rows,
   ).toEqual([{ generation: "1", closed: true }]);
+  const { POST: offerSession } =
+    await import("@/app/api/execution-host/v1/sessions/route");
+  const offerHello = {
+    helloVersion: 1,
+    instanceId,
+    hostKey,
+    storeId,
+    observationId: randomUUID(),
+    bootId: "new-boot",
+    supportedWireVersions: [1],
+    capabilities: ["health"],
+    ownerSlots: 2,
+    supervisor: {
+      release: "2.1.0",
+      buildId: "actual-host-build",
+      revision: "a".repeat(40),
+    },
+    backend: { id: "host-process", version: "1" },
+    daemonEnvironment: {
+      os: "linux",
+      version: "24.04",
+      arch: "arm64",
+      substrate: "OpenStack VM",
+    },
+    executionEnvironment: {
+      os: "linux",
+      version: "24.04",
+      arch: "arm64",
+      substrate: "OpenStack VM",
+    },
+  };
+  async function makeOffer(hello: typeof offerHello) {
+    const attemptId = randomUUID();
+    const action = "authenticate";
+    const response = await send(challenge, challengePath, {
+      action,
+      attemptId,
+      instanceId,
+    });
+    expect(response.status).toBe(200);
+    const { challengeId, nonce } = await response.json();
+    const mode = "wss";
+    const witness = createHash("sha256")
+      .update(canonicalCommandJson({ mode, hello }))
+      .digest("hex");
+    const bytes = Buffer.from(
+      JSON.stringify([
+        "maister-execution-host-proof-v1",
+        action,
+        "POST",
+        "/api/execution-host/v1/sessions",
+        instanceId,
+        origin,
+        challengeId,
+        nonce,
+        attemptId,
+        credential.hostId,
+        pending.credentialId,
+        "2",
+        witness,
+      ]),
+    );
+    const proof = {
+      kind: "offer",
+      mode,
+      hello,
+      attemptId,
+      challengeId,
+      signature: sign(null, bytes, renewal.privateKey).toString("base64url"),
+    };
+    return () =>
+      offerSession(
+        new Request(origin + "/api/execution-host/v1/sessions", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ehp1.${instanceId}.${credential.hostId}.${pending.credentialId}.2`,
+          },
+          body: JSON.stringify(proof),
+        }),
+      );
+  }
+  expect(
+    (await (await makeOffer({ ...offerHello, storeId: randomUUID() }))())
+      .status,
+  ).toBe(409);
+  const incompatible = await (
+    await makeOffer({ ...offerHello, supportedWireVersions: [8] })
+  )();
+  expect(incompatible.status).toBe(426);
+  expect(await incompatible.json()).toMatchObject({
+    reason: "incompatible_wire_version",
+    supportedWireVersions: [1],
+  });
+  const offer = await makeOffer(offerHello);
+  const prepared = await offer();
+  expect(prepared.status).toBe(200);
+  const plan = await prepared.json();
+  expect(plan).toMatchObject({
+    kind: "offer",
+    mode: "wss",
+    negotiatedWireVersion: 1,
+  });
+  expect((await offer()).status).toBe(401);
+  expect(
+    (
+      await database.pool.query(
+        "SELECT hello FROM execution_host_session_offers WHERE id=$1",
+        [plan.offerId],
+      )
+    ).rows,
+  ).toEqual([{ hello: offerHello }]);
   const revokeNow = () =>
     revoke(
       new Request(

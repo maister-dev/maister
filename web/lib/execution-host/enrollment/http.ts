@@ -18,7 +18,7 @@ export function enrollmentJson(body: unknown, status: number): Response {
 
 export function enrollmentError(
   error: unknown,
-  operation: "challenge" | "enroll" | "rotate",
+  operation: "challenge" | "enroll" | "rotate" | "session",
 ): Response {
   if (error instanceof EnrollmentProblem) {
     const response = enrollmentJson(

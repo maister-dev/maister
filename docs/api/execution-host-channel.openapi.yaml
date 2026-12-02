@@ -175,8 +175,9 @@ paths:
       description: >
         Use Authorization Bearer ehp1.<instanceId>.<hostId>.<credentialId>.<generation>
         as a credential selector and supply a fresh Ed25519 signature over the
-        UTF-8 JSON array ["maister-execution-host-proof-v1",action,instanceId,
-        instanceOrigin,challengeId,nonce,attemptId,hostId,credentialId,generation,
+        UTF-8 JSON array ["maister-execution-host-proof-v1",action,"POST",
+        "/api/execution-host/v1/credentials/rotate",instanceId,instanceOrigin,
+        challengeId,nonce,attemptId,hostId,credentialId,generation,
         payloadWitness]. The action is beginRotation, confirmRotation or
         recoverRotation. The payload witness is the successor public key for
         beginRotation and the empty string for the other two actions. Begin
@@ -1547,6 +1548,7 @@ components:
       additionalProperties: false
       description: >
         Sign the UTF-8 JSON array ["maister-execution-host-proof-v1","enroll",
+        "POST","/api/execution-host/v1/enroll",
         instanceId,instanceOrigin,challengeId,nonce,attemptId,hostKey,storeId,
         sha256InviteHex,publicKey] using Ed25519. Encode the signature and the
         public SPKI key as unpadded base64url. A retry after a lost reply requests
@@ -1740,10 +1742,18 @@ components:
     SessionOffer:
       type: object
       additionalProperties: false
+      description: >
+        Use the active credential selector and an authenticate challenge. Sign
+        the credential proof array with a payload witness of SHA-256 (hex)
+        over canonical JSON (RFC 8785) containing mode and hello. An offer
+        does not change delivery ownership or admit a workload.
       required:
         - kind
         - mode
         - hello
+        - challengeId
+        - attemptId
+        - signature
       properties:
         kind:
           type: string
@@ -1756,6 +1766,18 @@ components:
             - httpsPoll
         hello:
           $ref: "#/components/schemas/HostHello"
+        challengeId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        attemptId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        signature:
+          type: string
+          minLength: 86
+          maxLength: 86
     SessionActivate:
       type: object
       additionalProperties: false
