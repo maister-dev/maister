@@ -59,6 +59,17 @@ export default async function SettingsPage(): Promise<ReactElement> {
         <>
           <a
             className="mb-5 block rounded-[16px] border border-line bg-paper px-7 py-5 hover:border-mute"
+            href="/admin/execution-host"
+          >
+            <span className="block text-[14px] font-semibold text-ink">
+              {t("executionHostsTitle")}
+            </span>
+            <span className="mt-1 block text-[12.5px] text-mute">
+              {t("executionHostsSub")}
+            </span>
+          </a>
+          <a
+            className="mb-5 block rounded-[16px] border border-line bg-paper px-7 py-5 hover:border-mute"
             href="/settings/company-grants"
           >
             <span className="block text-[14px] font-semibold text-ink">

@@ -14,6 +14,7 @@ import type {
 import type { SchedulerClockStatus } from "@/types/scheduler";
 import type { DurableWorkerState } from "@/lib/workers/health";
 import type { ExecutionObservabilitySummary } from "@/lib/execution-host/events/lag-observation";
+import type { ExecutionHostEnvironment } from "../../../runtime/execution-host-descriptor";
 
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -72,7 +73,7 @@ function Badge({
       )}
     >
       <span aria-hidden>{TONE_GLYPH[tone]}</span>
-      {children}
+      <span>{children}</span>
     </span>
   );
 }
@@ -125,6 +126,99 @@ function verdictTone(verdict: string): Tone {
   if (verdict === "lagging" || verdict === "not_advancing") return "danger";
 
   return "neutral";
+}
+
+function environmentLabel(environment: ExecutionHostEnvironment): string {
+  return [environment.os, environment.version, environment.arch, environment.substrate]
+    .filter(Boolean).join(" · ");
+}
+
+function HostConnection({ host, format }: { host: AdminExecutionHostRow; format: Format }): ReactElement {
+  const { t, missing } = format;
+  const outbound = host.outbound;
+  if (!outbound) return <>{t("hosts.direct")}</>;
+  const fallback = outbound.descriptor?.transportFallback;
+  const reason = outbound.connectionReason ?? outbound.descriptor?.incompatibility;
+
+  return (
+    <>
+      <Badge tone={outbound.connected ? "good" : "neutral"}>
+        {t(outbound.connected ? "hosts.connected" : "hosts.offline")}
+      </Badge>
+      {outbound.transport && (
+        <div className="mt-1 text-xs text-mute">
+          {t(outbound.connected ? "hosts.activeTransport" : "hosts.lastTransport", {
+            transport: t(`hosts.transport.${outbound.transport}`),
+          })}
+        </div>
+      )}
+      <details className="mt-1 text-xs text-mute">
+        <summary className="cursor-pointer">{t("hosts.identity")}</summary>
+        <dl className="mt-1 grid gap-1">
+          <div>
+            <dt>{t("hosts.storeId")}</dt>
+            <dd className="break-all font-mono">{outbound.storeId ?? missing}</dd>
+          </div>
+          <div>
+            <dt>{t("hosts.sessionId")}</dt>
+            <dd className="break-all font-mono">{outbound.sessionId ?? missing}</dd>
+          </div>
+        </dl>
+      </details>
+      <div className="mt-1 text-xs text-mute">
+        {t("hosts.slots", { occupied: outbound.occupiedSlots, total: outbound.totalSlots ?? missing })}
+      </div>
+      {fallback && (
+        <div className="mt-1 text-xs text-mute">
+          {fallback.observedStatus === undefined
+            ? t("hosts.fallbackUnavailable")
+            : t("hosts.fallbackStatus", { status: fallback.observedStatus })}
+        </div>
+      )}
+      {reason && <p className="mt-1 text-xs text-amber">{t(`hosts.connectionReason.${reason}`)}</p>}
+    </>
+  );
+}
+
+function HostRelease({ host, format }: { host: AdminExecutionHostRow; format: Format }): ReactElement {
+  const { t, time, missing } = format;
+  const descriptor = host.outbound?.descriptor;
+
+  return (
+    <>
+      {host.version ?? missing}
+      {descriptor?.supervisor && (
+        <div className="mt-1 break-all font-mono text-xs text-mute">{descriptor.supervisor.buildId}</div>
+      )}
+      {descriptor && (
+        <div className="mt-2 grid gap-1 text-xs text-mute">
+          <dl className="grid gap-1">
+            <div>
+              <dt className="font-semibold">{t("hosts.backend")}</dt>
+              <dd>{descriptor.backend ? `${descriptor.backend.id} ${descriptor.backend.version}` : missing}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t("hosts.daemonEnvironment")}</dt>
+              <dd>{descriptor.daemonEnvironment ? environmentLabel(descriptor.daemonEnvironment) : missing}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t("hosts.executionEnvironment")}</dt>
+              <dd>{descriptor.executionEnvironment ? environmentLabel(descriptor.executionEnvironment) : missing}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t("hosts.protocol")}</dt>
+              <dd>{descriptor.negotiatedWireVersion ?? missing}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t("hosts.supportedProtocols")}</dt>
+              <dd>{descriptor.supportedWireVersions?.join(", ") || missing}</dd>
+            </div>
+          </dl>
+          <div>{t("hosts.observedAt", { value: time(host.outbound?.observedAt ?? null) })}</div>
+        </div>
+      )}
+    </>
+  );
 }
 
 function HostsPanel({
@@ -183,6 +277,7 @@ function HostsPanel({
             <thead className="text-mute">
               <tr>
                 <th className="px-5 py-3">{t("fields.host")}</th>
+                <th className="px-3 py-3">{t("hosts.connection")}</th>
                 <th className="px-3 py-3">{t("fields.readiness")}</th>
                 <th className="px-3 py-3">{t("fields.reason")}</th>
                 <th className="px-3 py-3">{t("fields.boot")}</th>
@@ -219,6 +314,7 @@ function HostsPanel({
                       </pre>
                     </details>
                   </td>
+                  <td className="px-3 py-3"><HostConnection host={host} format={format} /></td>
                   <td className="px-3 py-3">
                     <Badge tone={readinessTone(host.readiness)}>
                       {t(`readiness.${host.readiness}`)}
@@ -250,13 +346,13 @@ function HostsPanel({
                   <td className="px-3 py-3 font-mono text-xs">
                     {host.bootId ?? "—"}
                   </td>
-                  <td className="px-3 py-3">{host.version ?? "—"}</td>
+                  <td className="px-3 py-3"><HostRelease host={host} format={format} /></td>
                   <td className="px-5 py-3">{time(host.lastSeenAt)}</td>
                 </tr>
               ))}
               {hosts.length === 0 ? (
                 <tr>
-                  <td className="px-5 py-6 text-mute" colSpan={6}>
+                  <td className="px-5 py-6 text-mute" colSpan={7}>
                     {t("hosts.empty")}
                   </td>
                 </tr>

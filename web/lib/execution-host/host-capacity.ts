@@ -51,6 +51,10 @@ function retainedExecutionRisk(assignmentId: typeof executionAssignments.id) {
   )`;
 }
 
+export function occupiesExecutionHostSlot() {
+  return sql`(${executionAssignments.state} = 'active' OR ${retainedExecutionRisk(executionAssignments.id)})`;
+}
+
 /** Hold the original slot until its retained execution evidence is settled. */
 export async function assertCapacityOwnerQuiescent(tx: Pick<Db, "select" | "execute">, runId: string): Promise<void> {
   // A withdrawn descriptor still owns its unresolved commands. Older
@@ -95,9 +99,7 @@ export async function readHostCapacityWaitReason(
   const [current] = await tx.select({ occupied: count() })
     .from(executionHostSlotReservations)
     .innerJoin(executionAssignments, eq(executionAssignments.id, executionHostSlotReservations.assignmentId))
-    .where(and(eq(executionAssignments.executionHostId, hostId), sql`(
-      ${executionAssignments.state}='active' OR ${retainedExecutionRisk(executionAssignments.id)}
-    )`));
+    .where(and(eq(executionAssignments.executionHostId, hostId), occupiesExecutionHostSlot()));
 
   return Number(current.occupied) >= settings.maxConcurrentRuns
     ? "launch_execution_host_capacity"

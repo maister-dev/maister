@@ -1,4 +1,5 @@
 import type { Browser, Page, Response } from "@playwright/test";
+import type { PoolClient } from "pg";
 
 import { randomUUID } from "node:crypto";
 
@@ -8,6 +9,27 @@ import { withE2EDb } from "./_seed/db";
 import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
 
 const EMPTY_STORAGE = { cookies: [], origins: [] };
+
+async function withStageDHostFixtureTransaction(
+  write: (client: PoolClient) => Promise<void>,
+): Promise<void> {
+  await withE2EDb(async (pool) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT set_config('maister.stage_d_host_registry_writer', 'v1', true)",
+      );
+      await write(client);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+}
 
 // Chromium has reported net::ERR_ABORTED when entering or leaving the rewritten
 // denial page. Retry once and let the status assertion verify the refusal.
@@ -231,6 +253,112 @@ test("authenticated member receives an HTTP 403 with no platform diagnostics", a
     await expect(page.getByRole("heading", { name: "Hosts" })).toHaveCount(0);
   } finally {
     await page.context().close();
+  }
+});
+
+test("host inventory shows an offline supervisor's last build and fallback transport in English and Russian", async ({
+  page,
+  context,
+}) => {
+  const hostId = randomUUID();
+  const build = `e2e-${randomUUID()}`;
+  const descriptor = {
+    source: "enrolled",
+    supervisor: { release: "2.1.0", buildId: build, revision: "a".repeat(40) },
+    backend: { id: "host-process", version: "1" },
+    supportedWireVersions: [1],
+    negotiatedWireVersion: 1,
+    daemonEnvironment: {
+      os: "linux",
+      version: "24.04",
+      arch: "arm64",
+      substrate: "OpenStack VM",
+    },
+    executionEnvironment: {
+      os: "linux",
+      version: "24.04",
+      arch: "arm64",
+      substrate: "OpenStack VM",
+    },
+    transportFallback: {
+      reason: "upgrade_unavailable_observed",
+      observedStatus: 403,
+    },
+  };
+
+  await withStageDHostFixtureTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
+        VALUES ($1,$2,'NAT supervisor','outbound','{"kind":"outbound"}')`,
+      [hostId, `eh_${hostId}`],
+    );
+    await client.query(
+      `INSERT INTO execution_host_enrollments (host_id,instance_id,store_id)
+        VALUES ($1,'fixture-instance',$2)`,
+      [hostId, randomUUID()],
+    );
+    await client.query(
+      `INSERT INTO execution_host_credentials (id,host_id,generation,public_key,key_fingerprint,state)
+        VALUES ($1,$2,1,'observed-key',$3,'active')`,
+      [randomUUID(), hostId, hostId.replaceAll("-", "").repeat(2)],
+    );
+    await client.query(
+      `INSERT INTO execution_host_observations (host_id,observation_id,observed_at,descriptor,owner_slots)
+        VALUES ($1,$2,now()-interval '3 minutes',$3,2)`,
+      [hostId, randomUUID(), descriptor],
+    );
+    await client.query(
+      `INSERT INTO execution_host_delivery
+        (host_id,generation,credential_generation,session_id,boot_id,gateway_id,mode,attempt_id,
+          attempt_digest,successor_public_key,last_contact_at,expires_at,closed_at)
+        VALUES ($1,1,1,$2,$3,'https-poll-fixture','httpsPoll',$4,$5,'key',
+          now()-interval '2 minutes',now()-interval '1 minute',now()-interval '1 minute')`,
+      [hostId, randomUUID(), randomUUID(), randomUUID(), "b".repeat(64)],
+    );
+  });
+
+  try {
+    await page.goto("/settings");
+    await page.getByRole("link", { name: /^Execution hosts/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "Enroll an instance supervisor" }),
+    ).toBeVisible();
+    const row = page.getByRole("row").filter({ hasText: build });
+    await expect(row.getByText("Offline", { exact: true })).toBeVisible();
+    await expect(row.getByText("Last used: HTTPS long polling")).toBeVisible();
+    await expect(
+      row.getByText("WebSocket upgrade returned HTTP 403."),
+    ).toBeVisible();
+    await expect(row.getByText("Slots: 0 / 2")).toBeVisible();
+    await expect(
+      row.getByText("host-process 1", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      row.getByText("linux · 24.04 · arm64 · OpenStack VM", { exact: true }),
+    ).toHaveCount(2);
+    await expect(row.getByText(/^Metadata observed /)).toBeVisible();
+
+    await context.addCookies([
+      { name: "NEXT_LOCALE", value: "ru", url: page.url() },
+    ]);
+    await page.reload();
+    await expect(row.getByText("Не в сети", { exact: true })).toBeVisible();
+    await expect(
+      row.getByText("Последний транспорт: Длинные опросы HTTPS"),
+    ).toBeVisible();
+    await expect(row.getByText("Слоты: 0 / 2")).toBeVisible();
+    await expect(row.getByText("Среда выполнения задач")).toBeVisible();
+  } finally {
+    await withStageDHostFixtureTransaction(async (client) => {
+      for (const table of [
+        "execution_host_delivery",
+        "execution_host_observations",
+        "execution_host_credentials",
+        "execution_host_enrollments",
+      ])
+        await client.query(`DELETE FROM ${table} WHERE host_id=$1`, [hostId]);
+      await client.query("DELETE FROM execution_hosts WHERE id=$1", [hostId]);
+    });
   }
 });
 

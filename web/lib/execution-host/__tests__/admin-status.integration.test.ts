@@ -16,6 +16,7 @@ import {
   isPanelUnavailable,
   type AdminExecutionHostStatus,
 } from "@/lib/execution-host/admin-status";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
@@ -175,5 +176,67 @@ describe("execution host admin status", () => {
     expect(availablePanel(status.hosts).length).toBeGreaterThan(0);
     expect(status.schedulerClock).toBeDefined();
     expect(status.workers).toBeDefined();
+  });
+
+  it("shows the current enrolled transport and retains last-known build and environment offline", async () => {
+    getPlatformStatusMock.mockResolvedValue({ kind: "unavailable", reason: "supervisor_down", message: "offline", sessions: [] });
+    const hostId = randomUUID();
+    const hostKey = "eh_" + randomUUID();
+    const observedAt = new Date("2026-09-22T12:00:00.000Z");
+    const credentialId = randomUUID();
+    const descriptor = {
+      source: "enrolled",
+      supervisor: { release: "2.1.0", buildId: "build-before-upgrade", revision: "a".repeat(40) },
+      backend: { id: "host-process", version: "1" },
+      supportedWireVersions: [1],
+      negotiatedWireVersion: 1,
+      daemonEnvironment: { os: "linux", version: "24.04", arch: "arm64", substrate: "OpenStack VM" },
+      executionEnvironment: { os: "linux", version: "24.04", arch: "arm64", substrate: "OpenStack VM" },
+      transportFallback: { reason: "upgrade_unavailable_observed", observedStatus: 403 },
+    };
+    await database.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`
+        INSERT INTO execution_hosts (id,host_key,display_name,kind,transport,readiness,readiness_reason,last_seen_at)
+        VALUES (${hostId},${hostKey},'NAT supervisor','outbound','{"kind":"outbound"}','unknown','reconciling',${observedAt});
+      `);
+      await tx.execute(sql`
+        INSERT INTO execution_host_enrollments (host_id,instance_id,store_id,slot_ceiling)
+        VALUES (${hostId},'fixture-instance',${randomUUID()},2);
+      `);
+      await tx.execute(sql`
+        INSERT INTO execution_host_credentials (id,host_id,generation,public_key,key_fingerprint,state)
+        VALUES (${credentialId},${hostId},1,'observed-key',${"b".repeat(64)},'active');
+      `);
+      await tx.execute(sql`
+        INSERT INTO execution_host_observations (host_id,observation_id,observed_at,descriptor,owner_slots)
+        VALUES (${hostId},${randomUUID()},${observedAt},${JSON.stringify(descriptor)}::jsonb,4);
+      `);
+      await tx.execute(sql`
+        INSERT INTO execution_host_delivery
+        (host_id,generation,credential_generation,session_id,boot_id,gateway_id,mode,attempt_id,
+          attempt_digest,successor_public_key,last_contact_at,expires_at)
+        VALUES (${hostId},1,1,${randomUUID()},'boot','https-poll-fixture','httpsPoll',${randomUUID()},
+          ${"c".repeat(64)},'key',${observedAt},now()+interval '5 minutes');
+      `);
+    });
+    const read = async () => availablePanel((await getAdminExecutionHostStatus({ db: database.db })).hosts)
+      .find((host) => host.id === hostId);
+    expect(await read()).toMatchObject({
+      id: hostId, version: "2.1.0", lastSeenAt: observedAt.toISOString(),
+      outbound: {
+        connected: true, transport: "httpsPoll", observedAt: observedAt.toISOString(),
+        descriptor, occupiedSlots: 0, totalSlots: 2,
+      },
+    });
+    await database.pool.query("UPDATE execution_host_delivery SET closed_at=now() WHERE host_id=$1", [hostId]);
+    expect(await read()).toMatchObject({
+      outbound: { connected: false, transport: "httpsPoll", observedAt: observedAt.toISOString(), descriptor },
+    });
+    await database.pool.query(
+      "UPDATE execution_host_observations SET descriptor=jsonb_set(descriptor, '{supervisor,buildId}', to_jsonb($2::text)), observed_at=now() WHERE host_id=$1",
+      [hostId, "build-after-upgrade"],
+    );
+    expect(await read()).toMatchObject({ id: hostId, outbound: { descriptor: { supervisor: { buildId: "build-after-upgrade" } } } });
   });
 });

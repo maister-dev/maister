@@ -5,6 +5,7 @@ import { getTranslations } from "next-intl/server";
 import { forbidden } from "next/navigation";
 
 import { ExecutionHostStatus } from "@/components/admin/execution-host-status";
+import { ExecutionHostInvitation } from "@/components/admin/execution-host-invitation";
 import { isMaisterError } from "@/lib/errors";
 import { requireAdminExecutionHostStatus } from "@/lib/execution-host/admin-status";
 
@@ -49,6 +50,23 @@ export default async function AdminExecutionHostPage({
         </div>
       </header>
 
+      <ExecutionHostInvitation
+        copy={{
+          title: t("invitation.title"),
+          hostLabel: t("invitation.hostLabel"),
+          generate: t("invitation.generate"),
+          cancel: t("invitation.cancel"),
+          expiresAt: t("invitation.expiresAt"),
+          token: t("invitation.token"),
+          command: t("invitation.command"),
+          instructions: t("invitation.instructions"),
+          refused: t("invitation.refused"),
+          conflict: t("invitation.conflict"),
+          failed: t("invitation.failed"),
+          expired: t("invitation.expired"),
+          cancelled: t("invitation.cancelled"),
+        }}
+      />
       <ExecutionHostStatus
         poisonCursor={status.poisonCursor ?? undefined}
         status={status}

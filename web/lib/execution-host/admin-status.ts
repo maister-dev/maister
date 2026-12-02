@@ -7,6 +7,7 @@ import type { ExecutionEventLagReadModel } from "@/types/execution-host-observab
 import type { SchedulerClockStatus } from "@/types/scheduler";
 import type { DurableWorkerState } from "@/lib/workers/health";
 import type { SelectedExecutionEndpoint } from "./selected-endpoint";
+import type { ExecutionHostDescriptor } from "../../../runtime/execution-host-descriptor";
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
@@ -36,6 +37,7 @@ import {
   TERMINAL_SCHEDULER_JOB_RUN_STATUSES,
 } from "@/lib/scheduler/jobs";
 import { durableWorkersHealth } from "@/lib/workers/health";
+import { occupiesExecutionHostSlot } from "./host-capacity";
 
 const defaultLogger = pino({
   name: "admin-execution-host-status",
@@ -66,6 +68,18 @@ function terminalSchedulerAttemptStatusSql() {
 
 type AdminStatusDb = Db;
 
+type OutboundStatus = Readonly<{
+  connected: boolean;
+  connectionReason: "revoked" | "owner_inactive" | "draining" | "missing_run_operations" | null;
+  transport: "wss" | "httpsPoll" | null;
+  sessionId: string | null;
+  storeId: string | null;
+  observedAt: string | null;
+  descriptor: ExecutionHostDescriptor | null;
+  occupiedSlots: number;
+  totalSlots: number | null;
+}>;
+
 type HostRow = {
   id: string;
   host_key: string;
@@ -78,6 +92,18 @@ type HostRow = {
   capabilities: Record<string, unknown>;
   registered_at: Date | string;
   retired_at: Date | string | null;
+  connected: boolean;
+  credential_revoked: boolean;
+  owner_inactive: boolean;
+  draining: boolean;
+  supports_run: boolean;
+  mode: OutboundStatus["transport"];
+  session_id: string | null;
+  store_id: string | null;
+  descriptor: ExecutionHostDescriptor | null;
+  observed_at: Date | string | null;
+  occupied_slots: number;
+  total_slots: number | null;
 };
 
 type LatestObservationRow = {
@@ -101,6 +127,7 @@ export type AdminExecutionHostRow = Readonly<{
   capabilities: Record<string, unknown>;
   registeredAt: string;
   retiredAt: string | null;
+  outbound?: OutboundStatus;
 }>;
 
 export type AdminPanelFailure = Readonly<{ unavailable: true }>;
@@ -199,10 +226,32 @@ function rowsOf<T>(result: { rows?: unknown[] }): T[] {
 async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
   const result = await db.execute(sql`
     SELECT
-      id, host_key, display_name, kind, readiness, readiness_reason,
-      last_boot_id, last_seen_at, capabilities, registered_at, retired_at
-    FROM execution_hosts
-    ORDER BY (retired_at IS NULL) DESC, registered_at DESC, id DESC
+      h.id, h.host_key, h.display_name, h.kind, h.readiness, h.readiness_reason,
+      coalesce(o.boot_id, h.last_boot_id) AS last_boot_id,
+      greatest(h.last_seen_at, o.observed_at, d.last_contact_at) AS last_seen_at,
+      h.capabilities, h.registered_at, h.retired_at,
+      (d.closed_at IS NULL AND d.expires_at > statement_timestamp()
+        AND c.state = 'active' AND e.credential_revoked_at IS NULL AND h.retired_at IS NULL
+        AND (e.owner_user_id IS NULL OR owner.account_status = 'active')) IS TRUE AS connected,
+      e.credential_revoked_at IS NOT NULL AS credential_revoked,
+      e.owner_user_id IS NOT NULL AND owner.account_status IS DISTINCT FROM 'active' AS owner_inactive,
+      e.drain_requested_at IS NOT NULL AS draining,
+      (d.effective_operations ?& ARRAY['createSession', 'startPrompt']) IS TRUE AS supports_run,
+      d.mode, d.session_id, e.store_id, o.descriptor, o.observed_at,
+      CASE WHEN o.owner_slots IS NOT NULL THEN least(o.owner_slots, e.slot_ceiling) END AS total_slots,
+      CASE WHEN e.host_id IS NOT NULL THEN (
+        (SELECT count(*) FROM execution_host_slot_reservations s
+          JOIN execution_assignments ON execution_assignments.id = s.assignment_id
+          WHERE execution_assignments.execution_host_id = h.id AND ${occupiesExecutionHostSlot()})
+        + (SELECT count(*) FROM task_launch_host_reservations p WHERE p.host_id = h.id AND p.state = 'provisional')
+      )::integer END AS occupied_slots
+    FROM execution_hosts h
+    LEFT JOIN execution_host_observations o ON o.host_id = h.id
+    LEFT JOIN execution_host_enrollments e ON e.host_id = h.id
+    LEFT JOIN execution_host_delivery d ON d.host_id = h.id
+    LEFT JOIN execution_host_credentials c ON c.host_id = d.host_id AND c.generation = d.credential_generation
+    LEFT JOIN users owner ON owner.id = e.owner_user_id
+    ORDER BY (h.retired_at IS NULL) DESC, h.registered_at DESC, h.id DESC
     LIMIT ${HOST_LIMIT}
   `);
 
@@ -215,13 +264,27 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
     readinessReason: row.readiness_reason,
     bootId: row.last_boot_id,
     lastSeenAt: iso(row.last_seen_at),
-    version:
+    version: row.descriptor?.supervisor?.release ?? (
       typeof row.capabilities.supervisorVersion === "string"
         ? row.capabilities.supervisorVersion
-        : null,
+        : null),
     capabilities: row.capabilities,
     registeredAt: iso(row.registered_at)!,
     retiredAt: iso(row.retired_at),
+    ...(row.kind === "outbound" ? { outbound: {
+      connected: row.connected,
+      connectionReason: row.credential_revoked ? "revoked" as const
+        : row.owner_inactive ? "owner_inactive" as const
+        : row.draining ? "draining" as const
+        : row.connected && !row.supports_run ? "missing_run_operations" as const : null,
+      transport: row.mode,
+      sessionId: row.connected ? row.session_id : null,
+      storeId: row.store_id,
+      observedAt: iso(row.observed_at),
+      descriptor: row.descriptor,
+      occupiedSlots: row.occupied_slots,
+      totalSlots: row.total_slots,
+    } } : {}),
   }));
 }
 
