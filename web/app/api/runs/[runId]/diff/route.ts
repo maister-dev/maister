@@ -473,6 +473,7 @@ async function addressedDiffResponse(
       sourceBranch: workspace.branch,
       targetBranch: input.targetBranch,
       reviewSourceFingerprint: review?.fingerprint ?? null,
+      ...(scope === "run" ? { workspaceMedia: true } : {}),
       truncated: prepared.truncated,
       files: prepared.files,
       renderUnavailableReason,

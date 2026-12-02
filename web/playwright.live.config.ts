@@ -72,6 +72,9 @@ export default defineConfig({
           "execution-host",
         ),
         MAISTER_EXECUTION_HOST_KEY: "eh_e2e_live_supervisor",
+        ...(process.env.E2E_R3_MEDIA_QUALIFICATION === "1"
+          ? { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" }
+          : {}),
         MAISTER_WORKSPACE_ROOTS: [worktreesRoot, webRuntimeRoot].join(
           path.delimiter,
         ),

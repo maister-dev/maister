@@ -25,11 +25,13 @@ import type { RuntimeObjectRegistry } from "./runtime-objects";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 
 import { isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import { objectDigest, objectEtag } from "../../runtime/object-integrity";
 import {
   canReconcileWorkspaceCommand,
   isWorkspaceGenerationTarget,
@@ -51,6 +53,8 @@ import {
   WORKSPACE_PRESERVE_OPERATION,
   WORKSPACE_RELEASE_OPERATION,
   WORKSPACE_WORKLOAD_KINDS,
+  WORKSPACE_ANSWER_ALIAS,
+  WORKSPACE_MAX_ANSWER_FILES,
   workspaceEvidenceDigest,
   workspaceCommandRequestDigest,
 } from "../../runtime/workspace-prepare";
@@ -59,6 +63,7 @@ import {
 import { isLiteralRepositoryPath } from "../../runtime/workspace-change-preview";
 import {
   readOwnedWorkspaceChangePreview,
+  readOwnedWorkspaceFileBytes,
   readOwnedWorkspaceRepositoryFiles,
 } from "./workspace-change-preview";
 import { isSupervisorError, SupervisorError } from "./types";
@@ -168,6 +173,11 @@ const summaryQuery = workspaceQuery
       !(base && checkpointId) && (!fingerprint || Boolean(base)),
   );
 const reviewFingerprintQuery = workspaceQuery.extend({ base: z.string().regex(GIT_OBJECT_ID) });
+const workspaceFileMediaQuery = reviewFingerprintQuery.extend({
+  path: z.string().refine(isLiteralRepositoryPath),
+  sourceWitness: sha256,
+  side: z.enum(["base", "worktree"]),
+});
 const changePreviewQuery = workspaceQuery
   .extend({
     base: z.string().regex(GIT_OBJECT_ID),
@@ -180,7 +190,7 @@ const changePreviewQuery = workspaceQuery
   })
   .refine(
     ({ mode, path, sourceWitness, cursor, limit, includeIndexWitness }) =>
-      (mode === "changes" ? !path : !includeIndexWitness && !cursor && limit === undefined) &&
+      (mode === "changes" ? (!path || (!includeIndexWitness && !cursor && limit === undefined)) : !includeIndexWitness && !cursor && limit === undefined) &&
       ((mode !== "file" && mode !== "literal") || Boolean(path && sourceWitness)),
   );
 const publicationTargetQuery = workspaceQuery.extend({
@@ -236,6 +246,11 @@ const workloadSchema = z
         inputGeneration: generation,
         inputDigest: sha256,
         templateContext: z.object({ objectId: z.string().uuid(), sha256 }).strict().optional(),
+        answerFiles: z.array(z.strictObject({
+          alias: z.string().regex(WORKSPACE_ANSWER_ALIAS),
+          objectId: z.string().uuid(),
+          sha256,
+        })).min(1).max(WORKSPACE_MAX_ANSWER_FILES).optional(),
       })
       .strict(),
   })
@@ -881,6 +896,32 @@ export function registerWorkspacePreparation(args: {
       );
 
       return result ?? reply.status(404).send(missingWorkspace);
+    },
+  );
+  app.get<StatusRequest>(
+    "/v1/workspaces/:id/file-content",
+    async (req, reply) => {
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = workspaceFileMediaQuery.safeParse(req.query);
+      if (!handle.success || !parsed.success)
+        return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Invalid workspace media selector"));
+      try {
+        const bytes = await readOwnedWorkspaceFileBytes(state, handle.data, parsed.data);
+        if (!bytes)
+          return reply.status(410).send(refusal("PRECONDITION", "workspace_released", "Workspace is no longer retained"));
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        return reply.type("application/octet-stream")
+          .header("Cache-Control", "private, no-store")
+          .header("Content-Digest", objectDigest(digest))
+          .header("Repr-Digest", objectDigest(digest))
+          .header("ETag", objectEtag(1, digest))
+          .send(bytes);
+      } catch (error) {
+        if (!isSupervisorError(error)) throw error;
+        const reason = String(error.details?.reason ?? "resource_unavailable");
+        const status = reason === "unsupported_representation" ? 415 : reason.startsWith("stale_") ? 409 : 404;
+        return reply.status(status).send(refusal(error.code, reason, "Workspace representation is unavailable"));
+      }
     },
   );
   app.get<StatusRequest>(

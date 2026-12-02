@@ -74,7 +74,7 @@ export function workspaceMediaReceipt(publication: MediaPublication) {
     : { intentId: publication.id, state: "pending" as const };
 }
 
-function authorizeReader(
+export function authorizeRunMediaReader(
   runId: string,
   userId: string,
 ): (db: Db) => Promise<void> {
@@ -109,7 +109,7 @@ export async function publishUserWorkspaceMedia(
   }>,
 ) {
   const { runId, userId, declaration, signal } = input;
-  const authorize = authorizeReader(runId, userId);
+  const authorize = authorizeRunMediaReader(runId, userId);
   const existing = await db.transaction(async (tx) => {
     await authorize(tx);
 
@@ -204,7 +204,7 @@ export async function recoverUserWorkspaceMedia(
   }>,
 ) {
   const { runId, userId, intentKey, signal } = input;
-  const authorize = authorizeReader(runId, userId);
+  const authorize = authorizeRunMediaReader(runId, userId);
   const publication = await db.transaction(async (tx) => {
     await authorize(tx);
     const entry = await readUserWorkspaceIntent(tx, runId, userId, intentKey);
@@ -225,7 +225,7 @@ export async function readPublishedRunMedia(
   }>,
 ) {
   const { runId, userId, attachmentId } = input;
-  const authorize = authorizeReader(runId, userId);
+  const authorize = authorizeRunMediaReader(runId, userId);
   return db.transaction(async (tx) => {
     await authorize(tx);
     const [publication] = await tx

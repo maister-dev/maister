@@ -720,6 +720,8 @@ export function TranscriptView({
             key={message.id}
             answer={ask.answer}
             canAct={structuredAskActor.canAct}
+            canRetryDelivery={ask.canRetryDelivery}
+            declarationFingerprint={ask.declarationFingerprint}
             pendingDelivery={ask.pendingDelivery}
             requestId={ask.id}
             runId={structuredAskActor.runId}
@@ -734,8 +736,11 @@ export function TranscriptView({
         <StructuredAskCard
           key={message.id}
           answer={ask.answer}
+          awaitingDelivery={ask.pendingDelivery}
           closed={ask.closed}
+          declarationFingerprint={ask.declarationFingerprint}
           requestKey={ask.id}
+          runId={structuredAskActor?.runId}
           schema={ask.schema}
           title={ask.prompt}
           userId={structuredAskActor?.userId ?? ""}

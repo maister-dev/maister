@@ -19,6 +19,8 @@
 //   C4 anonymous, non-member and foreign-run access is refused
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { generateToken } from "../lib/tokens/secret";
+import { SCRATCH_QUESTION_PREFIX, SCRATCH_QUESTION_SCOPE } from "../lib/scratch-runs/structured-ask-contract";
 
 import {
   expect,
@@ -473,4 +475,151 @@ test("E2E-MRV-01 renders a verified raster and keeps the original download at th
   expect(sanitized?.headers()["content-security-policy"]).toContain("default-src 'none'");
   expect(requests).toEqual([]);
   expect(await scratchName()).toBe(scratchLaunchName);
+});
+
+test("E2E-MRV-02 opens author media on demand and reloads a pasted correction with the decision", async ({ browser, page, request }) => {
+  test.setTimeout(120_000);
+  const layout = randomUUID();
+  const credential = generateToken();
+  const runName = `R3 layout review ${layout.slice(0, 8)}`;
+  const form = new FormData();
+  form.append("payload", JSON.stringify({
+    projectId: loadFixtures().byKey.scratch.projectId,
+    baseBranch: "main",
+    name: runName,
+    runnerId: "claude-code",
+    prompt: 'fixture-output:{"terminalDelayMs":20000,"text":"Review required"}',
+    attachments: [],
+  }));
+  form.append("files", new Blob([raster], { type: "image/png" }), "layout.png");
+  const launching = request.post("/api/scratch-runs", { multipart: form }).then(async (response) => {
+    expect(response.status()).toBe(200);
+    return readLaunchResult(response);
+  });
+  const findRun = () => singleValue<string>(
+    "SELECT run_id AS value FROM scratch_runs WHERE name=$1", [runName],
+  );
+  await expect.poll(findRun).toBeTruthy();
+  const runId = await findRun();
+  if (!runId) throw new Error("Fixture Scratch Run was not allocated");
+  await expect.poll(() => singleValue<number>(
+    "SELECT count(*)::int AS value FROM execution_commands WHERE run_id=$1 AND kind='session.prompt' AND state IN ('delivering','accepted')", [runId],
+  ), { timeout: 15_000 }).toBe(1);
+  const objectId = await singleValue<string>(
+    "SELECT id AS value FROM execution_runtime_objects WHERE run_id=$1 AND sha256=$2 AND state='available'",
+    [runId, sha256(raster)],
+  );
+  if (!objectId) throw new Error("Fixture original image was not sealed");
+  const turn = await singleValue<{ assignmentId: string; epoch: number }>(
+    `SELECT json_build_object('assignmentId', e.id, 'epoch', e.epoch) AS value
+       FROM runs r JOIN execution_assignments e ON e.id = r.execution_assignment_id
+      WHERE r.id = $1 AND e.state = 'active'`, [runId],
+  );
+  if (!turn) throw new Error("Fixture Scratch assignment is unavailable");
+  await withE2EDb(async (pool) => {
+    await pool.query(
+      `UPDATE execution_hosts
+        SET capabilities = capabilities || '{"structuredAskMediaVersion":2}'::jsonb
+        WHERE id = (SELECT execution_host_id FROM execution_assignments WHERE id = $1)`,
+      [turn.assignmentId],
+    );
+    await pool.query(
+      `INSERT INTO project_tokens(id,project_id,owner_user_id,name,token_kind,prefix,token_hash,scopes,expires_at)
+       SELECT $1,r.project_id,s.created_by_user_id,$2,'project',$3,$4,$5::jsonb,now() + interval '5 minutes'
+       FROM runs r JOIN scratch_runs s ON s.run_id = r.id WHERE r.id = $6`,
+      [randomUUID(), SCRATCH_QUESTION_PREFIX + [runId, turn.assignmentId, turn.epoch].join(":"),
+        credential.prefix, credential.hash, JSON.stringify([SCRATCH_QUESTION_SCOPE]), runId],
+    );
+    await pool.query(
+      `INSERT INTO media_publications(id,run_id,producer_scope,intent_key,request_digest,source_kind,source_witness,
+          reserved_object_id,object_id,state,generation,size_bytes,sha256,verified_media_type)
+       SELECT $1,o.run_id,'fixture:turn','layout',o.sha256,'named_output',
+          jsonb_build_object('turnId', $1::text, 'outputName','layout', 'name','layout.png'),
+          o.id,o.id,'available',o.generation,o.size_bytes,o.sha256,'image/png'
+       FROM execution_runtime_objects o WHERE o.id = $2 AND o.run_id = $3`,
+      [layout, objectId, runId],
+    );
+  });
+  const question = "Can we ship this layout?";
+  const created = await request.post("/api/v1/ext/scratch/human-asks", {
+    headers: { Authorization: `Bearer ${credential.secret}` },
+    data: {
+      requestKey: "layout", question,
+      schema: { kind: "structured_ask", version: 2, sections: [{
+        title: "Review", questions: [
+          { id: "approve", label: "Approve", type: "boolean", required: true,
+            attachments: [{ kind: "run_attachment", attachmentId: layout }] },
+          { id: "correction", label: "Correction", type: "image", required: false },
+        ],
+      }] },
+    },
+  });
+  expect(created.status(), await created.text()).toBe(202);
+  const { questionId } = await created.json();
+  expect((await launching).runId).toBe(runId);
+  await expect.poll(() => singleValue<boolean>(
+    "SELECT scratch_question_ready_at IS NOT NULL AS value FROM hitl_requests WHERE id = $1", [questionId],
+  ), { timeout: 30_000 }).toBe(true);
+
+  await page.setViewportSize({ width: 414, height: 850 });
+  const loaded: string[] = [];
+  page.on("request", (entry) => {
+    if (entry.url().includes(`attachments/${layout}`)) loaded.push(entry.url());
+  });
+  await page.goto(`/scratch-runs/${runId}`);
+  const ask = page.getByTestId("structured-ask-card").filter({ hasText: question });
+  await expect(ask).toBeVisible();
+  expect(loaded).toEqual([]);
+  const authorPreview = ask.getByRole("button", { name: "Open attachment" });
+  await authorPreview.focus();
+  await authorPreview.press("Enter");
+  await expect.poll(() => ask.locator("img").evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  await ask.getByTestId("structured-ask-approve-yes").click();
+  await ask.getByRole("group", { name: "Correction" }).evaluate((node, png) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0))], "correction.png", { type: "image/png" }));
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true }));
+  }, Buffer.from(raster).toString("base64"));
+  await expect(ask.getByText("correction.png", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(ask.getByTestId("structured-ask-approve-yes")).toHaveAttribute("aria-pressed", "true");
+  await expect(ask.getByText("File ready", { exact: true })).toBeVisible();
+  await ask.getByRole("button", { name: "Submit answer" }).click();
+  await expect(page.getByTestId("structured-ask-answered").filter({ hasText: question })).toBeVisible();
+  expect(await singleValue<number>(
+    `SELECT count(*)::int AS value FROM hitl_media_uses
+      WHERE request_id=$1 AND role='answer'`, [questionId],
+  )).toBe(1);
+  await expect.poll(() => singleValue<number>(
+    "SELECT count(*)::int AS value FROM execution_commands WHERE run_id=$1 AND kind='session.prompt'", [runId],
+  ), { timeout: 15_000 }).toBe(2);
+
+  const historyPath = `/work/runs/${runId}/decisions`;
+  await page.goto(historyPath);
+  const decision = page.getByTestId("structured-ask-answered").filter({ hasText: question });
+  await decision.locator("summary").click();
+  const correction = decision.locator("dl > div").filter({ hasText: "Correction" });
+  await correction.getByRole("button", { name: "Open attachment" }).press("Enter");
+  await expect.poll(() => correction.locator("img").evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+
+  const member = loadFixtures().users.memberCandidate;
+  await withE2EDb((pool) => pool.query(
+    `INSERT INTO project_members(id,project_id,user_id,role)
+     SELECT $1,r.project_id,u.id,'member' FROM runs r, users u
+     WHERE r.id=$2 AND u.email=$3 ON CONFLICT(project_id,user_id) DO NOTHING`,
+    [randomUUID(), runId, member.email],
+  ));
+  const observer = await browser.newContext({ storageState: EMPTY_STORAGE });
+  try {
+    await signIn(observer, member);
+    const viewer = await observer.newPage();
+    await viewer.goto(historyPath);
+    await expect(viewer.getByRole("heading", { name: "404" })).toBeVisible();
+    await expect(viewer.getByText(question, { exact: true })).toHaveCount(0);
+    const metadata = await observer.request.get(`/api/runs/${runId}/attachments/${layout}`);
+    expect(metadata.status()).toBe(404);
+    expect(await metadata.text()).not.toContain("layout.png");
+  } finally {
+    await observer.close();
+  }
 });

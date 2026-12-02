@@ -1,0 +1,413 @@
+import "server-only";
+
+import type { BoundClient } from "@/lib/execution-host/client";
+import type { Db } from "@/lib/execution-host/db";
+import type { PromptContentBlock } from "@/lib/execution-host";
+import type { FormAnswerBinding } from "@/lib/config.schema";
+
+import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+
+import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
+
+import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  executionRuntimeObjects,
+  hitlMediaUses,
+  hitlRequests,
+  mediaPublications,
+  nodeAttempts,
+  runs,
+} from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { latestFlowQuestionAttempt } from "@/lib/execution-host/flow-question-source";
+import {
+  deterministicRuntimeObjectId,
+  publishRuntimeObject,
+  readRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
+import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import {
+  structuredAskDeclaration,
+  structuredAskResponseSchema,
+  versionedStructuredAskPublicationSchema,
+} from "@/lib/structured-ask";
+
+import { currentFlowNodeAnswer } from "./flow-node-answer";
+
+type Recipient = Readonly<{
+  client: BoundClient;
+  runId: string;
+  attemptId: string;
+  promptOrdinal: number;
+}>;
+type PackageRecipient = Omit<Recipient, "promptOrdinal"> & {
+  bindings: readonly FormAnswerBinding[];
+};
+type Resource = {
+  original: string;
+  objectId: string;
+  sha256: string;
+  mimeType: string;
+  name: string;
+};
+
+function unavailable(): never {
+  throw new MaisterError(
+    "PRECONDITION",
+    "Answer media is unavailable to the resumed Flow node",
+    {
+      details: { reason: "answer_media_delivery_unavailable" },
+    },
+  );
+}
+
+async function verifiedAnswerMedia(tx: Db, input: Recipient) {
+  const { client, runId, attemptId, promptOrdinal } = input;
+  const answer = await currentFlowNodeAnswer(tx, runId, attemptId);
+  if (!answer) return [];
+  const { question, attempt } = answer;
+  if (attempt.actionPromptOrdinal !== promptOrdinal) unavailable();
+  const rows = await tx
+    .select({ publication: mediaPublications, object: executionRuntimeObjects })
+    .from(hitlMediaUses)
+    .leftJoin(
+      mediaPublications,
+      and(
+        eq(mediaPublications.id, hitlMediaUses.publicationId),
+        eq(mediaPublications.runId, runId),
+      ),
+    )
+    .leftJoin(
+      executionRuntimeObjects,
+      and(
+        eq(executionRuntimeObjects.id, mediaPublications.objectId),
+        eq(executionRuntimeObjects.generation, mediaPublications.generation),
+        eq(executionRuntimeObjects.runId, runId),
+      ),
+    )
+    .where(
+      and(
+        eq(hitlMediaUses.requestId, question.id),
+        eq(hitlMediaUses.role, "answer"),
+      ),
+    )
+    .orderBy(asc(hitlMediaUses.fieldId));
+  if (!rows.length) return [];
+  const assignment = await lockCurrentSessionAssignment(tx, {
+    runId,
+    assignmentId: client.assignment.id,
+  });
+  if (
+    !assignment ||
+    assignment.epoch !== client.assignment.epoch ||
+    attempt.executionAssignmentId !== assignment.id
+  )
+    unavailable();
+
+  return rows.map(({ publication, object }) => {
+    const name = publication?.sourceWitness.name;
+    const mimeType = publication?.verifiedMediaType;
+    if (
+      typeof name !== "string" ||
+      !mimeType ||
+      !object?.sha256 ||
+      !object.sourceEventId ||
+      object.sizeBytes === null ||
+      publication?.sourceKind !== "responder_upload" ||
+      publication.sha256 !== object.sha256 ||
+      publication.sizeBytes !== object.sizeBytes ||
+      object.state !== "available" ||
+      object.kind !== "attachment" ||
+      object.executionHostId !== assignment.executionHostId
+    )
+      unavailable();
+    const objectId =
+      object.executionAssignmentId === assignment.id &&
+      object.assignmentEpoch === assignment.epoch
+        ? object.id
+        : deterministicRuntimeObjectId({
+            runId,
+            sourceKey: `flow-answer:${attemptId}:${promptOrdinal}:${assignment.id}:${publication.id}`,
+            sha256: object.sha256,
+          });
+
+    return {
+      original: object.id,
+      objectId,
+      sha256: object.sha256,
+      mimeType,
+      name,
+    };
+  });
+}
+
+async function materializeFiles<T extends Resource>(
+  db: Db,
+  input: Pick<Recipient, "client" | "runId">,
+  resolve: (tx: Db) => Promise<T[]>,
+  signal?: AbortSignal,
+): Promise<T[]> {
+  const resources = await db.transaction(resolve);
+  for (const { original, objectId, sha256, mimeType } of resources) {
+    signal?.throwIfAborted();
+    if (original !== objectId) {
+      const copy = await readRuntimeObjectContent({
+        db,
+        runId: input.runId,
+        objectId: original,
+        signal,
+      });
+      if (copy.object.sha256 !== sha256) unavailable();
+      const current = await db.transaction(resolve);
+      if (
+        !current.some(
+          (resource) =>
+            resource.original === original && resource.objectId === objectId,
+        )
+      )
+        unavailable();
+      await publishRuntimeObject({
+        client: input.client,
+        objectId,
+        kind: "attachment",
+        retentionClass: "run",
+        logicalName: STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+        mimeType,
+        bytes: copy.content.bytes,
+      });
+    }
+  }
+
+  return resources;
+}
+
+function promptResources(resources: readonly Resource[]): PromptContentBlock[] {
+  return resources.map(({ objectId, mimeType, name }) => ({
+    type: "runtime_object",
+    objectId,
+    mimeType,
+    name,
+  }));
+}
+
+/** Materialize an exact answer file on the recipient assignment, without an open SQL transaction. */
+export async function prepareFlowQuestionMedia(
+  db: Db,
+  input: Recipient,
+  signal?: AbortSignal,
+): Promise<PromptContentBlock[]> {
+  return promptResources(
+    await materializeFiles(
+      db,
+      input,
+      (tx) => verifiedAnswerMedia(tx, input),
+      signal,
+    ),
+  );
+}
+
+export async function assertFlowQuestionMedia(
+  tx: Db,
+  input: Recipient,
+  blocks: readonly PromptContentBlock[],
+): Promise<void> {
+  const resources = await verifiedAnswerMedia(tx, input);
+  if (
+    resources.length !== blocks.length ||
+    resources.some((item, index) => {
+      const block = blocks[index];
+
+      return (
+        block.type !== "runtime_object" || block.objectId !== item.objectId
+      );
+    })
+  )
+    unavailable();
+}
+
+async function verifiedPackageMedia(
+  tx: Db,
+  input: PackageRecipient,
+): Promise<Array<Resource & { alias: string }>> {
+  const { runId, attemptId, client, bindings } = input;
+  const assignment = await lockCurrentSessionAssignment(tx, {
+    runId,
+    assignmentId: client.assignment.id,
+  });
+  const [recipient] = await tx
+    .select({ id: nodeAttempts.id, projectId: runs.projectId })
+    .from(nodeAttempts)
+    .innerJoin(runs, eq(runs.id, nodeAttempts.runId))
+    .where(
+      and(
+        eq(runs.id, runId),
+        eq(runs.status, "Running"),
+        eq(nodeAttempts.id, attemptId),
+        eq(nodeAttempts.status, "Running"),
+        eq(nodeAttempts.executionAssignmentId, client.assignment.id),
+        latestFlowQuestionAttempt(),
+      ),
+    );
+  if (
+    !recipient?.projectId ||
+    !assignment ||
+    assignment.epoch !== client.assignment.epoch
+  )
+    unavailable();
+  const resources: Array<Resource & { alias: string }> = [];
+  for (const binding of bindings) {
+    const accepted = await tx
+      .select({
+        question: hitlRequests,
+        vars: nodeAttempts.vars,
+      })
+      .from(hitlRequests)
+      .innerJoin(
+        nodeAttempts,
+        and(
+          eq(nodeAttempts.runId, hitlRequests.runId),
+          sql`${nodeAttempts.id} = ${hitlRequests.schema}->>'formNodeAttemptId'`,
+        ),
+      )
+      .where(
+        and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.kind, "form"),
+          eq(nodeAttempts.nodeId, binding.form),
+          eq(nodeAttempts.status, "Succeeded"),
+          latestFlowQuestionAttempt(),
+          isNotNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.supersededAt),
+        ),
+      )
+      .limit(2);
+    if (accepted.length !== 1) unavailable();
+    const { question, vars } = accepted[0];
+    const declaration = versionedStructuredAskPublicationSchema.safeParse(
+      structuredAskDeclaration(question.schema),
+    );
+    const field =
+      declaration.success && declaration.data.version === 2
+        ? declaration.data.sections
+            .flatMap(({ questions }) => questions)
+            .find(({ id }) => id === binding.field)
+        : undefined;
+    if (field?.type !== "file" && field?.type !== "image") unavailable();
+    const response = structuredAskResponseSchema.safeParse(question.response);
+    const output = structuredAskResponseSchema.safeParse(vars);
+    if (!response.success || !output.success) unavailable();
+    const value = response.data.answers[binding.field];
+    const emitted = output.data.answers[binding.field];
+    if (value === undefined && emitted === undefined && !field.required)
+      continue;
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !("attachmentId" in value) ||
+      typeof value.attachmentId !== "string" ||
+      typeof emitted !== "object" ||
+      emitted === null ||
+      !("attachmentId" in emitted) ||
+      value.attachmentId !== emitted.attachmentId
+    )
+      unavailable();
+    const responderId = question.answerAttribution?.ownerUserId;
+    if (
+      !responderId ||
+      !(await lockProjectWriteGrant(tx, recipient.projectId, responderId, [
+        "answerHitl",
+      ]))
+    )
+      unavailable();
+    await authorizeRunsKnowledgeDisclosure(
+      tx,
+      { kind: "user", userId: responderId },
+      [runId],
+    );
+    const [source] = await tx
+      .select({
+        publication: mediaPublications,
+        object: executionRuntimeObjects,
+      })
+      .from(hitlMediaUses)
+      .innerJoin(
+        mediaPublications,
+        and(
+          eq(mediaPublications.id, hitlMediaUses.publicationId),
+          eq(mediaPublications.runId, runId),
+        ),
+      )
+      .innerJoin(
+        executionRuntimeObjects,
+        and(
+          eq(executionRuntimeObjects.id, mediaPublications.objectId),
+          eq(executionRuntimeObjects.generation, mediaPublications.generation),
+          eq(executionRuntimeObjects.runId, runId),
+        ),
+      )
+      .where(
+        and(
+          eq(hitlMediaUses.requestId, question.id),
+          eq(hitlMediaUses.fieldId, binding.field),
+          eq(hitlMediaUses.role, "answer"),
+          eq(hitlMediaUses.publicationId, value.attachmentId),
+        ),
+      );
+    if (!source) unavailable();
+    const { publication, object } = source;
+    if (
+      publication.state !== "available" ||
+      publication.sourceKind !== "responder_upload" ||
+      publication.sourceWitness.responderId !== responderId ||
+      !publication.verifiedMediaType ||
+      !object.sourceEventId ||
+      !object.sha256 ||
+      object.sha256 !== publication.sha256 ||
+      object.sizeBytes !== publication.sizeBytes ||
+      object.state !== "available" ||
+      object.kind !== "attachment" ||
+      object.executionHostId !== assignment.executionHostId
+    )
+      unavailable();
+    resources.push({
+      alias: binding.as,
+      original: object.id,
+      objectId: deterministicRuntimeObjectId({
+        runId,
+        sourceKey: `form-answer:${attemptId}:${assignment.id}:${binding.as}:${publication.id}`,
+        sha256: object.sha256,
+      }),
+      sha256: object.sha256,
+      mimeType: publication.verifiedMediaType,
+      name: binding.as,
+    });
+  }
+  return resources;
+}
+
+export async function preparePackageAnswerMedia(
+  db: Db,
+  input: PackageRecipient,
+  signal?: AbortSignal,
+) {
+  return materializeFiles(
+    db,
+    input,
+    (tx) => verifiedPackageMedia(tx, input),
+    signal,
+  );
+}
+
+export async function assertPackageAnswerMedia(
+  tx: Db,
+  input: PackageRecipient,
+  objectIds: readonly string[],
+): Promise<void> {
+  const current = await verifiedPackageMedia(tx, input);
+  if (
+    current.length !== objectIds.length ||
+    current.some(({ objectId }, index) => objectId !== objectIds[index])
+  )
+    unavailable();
+}

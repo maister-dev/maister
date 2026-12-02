@@ -4,13 +4,13 @@ All rows are Planned until the named primary test passes at the documented bound
 
 | ID | Owner and release | Enforcing tasks | Primary test and lane | Status |
 | --- | --- | --- | --- | --- |
-| MQ-01 | F · [Media questions](media-questions.md#expectations) | T01, T05 | CT-MQ-01 · generated grammar/MCP and package contract | Planned |
+| MQ-01 | F · [Media questions](media-questions.md#expectations) | T01, T05 | CT-MQ-01 · generated grammar/MCP and package contract | Implemented |
 | MQ-02 | F · [Media questions](media-questions.md#expectations) | T05, T11 | E2E-MQ-02 · R1 browser with real Git | Planned |
-| MQ-03 | F · [Media questions](media-questions.md#expectations) | T04, T08 | IT-MQ-03 · DB plus bounded HTTP upload | Planned |
-| MQ-04 | F · [Media questions](media-questions.md#expectations) | T08 | IT-MQ-04 · two independent DB sessions | Planned |
-| MQ-05 | F · [Media questions](media-questions.md#expectations) | T09, T12 | QL-MQ-05 · live configured adapter; record file and image mode separately | Planned |
-| MQ-06 | F · [Media questions](media-questions.md#expectations) | T10 | IT-MQ-06 · Flow-node question and supervisor | Planned |
-| MQ-07 | F · [Media questions](media-questions.md#expectations) | T05, T10 | IT-MQ-07 · real two-node Flow | Planned |
+| MQ-03 | F · [Media questions](media-questions.md#expectations) | T04, T08 | IT-MQ-03 · DB plus bounded HTTP upload | Implemented |
+| MQ-04 | F · [Media questions](media-questions.md#expectations) | T08 | IT-MQ-04 · two independent DB sessions | Implemented |
+| MQ-05 | F · [Media questions](media-questions.md#expectations) | T09, T12 | QL-MQ-05 · live configured adapter; record file and image mode separately | Implemented |
+| MQ-06 | F · [Media questions](media-questions.md#expectations) | T10 | IT-MQ-06 · Flow-node question and supervisor | Implemented |
+| MQ-07 | F · [Media questions](media-questions.md#expectations) | T05, T10 | IT-MQ-07 · real two-node Flow | Implemented |
 | MQ-08 | F · [Media questions](media-questions.md#expectations) | T11, T12 | E2E-MQ-08 · R1/Run browser, mixed grants and two accounts | Planned |
 | MQ-09 | X · [Media questions](media-questions.md#expectations) | T17 | IT-MQ-09 · task/operational DB dispatch | Planned |
 | MQ-10 | X · [Media questions](media-questions.md#expectations) | T17 | IT-MQ-10 · specialist assignment DB/integration | Planned |
@@ -19,15 +19,15 @@ All rows are Planned until the named primary test passes at the documented bound
 | EDGE-MQ-01 | F/X · [Media questions](media-questions.md#edge-cases) | T09, T10, T17, T18 | IT-EDGE-MQ-01 · DB with resumed/reallocated supervisor | Planned |
 | MP-01 | F · [Media publications](media-publications.md#expectations) | T06 | IT-MP-01 · Host and Git | Implemented |
 | MP-02 | F · [Media publications](media-publications.md#expectations) | T04, T06 | IT-MP-02 · Host receipt/event replay | Implemented |
-| MP-03 | F · [Media publications](media-publications.md#expectations) | T07, T12 | E2E-MP-03 · execution-data browser with real supervisor | Planned |
-| MP-04 | F · [Media publications](media-publications.md#expectations) | T04, T08 | IT-MP-04 · runtime-object retention with concurrent DB transactions | Planned |
+| MP-03 | F · [Media publications](media-publications.md#expectations) | T07, T12 | IT-MP-03 · addressed supervisor HTTP after worktree removal | Implemented |
+| MP-04 | F · [Media publications](media-publications.md#expectations) | T04, T08 | IT-MP-04 · runtime-object retention with concurrent DB transactions | Implemented |
 | MP-05 | F/S · [Media publications](media-publications.md#expectations) | T12, T20 | IT-MP-05 · split-service execution-host lane | Planned |
 | MP-06 | S · [Media publications](media-publications.md#expectations) | T20, T21 | IT-MP-06 · Provider, process restart and conditional write | Planned |
 | MP-07 | S · [Media publications](media-publications.md#expectations) | T22 | IT-MP-07 · Provider and two supervisors with independent roots | Planned |
 | MP-08 | S · [Media publications](media-publications.md#expectations) | T23 | IT-MP-08 · Provider move/restore with active reader | Planned |
 | EDGE-MP-01 | F · [Media publications](media-publications.md#edge-cases) | T02, T04, T12 | IT-EDGE-MP-01 · populated migration and recovery DB lane | Planned |
 | MRV-01 | F · [Visual file review](media-review.md#expectations) | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Implemented |
-| MRV-02 | F · [Visual file review](media-review.md#expectations) | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Planned |
+| MRV-02 | F · [Visual file review](media-review.md#expectations) | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Implemented |
 | MRV-03 | V · [Visual file review](media-review.md#expectations) | T13 | E2E-MRV-03 · Workbench/Product browser with valid and over-budget fixtures | Planned |
 | MRV-04 | V · [Visual file review](media-review.md#expectations) | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Planned |
 | MRV-05 | V/M · [Visual file review](media-review.md#expectations) | T15, T25 | E2E-MRV-05 · review browser and original Scratch/review recipient | Planned |

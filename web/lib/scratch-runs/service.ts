@@ -146,6 +146,7 @@ import {
   uploadedFileMetadata,
   validateScratchAttachments,
 } from "@/lib/scratch-runs/attachments";
+import { readScratchQuestionMediaForPrompt } from "@/lib/scratch-runs/question-media-delivery";
 import {
   deterministicRuntimeObjectId,
   publishRuntimeObject,
@@ -1948,7 +1949,7 @@ export async function* launchScratchRunStaged(
         const facade = launchKey
           ? await productScratchFacade(db, client)
           : null;
-        const questions = await scratchQuestionFacade(db, client);
+        const questions = await scratchQuestionFacade(db, client, runnerResolution.runnerSnapshot);
 
         return {
           stepId: scratchStepId(),
@@ -3403,10 +3404,16 @@ export async function dispatchQueuedScratchMessages(
       .where(
         and(eq(runMessages.runId, runId), eq(runMessages.delivery, "queued")),
       );
-    const attachments = await tx
+    const stored = await tx
       .select()
       .from(scratchAttachments)
       .where(eq(scratchAttachments.messageId, oldest.id));
+    const attachments = [...stored, ...await readScratchQuestionMediaForPrompt(tx, {
+      runId,
+      assignmentId: execution.client.assignment.id,
+      assignmentEpoch: execution.client.assignment.epoch,
+      operationId: oldest.viaOperationId,
+    })];
 
     const basePrompt = appendPackageSkillsPrompt(
       normalizeScratchPrompt(oldest.content, activeSession.capabilityAgent, {

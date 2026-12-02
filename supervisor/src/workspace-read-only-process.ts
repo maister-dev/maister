@@ -21,7 +21,7 @@ function protectionUnavailable(cause?: unknown): SupervisorError {
 export async function protectWorkspaceProcess(
   workspace: Pick<
     WorkspaceResolution, "ownershipKind" | "readOnlyCheckout" | "cwd" | "contextMounts"
-  > & Readonly<{ contextRoot?: string }>,
+  > & Readonly<{ contextRoot?: string; readOnlyFiles?: readonly string[] }>,
   launch: NativeLaunch,
 ): Promise<NativeLaunch> {
   if (workspace.ownershipKind !== "host_owned") return launch;
@@ -29,9 +29,14 @@ export async function protectWorkspaceProcess(
     ...(workspace.readOnlyCheckout ? [workspace.cwd] : []),
     ...(workspace.contextMounts ?? []).map(({ path }) => path),
   ];
-  if (checkouts.length === 0) return launch;
+  if (checkouts.length === 0 && !workspace.readOnlyFiles?.length) return launch;
 
   const roots = new Set<string>();
+  for (const file of workspace.readOnlyFiles ?? []) {
+    const resolved = await realpath(file);
+    if (resolved !== file) throw protectionUnavailable();
+    roots.add(file);
+  }
   if (workspace.contextRoot) {
     const root = await realpath(workspace.contextRoot);
     if (root !== workspace.contextRoot) throw protectionUnavailable();

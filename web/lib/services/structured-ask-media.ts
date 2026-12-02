@@ -35,6 +35,7 @@ type MediaUse = typeof hitlMediaUses.$inferInsert;
 export async function readMediaQuestionVersion(
   tx: Db,
   assignmentId: string | null,
+  runner?: { adapter: string; model: string } | null,
 ): Promise<"2" | undefined> {
   const [host] = assignmentId
     ? await tx
@@ -53,14 +54,20 @@ export async function readMediaQuestionVersion(
         .for("share")
     : [];
 
-  return host?.capabilities.structuredAskMediaVersion === 2 ? "2" : undefined;
+  if (host?.capabilities.structuredAskMediaVersion !== 2) return undefined;
+  const qualified = host.capabilities.structuredAskFileRunners;
+  if (Array.isArray(qualified) && runner !== undefined &&
+      (!runner || !qualified.includes(`${runner.adapter}:${runner.model}`)))
+    return undefined;
+  return "2";
 }
 
 export async function assertMediaQuestionAssignment(
   tx: Db,
   assignmentId: string | null,
+  runner?: { adapter: string; model: string } | null,
 ): Promise<void> {
-  if ((await readMediaQuestionVersion(tx, assignmentId)) !== "2") {
+  if ((await readMediaQuestionVersion(tx, assignmentId, runner)) !== "2") {
     throw new MaisterError(
       "PRECONDITION",
       "Structured Ask v2 is unavailable on this owner",

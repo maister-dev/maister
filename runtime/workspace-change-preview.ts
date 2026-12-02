@@ -32,6 +32,13 @@ export type WorkspaceChangeQuery = WorkspaceChangeSelection & Readonly<{
   generation: number;
   base: string;
 }>;
+export type WorkspaceFileMediaQuery = Readonly<{
+  generation: number;
+  base: string;
+  sourceWitness: string;
+  path: string;
+  side: "base" | "worktree";
+}>;
 
 export type WorkspaceAttachmentCapture = Readonly<{
   commandId: string;
@@ -288,7 +295,13 @@ export async function readGitChangePreview(
   const all = parseChanges(native.bytes, fail);
   const entries = all.filter((entry) => entry.eligible);
   if (query.mode === "changes") {
-    if (query.path) fail("invalid_request");
+    if (query.path) {
+      if (query.cursor || query.limit !== undefined || query.includeIndexWitness) fail("invalid_request");
+      const target = entries.find(({ path }) => path === query.path);
+      if (!target) return fail("resource_unavailable");
+      const { blob: _blob, eligible: _eligible, ...entry } = target;
+      return { workspaceId, sourceWitness, items: [entry], nextCursor: null };
+    }
     const offset = query.cursor ? cursorOffset(query.cursor, sourceWitness, fail) : 0;
     const upper = offset + (query.limit ?? 20);
     return {

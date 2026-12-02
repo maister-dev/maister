@@ -23,6 +23,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
+import { MAX_OBJECT_RESPONSE_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "./session-binding";
 import { isAdmissible } from "./assignments";
@@ -373,6 +374,7 @@ export async function issueCommand<TPayload>(
     sha256?: unknown;
   };
   let operationalEvidence = false;
+  let retainedUpload = false;
 
   if (
     (input.kind === "runtime_object.reserve" ||
@@ -383,6 +385,28 @@ export async function issueCommand<TPayload>(
     payload.sizeBytes >= 0 &&
     payload.sizeBytes <= 25 * 1024 * 1024
   ) {
+    if (live.releasedReason === "checkpointed" && typeof payload.objectId === "string" &&
+        payload.generation === 1 && payload.sizeBytes <= MAX_OBJECT_RESPONSE_BYTES && typeof payload.sha256 === "string") {
+      const proof = await db.execute(sql`
+        SELECT s.id FROM hitl_media_uploads s
+        JOIN media_publications p ON p.id=s.publication_id AND p.run_id=s.run_id
+        JOIN hitl_media_drafts d ON d.upload_id=s.id AND d.request_id=s.request_id AND d.responder_id=s.responder_id
+        JOIN hitl_requests q ON q.id=s.request_id AND q.run_id=s.run_id
+        JOIN execution_runtime_objects o ON o.id=p.reserved_object_id AND o.run_id=s.run_id
+        JOIN runs r ON r.id=s.run_id AND r.execution_assignment_id=o.execution_assignment_id
+        WHERE s.run_id=${input.assignment.runId} AND s.state='uploading' AND s.expires_at>now()
+          AND q.response IS NULL AND q.superseded_at IS NULL AND r.run_kind='flow'
+          AND r.status IN ('NeedsInput','NeedsInputIdle') AND p.source_kind='responder_upload'
+          AND o.id=${payload.objectId} AND o.generation=1 AND o.kind='attachment'
+          AND o.logical_name=${STRUCTURED_ASK_UPLOAD_OBJECT_NAME} AND o.retention_class='run'
+          AND o.execution_assignment_id=${input.assignment.id} AND o.assignment_epoch=${input.assignment.epoch}
+          AND o.declared_sha256=s.sha256 AND s.sha256=${payload.sha256}
+          AND o.declared_size_bytes=s.size_bytes AND s.size_bytes=${payload.sizeBytes}
+          AND NOT EXISTS (SELECT 1 FROM execution_assignments newer WHERE newer.run_id=r.id AND newer.epoch>o.assignment_epoch)
+        LIMIT 1
+      `);
+      retainedUpload = proof.rows.length === 1;
+    }
     const [owner] = await db
       .select()
       .from(runs)
@@ -440,7 +464,7 @@ export async function issueCommand<TPayload>(
       ? await admitsWaitHeadObservation(db, input, live)
       : input.kind === "workspace.publication"
         ? await admitsWorkspacePublication(db, input, live)
-        : operationalEvidence ||
+        : retainedUpload || operationalEvidence ||
           isAdmissible(input.kind, input.assignment.state, {
             inputAction: inputAction(input.payload),
           });

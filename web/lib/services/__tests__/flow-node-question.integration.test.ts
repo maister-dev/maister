@@ -1,6 +1,6 @@
 import type { Db } from "@/lib/execution-host/db";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { sql, eq, and } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -79,6 +79,7 @@ import {
 } from "@/lib/queries/hitl";
 import { getCrossProjectHitlInbox } from "@/lib/queries/portfolio";
 import { seedNodePromptOwner } from "@/test-support/prompt-owner-fixture";
+import { readStructuredAskUpload, reserveStructuredAskUpload, uploadStructuredAskMedia } from "@/lib/services/structured-ask-uploads";
 
 let database: StartedPostgresTestDb;
 let db: Db;
@@ -173,6 +174,8 @@ it("CT-MQ-01 opens one v2 question with sealed author material on a supporting F
         title: "Layout", questions: [{
           id: "approve", label: "Approve?", type: "boolean", required: true,
           attachments: [{ kind: "run_attachment", attachmentId }],
+        }, {
+          id: "correction", label: "Correction", type: "file", required: false,
         }],
       }] },
     };
@@ -195,6 +198,47 @@ it("CT-MQ-01 opens one v2 question with sealed author material on a supporting F
       .toMatchObject([{ id: receipt.questionId, schema: { structuredAsk: input.schema } }]);
     expect(await db.select().from(hitlMediaUses).where(eq(hitlMediaUses.requestId, receipt.questionId)))
       .toMatchObject([{ role: "author", publicationId: attachmentId, fieldId: "approve" }]);
+
+    await expect.poll(async () => {
+      await db.update(hitlRequests).set({ flowReconciledAt: new Date(0) }).where(eq(hitlRequests.id, receipt.questionId));
+      await recoverFlowNodeQuestions(db, hosts);
+      return (await db.select().from(hitlRequests).where(eq(hitlRequests.id, receipt.questionId)))[0]?.activationState;
+    }).toBe("active");
+    await db.transaction((tx) => settleFlowNodeQuestionWait(tx, runId, assignment.id));
+    expect((await db.select().from(runs).where(eq(runs.id, runId)))[0]?.status).toBe("NeedsInputIdle");
+    const [human] = await db.insert(users).values({
+      email: "direct-flow-media@example.test", accountStatus: "active",
+    }).returning();
+    await db.insert(projectMembers).values({ projectId, userId: human.id, role: "member" });
+    const bytes = Buffer.from('{"layout":"checkout"}');
+    const owner = {
+      runId, requestId: receipt.questionId, fieldId: "correction", userId: human.id,
+    };
+    const sha256Correction = createHash("sha256").update(bytes).digest("hex");
+    const draft = await reserveStructuredAskUpload(db, owner, {
+      intentKey: "exact-correction", expectedDraftVersion: 0, name: "correction.json",
+      byteSize: bytes.length, sha256: sha256Correction,
+      declaredMediaType: "application/json",
+    });
+    expect(draft).toMatchObject({ replayed: false, receipt: { state: "reserved", draftVersion: 1 } });
+    await uploadStructuredAskMedia(db, owner, draft.receipt.uploadId, new Request("http://localhost/upload", {
+      method: "PUT",
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-digest": `sha-256=:${Buffer.from(sha256Correction, "hex").toString("base64")}:`,
+      },
+      body: new Uint8Array(bytes),
+    }), hosts);
+    await expect.poll(() => readStructuredAskUpload(db, owner)).toMatchObject({
+      state: "sealed", attachmentId: expect.any(String),
+    });
+    const staged = await readStructuredAskUpload(db, owner);
+    if (!("attachmentId" in staged) || !staged.attachmentId) throw new Error("Correction seal unavailable");
+    await expect(answerFlowNodeQuestion(db, runId, receipt.questionId, human.id, {
+      answers: { approve: true, correction: { attachmentId: staged.attachmentId } },
+    })).resolves.toMatchObject({ status: 202, receipt: { state: "accepted" } });
+    expect(await db.select().from(hitlMediaUses).where(eq(hitlMediaUses.requestId, receipt.questionId)))
+      .toContainEqual(expect.objectContaining({ role: "answer", fieldId: "correction", publicationId: staged.attachmentId }));
   } finally {
     hold.resolve({ stopReason: "end_turn", meta: null });
   }

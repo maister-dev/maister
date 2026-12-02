@@ -6,7 +6,7 @@ import { inspectProcessGroup } from "../../../../runtime/process-group";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -174,7 +174,7 @@ it.each([
   { probe: "node --version", probeExit: 0 },
   { probe: "exit 42", probeExit: 42 },
 ])(
-  "IT-MP-02 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-MP-02 IT-MP-03 IT-MRV-02 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
@@ -1152,6 +1152,7 @@ async function assertAddressedRequirement({
     workingTree: "clean",
     headState: "detached",
   });
+  let retainedMedia: { open: () => Promise<Response>; sha256: string } | undefined;
   if (probeExit === 0) {
     const page = await readAddressedWorkspaceChangePreview(db, workspace, {
       base: commit, mode: "changes", includeIndexWitness: true,
@@ -1193,6 +1194,8 @@ async function assertAddressedRequirement({
     const open = (kind: string) => representation(new Request(`${mediaUrl}/representations/${kind}`), {
       params: Promise.resolve({ ...mediaParams, kind }),
     });
+    if (!publication.sha256) throw new Error("Fixture publication has no seal digest");
+    retainedMedia = { open: () => open("preview"), sha256: publication.sha256 };
     expect(await (await metadata(new Request(mediaUrl), { params: Promise.resolve(mediaParams) })).json()).toMatchObject({
       attachmentId: intentId, name: "Source", representations: [{ kind: "original", mediaType: "text/plain" }],
     });
@@ -1209,6 +1212,41 @@ async function assertAddressedRequirement({
     })).toMatchObject({ object: { sourceEventId: expect.any(String), sha256: publication.sha256 },
       content: { bytes: new TextEncoder().encode("original source\n") },
     });
+    const { GET: workbenchMedia } = await import("@/app/api/runs/[runId]/changes/media/route");
+    const fixtureState = new DatabaseSync(join(supervisor.stateDir, "state.sqlite"), { readOnly: true });
+    const checkedOut = (() => {
+      try {
+        return fixtureState.prepare("SELECT real_path AS path FROM workspaces WHERE id = ?")
+          .get(workspace.executionWorkspaceId) as { path: string };
+      } finally {
+        fixtureState.close();
+      }
+    })();
+    const selectedFile = join(checkedOut.path, "input.txt");
+    const visual = (query: URLSearchParams) => workbenchMedia(
+      new Request(`${web.origin}/api/runs/${runId}/changes/media?${query}`),
+      { params: Promise.resolve({ runId }) },
+    );
+    try {
+      await writeFile(selectedFile, "correction under review\n");
+      const manifestResponse = await visual(new URLSearchParams({ path: "input.txt" }));
+      expect(manifestResponse.status, await manifestResponse.clone().text()).toBe(200);
+      const manifest = await manifestResponse.json();
+      expect(manifest).toMatchObject({
+        workspaceId: workspace.id, before: "input.txt", after: "input.txt",
+      });
+      const side = (value: "base" | "worktree") => visual(new URLSearchParams({
+        path: "input.txt", workspaceId: manifest.workspaceId, witness: manifest.witness, side: value,
+      }));
+      expect(await (await side("base")).text()).toBe("original source\n");
+      expect(await (await side("worktree")).text()).toBe("correction under review\n");
+      const samePublications = await db.select().from(mediaPublications).where(eq(mediaPublications.runId, runId));
+      expect(samePublications.map(({ id }) => id)).toEqual([intentId]);
+      await writeFile(selectedFile, "new worktree generation\n");
+      expect((await side("worktree")).status).toBe(409);
+    } finally {
+      await writeFile(selectedFile, "original source\n");
+    }
     const projectMembership = { userId, projectId: project.id, role: "member" } as const;
     const maskedHost = await startSupervisorFaultProxy(supervisor.url);
     vi.stubEnv("MAISTER_SUPERVISOR_URL", maskedHost.url);
@@ -1982,5 +2020,22 @@ async function assertAddressedRequirement({
         payload: {},
       }),
     );
+  }
+  if (!retainedMedia) throw new Error("Fixture did not retain a sealed publication");
+  const repo = await git(owned.path, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  await git(repo.trim(), "worktree", "remove", "--force", owned.path);
+  await expect(readFile(join(owned.path, "input.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  const reviewerId = await seedActiveUser(database.db);
+  const reviewerMembership = { userId: reviewerId, projectId: project.id, role: "member" } as const;
+  await addProjectMember(database.db, reviewerMembership);
+  session.userId = reviewerId;
+  try {
+    const retainedResponse = await retainedMedia.open();
+    expect(retainedResponse.status).toBe(200);
+    expect(createHash("sha256").update(Buffer.from(await retainedResponse.arrayBuffer())).digest("hex")).toBe(retainedMedia.sha256);
+    await removeProjectMember(database.db, reviewerMembership);
+    expect((await retainedMedia.open()).status).toBe(404);
+  } finally {
+    session.userId = userId;
   }
 }

@@ -7,23 +7,26 @@ import type { ProcessIdentity } from "@/test-support/process-invocation";
 import type { SupervisorSessionRecord } from "@/lib/supervisor-client";
 import type { TestRunnerAgent } from "@/lib/__tests__/runner-fixtures";
 
-import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 
 import { and, eq, isNotNull } from "drizzle-orm";
+import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   executionCommands,
   executionEvents,
+  executionHosts,
   domainEvents,
   executionAssignments,
   flowNodeRestartCheckpoints,
   gateResults,
   hitlRequests,
   nodeAttempts,
+  projectMembers,
   runSessionIncarnations,
   runSessions,
   runs,
@@ -54,6 +57,11 @@ import { runResumedSession } from "@/lib/runs/resume-driver";
 import { respondToHitl } from "@/lib/services/hitl";
 import { buildOrchestratorResumeConsumer } from "@/lib/domain-events/orchestrator-resume";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { promoteNextPending } from "@/lib/scheduler";
+import { issueFlowQuestionNodeToken } from "@/lib/agents/tokens";
+import { parseScopedHumanAsk } from "@/lib/services/agent-question-contract";
+import { answerFlowNodeQuestion } from "@/lib/services/flow-node-answer";
+import { activateFlowNodeQuestionOnHostEvents, requestFlowNodeQuestion } from "@/lib/services/flow-node-question";
 import {
   readCreateIntent,
   type FlowCreateOwner,
@@ -71,7 +79,12 @@ import {
   stopRuntimeEventConsumers,
 } from "@/lib/execution-host/events/consumer";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { localHost, resetResolverForTests } from "@/lib/execution-host/resolver";
+import {
+  readStructuredAskUpload,
+  reserveStructuredAskUpload,
+  uploadStructuredAskMedia,
+} from "@/lib/services/structured-ask-uploads";
 import { seedGraphRun } from "@/test-support/graph-run-seed";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
 import { addWorktree, git, initRepo } from "@/test-support/git-fixture";
@@ -97,6 +110,19 @@ let supervisor: RealSupervisor;
 let worker: ProjectionWorker;
 let restoreUrl: () => void = () => {};
 let priorRuntimeRoot: string | undefined;
+let mediaFixtureDb: Db | undefined;
+
+vi.mock("@/lib/db/client", async (original) => {
+  const actual = await original<typeof import("@/lib/db/client")>();
+
+  return {
+    ...actual,
+    getDb: () => mediaFixtureDb ?? actual.getDb(),
+    createDbNotificationClient: () => mediaFixtureDb
+      ? new Client({ connectionString: database.databaseUrl, application_name: "r3-flow-answers-fixture" })
+      : actual.createDbNotificationClient(),
+  };
+});
 
 const logLines = vi.hoisted(
   () => [] as Array<{ fields: unknown; message?: string }>,
@@ -228,6 +254,189 @@ async function seedGate(kind: "ai_judgment" | "skill_check", prefixBytes = 0) {
     },
   ]);
 }
+
+it("IT-MQ-07 delivers the sealed form response to its declared downstream agent", async () => {
+  const db = database.db;
+  const installedPath = await mkdtemp(path.join(supervisor.runtimeRoot, "form-answer-"));
+  const declaration = {
+    kind: "structured_ask", version: 2, sections: [{
+      title: "Layout", questions: [{
+        id: "correction", type: "file", label: "Correction", required: true,
+      }],
+    }],
+  };
+  await writeFile(path.join(installedPath, "intake.json"), JSON.stringify(declaration));
+  const bytes = Buffer.from(JSON.stringify({ layout: randomUUID() }));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const seeded = await seedOwnerFlow([
+    {
+      id: "intake", type: "form", settings: { form_schema: "./intake.json" },
+      transitions: { success: "consumer" },
+    },
+    {
+      id: "consumer", type: "ai_coding",
+      input: { form_answers: [{ form: "intake", field: "correction", as: "LAYOUT" }] },
+      action: { prompt: `fixture-output:${JSON.stringify({
+        expectedAnswerFile: { alias: "LAYOUT", sha256 }, text: "Exact file read",
+      })}` },
+      transitions: { success: "done" },
+    },
+  ], { installedPath, engineMin: "3.17.0" });
+  const [reviewer] = await db.insert(users).values({
+    email: `${randomUUID()}@example.test`, accountStatus: "active",
+  }).returning();
+  await db.insert(projectMembers).values({ projectId: seeded.projectId, userId: reviewer.id, role: "member" });
+  const hosts = createExecutionHosts({ db });
+  const host = await localHost({ db, transport: hosts.transport });
+  await db.update(executionHosts)
+    .set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
+  const options = { db, runtimeRoot: supervisor.runtimeRoot, executionHosts: hosts };
+  mediaFixtureDb = db;
+  try {
+    await runFlow(seeded.runId, options);
+  const [question] = await db.select().from(hitlRequests).where(eq(hitlRequests.runId, seeded.runId));
+  expect(question?.kind, JSON.stringify(logLines.slice(-18))).toBe("form");
+  const owner = { runId: seeded.runId, requestId: question.id, fieldId: "correction", userId: reviewer.id };
+  const staged = await reserveStructuredAskUpload(db, owner, {
+    intentKey: "layout", expectedDraftVersion: 0,
+    name: "correction.json", byteSize: bytes.byteLength, sha256, declaredMediaType: "application/json",
+  });
+  await uploadStructuredAskMedia(db, owner, staged.receipt.uploadId, new Request("http://localhost/upload", {
+    method: "PUT", headers: { "content-type": "application/octet-stream",
+      "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:` },
+    body: new Uint8Array(bytes),
+  }), hosts);
+  await expect.poll(() => readStructuredAskUpload(db, owner), { timeout: 10_000 })
+    .toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
+  const sealed = await readStructuredAskUpload(db, owner);
+  if (!("attachmentId" in sealed) || !sealed.attachmentId) throw new Error("Form reply was not sealed");
+  const response = { answers: { correction: { attachmentId: sealed.attachmentId } } };
+  const receipt = await respondToHitl({
+    runId: seeded.runId, hitlRequestId: question.id, body: { response },
+  }, {
+    kind: "user", userId: reviewer.id, label: "Test reviewer", preauthorizedProjectId: seeded.projectId,
+  }, options);
+  expect(receipt.status, await receipt.clone().text()).toBe(200);
+  await expect.poll(async () => {
+    const attempts = await db.select().from(nodeAttempts).where(eq(nodeAttempts.runId, seeded.runId));
+    return attempts.find(({ nodeId }) => nodeId === "consumer")?.status;
+  }, { timeout: 25_000 }).toBe("Succeeded");
+  const [formAttempt] = await db.select().from(nodeAttempts).where(and(
+    eq(nodeAttempts.runId, seeded.runId), eq(nodeAttempts.nodeId, "intake"),
+  ));
+    expect(formAttempt.vars).toEqual(response);
+  } finally {
+    mediaFixtureDb = undefined;
+  }
+}, 90_000);
+
+it("IT-MQ-06 resumes the exact direct Flow question with its accepted file", async () => {
+  const db = database.db;
+  const bytes = Buffer.from(JSON.stringify({ correction: randomUUID() }));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const seeded = await seedOwnerFlow([{
+    id: "design", type: "ai_coding",
+    action: { prompt: `fixture-output:${JSON.stringify({
+      expectedAnswerFile: { alias: "correction.json", sha256, onResume: true },
+      terminalDelayMs: 3000, text: "Design checked",
+    })}` },
+    transitions: { success: "done" },
+  }]);
+  const [reviewer] = await db.insert(users).values({
+    email: `${randomUUID()}@example.test`, accountStatus: "active",
+  }).returning();
+  await db.insert(projectMembers).values({ projectId: seeded.projectId, userId: reviewer.id, role: "member" });
+  const hosts = createExecutionHosts({ db });
+  const host = await localHost({ db, transport: hosts.transport });
+  await db.update(executionHosts)
+    .set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
+  const options = { db, runtimeRoot: supervisor.runtimeRoot, executionHosts: hosts };
+  const driver = runFlow(seeded.runId, options);
+  let driverFailure: unknown;
+  void driver.catch((error: unknown) => { driverFailure = error; });
+  const commands = () => db.select().from(executionCommands).where(and(
+    eq(executionCommands.runId, seeded.runId), eq(executionCommands.kind, "session.prompt"),
+  ));
+  await expect.poll(async () => {
+    if (driverFailure) throw driverFailure;
+    const [run] = await db.select().from(runs).where(eq(runs.id, seeded.runId));
+    if (["Failed", "Crashed", "Abandoned"].includes(run.status))
+      throw new Error(JSON.stringify(logLines.slice(-16)));
+    return (await commands())[0]?.state;
+  }, { timeout: 15_000 }).toBe("accepted");
+  const [originating] = await commands();
+  const [attempt] = await db.select().from(nodeAttempts).where(eq(nodeAttempts.runId, seeded.runId));
+  const token = await issueFlowQuestionNodeToken({
+    runId: seeded.runId, projectId: seeded.projectId,
+    nodeAttemptId: attempt.id, agentId: "designer", promptOrdinal: 0,
+    assignmentId: originating.executionAssignmentId!, db,
+  });
+  const declaration = {
+    requestKey: "correction", question: "Can we ship the visual change?",
+    schema: {
+      kind: "structured_ask", version: 2, sections: [{
+        title: "Layout", questions: [{
+          id: "correction", type: "file", label: "Correction", required: true,
+        }],
+      }],
+    },
+  };
+  mediaFixtureDb = db;
+  const receipt = await requestFlowNodeQuestion(db, token.tokenId,
+    parseScopedHumanAsk(declaration, "Invalid fixture"), AbortSignal.timeout(5_000))
+    .finally(() => { mediaFixtureDb = undefined; });
+  await activateFlowNodeQuestionOnHostEvents(db, hosts, receipt.questionId);
+  await driver;
+  await expect.poll(async () =>
+    (await db.select().from(runs).where(eq(runs.id, seeded.runId)))[0]?.status)
+    .toBe("NeedsInputIdle");
+  const owner = { runId: seeded.runId, requestId: receipt.questionId, fieldId: "correction", userId: reviewer.id };
+  const draft = await reserveStructuredAskUpload(db, owner, {
+    intentKey: "layout", expectedDraftVersion: 0,
+    name: "correction.json", byteSize: bytes.byteLength, sha256, declaredMediaType: "application/json",
+  });
+  await uploadStructuredAskMedia(db, owner, draft.receipt.uploadId, new Request("http://localhost/upload", {
+    method: "PUT", headers: { "content-type": "application/octet-stream",
+      "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:` },
+    body: new Uint8Array(bytes),
+  }), hosts);
+  await expect.poll(() => readStructuredAskUpload(db, owner), { timeout: 10_000 })
+    .toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
+  const sealed = await readStructuredAskUpload(db, owner);
+  if (!("attachmentId" in sealed) || !sealed.attachmentId) throw new Error("Flow file was not sealed");
+  const answer = { answers: { correction: { attachmentId: sealed.attachmentId } } };
+  await expect(answerFlowNodeQuestion(db, seeded.runId, receipt.questionId, reviewer.id, answer))
+    .resolves.toMatchObject({ status: 202, receipt: { state: "accepted" } });
+  await stopRuntimeEventConsumers();
+  const previousHost = supervisor;
+  supervisor = await previousHost.restart({ port: previousHost.port });
+  resetRegistrarStateForTests();
+  resetResolverForTests();
+  await localHost({ db, transport: hosts.transport, force: true });
+  const continuation = startFlowContinuationWorker(options);
+  try {
+    await expect(promoteNextPending({
+      db, runFlow: (runId) => runFlow(runId, options),
+      resumeRun: (runId) => runFlow(runId, options),
+    })).resolves.toMatchObject({ promotedRunId: seeded.runId });
+    await expect.poll(async () =>
+      (await db.select().from(nodeAttempts).where(eq(nodeAttempts.id, attempt.id)))[0]?.status,
+      { timeout: 35_000 },
+    ).toBe("Succeeded");
+    const delivered = await commands();
+    expect(delivered).toHaveLength(2);
+    const resumed = delivered.find(({ id }) => id !== originating.id);
+    expect(resumed).toMatchObject({
+      ownerRef: { nodeAttemptId: attempt.id, promptOrdinal: 1 },
+      assignmentEpoch: originating.assignmentEpoch + 1,
+      state: "succeeded",
+    });
+    expect(await answerFlowNodeQuestion(db, seeded.runId, receipt.questionId, reviewer.id, answer))
+      .toMatchObject({ status: 200, receipt: { state: "delivered" } });
+  } finally {
+    await continuation.stop();
+  }
+}, 90_000);
 
 function startDriver(runId: string) {
   return startFixtureProcess("flow-prompt-owner-process.ts", runId);

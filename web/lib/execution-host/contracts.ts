@@ -11,7 +11,7 @@ import type {
   WaitHeadObservation,
   WaitHeadObservationRequest,
 } from "../../../runtime/wait-head";
-import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../../runtime/workspace-change-preview";
 import type {
   CreateSessionInput,
   CreateSessionResult,
@@ -78,6 +78,8 @@ export type ExecutionHostDataPlaneCapabilities = {
   eventStream: boolean;
   asyncPrompt: boolean;
   runtimeObjects: boolean;
+  structuredAskMediaVersion?: 2;
+  structuredAskFileRunners?: string[];
   limits: {
     maxEventBytes: 1_048_576;
     maxObjectBytes: 26_214_400;
@@ -349,6 +351,7 @@ export interface ExecutionHostTransport {
     handle: string,
     query: WorkspaceChangeQuery,
   ): Promise<WorkspaceChangePreview>;
+  getWorkspaceFileMedia?(handle: string, query: WorkspaceFileMediaQuery, signal?: AbortSignal): Promise<Uint8Array>;
   captureWorkspaceAttachment?(
     handle: string,
     input: WorkspaceAttachmentCapture,

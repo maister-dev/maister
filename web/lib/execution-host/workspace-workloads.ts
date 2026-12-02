@@ -2,6 +2,7 @@ import "server-only";
 
 import type {
   WorkspaceInputObject,
+  WorkspaceAnswerFile,
   WorkspaceWorkloadKind,
 } from "../../../runtime/workspace-prepare";
 import type { Db } from "./db";
@@ -41,6 +42,8 @@ export async function reserveWorkspaceWorkload(
     declarationId: string;
     workload: WorkspaceWorkloadKind;
     templateContext?: WorkspaceInputObject;
+    answerFiles?: readonly WorkspaceAnswerFile[];
+    assertAnswerFiles?: (tx: Db) => Promise<void>;
     assertDriver?: (tx: Db) => Promise<void>;
   }>,
 ): Promise<ExecutionCommand> {
@@ -70,6 +73,7 @@ export async function reserveWorkspaceWorkload(
         "Workload requires its current active assignment and Run",
       );
     await assertWorkspaceRunAuthority(tx, input.runId);
+    await input.assertAnswerFiles?.(tx);
     const [owned] = await tx
       .select({
         generation: workspaces.workspaceGeneration,
@@ -147,6 +151,7 @@ export async function reserveWorkspaceWorkload(
       ...(input.templateContext
         ? { templateContext: input.templateContext }
         : {}),
+      ...(input.answerFiles?.length ? { answerFiles: input.answerFiles } : {}),
     };
     const commandId = workspaceWorkloadCommandId(input);
     const [existing] = await tx

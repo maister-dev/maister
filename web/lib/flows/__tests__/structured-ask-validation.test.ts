@@ -101,6 +101,35 @@ it("R1-02 validates a scoped ask with the same Structured Ask declaration used a
   ).toEqual(declaration);
 });
 
+it("validates that only a declared downstream Flow node may consume form answer files", async () => {
+  const { validateGraphManifest } = await import("@/lib/config");
+  const { flowYamlV1Schema } = await import("@/lib/config.schema");
+  const declarationFor = (type: "ai_coding" | "human", engine: string, source: string) =>
+    flowYamlV1Schema.parse({
+      schemaVersion: 1, name: "form-media",
+      compat: { engine_min: engine },
+      nodes: [{
+        id: "intake", type: "form", settings: { form_schema: "./question.json" },
+        transitions: { success: "consumer" },
+      }, {
+        id: "consumer", type,
+        action: type === "ai_coding" ? { prompt: "Inspect the supplied correction" } : {},
+        input: { form_answers: [{ form: source, field: "correction", as: "LAYOUT" }] },
+        transitions: { success: "done" },
+      }],
+    });
+  for (const [type, engine, source, refusal] of [
+    ["ai_coding", "3.16.0", "intake", /compat.engine_min/],
+    ["human", "3.17.0", "intake", /unsupported.*consumer/i],
+    ["ai_coding", "3.17.0", "missing", /predecessor form/],
+  ] as const) {
+    const manifest = declarationFor(type, engine, source);
+    expect(() => validateGraphManifest(manifest, manifest.nodes ?? [], "flow.yaml")).toThrow(refusal);
+  }
+  const manifest = declarationFor("ai_coding", "3.17.0", "intake");
+  expect(() => validateGraphManifest(manifest, manifest.nodes ?? [], "flow.yaml")).not.toThrow();
+});
+
 it("refuses an oversized multibyte Space declaration while retaining its ordinary reply", async () => {
   const { parseSpaceAskReply } =
     await import("@/lib/spaces/structured-ask-contract");

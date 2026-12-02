@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { PassiveMediaType, RasterMediaType as RasterType } from "../../../runtime/passive-media-profile";
+
 import { createHash } from "node:crypto";
 
 import sharp from "sharp";
@@ -8,6 +10,7 @@ import {
   MAX_OBJECT_RESPONSE_BYTES,
   objectDigest,
 } from "../../../runtime/object-integrity";
+import { passiveMediaTypeForPath } from "../../../runtime/passive-media-profile";
 
 import { MaisterError } from "@/lib/errors";
 import { ARTIFACT_PREVIEW_MAX_BYTES } from "@/lib/http/artifact-preview";
@@ -21,9 +24,6 @@ const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const jpegSignature = Buffer.from([255, 216, 255]);
 let decoding = 0;
 
-type RasterType = "image/png" | "image/jpeg";
-type PassiveMediaType =
-  RasterType | "text/plain" | "application/json" | "text/html";
 type ImageRepresentation = Readonly<{
   kind: "image";
   mediaType: RasterType;
@@ -198,25 +198,7 @@ export function passiveMediaProfile(
   name: string,
   bytes: Buffer,
 ): PassiveMediaType | null {
-  const suffix = name.split(".").at(-1)?.toLowerCase();
-  switch (suffix) {
-    case "png":
-      return "image/png";
-    case "jpg":
-    case "jpeg":
-      return "image/jpeg";
-    case "json":
-      return "application/json";
-    case "html":
-    case "htm":
-      return "text/html";
-    case "txt":
-    case "md":
-    case "log":
-      return "text/plain";
-    default:
-      return rasterType(bytes);
-  }
+  return passiveMediaTypeForPath(name) ?? rasterType(bytes);
 }
 
 export function mediaPreviewResponse(

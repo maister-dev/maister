@@ -109,6 +109,7 @@ type DiffState =
       perFile: PreparedFile[];
       truncated: boolean;
       renderUnavailable: boolean;
+      workspaceMedia: boolean;
     };
 
 export type ReviewMutation =
@@ -406,6 +407,7 @@ export default function RunDiff({
           truncated?: boolean;
           renderUnavailableReason?: string | null;
           scopes?: DiffScopeAvailability;
+          workspaceMedia?: boolean;
         };
 
         if (!cancelled) {
@@ -416,6 +418,7 @@ export default function RunDiff({
             perFile: body.perFile ?? [],
             truncated: body.truncated ?? false,
             renderUnavailable: typeof body.renderUnavailableReason === "string",
+            workspaceMedia: body.workspaceMedia === true,
           });
         }
       } catch {
@@ -593,6 +596,7 @@ export default function RunDiff({
       </p>
       <DiffView
         files={state.files}
+        mediaRunId={state.workspaceMedia ? runId : undefined}
         labels={{
           empty: labels.empty,
           bodyUnavailable: labels.bodyUnavailable,

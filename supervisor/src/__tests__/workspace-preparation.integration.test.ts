@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 import { once } from "node:events";
 import {
   chmod,
@@ -50,7 +51,7 @@ const hosts: BootedHost[] = [];
 async function sealInput(
   host: BootedHost,
   owner: WorkspacePrepareReceipt["owner"],
-  kind: "capability_profile" | "capability_instructions",
+  kind: "capability_profile" | "capability_instructions" | "attachment",
   content: string,
   logicalName = kind === "capability_profile" ? "workspace-inputs.json" : "instructions.md",
 ): Promise<{ objectId: string; sha256: string }> {
@@ -234,6 +235,13 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
         workload: "check",
         command: `printf '%s' '{{ task.title }}-{{ env.UNRELATED_MCP_TOKEN ?? "filtered" }}'; : > .template-started`,
         timeoutMs: 5_000,
+      },
+      {
+        id: "read-answer",
+        workload: "check",
+        command: 'test "$(cat "$MAISTER_ANSWER_LAYOUT")" = "sealed correction" && ! (printf bad > "$MAISTER_ANSWER_LAYOUT") && printf "file checked"',
+        timeoutMs: 5_000,
+        answerAliases: ["LAYOUT"],
       },
       {
         id: "timed-check",
@@ -689,6 +697,28 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
     });
   });
   await expect(stat(join(workspace.path, ".template-started"))).rejects.toMatchObject({ code: "ENOENT" });
+  const sealedAnswer = await sealInput(
+    host, prepared.owner, "attachment", "sealed correction",
+    STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+  );
+  for (const alias of ["OTHER", "LAYOUT"] as const) {
+    const id = randomUUID();
+    expect((await addressedRequest(host, `/v1/workspaces/${handle}/commands`, {
+      workspaceProtocol: 1,
+      command: { id, kind: "workspace.run", issuedAt: new Date().toISOString() },
+      owner: prepared.owner,
+      payload: { generation, workload: "check", declarationId: "read-answer",
+        inputGeneration: 1, inputDigest: manifest.sha256, answerFiles: [{ ...sealedAnswer, alias }] },
+    })).status).toBe(202);
+    await vi.waitFor(async () => {
+      const receipt = await addressedRequest(host, `/v1/commands/${id}`);
+      const settled = await receipt.json();
+      if (alias === "OTHER")
+        expect(settled).toMatchObject({ phase: "rejected", refusal: { details: { reason: "tool_not_declared" } } });
+      else
+        expect(settled).toMatchObject({ phase: "completed", result: { exitCode: 0, quiescence: "proved" } });
+    }, { timeout: 10_000 });
+  }
   const longId = randomUUID();
   const runPayload = {
     generation,

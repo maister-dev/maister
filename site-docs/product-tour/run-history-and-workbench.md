@@ -72,6 +72,17 @@ Click **Changes** in the header to jump to the diff. Expand the graph to full
 screen for wide workflows, and press Escape to return to the selected node.
 Long messages in the transcript expand through **Show full message**.
 
+In **Changes** on an addressed Run, choose an image and open **Compare before
+and after**. Both sides use the same workspace revision. You can switch between
+fit and actual size. If the workspace changes during review, refresh the
+changes list and reopen the comparison. In the results panel, open a supported
+published image or HTML artifact to preview it or download the original.
+
+When your instance enables file answers, an agent’s question can show an
+attachment alongside the decision. Open the attachment, select an answer,
+then choose, drop or paste the requested file and submit. Return to the same
+question to check delivery and the retained evidence.
+
 ## Read context usage and compaction
 
 On the Run page or inside the inspector, open the context meter for the

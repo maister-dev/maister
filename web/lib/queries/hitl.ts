@@ -26,6 +26,7 @@ import {
   projectUnresolvedStructuredAsk,
   structuredAskDeclaration,
   structuredAskSchema,
+  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 import pino from "pino";
 
@@ -193,6 +194,7 @@ export interface HitlItem {
   canRetryDelivery?: boolean;
   displayedAskResponse?: { answers: Record<string, unknown> };
   lookupLabels?: Record<string, Record<string, string>>;
+  declarationFingerprint?: string;
   storedResponse: HitlStoredResponse | null;
   answerAttribution?: HitlRequest["answerAttribution"];
   additionalNote?: string;
@@ -474,11 +476,12 @@ export function mapRowsToHitlItems(
 }
 
 /** Browser form data excludes the native question's server-owned execution witnesses. */
-export function projectQuestionForm(kind: string, schema: unknown): unknown {
+export function projectQuestionForm(kind: string, schema: unknown, options?: { includeMedia: true }): unknown {
   const declaration = structuredAskDeclaration(schema);
 
   if (declaration !== undefined) {
-    const parsed = structuredAskSchema.safeParse(declaration);
+    const parsed = (options?.includeMedia ? versionedStructuredAskPublicationSchema : structuredAskSchema)
+      .safeParse(declaration);
 
     return parsed.success ? projectUnresolvedStructuredAsk(parsed.data) : null;
   }

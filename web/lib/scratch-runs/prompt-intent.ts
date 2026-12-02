@@ -12,6 +12,7 @@ import { z } from "zod";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { admitScratchPrompt, scratchPromptOperationKey } from "./prompt-owner";
+import { readScratchQuestionMediaForPrompt } from "./question-media-delivery";
 import { lockScratchRunRows } from "./turn-completion";
 
 import { authorizeScratchAmbientSources } from "@/lib/brain/scratch-ambient-sources";
@@ -273,7 +274,7 @@ async function scratchIntentSender(
 ): Promise<string | null> {
   if (!intent.sourceMessageId) return null;
   const [source] = await tx
-    .select({ senderUserId: runMessages.senderUserId })
+    .select({ senderUserId: runMessages.senderUserId, operationId: runMessages.viaOperationId })
     .from(runMessages)
     .where(
       and(
@@ -287,5 +288,11 @@ async function scratchIntentSender(
     .limit(1);
 
   if (!source) throw new PromptOwnerInvariantError("scratch_intent_source");
+  const { runId, assignmentId, assignmentEpoch } = intent.owner.ref;
+  const attachments = await readScratchQuestionMediaForPrompt(tx, { runId, assignmentId, assignmentEpoch, operationId: source.operationId });
+  for (const attachment of attachments) {
+    if (!intent.payload.contentBlocks?.some((block) => block.type === "runtime_object" && block.objectId === attachment.value))
+      throw new PromptOwnerInvariantError("scratch_intent_source");
+  }
   return source.senderUserId;
 }

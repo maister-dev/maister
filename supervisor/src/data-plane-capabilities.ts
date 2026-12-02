@@ -1,4 +1,8 @@
 import { z } from "zod";
+import { STRUCTURED_ASK_FILE_RUNNER } from "../../runtime/structured-ask-capability";
+
+const qualifiedRunners = z.array(z.string().regex(STRUCTURED_ASK_FILE_RUNNER))
+  .min(1).max(20).refine((runners) => new Set(runners).size === runners.length);
 
 // Additive Stage B discovery starts conservatively. Each feature flips only in
 // the task that exposes its complete durable implementation; `/health` stays
@@ -16,6 +20,8 @@ export const ExecutionHostCapabilitiesSchema = z
     eventStream: z.boolean(),
     asyncPrompt: z.boolean(),
     runtimeObjects: z.boolean(),
+    structuredAskMediaVersion: z.literal(2).optional(),
+    structuredAskFileRunners: qualifiedRunners.optional(),
     limits: z
       .object({
         maxEventBytes: z.literal(
@@ -37,11 +43,17 @@ export type ExecutionHostCapabilities = z.infer<
 >;
 
 export function executionHostCapabilities(): ExecutionHostCapabilities {
+  const configured = process.env.MAISTER_STRUCTURED_ASK_FILE_RUNNERS;
+  const fileRunners = configured
+    ? qualifiedRunners.parse(configured.split(",").map((runner) => runner.trim()))
+    : undefined;
+
   return {
     dataPlaneVersion: EXECUTION_HOST_DATA_PLANE_VERSION,
     eventStream: true,
     asyncPrompt: true,
     runtimeObjects: true,
+    ...(fileRunners ? { structuredAskMediaVersion: 2 as const, structuredAskFileRunners: fileRunners } : {}),
     limits: EXECUTION_HOST_CAPABILITY_LIMITS,
   };
 }

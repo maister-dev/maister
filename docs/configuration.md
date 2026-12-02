@@ -1995,3 +1995,19 @@ Stop sessions using the entry before removing it for a fresh verified install.
 The web process reads `MAISTER_HUMAN_HITL_SESSION_ONLY`. Unset and `false` allow the existing exact Human scope subject to live authorization. `true` requires an authorized browser session for new eligible Human answers. Any other configured value fails startup explicitly. Previously accepted answers still complete through the existing owner. The flag leaves read scopes available.
 
 Set the value in the web process environment or `web/.env.local` for host development. For a separately deployed web container, pass the same variable in the web service environment. The repository's `compose.yml` runs PostgreSQL. Its production overlay configures the supervisor, and the public composition builds the site and documentation. Those services do not consume this variable.
+
+### Structured Ask file delivery
+
+Set `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` on a supervisor to a comma-separated
+list of qualified `adapter:model` pairs. Each pair needs a live receipt from
+the pinned adapter release and model reading a value that occurs only in the
+accepted file. Restart the supervisor after changing the list and check
+`/capabilities` for the exact pairs. The manager binds question creation to
+the registered host and the Run’s actual runner snapshot. An empty value
+advertises the original question grammar.
+
+The filesystem profile retains the object generations on the selected
+supervisor’s persistent runtime volume. Size the volume for published Run
+evidence and staged replies. The initial limits are 8 MiB per reply object,
+32 MiB per responder and 256 MiB per project in active draft bytes. Operator
+maintenance must preserve the runtime-object volume and catalog together.

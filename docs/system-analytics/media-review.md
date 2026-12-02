@@ -81,3 +81,11 @@ the before and after images. A metadata-only list fetches no file body. The
 first open starts the selected read and a later selection cancels it. Check the
 same journey in English and Russian, and distinguish refusal, retryable
 availability and accepted-but-undelivered state.
+## Workbench file representations
+
+Opening a visual change reads the chosen Git sides under one worktree witness.
+The Workbench compares the original base path with the current path on a rename.
+An added or deleted file shows the available side. The manager verifies source
+access and the workspace generation before and after retrieving the file.
+Workspace preview reads do not create a publication. Capturing a copy for later
+review uses the separate explicit publication operation.

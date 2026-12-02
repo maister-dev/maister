@@ -38,7 +38,7 @@ A scoped producer publishes this declaration. The package form uses the inner `s
         {
           "id": "approve", "type": "boolean", "label": "Ship this layout?", "required": true,
           "contextRefs": [{"kind":"hunk","path":"src/checkout.tsx","startLine":41,"endLine":56}],
-          "attachments": [{"kind":"run_attachment","attachmentId":"att_checkout_png"}]
+          "attachments": [{"kind":"run_attachment","attachmentId":"30d520b0-52f8-48de-9682-ae3f6ee56d88"}]
         },
         {"id":"correction","type":"image","label":"Attach a corrected layout","required":false}
       ]
@@ -50,21 +50,20 @@ A scoped producer publishes this declaration. The package form uses the inner `s
 After staging an image, the browser submits the following Run envelope. The native owner stores canonical `response` and the separate note. Omitting `correction` entirely is valid. The same `{attachmentId}` value works for a generic `file` field such as a JSON example.
 
 ```json
-{"response":{"answers":{"approve":false,"correction":{"attachmentId":"att_reply_png"}}},"additionalNote":"Use the wider button."}
+{"response":{"answers":{"approve":false,"correction":{"attachmentId":"4fa455a5-a77c-4aae-a37a-bf33d6b374ee"}}},"additionalNote":"Use the wider button."}
 ```
 
-This authorized Run transcript projection shows the accepted answer while delivery is pending. The proposed `attachmentDetails` map supplies display metadata for readable answers. The native delivery receipt later clears `pendingDelivery`.
+This authorized Run transcript projection shows the accepted answer while delivery is pending. The attachment card fetches display metadata on first open under current authorization. The native delivery receipt later clears `pendingDelivery`.
 
 ```json
 {
   "id":"ask_42", "prompt":"Can we ship the checkout screen?",
-  "schema":{"kind":"structured_ask","version":2,"contextRefs":[{"kind":"task","key":"SHOP-42"}],"sections":[{"title":"Checkout","questions":[{"id":"approve","type":"boolean","label":"Ship this layout?","required":true,"contextRefs":[{"kind":"hunk","path":"src/checkout.tsx","startLine":41,"endLine":56}],"attachments":[{"kind":"run_attachment","attachmentId":"att_checkout_png"}]},{"id":"correction","type":"image","label":"Attach a corrected layout","required":false}]}]},
+  "schema":{"kind":"structured_ask","version":2,"contextRefs":[{"kind":"task","key":"SHOP-42"}],"sections":[{"title":"Checkout","questions":[{"id":"approve","type":"boolean","label":"Ship this layout?","required":true,"contextRefs":[{"kind":"hunk","path":"src/checkout.tsx","startLine":41,"endLine":56}],"attachments":[{"kind":"run_attachment","attachmentId":"30d520b0-52f8-48de-9682-ae3f6ee56d88"}]},{"id":"correction","type":"image","label":"Attach a corrected layout","required":false}]}]},
   "closed":false, "pendingDelivery":true,
   "answer":{
-    "response":{"answers":{"approve":false,"correction":{"attachmentId":"att_reply_png"}}},
+    "response":{"answers":{"approve":false,"correction":{"attachmentId":"4fa455a5-a77c-4aae-a37a-bf33d6b374ee"}}},
     "note":"Use the wider button.",
-    "attribution":{"version":1,"answeredVia":"session","ownerUserId":"user_17"},
-    "attachmentDetails":{"correction":{"name":"checkout-corrected.png","mediaType":"image/png","sizeBytes":73108}}
+    "attribution":{"version":1,"answeredVia":"session","ownerUserId":"user_17"}
   }
 }
 ```
@@ -145,6 +144,44 @@ Run and requires it to have succeeded. The named output must have one available
 publication from that attempt. The saved declaration contains its immutable
 attachment ID. Missing, ambiguous, or stale output refuses the form. An unused
 placeholder binding is invalid. Scoped questions supply the immutable ID directly.
+
+### Flow upload authority
+
+A direct Flow question admits a browser draft while its exact native attempt is
+waiting for an answer. The current execution assignment may be active while
+sibling nodes run or checkpointed while the Run is parked. For a parked Run,
+the assignment must still be the Run's latest epoch and must name the host
+that acknowledged the checkpoint. This authority permits only reserve and
+upload commands for that current staged object and its declared size and digest.
+A concurrent claim, replacement or newer epoch closes this write authority.
+
+A package form admits a draft through the current form attempt and its native
+human assignment. The responder must be eligible for the human assignment
+and retain project write access. Both paths associate the sealed generation
+with the accepted answer in the native answer transaction.
+
+### Package form recipients
+
+`input.form_answers` declares at most eight bindings on a downstream
+`ai_coding`, `judge`, `orchestrator`, addressed `cli` or addressed `check`
+node. Each binding supplies `form` (a predecessor form node ID), `field`
+(a v2 file or image field ID), and `as` (a unique uppercase identifier of up
+to 32 characters). The package loader requires the 3.17.0 engine floor and
+rejects unsupported recipients, unknown or non-predecessor forms and duplicate
+aliases. Runtime resolution validates the exact retained form attempt and field
+against its saved declaration. An omitted optional answer resolves to no
+resource. Missing evidence for a supplied answer stops the consumer.
+
+The form output retains the native `{attachmentId}` value. When a declared
+consumer starts, the manager verifies current source authority and stages a
+copy on the consumer's exact active assignment. For an agent the alias labels
+its ACP file resource. An addressed workload receives its private read-only
+path as `MAISTER_ANSWER_<alias>`. The path is computed by the supervisor from
+the immutable resource witness. It does not enter Flow variables or command
+templates. A retry reuses the same materialized identity for the same recipient
+attempt and epoch. A reworked form or new recipient attempt resolves its own
+current source and receives a different materialization. Legacy manager-owned
+workloads refuse the declaration before executing.
 
 ### Native version negotiation
 

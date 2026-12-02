@@ -170,7 +170,7 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter maister-web exec playwright install --with-deps chromium
+      - run: pnpm --filter maister-web exec playwright install --with-deps chromium firefox
       - name: Catalog adoption, project persona and Librarian keyboard acceptance
         run: >-
           pnpm --filter maister-web test:e2e --project=authed
@@ -180,6 +180,12 @@ jobs:
           --grep 'E2E-CAT-02|E2E-CAP-05|E2E-ASK-02-KEYBOARD'
       - name: Scoped package delivery and Inbox continuation
         run: pnpm --filter maister-web test:e2e:studio-catalog
+      - name: Structured Ask Run and Inbox compatibility
+        run: pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts
+      - name: Static artifact review in Chromium and Firefox
+        run: >-
+          pnpm --filter maister-web test:e2e --config playwright.product.config.ts
+          e2e/product-artifact-review.spec.ts --workers=1
 
   execution-data-plane:
     name: A/B web (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/2)

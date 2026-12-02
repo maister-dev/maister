@@ -18,7 +18,11 @@ import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-bindi
 import { generateToken } from "@/lib/tokens/secret";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 
-export async function scratchQuestionFacade(db: Db, client: BoundClient) {
+export async function scratchQuestionFacade(
+  db: Db,
+  client: BoundClient,
+  runner: { adapter: string; model: string } | null,
+) {
   const { runId, id: assignmentId, epoch } = client.assignment;
   const credential = generateToken();
   const facade = await agentFacadeMcpServerForRun(
@@ -78,7 +82,7 @@ export async function scratchQuestionFacade(db: Db, client: BoundClient) {
       expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
     });
 
-    return { version: await readMediaQuestionVersion(tx, assignment.id) };
+    return { version: await readMediaQuestionVersion(tx, assignment.id, runner) };
   });
 
   return valid

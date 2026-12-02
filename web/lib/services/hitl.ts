@@ -48,6 +48,7 @@ import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
+import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
 import {
   canonicalStructuredAskResponse,
   structuredAskDeclaration,
@@ -3878,6 +3879,7 @@ async function handleFormHumanResponse(
         lockedHitl.schema,
         rawResponse,
       );
+    if (answerAttribution) await claimStructuredAskMedia(tx, lockedHitl, answerAttribution, rawResponse);
     if (
       answerAttribution?.answeredVia === "personal_token" &&
       isReviewSchema(lockedHitl.schema)

@@ -17,6 +17,8 @@ import {
   WORKSPACE_SYNC_CONFLICT_MAX_PATHS,
   WORKSPACE_SYNC_CONFLICT_MAX_PATH_LENGTH,
   WORKSPACE_WORKLOAD_KINDS,
+  WORKSPACE_ANSWER_ALIAS,
+  WORKSPACE_MAX_ANSWER_FILES,
   type WorkspaceCancelTarget,
   type WorkspaceAssignmentOwner,
   type WorkspaceGenerationTarget,
@@ -378,6 +380,11 @@ export const WorkspaceWorkloadPayloadSchema = z
     inputGeneration: generation,
     inputDigest: digest,
     templateContext: z.object({ objectId: z.string().uuid(), sha256: digest }).strict().optional(),
+    answerFiles: z.array(z.strictObject({
+      alias: z.string().regex(WORKSPACE_ANSWER_ALIAS),
+      objectId: z.string().uuid(),
+      sha256: digest,
+    })).min(1).max(WORKSPACE_MAX_ANSWER_FILES).optional(),
   })
   .strict();
 export const WorkspaceCancelWorkloadPayloadSchema = z

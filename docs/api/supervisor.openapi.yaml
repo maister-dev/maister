@@ -3497,11 +3497,34 @@ paths:
         "400": { description: Invalid workspace selector. }
         "404": { description: Workspace generation is unavailable. }
         "409": { description: The retained source changed or exceeded the inventory limit. }
+  /v1/workspaces/{id}/file-content:
+    get:
+      operationId: stageCGetWorkspaceFileMedia
+      summary: Read bounded exact worktree media bytes
+      description: Read a literal base or worktree path from the addressed workspace generation and source witness. Returns a bounded binary transfer with digest headers and performs no publication.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: header, name: X-Maister-Execution-Host-Key, required: true, schema: { type: string } }
+        - { in: query, name: generation, required: true, schema: { type: integer, minimum: 1 } }
+        - { in: query, name: base, required: true, schema: { type: string } }
+        - { in: query, name: sourceWitness, required: true, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+        - { in: query, name: path, required: true, schema: { type: string, minLength: 1, maxLength: 4096 } }
+        - { in: query, name: side, required: true, schema: { type: string, enum: [base, worktree] } }
+      responses:
+        "200":
+          description: Exact bytes with Content-Digest, Repr-Digest and identity ETag.
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "400": { description: Invalid selector. }
+        "404": { description: The selected file side is unavailable. }
+        "409": { description: The workspace generation or the witness is stale. }
+        "410": { description: The workspace is no longer retained. }
+        "415": { description: The file exceeds the bounded transport profile. }
   /v1/workspaces/{id}/change-preview:
     get:
       operationId: stageCGetWorkspaceChangePreview
       summary: Read file inventory or bounded UTF-8 from an addressed workspace
-      description: The addressed owner and generation must match. Exact base and source witness select the workspace tree. Literal mode requires a path and source witness and also opens unchanged regular files. Preview witnesses are distinct from the strong review fingerprint.
+      description: The addressed owner and generation must match. Exact base and source witness select the workspace tree. Literal mode requires a path and source witness and also opens unchanged regular files. Changes mode with a path selects one inventory row without reading its bytes. Preview witnesses are distinct from the strong review fingerprint.
       parameters:
         - name: id
           in: path
@@ -5835,6 +5858,14 @@ components:
         eventStream: { type: boolean }
         asyncPrompt: { type: boolean }
         runtimeObjects: { type: boolean }
+        structuredAskMediaVersion: { type: integer, enum: [2] }
+        structuredAskFileRunners:
+          description: Operator-qualified ACP adapter and model pairs for Structured Ask file resources.
+          type: array
+          minItems: 1
+          maxItems: 20
+          uniqueItems: true
+          items: { type: string, pattern: '^(?:claude|codex|gemini|opencode|mimo):[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$' }
         limits:
           type: object
           additionalProperties: false
@@ -5976,6 +6007,7 @@ components:
         - unknown_workspace
         - workspace_released
         - stale_source
+        - stale_witness
         - resource_unavailable
         - changed_file_deleted
         - unsupported_representation
@@ -6049,6 +6081,7 @@ components:
         - runtime_object_too_large
         - runtime_object_delete_failed
         - command_invariant_conflict
+        - command_digest_mismatch
         - command_in_progress
         - import_admission_disabled
         - import_admission_revoked

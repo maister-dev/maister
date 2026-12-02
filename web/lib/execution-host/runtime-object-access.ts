@@ -3,6 +3,7 @@ import "server-only";
 import type { RuntimeObjectWithRun } from "@/lib/execution-host/runtime-objects";
 
 import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { requireProjectAction } from "@/lib/authz";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
@@ -22,6 +23,7 @@ function assertNativeObjectVisibility(loaded: RuntimeObjectWithRun, userId: stri
   if (loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
     throw runtimeObjectNotFound();
   }
+  if (loaded.object.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) throw runtimeObjectNotFound();
   if (
     loaded.runKind === "scratch" &&
     loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME &&

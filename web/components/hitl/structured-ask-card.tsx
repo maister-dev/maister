@@ -3,8 +3,9 @@
 import type { FormEvent, ReactElement } from "react";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 import type {
-  StructuredAsk,
   StructuredAskQuestion,
+  VersionedStructuredAsk,
+  VersionedStructuredAskQuestion,
 } from "@/lib/structured-ask";
 import type { StructuredAskLookup } from "./structured-ask-fields";
 
@@ -20,6 +21,8 @@ import { useTranslations } from "next-intl";
 import { z } from "zod";
 
 import { StructuredAskField } from "./structured-ask-fields";
+import { StructuredAskUploadField } from "./structured-ask-upload-field";
+import { RunMediaCard } from "./run-media-card";
 
 import {
   STRUCTURED_ASK_DRAFT_EVENT as DRAFT_EVENT,
@@ -55,12 +58,15 @@ export class StructuredAskSubmissionError extends Error {
 }
 
 type Props = Readonly<{
-  schema: StructuredAsk;
+  schema: VersionedStructuredAsk;
+  declarationFingerprint?: string;
   title?: string;
   userId: string;
   requestKey: string;
   runId?: string;
   answer?: StructuredAskAnswer | null;
+  awaitingDelivery?: boolean;
+  uploadRefresh?: number;
   closed?: boolean;
   submit?: (payload: StructuredAnswerPayload) => Promise<void>;
   lookup?: StructuredAskLookup;
@@ -74,7 +80,7 @@ const draftShape = z.strictObject({
 
 type Draft = z.infer<typeof draftShape>;
 
-function formKey(schema: StructuredAsk): string {
+function formKey(schema: VersionedStructuredAsk): string {
   let hash = 2166136261;
 
   for (const character of JSON.stringify(schema)) {
@@ -122,7 +128,8 @@ function listenDrafts(notify: () => void): () => void {
 }
 const emptyStorage = () => "";
 
-function suggestedAnswer(question: StructuredAskQuestion): unknown {
+function suggestedAnswer(question: VersionedStructuredAskQuestion): unknown {
+  if (question.type === "file" || question.type === "image") return undefined;
   if (question.recommended !== undefined) return question.recommended;
   if (question.type === "single_select" || question.type === "multi_select") {
     const recommended = question.options
@@ -137,7 +144,7 @@ function suggestedAnswer(question: StructuredAskQuestion): unknown {
 }
 
 function answerText(
-  field: StructuredAskQuestion,
+  field: VersionedStructuredAskQuestion,
   value: unknown,
   labels: { yes: string; no: string; unavailable: string },
   resolved?: Record<string, string>,
@@ -187,7 +194,7 @@ function AskContext({
   runId,
   requestKey,
 }: {
-  refs: StructuredAsk["contextRefs"];
+  refs: VersionedStructuredAsk["contextRefs"];
   runId?: string;
   requestKey: string;
 }): ReactElement | null {
@@ -231,6 +238,7 @@ function AskContext({
                           endLine: String(ref.endLine),
                         }
                       : {}),
+                    ...(ref.kind === "workspace_file" ? { representation: "file" } : {}),
                   })
                 : null;
 
@@ -253,15 +261,36 @@ function AskContext({
   );
 }
 
+function FieldContext({ field, requestKey, runId }: {
+  field: VersionedStructuredAskQuestion;
+  requestKey: string;
+  runId?: string;
+}): ReactElement | null {
+  const t = useTranslations("structuredAsk");
+  if (!("contextRefs" in field) && !("attachments" in field)) return null;
+
+  return (
+    <>
+      {"contextRefs" in field ? <AskContext refs={field.contextRefs} requestKey={requestKey} runId={runId} /> : null}
+      {"attachments" in field && runId ? field.attachments?.map((item) => item.kind === "run_attachment"
+        ? <RunMediaCard runId={runId} attachmentId={item.attachmentId} key={item.attachmentId} />
+        : <Link className="text-sm text-accent underline" key={item.revisionId}
+          href={`/product/shared/${encodeURIComponent(runId)}?artifact=${encodeURIComponent(item.revisionId)}`}>{t("openMedia")}</Link>) : null}
+    </>
+  );
+}
+
 export function AnsweredAsk({
   title,
   schema,
   answer,
+  awaitingDelivery,
   runId,
   requestKey,
 }: {
   title: string;
-  schema: StructuredAsk;
+  schema: VersionedStructuredAsk;
+  awaitingDelivery?: boolean;
   answer: Omit<StructuredAskAnswer, "attribution"> & {
     attribution?: (
       Pick<HumanAnswerAttribution, "answeredVia" | "ownerUserId"> & {
@@ -283,7 +312,7 @@ export function AnsweredAsk({
       : {};
   const labels = { yes: t("yes"), no: t("no"), unavailable: t("unavailable") };
   const preview = schema.sections
-    .flatMap(({ questions }) => questions)
+    .flatMap<VersionedStructuredAskQuestion>(({ questions }) => questions)
     .filter(({ id }) => Object.hasOwn(values, id))
     .slice(0, 2)
     .map((field) =>
@@ -304,7 +333,7 @@ export function AnsweredAsk({
     >
       <summary className="cursor-pointer font-medium text-ink">
         {title}
-        <span className="ml-2 text-sm text-mute">{t("answered")}</span>
+        <span className="ml-2 text-sm text-mute">{t(awaitingDelivery ? "pendingDelivery" : "answered")}</span>
         {answer.attribution?.answeredVia === "personal_token" ? (
           <span
             className="ml-2 inline-block rounded border border-line px-2 text-sm text-ink-2"
@@ -336,17 +365,26 @@ export function AnsweredAsk({
         {schema.sections.map((section, index) => (
           <dl key={index} className="grid gap-2 text-sm">
             {section.questions
-              .filter(({ id }) => Object.hasOwn(values, id))
+              .filter((field) => Object.hasOwn(values, field.id) ||
+                ("contextRefs" in field && !!field.contextRefs?.length) ||
+                ("attachments" in field && !!field.attachments?.length))
               .map((field) => (
                 <div key={field.id}>
                   <dt className="font-medium text-ink">{field.label}</dt>
-                  <dd className="whitespace-pre-wrap text-ink-2">
-                    {answerText(
+                  <dd className="grid gap-2 whitespace-pre-wrap text-ink-2">
+                    <FieldContext field={field} requestKey={requestKey} runId={runId} />
+                    {Object.hasOwn(values, field.id) ? (
+                      <>
+                    {(field.type === "file" || field.type === "image") && runId && attachmentIdOf(values[field.id])
+                      ? <RunMediaCard runId={runId} attachmentId={attachmentIdOf(values[field.id])!} />
+                      : answerText(
                       field,
                       values[field.id],
                       labels,
                       answer.lookupLabels?.[field.id],
                     )}
+                      </>
+                    ) : null}
                   </dd>
                 </div>
               ))}
@@ -362,13 +400,21 @@ export function AnsweredAsk({
   );
 }
 
+function attachmentIdOf(value: unknown): string | undefined {
+  return value && typeof value === "object" && "attachmentId" in value && typeof value.attachmentId === "string"
+    ? value.attachmentId : undefined;
+}
+
 export function StructuredAskCard({
   schema,
+  declarationFingerprint,
   title,
   userId,
   requestKey,
   runId,
   answer,
+  awaitingDelivery,
+  uploadRefresh,
   closed,
   submit,
   lookup,
@@ -380,7 +426,9 @@ export function StructuredAskCard({
     encodeURIComponent(userId) +
     "." +
     encodeURIComponent(requestKey);
-  const fingerprint = `v2:${formKey(projectUnresolvedStructuredAsk(schema))}`;
+  const fingerprint = schema.version === 1
+    ? `v2:${formKey(projectUnresolvedStructuredAsk(schema))}`
+    : `media:${declarationFingerprint ?? requestKey}`;
   const snapshot = useSyncExternalStore(
     listenDrafts,
     useCallback(() => readStorage(storageKey), [storageKey]),
@@ -395,6 +443,7 @@ export function StructuredAskCard({
     answer: StructuredAskAnswer;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState("");
   const [unavailableKey, setUnavailableKey] = useState<string | null>(null);
   const isClosed = closed || unavailableKey === storageKey;
@@ -446,7 +495,7 @@ export function StructuredAskCard({
   };
   const recommendations = (): void => {
     const values = schema.sections
-      .flatMap((section) => section.questions)
+      .flatMap<VersionedStructuredAskQuestion>((section) => section.questions)
       .filter(({ id }) => !draft.touched.includes(id))
       .map((field) => [field.id, suggestedAnswer(field)] as const)
       .filter(([, value]) => value !== undefined);
@@ -460,7 +509,7 @@ export function StructuredAskCard({
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> => {
     event.preventDefault();
-    if (!submit || busy || accepted || isClosed) return;
+    if (!submit || busy || pendingUploads.size > 0 || accepted || isClosed) return;
     const response = { answers: draft.answers };
     const validated = validateStructuredAskResponse(schema, response);
     const note = structuredAskNoteSchema.safeParse(draft.note);
@@ -503,6 +552,7 @@ export function StructuredAskCard({
     return (
       <AnsweredAsk
         answer={accepted}
+        awaitingDelivery={awaitingDelivery}
         requestKey={requestKey}
         runId={runId}
         schema={schema}
@@ -534,14 +584,25 @@ export function StructuredAskCard({
               <p className="text-sm text-mute">{section.description}</p>
             ) : null}
             {section.questions.map((question) => (
-              <StructuredAskField
-                key={storageKey + ":" + question.id}
-                disabled={busy || isClosed || !submit}
-                lookup={lookup}
-                question={question}
-                value={draft.answers[question.id]}
-                onChange={(value) => change(question.id, value)}
-              />
+              <div key={`${storageKey}:${question.id}`} className="grid min-w-0 gap-2">
+                <FieldContext field={question} requestKey={requestKey} runId={runId} />
+                {question.type === "file" || question.type === "image" ? (runId ? (
+                  <StructuredAskUploadField label={question.label} image={question.type === "image"} required={question.required === true}
+                    disabled={busy || isClosed || !submit}
+                    url={`/api/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(requestKey)}/fields/${encodeURIComponent(question.id)}/uploads`}
+                    refreshVersion={uploadRefresh}
+                    onAnswer={(value) => change(question.id, value)} onPending={(pending) => setPendingUploads((previous) => {
+                      const next = new Set(previous);
+                      if (pending) next.add(question.id);
+                      else next.delete(question.id);
+
+                      return next;
+                    })} />
+                ) : null) : (
+                  <StructuredAskField disabled={busy || isClosed || !submit} lookup={lookup}
+                    question={question as StructuredAskQuestion} value={draft.answers[question.id]} onChange={(value) => change(question.id, value)} />
+                )}
+              </div>
             ))}
           </section>
         ))}
@@ -561,7 +622,7 @@ export function StructuredAskCard({
             >
               {t("acceptRecommendations")}
             </Button>
-            <Button isPending={busy} size="sm" type="submit" variant="primary">
+            <Button isPending={busy} disabled={pendingUploads.size > 0} size="sm" type="submit" variant="primary">
               {t("submit")}
             </Button>
           </div>

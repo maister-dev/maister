@@ -501,7 +501,7 @@ const mediaQuestionSchema = z.discriminatedUnion("type", [
     question.extend(mediaFieldEvidence),
   ),
 ]);
-const v2Declaration = z.strictObject({
+export const mediaStructuredAskDeclarationSchema = z.strictObject({
   kind: z.literal("structured_ask"),
   version: z.literal(2),
   sections: z
@@ -520,7 +520,7 @@ const v2Declaration = z.strictObject({
 const attachmentAnswerSchema = z.strictObject({ attachmentId: valueId });
 type VersionedQuestion = AskQuestion | z.infer<typeof mediaQuestionSchema>;
 
-export type MediaStructuredAsk = z.infer<typeof v2Declaration>;
+export type MediaStructuredAsk = z.infer<typeof mediaStructuredAskDeclarationSchema>;
 type VersionedDeclaration = z.infer<typeof v1Declaration> | MediaStructuredAsk;
 
 function refineDeclaration(
@@ -611,7 +611,7 @@ function checkHunks(
 
 export const structuredAskSchema = v1Declaration.superRefine(refineDeclaration);
 const versionedStructuredAskSchema = z
-  .discriminatedUnion("version", [v1Declaration, v2Declaration])
+  .discriminatedUnion("version", [v1Declaration, mediaStructuredAskDeclarationSchema])
   .superRefine(refineDeclaration);
 
 /** Package authoring validation can inspect v2 before an execution host advertises it. */
@@ -665,9 +665,23 @@ export function structuredAskDeclaration(schema: unknown): unknown {
 }
 
 /** Projection before an owner has confirmed any referenced record or catalog value. */
-export function projectUnresolvedStructuredAsk(
-  form: StructuredAsk,
-): StructuredAsk {
+export function projectUnresolvedStructuredAsk(form: StructuredAsk): StructuredAsk;
+export function projectUnresolvedStructuredAsk(form: VersionedStructuredAsk): VersionedStructuredAsk;
+export function projectUnresolvedStructuredAsk(form: VersionedStructuredAsk): VersionedStructuredAsk {
+  if (form.version === 2) {
+    const { contextRefs: _contextRefs, ...definition } = form;
+
+    return { ...definition, sections: form.sections.map((section) => ({
+      ...section,
+      questions: section.questions.map((question) => {
+        const { contextRefs: _refs, attachments: _attachments, ...unresolved } = question;
+        if (unresolved.type !== "lookup" || unresolved.source.kind !== "server") return unresolved;
+        const { defaultValue: _default, recommended: _recommended, ...visible } = unresolved;
+
+        return visible;
+      }),
+    })) };
+  }
   const { contextRefs: _contextRefs, ...definition } = form;
 
   return {
@@ -691,7 +705,7 @@ export function projectUnresolvedStructuredAsk(
 
 /** Omit directory IDs until this particular reader's source access is checked. */
 export function publicStructuredAskAnswers(
-  form: StructuredAsk,
+  form: VersionedStructuredAsk,
   response: unknown,
 ) {
   const raw =
@@ -702,10 +716,11 @@ export function publicStructuredAskAnswers(
   if (!raw?.success) return null;
   const hidden = new Set(
     form.sections
-      .flatMap(({ questions }) => questions)
+      .flatMap<VersionedStructuredAskQuestion>(({ questions }) => questions)
       .filter(
         (question) =>
-          question.type === "lookup" && question.source.kind === "server",
+          question.type === "file" || question.type === "image" ||
+          (question.type === "lookup" && question.source.kind === "server"),
       )
       .map(({ id }) => id),
   );

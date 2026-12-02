@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
-import { structuredAskSchema } from "@/lib/structured-ask";
+import { structuredAskSchema, versionedStructuredAskPublicationSchema } from "@/lib/structured-ask";
 
 vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 
@@ -123,6 +123,39 @@ it("R1-10 keeps intentional edits across mounts, fills untouched recommendations
     expect(host.querySelector("details[open]")).toBeNull();
     expect(host.textContent).toContain("viaToken");
     expect(host.textContent).toContain("A real note");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
+it("a media declaration retains its answer draft when its projected context changes", async () => {
+  const { StructuredAskCard } = await import("../structured-ask-card");
+  const render = (withContext: boolean) => versionedStructuredAskPublicationSchema.parse({
+    kind: "structured_ask",
+    version: 2,
+    sections: [{
+      title: "Review",
+      questions: [{
+        id: "approve", label: "Approve?", type: "boolean", required: true,
+        ...(withContext ? { contextRefs: [{ kind: "task", key: "SHOP-42" }] } : {}),
+      }],
+    }],
+  });
+  const submit = vi.fn(async () => undefined);
+  const common = { userId: "owner", requestKey: "r3-draft", declarationFingerprint: "immutable-r3-declaration", submit };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(StructuredAskCard, { ...common, schema: render(true) })));
+    expect(host.querySelector('a[href="/work/tasks/by-key/SHOP-42"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="structured-ask-approve-no"]')?.click());
+    await act(async () => root.render(createElement(StructuredAskCard, { ...common, schema: render(false) })));
+    expect(host.querySelector('a[href="/work/tasks/by-key/SHOP-42"]')).toBeNull();
+    await act(async () => host.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ answers: { approve: false } });
   } finally {
     await act(async () => root.unmount());
     host.remove();

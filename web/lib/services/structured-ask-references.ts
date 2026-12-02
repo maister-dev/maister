@@ -15,6 +15,7 @@ import {
 } from "@/lib/brain/knowledge-run-disclosure";
 import { readKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { parseDiffLineIndex } from "@/lib/diff/line-index";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { knowledgeRevisionSchema } from "@/lib/brain/knowledge-types";
 import {
   artifactInstances,
@@ -27,6 +28,7 @@ import {
   scratchRuns,
   tasks,
 } from "@/lib/db/schema";
+import { contentDigest } from "@/lib/evaluations/digest";
 import {
   lockProjectReadGrant,
   lockProjectRepositoryReadGrant,
@@ -42,6 +44,7 @@ import {
 import {
   projectUnresolvedStructuredAsk,
   structuredAskDeclaration,
+  structuredAskResponseSchema,
   versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
@@ -169,12 +172,17 @@ export async function readPinnedStructuredAskContext(
     .select({
       schema: hitlRequests.schema,
       projectId: runs.projectId,
+      kind: runs.runKind,
+      scratchOwner: scratchRuns.createdByUserId,
     })
     .from(hitlRequests)
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
+    .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
     .where(and(eq(hitlRequests.id, requestId), eq(runs.id, runId)));
 
   if (!row?.projectId) return null;
+  if (row.kind === "scratch" && row.scratchOwner !== userId)
+    throw new MaisterError("UNAUTHORIZED", "Question context is unavailable");
   await requireProjectActionForUser(userId, row.projectId, "readRepoFiles");
   const principal = { kind: "user" as const, userId };
 
@@ -214,6 +222,7 @@ export async function readPinnedStructuredAskContext(
   const patch = await read?.(ref);
 
   if (patch == null) return null;
+  await requireProjectActionForUser(userId, row.projectId, "readRepoFiles");
   await assertRunKnowledgeDisclosure(db, principal, runId);
 
   return { ref, patch };
@@ -501,10 +510,29 @@ export async function projectSessionRunStructuredAsk(
     const [native] = await db.select({ kind: runs.runKind, scratchOwner: scratchRuns.createdByUserId })
       .from(runs).leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id)).where(eq(runs.id, scope.runId));
     if (!native || (native.kind === "scratch" && native.scratchOwner !== userId)) return undefined;
+    const schema = await projectSessionMediaDefinition(db, userId, scope, storedSchema, form.data);
+    const answer = await projectStructuredAskAnswer(db, reader, owner, form.data, response);
+    if (answer) {
+      const raw = structuredAskResponseSchema.safeParse(response);
+      const { readPublishedRunMedia } = await import("./workspace-media");
+      for (const field of schema.sections.flatMap(({ questions }) => questions)) {
+        if (field.type !== "file" && field.type !== "image") continue;
+        const value = raw.success ? raw.data.answers[field.id] : undefined;
+        if (!value || typeof value !== "object" || !("attachmentId" in value) || typeof value.attachmentId !== "string") continue;
+        try {
+          await readPublishedRunMedia(db, { runId: scope.runId, userId, attachmentId: value.attachmentId });
+          answer.response.answers[field.id] = { attachmentId: value.attachmentId };
+        } catch (error) {
+          if (!isMaisterError(error) || (error.details?.reason !== "resource_unavailable" && !isRunKnowledgeUnavailable(error))) throw error;
+        }
+      }
+    }
+
     return {
-      schema: await projectSessionMediaDefinition(db, userId, scope, storedSchema, form.data),
-      displayedAskResponse: undefined,
-      lookupLabels: undefined,
+      schema,
+      declarationFingerprint: contentDigest(projectUnresolvedStructuredAsk(form.data)),
+      displayedAskResponse: answer?.response,
+      lookupLabels: answer?.lookupLabels,
     };
   }
   const principal = { kind: "user" as const, userId };
@@ -530,6 +558,7 @@ export async function projectSessionRunStructuredAsk(
 
   return {
     schema,
+    declarationFingerprint: undefined,
     ...(answer && {
       displayedAskResponse: answer.response,
       lookupLabels: answer.lookupLabels,

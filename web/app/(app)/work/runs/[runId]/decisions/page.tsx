@@ -48,7 +48,12 @@ export default async function ProjectRunDecisionsPage({
   });
   const projectId = run.projectId;
 
-  if (!projectId || !canReadTranscript) notFound();
+  if (
+    !projectId ||
+    !canReadTranscript ||
+    (run.runKind === "scratch" && run.createdByUserId !== user.id)
+  )
+    notFound();
 
   const cursor = parseBrowserPageCursor(query.cursor);
   const [page, t, tAsk, tRun] = await Promise.all([
@@ -108,6 +113,9 @@ export default async function ProjectRunDecisionsPage({
                 </div>
                 {item.kind === "structured_ask" ? (
                   <AnsweredAsk
+                    awaitingDelivery={
+                      item.schema.version === 2 && item.closedAt === null
+                    }
                     answer={{
                       response: item.response,
                       note: item.note,

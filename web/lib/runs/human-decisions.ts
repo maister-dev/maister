@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
-import type { StructuredAsk } from "@/lib/structured-ask";
+import type { VersionedStructuredAsk } from "@/lib/structured-ask";
 
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 
@@ -30,7 +30,7 @@ type RunHumanDecision = RecordedDecision &
   (
     | {
         kind: "structured_ask";
-        schema: StructuredAsk;
+        schema: VersionedStructuredAsk;
         response: { answers: Record<string, unknown> };
         lookupLabels: Record<string, Record<string, string>> | undefined;
       }

@@ -1061,7 +1061,7 @@ describe("fair runtime object retention (AT-14)", () => {
   );
 
   it("IT-MP-04 holds an active staged generation and releases the hold after expiry", async () => {
-    const { runId, client, fake } = await runWithHost();
+    const { runId, client, fake, hosts } = await runWithHost("Running");
     const requestId = randomUUID();
     const responderId = randomUUID();
     const uploadId = randomUUID();
@@ -1111,8 +1111,7 @@ describe("fair runtime object retention (AT-14)", () => {
       kind: "attachment",
       logicalName: "reply.json",
       mimeType: "application/json",
-      retentionClass: "ephemeral",
-      expiresAt: "2026-09-04T11:59:00.000Z",
+      retentionClass: "run",
     });
 
     const target = { objectId: publication.reservedObjectId, generation: 1 };
@@ -1126,7 +1125,7 @@ describe("fair runtime object retention (AT-14)", () => {
       .set({ expiresAt: new Date("2000-01-01T00:00:00.000Z") })
       .where(eq(fullSchema.hitlMediaUploads.id, uploadId));
 
-    await client.deleteRuntimeObject(target);
+    await sweepExpiredRuntimeObjects({ db: fairDb, hosts, now, limit: 1000 });
     expect((await stateOf(target.objectId)).state).toBe("deleted");
     expect(fake.callsOf("deleteRuntimeObject")).toHaveLength(1);
   });

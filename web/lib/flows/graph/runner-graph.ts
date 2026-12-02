@@ -208,7 +208,7 @@ import {
   readHitlFormSchemaDoc,
   validateFormSchemaVersion,
 } from "@/lib/config";
-import { bindFormAuthorMedia } from "@/lib/services/structured-ask-media";
+import { assertMediaQuestionAssignment, bindFormAuthorMedia } from "@/lib/services/structured-ask-media";
 import { isMediaStructuredAsk, storeHumanAskForm } from "@/lib/services/agent-question-contract";
 import { semverGte } from "@/lib/flows/engine-version";
 import {
@@ -1455,6 +1455,11 @@ export async function runFormCollect(
       ? await bindFormAuthorMedia(ctx.db, loaded.run.id, document, settings.form_attachment_bindings ?? {})
       : document,
   );
+  if (v2) {
+    if (!ctx.nodeAttemptId || !loaded.run.projectId || loaded.run.companyId)
+      throw new MaisterError("CONFIG", "Structured Ask v2 requires its project form attempt");
+    schema.formNodeAttemptId = ctx.nodeAttemptId;
+  }
 
   const prompt = `Awaiting form input for "${node.id}"`;
   const needsInputPath = path.join(dir, "needs-input.json");
@@ -1472,6 +1477,11 @@ export async function runFormCollect(
   const criticality = settings.criticality ?? null;
 
   const persistHitlRequestAndAssignment = async (tx: Db): Promise<void> => {
+    if (v2) {
+      const [run] = await tx.select({ assignmentId: runs.executionAssignmentId })
+        .from(runs).where(eq(runs.id, loaded.run.id)).for("no key update");
+      await assertMediaQuestionAssignment(tx, run?.assignmentId ?? null);
+    }
     await createHitlRequest(
       tx,
       {
@@ -1693,10 +1703,14 @@ async function executeNodeAction(
     case "cli":
     case "check": {
       const project = requireRepositoryFlowRun(loaded);
+      const bindings = def.input?.form_answers;
+      if (bindings && ctx.worktreePath)
+        throw new MaisterError("CONFIG", "Form answer files require a configured addressed workload host");
       return runCliStep(
         { id: node.id, type: "cli", command: def.action.command },
         {
           ...common,
+          ...(bindings ? { formAnswers: { attemptId: ctx.nodeAttemptId, bindings } } : {}),
           ...(ctx.worktreePath
             ? {
                 worktreePath: ctx.worktreePath,
@@ -1874,6 +1888,7 @@ async function executeNodeAction(
             ...common,
             worktreePath: ctx.worktreePath,
             waitContentNodes: waitReferences.nodes,
+            formAnswerBindings: def.input?.form_answers,
             scheduledRequestSnapshot: loaded.run.scheduledRequestSnapshot,
             // Thread the caller's db — runner-agent's resolved_prompt persist
             // and event-consumer seams must never fall back to env getDb(),
@@ -2037,6 +2052,7 @@ async function executeNodeAction(
       return runFormCollect(node, loaded, def.settings, {
         runtimeRoot: ctx.runtimeRoot,
         db: ctx.db,
+        nodeAttemptId: ctx.nodeAttemptId,
       });
     default:
       throw new MaisterError(

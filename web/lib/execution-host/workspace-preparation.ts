@@ -13,7 +13,7 @@ import type {
   WorkspacePullRequestQuery,
   WorkspacePullRequestStatus,
 } from "../../../runtime/workspace-prepare";
-import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../../runtime/workspace-change-preview";
 import type { Db } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
@@ -320,6 +320,19 @@ export async function captureAddressedWorkspaceAttachment(
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot capture workspace attachments");
 
   return transport.captureWorkspaceAttachment(handle, input);
+}
+
+export async function readAddressedWorkspaceFileMedia(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  input: Omit<WorkspaceFileMediaQuery, "generation">,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(db, workspace, defaultTransport());
+  if (!transport.getWorkspaceFileMedia)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot read worktree media");
+
+  return transport.getWorkspaceFileMedia(handle, { ...input, generation }, signal);
 }
 
 export async function readAddressedWorkspacePublicationTarget(

@@ -5,7 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
-import { MAX_OBJECT_RESPONSE_BYTES } from "../../../../runtime/object-integrity";
+import { MAX_OBJECT_RESPONSE_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
 import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../runtime/workspace-change-preview";
 
 import {
@@ -52,6 +52,7 @@ export const canonicalRuntimeObjectProjector: ExecutionEventProjector = {
       if (
         carriesWorkspaceGitEvidence(event.payload ?? {}) ||
         event.payload?.workspaceWorkloadCommandId !== undefined ||
+        (event.eventType === "runtime_object.available" && event.payload?.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) ||
         event.payload?.mediaCaptureCommandId !== undefined
       )
         runEventWakeBus.wake(event.runId);

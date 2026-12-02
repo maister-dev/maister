@@ -19,6 +19,8 @@ import {
 import {
   executionRuntimeObjectRetentionProgress,
   executionRuntimeObjects,
+  hitlMediaUploads,
+  mediaPublications,
   runs,
   workspaces,
 } from "@/lib/db/schema";
@@ -62,6 +64,17 @@ export type RuntimeObjectRetentionOptions = {
 // created_at travels as text: a JS Date would truncate Postgres microseconds
 // and the keyset would re-examine its own boundary row.
 type Cursor = { createdAt: string; id: string } | null;
+
+function expiredUpload(now: Date) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${mediaPublications}
+    JOIN ${hitlMediaUploads} ON ${hitlMediaUploads.publicationId} = ${mediaPublications.id}
+    WHERE ${mediaPublications.reservedObjectId} = ${executionRuntimeObjects.id}
+      AND ${mediaPublications.runId} = ${executionRuntimeObjects.runId}
+      AND ${mediaPublications.sourceKind} = 'responder_upload'
+      AND ${hitlMediaUploads.state} <> 'claimed' AND ${hitlMediaUploads.expiresAt} <= ${now}
+  )`;
+}
 
 function safeError(error: unknown): Record<string, unknown> {
   return {
@@ -128,6 +141,7 @@ async function dueCandidates(
     .where(
       and(
         or(
+          and(eq(executionRuntimeObjects.state, "available"), expiredUpload(now)),
           and(
             eq(executionRuntimeObjects.state, "available"),
             eq(executionRuntimeObjects.retentionClass, "ephemeral"),
@@ -290,6 +304,13 @@ export async function sweepExpiredRuntimeObjects(
         { objectId: candidate.id, generation: candidate.generation },
         {
           guard: async (tx, object) => {
+            const [expired] = await tx.select({ id: executionRuntimeObjects.id }).from(executionRuntimeObjects)
+              .where(and(eq(executionRuntimeObjects.id, object.id), expiredUpload(now)));
+            if (expired) {
+              if (await hasOpenRuntimeObjectCommand(tx, object.id)) throw new RuntimeObjectHeldError("open_command");
+
+              return;
+            }
             if (object.state !== "available") return;
             const reason = await evaluateRuntimeObjectHold(tx, object);
 

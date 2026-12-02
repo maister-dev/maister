@@ -81,6 +81,9 @@ export function captureAddressedFlowWorkloads(
           WORKSPACE_WORKLOAD_MAX_TIMEOUT_MS,
         ),
         ...(definition.output?.result ? { structuredOutput: "jsonFile" } : {}),
+        ...(definition.input?.form_answers && {
+          answerAliases: definition.input.form_answers.map(({ as }) => as),
+        }),
         ...assetBinding(definition.action.command),
       });
     }

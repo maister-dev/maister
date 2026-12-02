@@ -19,7 +19,7 @@ import type {
   WorkspaceSourceRefPage,
 } from "../../runtime/workspace-prepare";
 import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
-import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery } from "../../runtime/workspace-change-preview";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
 import type {
   WorkspacePublicationRequest,
@@ -66,6 +66,7 @@ import {
   EXECUTION_HOST_KEY_PATTERN,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import { STRUCTURED_ASK_FILE_RUNNER } from "../../runtime/structured-ask-capability";
 import { isWorkspaceSourceRef } from "../../runtime/workspace-prepare";
 import {
   MAX_OBJECT_RESPONSE_BYTES,
@@ -378,6 +379,8 @@ export const ExecutionHostDataPlaneCapabilitiesSchema = z
     eventStream: z.boolean(),
     asyncPrompt: z.boolean(),
     runtimeObjects: z.boolean(),
+    structuredAskMediaVersion: z.literal(2).optional(),
+    structuredAskFileRunners: z.array(z.string().regex(STRUCTURED_ASK_FILE_RUNNER)).min(1).max(20).optional(),
     limits: z
       .object({
         maxEventBytes: z.literal(1_048_576),
@@ -2620,15 +2623,36 @@ export async function openRuntimeObjectContent(
   objectId: string,
   opts: { range?: { start: number; end?: number }; signal?: AbortSignal } = {},
 ): Promise<RuntimeObjectContentStream> {
+  return openBoundedHostContent(`/runtime-objects/${encodeURIComponent(objectId)}/content`, "getRuntimeObjectContent", opts);
+}
+
+export async function getWorkspaceFileMedia(
+  handle: string,
+  input: WorkspaceFileMediaQuery,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const query = new URLSearchParams({ ...input, generation: String(input.generation) });
+  const content = await verifyRuntimeObjectResponse(
+    await openBoundedHostContent(`/v1/workspaces/${encodeURIComponent(handle)}/file-content?${query}`, "getWorkspaceFileMedia", { signal }),
+    {},
+  );
+  return new Uint8Array(await new Response(content.body).arrayBuffer());
+}
+
+async function openBoundedHostContent(
+  path: string,
+  ctx: string,
+  opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
+): Promise<RuntimeObjectContentStream> {
   const range = opts.range
     ? `bytes=${opts.range.start}-${opts.range.end ?? ""}`
     : undefined;
   const { response, finish } = await runtimeObjectBinaryResponse({
-    path: `/runtime-objects/${encodeURIComponent(objectId)}/content`,
+    path,
     method: "GET",
     headers: { "accept-encoding": "identity", ...(range ? { range } : {}) },
     timeoutMs: ADMIN_READ_TIMEOUT_MS,
-    ctx: "getRuntimeObjectContent",
+    ctx,
     signal: opts.signal,
   });
 
@@ -2636,7 +2660,7 @@ export async function openRuntimeObjectContent(
     try {
       return await throwRuntimeObjectWireError(
         response,
-        "getRuntimeObjectContent",
+        ctx,
       );
     } finally {
       finish();
@@ -2732,7 +2756,7 @@ export async function openRuntimeObjectContent(
           stream.error(
             error instanceof MaisterError
               ? error
-              : networkErrorToMaister(error, "getRuntimeObjectContent"),
+              : networkErrorToMaister(error, ctx),
           );
         }
       },
@@ -2740,7 +2764,7 @@ export async function openRuntimeObjectContent(
         try {
           await reader.cancel(reason);
         } catch (error) {
-          throw networkErrorToMaister(error, "getRuntimeObjectContent");
+          throw networkErrorToMaister(error, ctx);
         } finally {
           finish();
           reader.releaseLock();

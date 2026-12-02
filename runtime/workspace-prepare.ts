@@ -152,6 +152,9 @@ export const WORKSPACE_WORKLOAD_KINDS = [
   "requirementProbe",
 ] as const;
 export type WorkspaceWorkloadKind = (typeof WORKSPACE_WORKLOAD_KINDS)[number];
+export const WORKSPACE_ANSWER_ALIAS = /^[A-Z][A-Z0-9_]{0,31}$/u;
+export const WORKSPACE_MAX_ANSWER_FILES = 8;
+export type WorkspaceAnswerFile = WorkspaceInputObject & Readonly<{ alias: string }>;
 export type WorkspaceWorkloadDeclaration = Readonly<{
   id: string;
   workload: WorkspaceWorkloadKind;
@@ -160,6 +163,7 @@ export type WorkspaceWorkloadDeclaration = Readonly<{
   structuredOutput?: "json" | "jsonFile";
   flowAssets?: true;
   flowSetup?: string;
+  answerAliases?: readonly string[];
 }>;
 export type WorkspaceWorkloadRequest = Readonly<{
   workspaceProtocol: 1;
@@ -172,6 +176,7 @@ export type WorkspaceWorkloadRequest = Readonly<{
     inputGeneration: number;
     inputDigest: string;
     templateContext?: WorkspaceInputObject;
+    answerFiles?: readonly WorkspaceAnswerFile[];
   }>;
 }>;
 export type WorkspaceWorkloadResult = Readonly<{

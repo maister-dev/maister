@@ -46,6 +46,18 @@ export async function GET(
         { message: "The selected preview does not support ranges" },
         416,
       );
+    if (request.method === "HEAD") {
+      const candidate = passiveMediaProfile(loaded.object.logicalName, Buffer.alloc(0));
+
+      return candidate
+        ? new Response(null, { headers: {
+            "Content-Type": candidate,
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            Vary: "Cookie, Authorization",
+          } })
+        : new Response(null, { status: 415, headers: { "Cache-Control": "private, no-store" } });
+    }
     const { content } = await readRuntimeObjectContent({
       db,
       runId,
@@ -98,3 +110,5 @@ export async function GET(
     );
   }
 }
+
+export const HEAD = GET;

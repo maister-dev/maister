@@ -199,6 +199,7 @@ export function HitlPanel({
             options={item.options}
             prompt={item.prompt}
             runId={item.runId}
+            declarationFingerprint={item.declarationFingerprint}
             schema={item.schema}
             storedResponse={item.storedResponse}
             surface={item.runKind === "scratch" ? "scratch" : "flow"}
@@ -305,6 +306,7 @@ export function HitlPanel({
                 options={item.options}
                 prompt={item.prompt}
                 runId={item.runId}
+                declarationFingerprint={item.declarationFingerprint}
                 schema={item.schema}
                 storedResponse={item.storedResponse}
                 onRespond={() => router.refresh()}
