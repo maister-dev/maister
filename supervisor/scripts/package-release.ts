@@ -129,6 +129,21 @@ try {
     `--outfile=${join(supervisorDir, "dist/session-process-gate.mjs")}`,
   );
   await mkdir(join(root, "runtime"));
+  execFileSync(
+    "cc",
+    [
+      "-std=c11",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-O2",
+      ...(process.platform === "linux" ? ["-static"] : []),
+      "-o",
+      join(root, "runtime/maister-workload-bootstrap"),
+      join(repo, "deploy/maister-workload-bootstrap.c"),
+    ],
+    { stdio: "inherit" },
+  );
   await copyFile(
     join(repo, "runtime/native-path-guard.mjs"),
     join(root, "runtime/native-path-guard.mjs"),

@@ -1,0 +1,76 @@
+services:
+  workload:
+    image: ${MAISTER_SUPERVISOR_IMAGE:?Set the verified digest-pinned supervisor image}
+    user: "0:0"
+    working_dir: /var/lib/maister-workload
+    entrypoint: ["/usr/bin/tini", "--", "/opt/maister/runtime/maister-workload-bootstrap"]
+    command:
+      - /run/maister-supervisor/workload.sock
+      - "1000"
+      - "1001"
+      - "1001"
+      - /usr/local/bin/node
+      - /opt/maister/supervisor/dist/main.js
+    environment:
+      HOME: /var/lib/maister-workload
+      MAISTER_RUNTIME_ROOT: /var/lib/maister-workload
+      MAISTER_EXECUTION_SUBSTRATE: container
+      PATH: /opt/maister/supervisor/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+    read_only: true
+    cap_drop: [ALL]
+    # Tini forwards shutdown to the separate workload UID. The workload drops capabilities.
+    cap_add: [CHOWN, SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:nosuid,size=256m"]
+    volumes:
+      - workload_state:/var/lib/maister-workload
+      - workload_ipc:/run/maister-supervisor
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/setpriv
+        - --reuid=1000
+        - --regid=1000
+        - --clear-groups
+        - /usr/local/bin/node
+        - --eval
+        - >-
+          require('node:http').get({socketPath:'/run/maister-supervisor/workload.sock',path:'/health'},
+          response=>{response.resume();process.exitCode=response.statusCode===200?0:1;})
+          .on('error',()=>{process.exitCode=1;});
+      interval: 5s
+      timeout: 2s
+      retries: 12
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  connector:
+    image: ${MAISTER_SUPERVISOR_IMAGE:?Set the verified digest-pinned supervisor image}
+    user: "1000:1000"
+    working_dir: /var/lib/maister-connector
+    entrypoint: ["/usr/bin/tini", "--", "/usr/local/bin/node", "--use-system-ca", "--use-env-proxy", "/opt/maister/supervisor/dist/main.js"]
+    command: ["--connector"]
+    environment:
+      HOME: /var/lib/maister-connector
+      MAISTER_CONNECTOR_STATE_DIRECTORY: /var/lib/maister-connector
+      MAISTER_WORKLOAD_SOCKET: /run/maister-supervisor/workload.sock
+      MAISTER_EXECUTION_SUBSTRATE: container
+      HTTPS_PROXY:
+      NO_PROXY:
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:nosuid,size=64m"]
+    volumes:
+      - connector_state:/var/lib/maister-connector
+      - workload_ipc:/run/maister-supervisor:ro
+    depends_on:
+      workload:
+        condition: service_healthy
+    stop_grace_period: 25s
+    restart: unless-stopped
+
+volumes:
+  workload_state:
+  connector_state:
+  workload_ipc:

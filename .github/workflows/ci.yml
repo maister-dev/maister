@@ -585,6 +585,30 @@ jobs:
               ' "${candidate##*/}"
           sudo maister-supervisor status
           node scripts/verify-supervisor-installed-proxy.mjs
+          local_identity() {
+            sudo -u maister-connector curl -fsS --max-time 2 --retry 3 --retry-all-errors --retry-max-time 12 \
+              --unix-socket /run/maister-supervisor/workload.sock http://localhost/_workload/identity
+          }
+          before_upgrade="$(local_identity)"
+          replacement="${candidates[1]}"
+          if sudo maister-supervisor install-service --upgrade --release-dir "$replacement" \
+              --verification-key "$fixture_dir/release-verification.pem" >"$fixture_dir/active-upgrade.log" 2>&1; then
+            echo 'An active supervisor accepted a release replacement' >&2
+            exit 1
+          fi
+          grep -F 'confirm workload quiescence and stop the supervisor' "$fixture_dir/active-upgrade.log"
+          sudo systemctl stop maister-supervisor-workload.service maister-supervisor-workload.socket
+          sudo maister-supervisor install-service --upgrade --release-dir "$replacement" \
+            --verification-key "$fixture_dir/release-verification.pem"
+          sudo systemctl start maister-supervisor-workload.socket maister-supervisor-workload.service
+          after_upgrade="$(local_identity)"
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            const [before, after] = process.argv.slice(1).map(JSON.parse);
+            assert.equal(after.hostKey, before.hostKey);
+            assert.equal(after.storeId, before.storeId);
+            assert.notEqual(after.bootId, before.bootId);
+          ' "$before_upgrade" "$after_upgrade"
           sudo systemctl stop maister-supervisor-workload.service maister-supervisor-workload.socket
           cp "$fixture_dir/release-verification.pem" "$candidate/release-verification.pem"
           docker build --file deploy/maister-supervisor.release.Dockerfile \
@@ -599,6 +623,7 @@ jobs:
                 assert.equal(observed.target.split("-")[0], "linux");
                 console.log(JSON.stringify(observed));
               ' "${candidate##*/}"
+          node scripts/verify-supervisor-enrolled-compose.mjs maister-stage-d-artifact:ci
       - name: Qualify installed connector over WSS and HTTPS fallback
         env:
           MAISTER_STAGE_D_PACKAGED_SUPERVISOR: /opt/maister-supervisor/current/supervisor/dist/main.js

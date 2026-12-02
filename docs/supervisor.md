@@ -66,7 +66,7 @@ root `CLAUDE.md` §ACP Spike Findings (historical doc removed).
 
 ## Versioned supervisor artifacts
 
-Build on the target OS and architecture with the workspace's supported Node runtime and locked dependencies. Check out the reviewed `supervisor-v<semver>` tag. The packaging command derives the release and full commit from that tag and requires a clean checkout at the same commit.
+Build on the target OS and architecture with the workspace's supported Node runtime, locked dependencies and a C compiler. Check out the reviewed `supervisor-v<semver>` tag. The packaging command derives the release and full commit from that tag and requires a clean checkout at the same commit.
 
 ```sh
 pnpm --filter @maister/supervisor package:release \
@@ -87,6 +87,33 @@ pnpm --filter @maister/supervisor package:release-oci \
 The [release Dockerfile](../deploy/maister-supervisor.release.Dockerfile) verifies the archive signature, digest and platform before installing it. The command produces an OCI tar and a signed `oci-release.json` with its image digest, tar checksum, originating archive checksum and embedded build. Verify the receipt with the trusted release key and compare the tar checksum before importing. Confirm the registry digest against the receipt before offering it for installation. The supervisor runtime root is `/var/lib/maister`.
 
 On a systemd host, configure the connector's `HTTPS_PROXY`, `NO_PROXY` or `NODE_EXTRA_CA_CERTS` in `/etc/maister-supervisor/connector.env` as `NAME=value` lines. The connector unit and enrollment launcher use that configuration under the connector account. Use file mode `0600` for a proxy URL containing credentials. The CA bundle must be readable by the connector account.
+
+To upgrade a systemd installation, pause admission and confirm that the workload has finished or been safely parked. Stop the services with `maister-supervisor service stop`, then run the existing install command with `--upgrade` and the new signed candidate. The installer refuses to replace a build while any of its units are active and switches the `current` link atomically. Start the services, verify the observed build and resume admission. The workload store and connector state directories stay in place.
+
+### Enrolled supervisor in Compose
+
+Set `MAISTER_SUPERVISOR_IMAGE` to the verified supervisor image reference pinned by digest. Run these commands from the MAIster release tools directory with the [enrolled Compose file](../deploy/compose.enrolled-supervisor.yml).
+
+```sh
+docker compose -f deploy/compose.enrolled-supervisor.yml up -d --wait workload
+docker compose -f deploy/compose.enrolled-supervisor.yml run --rm -T connector \
+  --connector-cli enroll --instance https://maister.example.org --invitation-stdin --slots 1 \
+  < /run/secrets/maister-invitation
+docker compose -f deploy/compose.enrolled-supervisor.yml up -d
+docker compose -f deploy/compose.enrolled-supervisor.yml run --rm -T connector --connector-cli status
+```
+
+The connector and workload have separate persistent volumes and share the connector-owned Unix socket. The connector alone mounts its credential volume. The workload UID receives the listening descriptor during activation and drops its startup capabilities before Node runs. Configure Git and agent credentials under the workload account through its private volume. Keep the Compose project name and all volumes when replacing the containers to preserve the enrolled identity. The definition publishes no supervisor port.
+
+### Enrolled supervisor on macOS
+
+Set up a system LaunchDaemon for each service so it can run before interactive login. Verify the native signed archive and extract it to a root-owned versioned directory. Configure both jobs to use that directory through a root-owned `current` symlink. Provision distinct local service accounts and private state directories owned by their respective accounts. The absolute Node executable and every containing directory must be readable and traversable by both accounts.
+
+- The workload job starts as root. Its wrapper creates a root-owned mode `0755` socket directory under `/private/var/run` on each boot, then uses `exec current/runtime/maister-workload-bootstrap SOCKET CONNECTOR_UID WORKLOAD_UID WORKLOAD_GID NODE current/supervisor/dist/main.js` with absolute paths. Set its `WorkingDirectory`, `HOME` and `MAISTER_RUNTIME_ROOT` to the persistent workload state directory.
+- The connector job uses `UserName` for the connector account and starts `NODE --use-system-ca --use-env-proxy current/supervisor/dist/main.js --connector`. Set `WorkingDirectory` and `HOME` to the connector state directory, `MAISTER_CONNECTOR_STATE_DIRECTORY` to the same directory, and `MAISTER_WORKLOAD_SOCKET` to the workload job's socket path. Use `RunAtLoad` and `KeepAlive` with `SuccessfulExit` set to false on both jobs.
+- Bootstrap the workload job with `launchctl bootstrap system` first. While it owns the socket, run the connector entry point as the connector account with the same environment and `--connector-cli enroll --instance https://maister.example.org --invitation-stdin --slots 1`. Redirect the invitation from a protected file on stdin. Bootstrap the connector job after enrollment.
+
+Configure the adapter's native sign-in and Git access under the workload account. The helper binds the socket for the connector account, passes it to the workload process and switches to the workload UID and GID before starting Node.
 
 ## HTTP API
 

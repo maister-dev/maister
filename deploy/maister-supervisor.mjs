@@ -17,7 +17,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs, parseEnv } from "node:util";
 
 import {
@@ -32,6 +32,7 @@ const unitDir = "/etc/systemd/system";
 const workloadService = "maister-supervisor-workload.service";
 const workloadSocket = "maister-supervisor-workload.socket";
 const connectorService = "maister-supervisor-connector.service";
+const managedUnits = [workloadService, workloadSocket, connectorService];
 const serviceAccounts = ["maister-connector", "maister-workload"];
 const connectorState = "/var/lib/maister-supervisor-connector";
 const workloadState = "/var/lib/maister-supervisor-workload";
@@ -190,7 +191,27 @@ async function connectorCommand(args) {
   );
 }
 
-async function installService(releaseDir, verificationKey) {
+function requireStoppedSupervisor() {
+  const states = run("/usr/bin/systemctl", [
+    "show",
+    "--property=ActiveState",
+    "--value",
+    ...managedUnits,
+  ])
+    .split("\n")
+    .map((state) => state.trim())
+    .filter(Boolean);
+  if (
+    states.length !== managedUnits.length ||
+    states.some((state) => state !== "inactive")
+  ) {
+    throw new Error(
+      "Pause new work, confirm workload quiescence and stop the supervisor before upgrading",
+    );
+  }
+}
+
+async function installService(releaseDir, verificationKey, upgrade) {
   requireLinuxAdministrator();
   process.umask(0o022);
   await mkdir(releases, { recursive: true });
@@ -255,14 +276,28 @@ async function installService(releaseDir, verificationKey) {
 
     const version = join(releases, buildId);
     const installed = await existingStat(current);
-    if (
-      installed &&
-      (!installed.isSymbolicLink() || (await readlink(current)) !== version)
-    ) {
+    if (installed && !installed.isSymbolicLink()) {
       throw new Error(
-        "A different supervisor build is installed. Use the drain and upgrade workflow.",
+        "The active supervisor release path must be a symbolic link",
       );
     }
+    const previousVersion = installed ? await readlink(current) : null;
+    if (
+      previousVersion &&
+      (dirname(previousVersion) !== releases ||
+        !/^[a-f0-9-]{36}$/u.test(basename(previousVersion)))
+    ) {
+      throw new Error(
+        "The active supervisor link must identify an installed release",
+      );
+    }
+    const replacing = previousVersion !== null && previousVersion !== version;
+    if (replacing && !upgrade) {
+      throw new Error(
+        "A different supervisor build is installed. Stop the supervisor and use install-service --upgrade",
+      );
+    }
+    if (replacing) requireStoppedSupervisor();
     await createAccounts();
     if (await existingStat(version)) {
       if (
@@ -280,10 +315,21 @@ async function installService(releaseDir, verificationKey) {
       await chmod(join(contents, "deploy/maister-supervisor.mjs"), 0o755);
       await rename(contents, version);
     }
-    for (const unit of [workloadService, workloadSocket, connectorService]) {
+    for (const unit of managedUnits) {
       await copyFile(join(version, "deploy", unit), join(unitDir, unit));
     }
     if (!installed) await symlink(version, current);
+    if (replacing) {
+      requireStoppedSupervisor();
+      if ((await readlink(current)) !== previousVersion) {
+        throw new Error(
+          "The active release changed during installation. Check status before retrying",
+        );
+      }
+      const candidateLink = join(stage, "current");
+      await symlink(version, candidateLink);
+      await rename(candidateLink, current);
+    }
 
     const launcher = "/usr/local/bin/maister-supervisor";
     const installedLauncher = await existingStat(launcher);
@@ -302,7 +348,13 @@ async function installService(releaseDir, verificationKey) {
     }
     systemctl("daemon-reload");
     process.stdout.write(
-      JSON.stringify({ buildId, release, target, directory: version }) + "\n",
+      JSON.stringify({
+        buildId,
+        release,
+        target,
+        directory: version,
+        ...(replacing ? { previousBuildId: basename(previousVersion) } : {}),
+      }) + "\n",
     );
   } finally {
     await rm(stage, { recursive: true, force: true });
@@ -317,6 +369,7 @@ async function main() {
       options: {
         "release-dir": { type: "string" },
         "verification-key": { type: "string" },
+        upgrade: { type: "boolean", default: false },
       },
     });
     if (!values["release-dir"] || !values["verification-key"]) {
@@ -327,6 +380,7 @@ async function main() {
     await installService(
       resolve(values["release-dir"]),
       resolve(values["verification-key"]),
+      values.upgrade,
     );
     return;
   }
