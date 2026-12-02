@@ -612,9 +612,15 @@ export function RunTranscriptHistory({
           visibleIndex < 0 ? cached.pages.length - 1 : visibleIndex;
         const selected = cached.pages[selectedIndex];
         const visibleAnchor = visibleIds.values().next().value;
-        const query = visibleAnchor
-          ? new URLSearchParams({ anchor: visibleAnchor })
-          : retainedQuery(selected);
+        const latestCoversWindow =
+          selected.window.before !== null &&
+          selected.window.before === latest.window.before &&
+          selected.window.after === latest.window.after;
+        const query = latestCoversWindow
+          ? null
+          : visibleAnchor
+            ? new URLSearchParams({ anchor: visibleAnchor })
+            : retainedQuery(selected);
         const refreshed = query
           ? await fetchTranscriptPage(
               runId,
@@ -665,9 +671,10 @@ export function RunTranscriptHistory({
         const latestSharesTail =
           latest.messages.at(-1)?.id ===
           cached.pages.at(-1)?.messages.at(-1)?.id;
-        const withLatestRange = latestSharesTail
-          ? mergeRefreshedWindows(overlaid, latest)
-          : overlaid;
+        const withLatestRange =
+          latestSharesTail || latestCoversWindow
+            ? mergeRefreshedWindows(overlaid, latest)
+            : overlaid;
         let pages = refreshed
           ? mergeRefreshedWindows(withLatestRange, refreshed)
           : withLatestRange;

@@ -737,15 +737,35 @@ for (const surface of ["agent", "node"] as const) {
   });
 }
 
+test("an edit within the latest window renders with only the latest-page request", async ({
+  page,
+}) => {
+  await page.goto(`/runs/${fixture.agentRunId}`);
+  await expect(history(page)).toContainText("First agent history");
+  const requests: URLSearchParams[] = [];
+
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+
+    if (url.pathname === `/api/runs/${fixture.agentRunId}/transcript`)
+      requests.push(url.searchParams);
+  });
+  await withE2EDb((pool) =>
+    pool.query("UPDATE run_messages SET content=$2 WHERE run_id=$1", [
+      fixture.agentRunId,
+      "Growing assistant response",
+    ]),
+  );
+  await expect(history(page)).toContainText("Growing assistant response");
+  expect(requests.length).toBeGreaterThan(0);
+  expect(
+    requests.some((query) => query.has("anchor") || query.has("windowBefore")),
+  ).toBe(false);
+});
+
 test("a newer visible-window response wins over the older latest snapshot in the same refresh", async ({
   page,
 }) => {
-  await withE2EDb((pool) =>
-    pool.query(
-      "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,2,'assistant','Existing window tail')",
-      [randomUUID(), fixture.agentRunId],
-    ),
-  );
   await page.goto(`/runs/${fixture.agentRunId}`);
   await expect(history(page)).toContainText("First agent history");
   let injected = false;
@@ -787,8 +807,12 @@ test("a newer visible-window response wins over the older latest snapshot in the
   try {
     await withE2EDb((pool) =>
       pool.query(
-        "UPDATE run_messages SET content='Older latest snapshot' WHERE run_id=$1 AND sequence=1",
-        [fixture.agentRunId],
+        `WITH edited AS (
+           UPDATE run_messages SET content='Older latest snapshot' WHERE run_id=$1 AND sequence=1
+         )
+         INSERT INTO run_messages(id,run_id,sequence,role,content)
+         VALUES($2,$1,2,'assistant','New window tail')`,
+        [fixture.agentRunId, randomUUID()],
       ),
     );
     await expect(history(page)).toContainText("Newest visible content");
