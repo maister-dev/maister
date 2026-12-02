@@ -5901,6 +5901,11 @@ export const executionEvents = pgTable(
       t.runId,
       t.runSequence,
     ),
+    idxAcceptedUsage: index("execution_events_accepted_usage_run_sequence_idx")
+      .on(t.runId, t.runSequence)
+      .where(
+        sql`${t.eventType} = 'usage.recorded' AND ${t.ingestDisposition} = 'accepted' AND ${t.runSequence} IS NOT NULL`,
+      ),
     sourceShapeCheck: check(
       "execution_events_source_shape_check",
       sql`(${t.source} = 'host' AND ${t.eventStreamId} IS NOT NULL AND ${t.hostSequence} IS NOT NULL) OR (${t.source} IN ('manager', 'legacy_import') AND ${t.sourceKey} IS NOT NULL AND ${t.eventStreamId} IS NULL AND ${t.hostSequence} IS NULL)`,

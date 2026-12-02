@@ -649,17 +649,6 @@ export const canonicalCostProjector: ExecutionEventProjector = {
     projectCostBatch(tx as unknown as DbClient, events, onProgress),
 };
 
-export async function reconcileManyRunCostRollups(
-  runIds: readonly string[],
-  opts: { client?: DbClient } = {},
-): Promise<void> {
-  const uniqueRunIds = [...new Set(runIds)];
-
-  await Promise.all(
-    uniqueRunIds.map((runId) => reconcileRunCostRollups(runId, opts)),
-  );
-}
-
 // Cost-budget governance: the budget token total is the SUM of the four BASE
 // token columns (the resume* columns are a subset already folded into the base
 // by addRecord, so they are NOT added here — adding them would double-count the

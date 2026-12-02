@@ -1,0 +1,1 @@
+CREATE INDEX "execution_events_accepted_usage_run_sequence_idx" ON "execution_events" USING btree ("run_id","run_sequence") WHERE "execution_events"."event_type" = 'usage.recorded' AND "execution_events"."ingest_disposition" = 'accepted' AND "execution_events"."run_sequence" IS NOT NULL;

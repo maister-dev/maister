@@ -88,6 +88,9 @@ decision" with the refusal reason.
   (`web/lib/runs/run-timing.ts`), `delivery {strategy, artifact}` and PR state.
 - Detach: `DELETE /api/projects/{slug}/tasks/{number}/source` (session +
   `editTask`), see [`web.openapi.yaml`](../../api/web.openapi.yaml).
+- Cost totals cover every Flow linked to the task. The same database snapshot
+  supplies token counts for the ten displayed Runs. It includes accepted usage
+  that the cost worker has yet to project.
 - Times render through `<LocalTime>` in the viewer's zone with the zone name.
 
 ## i18n

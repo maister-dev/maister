@@ -1894,6 +1894,7 @@ table execution_events {
     (source, run_id, source_key) [name: 'execution_events_source_run_key_uq', unique]
     (run_id, run_sequence) [name: 'execution_events_run_sequence_uq', unique]
     (run_id, run_sequence) [name: 'execution_events_run_sequence_idx']
+    (run_id, run_sequence) [name: 'execution_events_accepted_usage_run_sequence_idx']
 
 
   }
