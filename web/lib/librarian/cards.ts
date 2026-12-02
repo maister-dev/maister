@@ -35,6 +35,7 @@ import {
 } from "@/lib/librarian/memory";
 import { taskStatementSchema } from "@/lib/tasks/statement";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -233,7 +234,12 @@ export async function cardTarget(
   }
 
   const [run] = await db
-    .select({ id: runs.id, projectId: runs.projectId, status: runs.status })
+    .select({
+      id: runs.id,
+      projectId: runs.projectId,
+      runKind: runs.runKind,
+      status: runs.status,
+    })
     .from(runs)
     .where(eq(runs.id, proposal.runId));
 
@@ -248,7 +254,16 @@ export async function cardTarget(
         ? "promoteRun"
         : "recoverRun";
 
-  await assertOwnerAction(ownerUserId, run.projectId, action);
+  if (run.runKind === "scratch") {
+    await authorizeProjectScratchRun(
+      db as unknown as ExecutionDb,
+      run.id,
+      ownerUserId,
+      action,
+    );
+  } else {
+    await assertOwnerAction(ownerUserId, run.projectId, action);
+  }
 
   if (proposal.action === "hitl_respond") {
     const [question] = await db

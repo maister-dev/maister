@@ -201,7 +201,7 @@ describe("UIA-04 web/components/ui/button.tsx", () => {
       b.className.split(" "),
     );
 
-    expect(primary).toContain("text-on-amber");
+    expect(primary).toContain("text-on-primary");
     expect(danger).toContain("text-on-danger");
     expect([...primary!, ...danger!]).not.toContain("text-white");
   });

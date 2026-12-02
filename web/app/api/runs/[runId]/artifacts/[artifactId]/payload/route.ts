@@ -12,7 +12,12 @@ import {
   isRunKnowledgeUnavailable,
   protectRunKnowledgeStream,
 } from "@/lib/brain/knowledge-run-disclosure";
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -108,6 +113,9 @@ function httpStatusForAuthz(code: string): number | null {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isRunKnowledgeUnavailable(err))
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -186,10 +194,20 @@ export async function GET(
     const detail = await getRunDetail(runId);
 
     if (!detail) {
-      return notFound();
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(detail.projectId, "readBoard");
+    if ((detail as { runKind?: string }).runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        getDb(),
+        runId,
+        sessionUser.id,
+        "readBoard",
+        { authMode: "session" },
+      );
+    } else {
+      await requireProjectAction(detail.projectId, "readBoard");
+    }
     const recipient = { kind: "user" as const, userId: sessionUser.id };
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);

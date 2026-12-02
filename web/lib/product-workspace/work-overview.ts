@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 
 import {
   and,
@@ -13,6 +14,8 @@ import {
   type SQL,
 } from "drizzle-orm";
 import pino from "pino";
+
+import { authorDisplayFields } from "./conversations";
 
 import { requireActiveSession, requireProjectRoleForUser } from "@/lib/authz";
 import {
@@ -34,6 +37,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { buildFlightProgress } from "@/lib/queries/board-progress";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 import { assertTaskLaunchReadAuthority } from "@/lib/tasks/launch-authority";
 
 const log = pino({
@@ -57,6 +61,10 @@ export interface ProductWorkEntry {
   queueReason: string | null;
   href: string;
   owner: string | null;
+  visibility: ScratchVisibility | null;
+  isOwn: boolean;
+  authorName: string | null;
+  authorInitials: string | null;
   progress: ReturnType<typeof buildFlightProgress>;
 }
 
@@ -117,6 +125,12 @@ export async function loadProductWorkOverviewForProjects(
         >`${runs.agentActivitySnapshot}->>'displayName'`,
         host: executionHosts.displayName,
         queueReason: taskLaunchIntents.reason,
+        visibility: scratchRuns.visibility,
+        authorUserId: sql<
+          string | null
+        >`COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
+        authorRawName: users.name,
+        authorEmail: users.email,
         governed: runDisclosureGovernedSql({
           id: runs.id,
           knowledgeAccess: runs.knowledgeAccess,
@@ -134,6 +148,10 @@ export async function loadProductWorkOverviewForProjects(
           eq(scratchRuns.runId, runs.id),
           eq(scratchRuns.projectId, runs.projectId),
         ),
+      )
+      .leftJoin(
+        users,
+        sql`${users.id} = COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
       )
       .leftJoin(flows, eq(flows.id, runs.flowId))
       .leftJoin(flowRevisions, eq(flowRevisions.id, runs.flowRevisionId))
@@ -162,6 +180,7 @@ export async function loadProductWorkOverviewForProjects(
           inArray(runs.projectId, projectIds),
           isNull(runs.companyId),
           isNull(runs.localPackageId),
+          scratchRunVisibleSql(viewerId),
           scope,
         ),
       )
@@ -290,7 +309,17 @@ export async function loadProductWorkOverviewForProjects(
 
   const projectRows = (rows: typeof activeRaw): ProductWorkEntry[] =>
     rows.map(
-      ({ manifest, node, projectId: _projectId, governed: _gov, ...row }) => {
+      ({
+        manifest,
+        node,
+        projectId: _projectId,
+        governed: _gov,
+        visibility,
+        authorUserId,
+        authorRawName,
+        authorEmail,
+        ...row
+      }) => {
         const currentAttempts = attemptsByRun.get(row.id) ?? [];
 
         return {
@@ -299,6 +328,12 @@ export async function loadProductWorkOverviewForProjects(
           owner:
             currentAttempts.find((attempt) => !attempt.endedAt && attempt.owner)
               ?.owner ?? null,
+          visibility: row.kind === "scratch" ? (visibility ?? null) : null,
+          ...authorDisplayFields(viewerId, {
+            authorUserId,
+            authorRawName,
+            authorEmail,
+          }),
           progress: buildFlightProgress({
             currentStepId: node,
             manifest,
@@ -361,6 +396,12 @@ export async function getProductWorkOverview(projectId: string) {
         >`${runs.agentActivitySnapshot}->>'displayName'`,
         host: executionHosts.displayName,
         queueReason: taskLaunchIntents.reason,
+        visibility: scratchRuns.visibility,
+        authorUserId: sql<
+          string | null
+        >`COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
+        authorRawName: users.name,
+        authorEmail: users.email,
         governed: runDisclosureGovernedSql({
           id: runs.id,
           knowledgeAccess: runs.knowledgeAccess,
@@ -378,6 +419,10 @@ export async function getProductWorkOverview(projectId: string) {
           eq(scratchRuns.runId, runs.id),
           eq(scratchRuns.projectId, runs.projectId),
         ),
+      )
+      .leftJoin(
+        users,
+        sql`${users.id} = COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
       )
       .leftJoin(flows, eq(flows.id, runs.flowId))
       .leftJoin(flowRevisions, eq(flowRevisions.id, runs.flowRevisionId))
@@ -406,6 +451,7 @@ export async function getProductWorkOverview(projectId: string) {
           eq(runs.projectId, projectId),
           isNull(runs.companyId),
           isNull(runs.localPackageId),
+          scratchRunVisibleSql(viewer.id),
           scope,
           before
             ? sql`(${runs.startedAt}, ${runs.id}) < (${before.orderAt}::timestamptz, ${before.id})`
@@ -517,9 +563,19 @@ export async function getProductWorkOverview(projectId: string) {
     else attemptsByRun.set(attempt.runId, [attempt]);
   }
 
-  const entries = (rows: typeof activeRows) =>
+  const entries = (rows: typeof activeRows): ProductWorkEntry[] =>
     rows.map(
-      ({ manifest, node, orderAt: _orderAt, governed: _governed, ...row }) => {
+      ({
+        manifest,
+        node,
+        orderAt: _orderAt,
+        governed: _governed,
+        visibility,
+        authorUserId,
+        authorRawName,
+        authorEmail,
+        ...row
+      }) => {
         const currentAttempts = attemptsByRun.get(row.id) ?? [];
 
         return {
@@ -528,6 +584,12 @@ export async function getProductWorkOverview(projectId: string) {
           owner:
             currentAttempts.find((attempt) => !attempt.endedAt && attempt.owner)
               ?.owner ?? null,
+          visibility: row.kind === "scratch" ? (visibility ?? null) : null,
+          ...authorDisplayFields(viewer.id, {
+            authorUserId,
+            authorRawName,
+            authorEmail,
+          }),
           progress: buildFlightProgress({
             currentStepId: node,
             manifest,

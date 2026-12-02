@@ -4,9 +4,12 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import {
   loadProjectRun as loadRun,
   loadRunProjectId,
@@ -55,7 +58,14 @@ export async function POST(
     // or Zod body so non-members/viewers cannot probe the request schema (400).
     const user = await requireActiveSession();
     const db = getDb() as Db;
-    const projectId = await loadRunProjectId(db, runId);
+    const auth = await authorizeProjectScratchRun(
+      db,
+      runId,
+      user.id,
+      "answerHitl",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
+    const projectId = auth.projectId ?? (await loadRunProjectId(db, runId));
 
     if (!projectId) {
       return NextResponse.json(
@@ -64,7 +74,9 @@ export async function POST(
       );
     }
 
-    await requireProjectAction(projectId, "answerHitl");
+    if (auth.runKind !== "scratch") {
+      await requireProjectAction(projectId, "answerHitl");
+    }
 
     let rawBody: unknown = {};
     const text = await req.text();
@@ -144,6 +156,10 @@ export async function POST(
 
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
+    const unavailable = runUnavailableTo404(err);
+
+    if (unavailable) return unavailable;
+
     return reworkClaimErrorResponse(err, { runId, operation: "return" }, log);
   }
 }

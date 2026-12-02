@@ -3,11 +3,16 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getRunDetail } from "@/lib/queries/run";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { listTree, repoRelPathSchema } from "@/lib/worktree";
 
 const log = pino({
@@ -36,6 +41,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -64,10 +72,20 @@ export async function GET(
     const detail = await getRunDetail(runId);
 
     if (!detail) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(detail.projectId, "readRepoFiles");
+    if ((detail as { runKind?: string }).runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        getDb(),
+        runId,
+        user.id,
+        "readRepoFiles",
+        { authMode: "session" },
+      );
+    } else {
+      await requireProjectAction(detail.projectId, "readRepoFiles");
+    }
     const recipient = { kind: "user" as const, userId: user.id };
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);

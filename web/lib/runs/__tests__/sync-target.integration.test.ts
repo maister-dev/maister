@@ -57,6 +57,20 @@ let db: NodePgDatabase;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
+const authzMocks = vi.hoisted(() => ({
+  requireActiveSession: vi.fn(async () => ({
+    id: "user-1",
+    role: "member",
+  })),
+  requireProjectAction: vi.fn(async () => undefined),
+}));
+
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
+  requireActiveSession: authzMocks.requireActiveSession,
+  requireProjectAction: authzMocks.requireProjectAction,
+}));
+
 const {
   addWorktree,
   aheadBehindCounts,
@@ -2431,17 +2445,8 @@ describe("POST /api/runs/[runId]/sync route", () => {
   // Captured so the authorization CONTRACT can be asserted. The stub used to be
   // anonymous and nothing checked its arguments, so rebinding the route to
   // `readBoard` — letting any viewer force-push a branch — failed nothing.
-  let requireProjectActionSpy: ReturnType<typeof vi.fn>;
-
   async function invokePost(runId: string, body: unknown): Promise<Response> {
-    requireProjectActionSpy = vi.fn(async () => undefined);
-    vi.doMock("@/lib/authz", () => ({
-      requireActiveSession: vi.fn(async () => ({
-        id: "user-1",
-        role: "member",
-      })),
-      requireProjectAction: requireProjectActionSpy,
-    }));
+    authzMocks.requireProjectAction.mockClear();
     const { POST } = await import("@/app/api/runs/[runId]/sync/route");
     const { NextRequest } = await import("next/server");
     const req = new NextRequest(
@@ -2479,7 +2484,7 @@ describe("POST /api/runs/[runId]/sync route", () => {
     expect(typeof body.attemptId).toBe("string");
     // A sync force-pushes a branch, so it is gated on `promoteRun`, not on a
     // read action — and on the SERVER-DERIVED project id, never a body field.
-    expect(requireProjectActionSpy).toHaveBeenCalledWith(
+    expect(authzMocks.requireProjectAction).toHaveBeenCalledWith(
       projectId,
       "promoteRun",
     );

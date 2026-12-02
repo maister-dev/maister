@@ -1,25 +1,41 @@
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requireProjectAction } from "@/lib/authz";
 import {
+  projectMembers as projectMembersTable,
   runSessions as runSessionsTable,
   runs as runsTable,
   scratchRuns as scratchRunsTable,
+  users as usersTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 
 type Row = Record<string, unknown>;
-type Tables = { run_sessions: Row[]; runs: Row[]; scratch_runs: Row[] };
+type Tables = {
+  project_members: Row[];
+  run_sessions: Row[];
+  runs: Row[];
+  scratch_runs: Row[];
+  users: Row[];
+};
 
 const dbState: { tables: Tables } = {
-  tables: { run_sessions: [], runs: [], scratch_runs: [] },
+  tables: {
+    project_members: [],
+    run_sessions: [],
+    runs: [],
+    scratch_runs: [],
+    users: [],
+  },
 };
 
 function tableOf(t: unknown): keyof Tables {
+  if (t === projectMembersTable) return "project_members";
   if (t === runSessionsTable) return "run_sessions";
   if (t === runsTable) return "runs";
   if (t === scratchRunsTable) return "scratch_runs";
+  if (t === usersTable) return "users";
   throw new Error("unknown table");
 }
 
@@ -84,7 +100,7 @@ vi.mock("@/lib/scheduler", () => ({
   assertScratchCapacityAvailableInTransaction: vi.fn(),
 }));
 vi.mock(import("@/lib/instance-config"), async (original) => ({
-  ...await original(),
+  ...(await original()),
   runtimeRoot: vi.fn(),
   worktreesRoot: vi.fn(),
 }));
@@ -115,16 +131,30 @@ function seedScratchRun(
 ): string {
   const runId = "run-interrupt";
 
+  dbState.tables.users.push({
+    id: "user-1",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+  dbState.tables.project_members.push({
+    projectId: "project-1",
+    userId: "user-1",
+    role: "member",
+  });
   dbState.tables.runs.push({
     id: runId,
     runKind: overrides.runKind ?? "scratch",
     projectId: "project-1",
+    createdByUserId: "user-1",
     status: "Running",
   });
   if ((overrides.runKind ?? "scratch") === "scratch") {
     dbState.tables.scratch_runs.push({
       runId,
       projectId: "project-1",
+      createdByUserId: "user-1",
+      visibility: "private",
       dialogStatus: overrides.dialogStatus ?? "Running",
     });
     dbState.tables.run_sessions.push({
@@ -142,8 +172,14 @@ function seedScratchRun(
   return runId;
 }
 
+let routeMod: typeof import("../route");
+
+beforeAll(async () => {
+  routeMod = await import("../route");
+}, 60_000);
+
 async function invokePost(runId: string) {
-  const { POST } = await import("../route");
+  const { POST } = routeMod;
   const req = new NextRequest(
     new Request(`http://localhost/api/scratch-runs/${runId}/interrupt`, {
       method: "POST",
@@ -154,7 +190,13 @@ async function invokePost(runId: string) {
 }
 
 beforeEach(() => {
-  dbState.tables = { run_sessions: [], runs: [], scratch_runs: [] };
+  dbState.tables = {
+    project_members: [],
+    run_sessions: [],
+    runs: [],
+    scratch_runs: [],
+    users: [],
+  };
   vi.mocked(cancelPrompt).mockClear();
   vi.mocked(cancelPrompt).mockResolvedValue({ cancelled: true });
   vi.mocked(requireProjectAction).mockClear();
@@ -198,12 +240,16 @@ describe("POST /api/scratch-runs/[runId]/interrupt", () => {
     expect(body.cancelled).toBe(false);
   });
 
-  it("rejects non-scratch runs", async () => {
+  it("rejects non-scratch runs with 404 run_unavailable", async () => {
     const runId = seedScratchRun({ runKind: "flow" });
 
     const res = await invokePost(runId);
 
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "run_unavailable" },
+    });
     expect(cancelPrompt).not.toHaveBeenCalled();
   });
 

@@ -4,12 +4,20 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
-import { maisterErrorBody } from "../workbench-lifecycle/route-utils";
+import {
+  maisterErrorBody,
+  runUnavailableTo404,
+} from "../workbench-lifecycle/route-utils";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import { promoteRun } from "@/lib/runs/promote";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-run-promote",
@@ -59,6 +67,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(maisterErrorBody(err), {
       status: httpStatusForCode(err.code),
@@ -82,9 +93,20 @@ export async function POST(
 
   try {
     const sessionUser = await requireActiveSession();
+    const auth = await authorizeProjectScratchRun(
+      getDb(),
+      runId,
+      sessionUser.id,
+      "promoteRun",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
 
-    // Parsed AFTER the authentication gate — an anonymous caller must never
-    // reach this request's body (its sibling `reopen/route.ts` is the model).
+    if (!auth.projectId) {
+      throw unavailableScratchRun();
+    }
+
+    // Parsed AFTER auth + visibility gates — unauthorized or unavailable runs
+    // fail closed before body schema errors leak run existence.
     let body: PromoteBody;
 
     try {
@@ -102,7 +124,6 @@ export async function POST(
     const result = await promoteRun(runId, body, {
       sessionUser,
       authorize: async (projectId: string) => {
-        await requireProjectAction(projectId, "promoteRun");
         if (body.reviewedSource)
           await requireProjectAction(projectId, "readRepoFiles");
       },

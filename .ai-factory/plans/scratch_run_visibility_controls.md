@@ -299,7 +299,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
 
 > **Parallelism contract:** Lanes **2A**, **2B**, and **2C** run concurrently on strictly disjoint file sets (see File Ownership Matrix). All three depend ONLY on Wave 1's frozen interfaces.
 
-- [ ] **Task 2A: [Parallel Lane 2A] TDD — `/api/scratch-runs/**`, visibility & link-task routes, scratch RSC pages, and Product workspace read models & task handoff** (depends on 1.3)
+- [x] **Task 2A: [Parallel Lane 2A] TDD — `/api/scratch-runs/**`, visibility & link-task routes, scratch RSC pages, and Product workspace read models & task handoff** (depends on 1.3)
   - **Lane:** Wave 2 — Lane 2A (Parallel with 2B, 2C) · **Traces to:** `VIS-03`, `VIS-04`, `VIS-05`, `VIS-07`, `VIS-13`, `VIS-14`, `VIS-15`, `VIS-18`, `EDGE-VIS-01`, `EDGE-VIS-02`, `EDGE-VIS-06`, `EDGE-VIS-07`, `EDGE-VIS-08`, `EDGE-VIS-10`, `EDGE-VIS-11`
   - **Owned files:**
     - Routes: `web/app/api/scratch-runs/route.ts`, `web/app/api/scratch-runs/[runId]/route.ts`, `web/app/api/scratch-runs/[runId]/{messages,commands,stop,interrupt,discard,recover}/route.ts`, `web/app/api/scratch-runs/[runId]/visibility/route.ts` *(new)*, `web/app/api/scratch-runs/[runId]/link-task/route.ts` *(new)*.
@@ -312,7 +312,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
     - **REFACTOR:** Extract shared `scratchRouteErrorResponse(err)` helper (DRY — eliminates duplicated 404/403/409 mapping across 9 scratch route files!).
   - **Logging (verbose):** `DEBUG` on route entry (`{ route, runId, userId }`), `INFO` on visibility/link/handoff promotion, `WARN` on `404`/`403`/`409` refusals (never prompt/title).
 
-- [ ] **Task 2B: [Parallel Lane 2B] TDD — Shared `/api/runs/[runId]/**`, HITL, workbench/stop, Admin Operational Stop route, and `/api/v1/ext/**` + MCP** (depends on 1.3)
+- [x] **Task 2B: [Parallel Lane 2B] TDD — Shared `/api/runs/[runId]/**`, HITL, workbench/stop, Admin Operational Stop route, and `/api/v1/ext/**` + MCP** (depends on 1.3)
   - **Lane:** Wave 2 — Lane 2B (Parallel with 2A, 2C) · **Traces to:** `VIS-04`, `VIS-05`, `VIS-06`, `VIS-11`, `EDGE-VIS-01`
   - **Owned files:**
     - Core run seams: `web/lib/runs/{peek-read-model,promote,change-summary,stop}.ts`, `web/lib/execution-host/runtime-object-access.ts`, `web/lib/services/hitl.ts`, `web/lib/workbench-lifecycle/service.ts`, `web/lib/workbench-git/{service,read-model,pull-request}.ts`, `web/lib/queries/run.ts`.
@@ -330,7 +330,7 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
     - **REFACTOR:** Centralize `runUnavailableTo404` response handling in `workbench-lifecycle/route-utils.ts` and shared ext-API helper (DRY).
   - **Logging (verbose):** `DEBUG` on shared-seam scratch guard + token actor resolution; `WARN` on `404` denial (`{ route, runId, viewerUserId, tokenKind }`); `INFO` audit entry `admin.operational_stop` (`{ adminUserId, runId, projectId, runKind, visibility, nextStatus, supervisorStopped }`).
 
-- [ ] **Task 2C: [Parallel Lane 2C] TDD — Engineering/Attention Read Models, Outbound Webhooks, Admin Active Slots Telemetry & Observatory Scoping** (depends on 1.3)
+- [x] **Task 2C: [Parallel Lane 2C] TDD — Engineering/Attention Read Models, Outbound Webhooks, Admin Active Slots Telemetry & Observatory Scoping** (depends on 1.3)
   - **Lane:** Wave 2 — Lane 2C (Parallel with 2A, 2B) · **Traces to:** `VIS-08`, `VIS-09`, `VIS-10`, `VIS-12`, `EDGE-VIS-13`
   - **Owned files:**
     - Queries: `web/lib/queries/{portfolio,project,runs-list,hitl,decisions,updates,activity-feed,observatory,observatory-overview}.ts`.

@@ -4,6 +4,11 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
+import {
+  extResourceNotFoundResponse,
+  extRunUnavailableTo404,
+} from "../../../ext-run-visibility";
+
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import {
@@ -11,9 +16,11 @@ import {
   reportExternalGate,
 } from "@/lib/flows/graph/gate-store";
 import { resolveGateExternalConfig } from "@/lib/queries/readiness";
+import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { recordTokenAudit } from "@/lib/tokens/audit";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import { handleExt } from "@/lib/tokens/ext-handler";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 
 // FIXME(any): remove the schema-module bridge once Drizzle's generated table
 // types remain stable across route and integration-test boundaries.
@@ -115,10 +122,21 @@ export async function POST(
         .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
 
       if (runRows.length === 0) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "run not found" },
-          { status: 404 },
+        return extResourceNotFoundResponse();
+      }
+
+      try {
+        await assertScratchRunVisibleForActor(
+          db,
+          runId,
+          actorUserIdForToken(ctx.actor),
         );
+      } catch (err) {
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
+
+        throw err;
       }
 
       if (TERMINAL_RUN_STATUSES.has(runRows[0].status)) {
@@ -175,7 +193,11 @@ export async function POST(
             .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
 
           if (lockedRun.length === 0) {
-            throw new RunNotReportableError(404, "NOT_FOUND", "run not found");
+            throw new RunNotReportableError(
+              404,
+              "NOT_FOUND",
+              "resource not found",
+            );
           }
 
           if (TERMINAL_RUN_STATUSES.has(lockedRun[0].status)) {

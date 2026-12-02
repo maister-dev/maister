@@ -245,6 +245,7 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
       targetBranch: "main",
       dialogStatus: "NeedsInput",
       createdByUserId: userId,
+      visibility: "project",
     });
 
     return id;

@@ -19,13 +19,11 @@ import type { ReviewSelector } from "@/lib/queries/knowledge-memory-reviews";
  */
 
 import { type NextRequest } from "next/server";
-import { sql } from "drizzle-orm";
 import pino from "pino";
 
-import { ATTENTION_PLANE_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
-import { ACTIVE_RUN_STATUSES } from "@/lib/queries/portfolio";
 import { computeDecisionsQueue } from "@/lib/queries/decisions";
 import { getDb } from "@/lib/db/client";
+import { scanChangedProjects } from "@/lib/notifications/attention-publication";
 import { getUpdatesCountWithExpiry } from "@/lib/queries/updates";
 import { getNextWaitDecisionDeadline } from "@/lib/waits/attention";
 import {
@@ -76,13 +74,6 @@ export interface AttentionTickEvent {
   reviewVersion: string;
   changed: AttentionRegion[];
   projectIds: string[];
-}
-
-interface ChangedProject {
-  projectId: string;
-  /** The exact Postgres timestamp, as text — see `scanChangedProjects`. */
-  at: string;
-  atMs: number;
 }
 
 /**
@@ -188,101 +179,6 @@ async function selectedReviewVersion(
       return null;
     throw error;
   }
-}
-
-/**
- * The durable sources a cross-project surface renders from, scanned in ONE
- * statement. Array interpolations render as a parenthesised parameter list, so
- * they are spelled `in ${...}` — `= any(${...}::text[])` would try to cast a
- * record to an array and fail at runtime, inside the loop, as a logged warning.
- *
- * `domain_events` is restricted to `ATTENTION_PLANE_EVENT_KINDS` — the UNION,
- * not the feed's `ATTENTION_EVENT_KINDS`. This is an INVALIDATION scan, and the
- * question it asks ("did anything this reader renders move?") is not the
- * question the `updates` counter asks ("what happened that I have not seen?").
- * Borrowing the counter's list dropped both decision-opening kinds, so a
- * top-level run entering Review or NeedsInput moved nothing visible here; the
- * three `task_activity`-twinned kinds it adds back are covered by the first
- * branch anyway, and a doubled INVALIDATION is one wasted refetch rather than a
- * doubled badge.
- *
- * The `run.needs_input` webhook outbox row commits with the run's parked
- * status. Form/human HITL creation can emit its domain event earlier, while
- * the run is still Running and its decision is not yet visible in the Inbox.
- * Scanning the later outbox row closes that gap without waiting for the slower
- * reconnect or for an external webhook subscription/delivery.
- *
- * `node_attempts` is scanned because `/work` renders per-run node
- * progress (`progressOfSpine`), and a node ending or the next one starting
- * writes no activity row, no event and no promotion — so an Executing run's
- * progress bar sat frozen while the connection said Live. It is joined through
- * `runs` (the table carries no `project_id`) and bounded to IN-FLIGHT runs,
- * whose number is capped by `MAISTER_MAX_CONCURRENT_RUNS`.
- *
- * The watermark travels as TEXT, not as a JS `Date`. A `timestamptz` carries
- * microseconds; round-tripping it through `Date` floors to milliseconds, and a
- * floored watermark is still strictly LESS than the row it came from — so
- * `ts > watermark` re-reports that row on every subsequent scan. The millisecond
- * form is derived alongside it purely as the SSE id, where a coarse resume can
- * only cost one duplicate tick.
- */
-async function scanChangedProjects(
-  projectIds: string[],
-  since: string,
-): Promise<ChangedProject[]> {
-  const client = getDb();
-  const kinds = [...ATTENTION_PLANE_EVENT_KINDS];
-  const inFlight = [...ACTIVE_RUN_STATUSES];
-  const result = await client.execute(sql`
-    select
-      project_id,
-      max(ts)::text as ts_text,
-      (floor(extract(epoch from max(ts)) * 1000))::bigint as ts_ms
-    from (
-      select project_id, created_at as ts
-        from task_activity
-       where project_id in ${projectIds} and created_at > ${since}::timestamptz
-      union all
-      select project_id, occurred_at
-        from domain_events
-       where project_id in ${projectIds} and occurred_at > ${since}::timestamptz
-         and kind in ${kinds}
-      union all
-      select project_id, occurred_at
-        from webhook_events
-       where project_id in ${projectIds} and occurred_at > ${since}::timestamptz
-         and type = 'run.needs_input'
-      union all
-      select project_id, promoted_at
-        from workspaces
-       where project_id in ${projectIds} and promoted_at > ${since}::timestamptz
-      union all
-      select e.project_id, d.updated_at
-        from webhook_deliveries d
-        join webhook_events e on e.id = d.event_id
-       where e.project_id in ${projectIds} and d.updated_at > ${since}::timestamptz
-         and d.status in ('delivered', 'dead')
-      union all
-      select r.project_id, greatest(na.started_at, coalesce(na.ended_at, na.started_at))
-        from node_attempts na
-        join runs r on r.id = na.run_id
-       where r.project_id in ${projectIds} and r.status in ${inFlight}
-         and (na.started_at > ${since}::timestamptz or na.ended_at > ${since}::timestamptz)
-    ) moved
-    group by project_id
-    order by max(ts) desc
-  `);
-  const rows = (
-    result as unknown as {
-      rows: Array<{ project_id: string; ts_text: string; ts_ms: string }>;
-    }
-  ).rows;
-
-  return rows.map((row) => ({
-    projectId: row.project_id,
-    at: row.ts_text,
-    atMs: Number(row.ts_ms),
-  }));
 }
 
 type StreamAuthority = {
@@ -606,7 +502,7 @@ export async function GET(req: NextRequest): Promise<Response> {
             );
             const scanIds = initial ? projectIds : scopedActivity;
             const [rows, current] = await Promise.all([
-              scanIds.length ? scanChangedProjects(scanIds, watermark) : [],
+              scanIds.length ? scanChangedProjects(scanIds, watermark, user.id) : [],
               readCounters(projectIds),
             ]);
 

@@ -19,6 +19,17 @@ vi.mock("@/lib/runs/promote", () => ({
   promoteRun: vi.fn(),
 }));
 
+vi.mock("@/lib/db/client", () => ({
+  getDb: vi.fn(() => ({})),
+}));
+
+vi.mock("@/lib/scratch-runs/visibility", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/scratch-runs/visibility")>()),
+  authorizeProjectScratchRun: vi.fn(async () => ({
+    projectId: "project-1",
+  })),
+}));
+
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(async () => ({
     id: "user-1",

@@ -236,10 +236,13 @@ export async function emitDecisionsDelta(
         notification_event_id=coalesce(excluded.notification_event_id,attention_publication_states.notification_event_id),updated_at=clock_timestamp()`);
     log.debug(
       {
+        surface: "attention_consumer",
+        viewerId: userId,
         userId,
         decisions: current.decisions,
         ordinaryDecisions: current.ordinaryDecisions,
         newEpisodeCount: episodes.length,
+        returnedCount: current.decisions,
         eventId,
       },
       "attention publication observed",

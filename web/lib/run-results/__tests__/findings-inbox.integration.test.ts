@@ -83,6 +83,7 @@ it.each([
     });
     const legacyRunId = await seedRun(database.db, {
       projectId: source.projectId,
+      runKind: "flow",
       status: "NeedsInput",
     });
 

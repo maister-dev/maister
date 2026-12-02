@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { GlobalRole } from "@/lib/db/schema";
 import type { DeliveryRunKind } from "@/lib/observatory/run-kind";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { ObservatoryRunKind } from "@/lib/observatory/run-kind";
@@ -20,6 +21,7 @@ import {
   runSettledSql,
 } from "@/lib/runs/outcome-bucket";
 import { isDeliveryRunKind } from "@/lib/observatory/run-kind";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 
 /**
  * The Observatory overview read model (ADR-178 D2/D3/D4).
@@ -87,6 +89,8 @@ export interface OverviewInput {
   includePlatform: boolean;
   /** Project page: also group by flow ref and by flow-less run kind. */
   includeBreakdown: boolean;
+  /** VIS-12: global admin sees anonymized aggregate counts; non-admin filters private scratches. */
+  viewer?: { userId: string | null; globalRole: GlobalRole };
 }
 
 const PLATFORM_KEY = "__platform__";
@@ -216,12 +220,15 @@ export async function getObservatoryOverview(
 
   log.debug(
     {
+      surface: "observatory_overview",
+      viewerId: input.viewer?.userId ?? null,
       projectCount: scope.length,
       since: input.since,
       until: input.until,
       runKind: input.runKind,
       includePlatform: input.includePlatform,
       groupCount: runRows.length + taskRows.length + breakdownRows.length,
+      returnedCount: rows.length + (platform ? 1 : 0),
       queryCount: input.includeBreakdown ? 3 : 2,
     },
     "observatory overview grouped",
@@ -355,6 +362,18 @@ function bucketExpression(): SQL {
   });
 }
 
+function scratchJoinSql(viewer?: OverviewInput["viewer"]): SQL {
+  if (!viewer || viewer.globalRole === "admin") return sql``;
+
+  return sql`LEFT JOIN scratch_runs _obs_sr ON _obs_sr.run_id = r.id`;
+}
+
+function scratchWhereSql(viewer?: OverviewInput["viewer"]): SQL {
+  if (!viewer || viewer.globalRole === "admin") return sql``;
+
+  return sql`AND ${scratchRunVisibleSql(viewer.userId, { runs: "r", scratchRuns: "_obs_sr" })}`;
+}
+
 async function selectRunGroups(
   client: NodePgDatabase<typeof schema>,
   scope: readonly OverviewScopeProject[],
@@ -366,11 +385,13 @@ async function selectRunGroups(
            ${bucketExpression()} AS bucket,
            count(*) AS run_count
     FROM runs r
+    ${scratchJoinSql(input.viewer)}
     ${latestWorkspaceLateralSql("r")}
     WHERE ${scopePredicate(scope, input.includePlatform)}
       AND r.started_at >= ${input.since}
       AND r.started_at < ${input.until}
       AND ${runKindPredicate(input.runKind)}
+      ${scratchWhereSql(input.viewer)}
     GROUP BY r.project_id, r.run_kind, bucket
   `);
 
@@ -468,12 +489,14 @@ async function selectBreakdownGroups(
            ${bucketExpression()} AS bucket,
            count(*) AS run_count
     FROM runs r
+    ${scratchJoinSql(input.viewer)}
     LEFT JOIN flows f ON f.id = r.flow_id
     ${latestWorkspaceLateralSql("r")}
     WHERE r.project_id IN (${idList(scope)})
       AND r.started_at >= ${input.since}
       AND r.started_at < ${input.until}
       AND ${runKindPredicate(input.runKind)}
+      ${scratchWhereSql(input.viewer)}
     GROUP BY f.flow_ref_id, r.run_kind, bucket
   `);
 

@@ -119,6 +119,11 @@ import { runtimeRoot } from "@/lib/runtime-root";
 import { assertAgentQuestionResponse } from "@/lib/services/agent-question-response";
 import { assertParkedAssistantAnswerable } from "@/lib/scratch-runs/authorization";
 import {
+  assertScratchRunVisibleForActor,
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
+import {
   closedAnswerReason,
   closedAnswerResponse,
   type HitlClosedReason,
@@ -6497,6 +6502,7 @@ async function handleNodeInterruptResponse(args: {
       })
       .from(workspaces)
       .where(eq(workspaces.runId, runId));
+
     if (workspaceRows[0]?.ownershipKind === "host_owned") {
       throw new MaisterError(
         "PRECONDITION",
@@ -7255,6 +7261,43 @@ export async function respondToHitl(
     "respondToHitl",
   );
 
+  const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+  const runRow = runRows[0];
+
+  if (!runRow) {
+    throw unavailableScratchRun();
+  }
+
+  if (runRow.runKind === "scratch") {
+    if (actor.kind === "user") {
+      if (runRow.projectId) {
+        if (actor.preauthorizedProjectId === runRow.projectId) {
+          await assertScratchRunVisibleForActor(db, runId, actor.userId);
+        } else {
+          await authorizeProjectScratchRun(
+            db,
+            runId,
+            actor.userId,
+            "answerHitl",
+            { authMode: "session" },
+          );
+        }
+      } else if (
+        !runRow.localPackageId &&
+        !runRow.companyId &&
+        runRow.createdByUserId !== actor.userId
+      ) {
+        throw unavailableScratchRun();
+      }
+    } else if (!runRow.localPackageId) {
+      await assertScratchRunVisibleForActor(
+        db,
+        runId,
+        actor.ownerUserId ?? null,
+      );
+    }
+  }
+
   const hitlRows = await db
     .select()
     .from(hitlRequests)
@@ -7305,13 +7348,6 @@ export async function respondToHitl(
       "A Structured Ask accepts response and an optional additional note",
     );
 
-  const runRows = await db.select().from(runs).where(eq(runs.id, runId));
-  const runRow = runRows[0];
-
-  if (!runRow) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
-  }
-
   // AUTHZ branch on actor kind
   if (
     actor.kind === "user" &&
@@ -7337,7 +7373,8 @@ export async function respondToHitl(
       );
     } else if (
       runRow.projectId &&
-      actor.preauthorizedProjectId !== runRow.projectId
+      actor.preauthorizedProjectId !== runRow.projectId &&
+      runRow.runKind !== "scratch"
     ) {
       await requireProjectAction(runRow.projectId, "answerHitl");
     }

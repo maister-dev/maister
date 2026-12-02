@@ -29,12 +29,27 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 const admin = { id: randomUUID(), role: "admin" as const };
 
+async function ensureAdminUser(): Promise<void> {
+  await db
+    .insert(schema.users)
+    .values({
+      id: admin.id,
+      name: "Runs List Admin",
+      email: `runs-list-admin-${admin.id.slice(0, 8)}@test.local`,
+      passwordHash: null,
+      role: "admin",
+      accountStatus: "active",
+    })
+    .onConflictDoNothing();
+}
+
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "runs_list_test",
   });
 
   db = testDatabase.db;
+  await ensureAdminUser();
 }, 180_000);
 
 afterAll(async () => {
@@ -67,7 +82,19 @@ async function seedRunWithSession(agent: "claude" | "codex"): Promise<string> {
     status: "Running",
     flowVersion: "scratch",
     flowRevision: "manual",
+    createdByUserId: admin.id,
     startedAt: new Date(),
+  });
+  await db.insert(schema.scratchRuns).values({
+    runId,
+    projectId,
+    name: `Scratch ${agent}`,
+    initialPrompt: "test prompt",
+    baseBranch: "main",
+    baseCommit: "abc123",
+    dialogStatus: "Running",
+    createdByUserId: admin.id,
+    visibility: "project",
   });
   await db.insert(schema.runSessions).values({
     id: randomUUID(),
@@ -361,9 +388,24 @@ async function seedBucketRun(
     runKind: input.kind,
     status: input.status,
     flowVersion: "v1.0.0",
+    createdByUserId: input.kind === "scratch" ? admin.id : null,
     startedAt: BUCKET_STARTED_AT,
     endedAt: input.status === "Running" ? null : BUCKET_STARTED_AT,
   });
+
+  if (input.kind === "scratch") {
+    await db.insert(schema.scratchRuns).values({
+      runId,
+      projectId: project.id,
+      name: `Bucket Scratch ${runId.slice(0, 6)}`,
+      initialPrompt: "bucket prompt",
+      baseBranch: "main",
+      baseCommit: "abc123",
+      dialogStatus: input.status === "Running" ? "Running" : "Done",
+      createdByUserId: admin.id,
+      visibility: "project",
+    });
+  }
 
   if (input.workspace) {
     const wsId = randomUUID();

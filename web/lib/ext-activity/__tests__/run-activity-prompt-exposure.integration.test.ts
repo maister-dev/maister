@@ -72,6 +72,25 @@ async function seedRun(runKind: "flow" | "scratch") {
       : {}),
   });
 
+  if (runKind === "scratch") {
+    const userId = randomUUID();
+
+    await db.insert(schema.users).values({
+      id: userId,
+      email: `ext-prompt-${userId.slice(0, 8)}@test.local`,
+    });
+    await db.insert(schema.scratchRuns).values({
+      runId,
+      projectId,
+      createdByUserId: userId,
+      initialPrompt: "scratch prompt",
+      baseBranch: "main",
+      baseCommit: "abc1234",
+      dialogStatus: "Running",
+      visibility: "project",
+    });
+  }
+
   return { projectId, runId };
 }
 

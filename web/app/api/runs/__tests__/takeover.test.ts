@@ -153,7 +153,7 @@ function makeDb(): Row {
   const assignmentRows: Row[] = [];
   const actorRows: Row[] = [];
   const assignmentEventRows: Row[] = [];
-  const lockedRun = () => [loadedRef.value!.run as Row];
+  const lockedRun = () => (loadedRef.value ? [loadedRef.value.run as Row] : []);
   const tableOf = (table: unknown) => {
     if (table === runsTable) return "runs";
     if (table === assignmentsTable) return "assignments";

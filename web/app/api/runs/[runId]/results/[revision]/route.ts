@@ -1,7 +1,10 @@
 import "server-only";
 
+import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
+
+import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
 
 import {
   httpStatusForCode,
@@ -9,11 +12,16 @@ import {
 } from "@/lib/api/project-route-helpers";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   loadRetainedResultForUser,
   retainedResultRevision,
 } from "@/lib/run-results/retained-result";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-retained-result",
@@ -28,7 +36,27 @@ export async function GET(
 
   try {
     const user = await requireActiveSession();
-    const result = await loadRetainedResultForUser(getDb(), user.id, {
+    const db = getDb();
+    const [runRow] = await db
+      .select({
+        runKind: runs.runKind,
+        projectId: runs.projectId,
+        companyId: runs.companyId,
+      })
+      .from(runs)
+      .where(eq(runs.id, runId));
+
+    if (!runRow || (runRow.projectId === null && runRow.companyId === null)) {
+      throw unavailableScratchRun();
+    }
+
+    if (runRow.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "readBoard", {
+        authMode: "session",
+      });
+    }
+
+    const result = await loadRetainedResultForUser(db, user.id, {
       runId,
       revision: retainedResultRevision(revision),
     });
@@ -39,6 +67,9 @@ export async function GET(
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
+    const unavailable = runUnavailableTo404(error);
+
+    if (unavailable) return unavailable;
     if (isMaisterError(error)) {
       const status = httpStatusForCode(error.code);
 

@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
 import {
   completeOwnedScratchCreate,
   ScratchCreateHandoffPending,
@@ -15,10 +16,14 @@ import {
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
 import { PromptIncarnationPending } from "@/lib/execution-host/prompt-incarnation";
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import {
   classifyScratchRecovery,
   liveScratchHostSessionIds,
@@ -75,72 +80,6 @@ type Db = {
   transaction: any;
 };
 
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "CONFIG":
-      return 400;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "EXECUTOR_UNAVAILABLE":
-      return 503;
-    default:
-      return 500;
-  }
-}
-
-// The reason tokens this route's body carries, each with the closed set of
-// detail keys it may forward: `busy` (ADR-181 C26, a live workbench claim owns
-// the worktree) and `scratch_not_recoverable` (the run is not `Crashed`). Every
-// other typed error keeps the documented `{code, message}` body.
-const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
-  busy: [],
-  scratch_not_recoverable: ["status", "next"],
-};
-
-function errorResponse(err: unknown, runId: string): NextResponse {
-  if (isMaisterError(err)) {
-    const details = err.details as Record<string, unknown> | undefined;
-    const reason = details?.reason;
-    const forwarded =
-      typeof reason === "string" ? FORWARDED_DETAILS[reason] : undefined;
-
-    return NextResponse.json(
-      {
-        code: err.code,
-        message: err.message,
-        ...(forwarded
-          ? {
-              details: {
-                reason,
-                ...Object.fromEntries(
-                  forwarded
-                    .filter((key) => typeof details?.[key] === "string")
-                    .map((key) => [key, details?.[key]]),
-                ),
-              },
-            }
-          : {}),
-      },
-      { status: httpStatusForCode(err.code) },
-    );
-  }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ runId, err: message }, "POST /api/scratch-runs/[runId]/recover");
-
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
-}
-
 function notRecoverable(
   runId: string,
   status: string,
@@ -173,17 +112,24 @@ export async function POST(
     // Auth-first: before the body is parsed or any row is read, so an
     // unauthenticated caller learns neither the body schema nor the run.
     const user = await requireActiveSession();
+
+    log.debug(
+      {
+        route: "POST /api/scratch-runs/[runId]/recover",
+        runId,
+        userId: user.id,
+      },
+      "scratch recover request",
+    );
+
     let body: RecoverBody;
 
     try {
       body = recoverBodySchema.parse(await req.json());
     } catch (err) {
-      return errorResponse(
-        new MaisterError(
-          "CONFIG",
-          `invalid POST body: ${(err as Error).message}`,
-        ),
-        runId,
+      throw new MaisterError(
+        "CONFIG",
+        `invalid POST body: ${(err as Error).message}`,
       );
     }
 
@@ -200,13 +146,20 @@ export async function POST(
       .from(runs)
       .where(eq(runs.id, runId));
 
-    if (!owner || owner.runKind !== "scratch")
-      throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
-    // ADR-097: project scratch runs keep the project-scoped operate gate; a
+    if (!owner || owner.runKind !== "scratch") {
+      throw unavailableScratchRun();
+    }
+    // ADR-097: project scratch runs enforce visibility + operate gate; a
     // project-less assistant run is bound to its launching user AND a live
     // working-dir lock — driving a resume writes into the locked dir.
     if (owner.projectId) {
-      await requireProjectAction(owner.projectId, "operateScratchRun");
+      await authorizeProjectScratchRun(
+        db as unknown as ExecutionDb,
+        runId,
+        user.id,
+        "operateScratchRun",
+        { authMode: "session" },
+      );
     } else {
       await assertLocalPackageAssistantActor(owner, user.id, {
         requireLock: true,
@@ -581,6 +534,10 @@ export async function POST(
         { status: 202 },
       );
 
-    return errorResponse(err, runId);
+    return scratchRouteErrorResponse(err, {
+      log,
+      route: "POST /api/scratch-runs/[runId]/recover",
+      runId,
+    });
   }
 }

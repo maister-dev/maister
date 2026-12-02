@@ -5,7 +5,13 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -60,6 +66,9 @@ function errorResponse(
   err: unknown,
   ids: { runId: string; hitlRequestId: string },
 ): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -88,7 +97,23 @@ export async function POST(
   const { runId, hitlRequestId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
+
+    const db = getDb() as Db;
+    const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+    const run = runRows[0];
+
+    if (!run || !run.projectId) {
+      throw unavailableScratchRun();
+    }
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
+
     const parsed = bodySchema.safeParse(await req.json());
 
     if (!parsed.success || !Object.hasOwn(parsed.data, "response")) {
@@ -97,15 +122,6 @@ export async function POST(
         "preview body must contain only response",
       );
     }
-
-    const db = getDb() as Db;
-    const runRows = await db.select().from(runs).where(eq(runs.id, runId));
-    const run = runRows[0];
-
-    if (!run) {
-      throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
-    }
-    await requireProjectAction(run.projectId, "answerHitl");
 
     const hitlRows = await db
       .select()

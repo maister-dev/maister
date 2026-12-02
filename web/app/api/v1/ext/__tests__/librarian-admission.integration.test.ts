@@ -122,8 +122,14 @@ beforeAll(async () => {
   });
   fx.viewerTaskId = await seedTask(fx.viewerProject.id);
   fx.memberTaskId = await seedTask(fx.memberProject.id);
-  fx.memberRunId = await seedRun(db, { projectId: fx.memberProject.id });
-  fx.foreignRunId = await seedRun(db, { projectId: fx.foreignProject.id });
+  fx.memberRunId = await seedRun(db, {
+    projectId: fx.memberProject.id,
+    runKind: "flow",
+  });
+  fx.foreignRunId = await seedRun(db, {
+    projectId: fx.foreignProject.id,
+    runKind: "flow",
+  });
 
   tasks = await import("@/app/api/v1/ext/projects/[slug]/tasks/route");
   task = await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/route");

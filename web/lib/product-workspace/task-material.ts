@@ -40,6 +40,7 @@ import {
   projects,
   runMessages,
   runs,
+  scratchRuns,
   tasks,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -51,6 +52,11 @@ import {
   TASK_SEARCH_QUERY_MAX,
 } from "@/lib/queries/task-search";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
+import {
+  authorizeProjectScratchRun,
+  canViewerReadScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { createTaskInTransaction } from "@/lib/services/tasks";
 
 const audienceLog = pino({
@@ -167,6 +173,14 @@ function transcriptScope(runId: string) {
 
 export async function productDiscussionSelection(runId: string) {
   const viewer = await requireActiveSession();
+
+  await authorizeProjectScratchRun(
+    getDb() as Db,
+    runId,
+    viewer.id,
+    "readRepoFiles",
+    { allowMissingScratchRowForNonScratch: true },
+  );
   const access = await authorizePeekRun(viewer.id, runId);
 
   if (!access.canReadTranscript || !access.run.projectId)
@@ -207,7 +221,40 @@ export async function attachProductTaskMaterial(
 
   if (!project) throw new MaisterError("PRECONDITION", "Project unavailable");
 
+  let commitEvents: {
+    promotedVisibility: boolean;
+    fromVisibility: string;
+    linkedTaskId: string | null;
+  } | null = null;
+
   const write = async (tx: Db) => {
+    commitEvents = null;
+
+    // Inspect immutable project scope and runKind unlocked before taking any
+    // project or run row locks so unauthorized callers fail closed without lock
+    // contention or cross-project existence leaks.
+    const [runMeta] = await tx
+      .select({ id: runs.id, runKind: runs.runKind })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.id, input.runId),
+          eq(runs.projectId, project.id),
+          isNull(runs.companyId),
+          isNull(runs.localPackageId),
+        ),
+      );
+
+    if (!runMeta) throw unavailableScratchRun();
+
+    await authorizeProjectScratchRun(
+      tx,
+      runMeta.id,
+      viewer.id,
+      "readRepoFiles",
+      { allowMissingScratchRowForNonScratch: true },
+    );
+
     if (input.destination.kind === "create") {
       // Acquire the native task number allocator lock before taking a shared
       // project authorization lock. Two concurrent creates must not upgrade
@@ -229,22 +276,50 @@ export async function attachProductTaskMaterial(
     ) {
       throw new MaisterError("UNAUTHORIZED", "Task or source unavailable");
     }
+
     const [run] = await tx
-      .select({ id: runs.id })
+      .select({ id: runs.id, runKind: runs.runKind })
       .from(runs)
       .where(
         and(
-          eq(runs.id, input.runId),
+          eq(runs.id, runMeta.id),
           eq(runs.projectId, project.id),
           isNull(runs.companyId),
           isNull(runs.localPackageId),
         ),
       )
-      // Publication and feedback fence the Run before checking project
-      // membership. Release the project locks on contention before retrying.
-      .for("share", { noWait: true });
+      .for(runMeta.runKind === "scratch" ? "no key update" : "share", {
+        noWait: true,
+      });
 
-    if (!run) throw new MaisterError("PRECONDITION", "Run unavailable");
+    if (!run) throw unavailableScratchRun();
+
+    let lockedScratch:
+      | {
+          runId: string;
+          visibility: string;
+          linkedTaskId: string | null;
+        }
+      | undefined;
+
+    if (run.runKind === "scratch") {
+      const [scratchRow] = await tx
+        .select({
+          runId: scratchRuns.runId,
+          visibility: scratchRuns.visibility,
+          linkedTaskId: scratchRuns.linkedTaskId,
+        })
+        .from(scratchRuns)
+        .where(eq(scratchRuns.runId, run.id))
+        .for("update", { noWait: true });
+
+      if (!scratchRow) throw unavailableScratchRun();
+      lockedScratch = scratchRow;
+    }
+
+    await authorizeProjectScratchRun(tx, run.id, viewer.id, "readRepoFiles", {
+      allowMissingScratchRowForNonScratch: true,
+    });
     await authorizeRunsKnowledgeDisclosure(
       tx,
       { kind: "user", userId: viewer.id },
@@ -425,6 +500,35 @@ export async function attachProductTaskMaterial(
       materialIds,
     });
 
+    if (run.runKind === "scratch" && lockedScratch) {
+      const now = new Date();
+      const promotedVisibility = lockedScratch.visibility !== "project";
+      const shouldLinkTask = lockedScratch.linkedTaskId === null;
+
+      if (promotedVisibility || shouldLinkTask) {
+        await tx
+          .update(scratchRuns)
+          .set({
+            updatedAt: now,
+            ...(promotedVisibility
+              ? {
+                  visibility: "project" as const,
+                  visibilityChangedAt: now,
+                  visibilityChangedBy: viewer.id,
+                }
+              : {}),
+            ...(shouldLinkTask ? { linkedTaskId: destination.taskId } : {}),
+          })
+          .where(eq(scratchRuns.runId, run.id));
+
+        commitEvents = {
+          promotedVisibility,
+          fromVisibility: lockedScratch.visibility,
+          linkedTaskId: shouldLinkTask ? destination.taskId : null,
+        };
+      }
+    }
+
     return {
       receiptId,
       taskId: destination.taskId,
@@ -462,7 +566,40 @@ export async function attachProductTaskMaterial(
   };
 
   if (result.replayed) audienceLog.debug(fields, "reviewed material replay");
-  else audienceLog.info(fields, "reviewed material committed");
+  else {
+    audienceLog.info(fields, "reviewed material committed");
+    const committed = commitEvents as {
+      promotedVisibility: boolean;
+      fromVisibility: string;
+      linkedTaskId: string | null;
+    } | null;
+
+    if (committed?.promotedVisibility) {
+      audienceLog.info(
+        {
+          runId: input.runId,
+          projectId: project.id,
+          actorUserId: viewer.id,
+          fromVisibility: committed.fromVisibility,
+          toVisibility: "project",
+          trigger: "task_material",
+        },
+        "scratch_run.visibility.changed",
+      );
+    }
+    if (committed?.linkedTaskId) {
+      audienceLog.info(
+        {
+          runId: input.runId,
+          projectId: project.id,
+          actorUserId: viewer.id,
+          taskId: committed.linkedTaskId,
+          promotedVisibility: committed.promotedVisibility,
+        },
+        "scratch_run.task_linked",
+      );
+    }
+  }
 
   return result;
 }
@@ -486,6 +623,9 @@ export async function readProductTaskMaterials(
       discussion: productTaskMaterials.discussion,
       runKind: runs.runKind,
       visibleRunId: runs.id,
+      scratchRunId: scratchRuns.runId,
+      scratchVisibility: scratchRuns.visibility,
+      scratchCreatedByUserId: scratchRuns.createdByUserId,
       revisionTitle: productArtifactRevisions.title,
       revisionNumber: productArtifactRevisions.revision,
       governed: runDisclosureGovernedSql({
@@ -511,6 +651,7 @@ export async function readProductTaskMaterials(
         isNull(runs.localPackageId),
       ),
     )
+    .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
     .leftJoin(
       productArtifactRevisions,
       and(
@@ -533,29 +674,51 @@ export async function readProductTaskMaterials(
       : [],
   );
 
-  return rows.map(({ governed, visibleRunId, ...row }) => {
-    const neutral = { id: row.id, state: "unavailable" as const };
+  return rows.map(
+    ({
+      governed,
+      visibleRunId,
+      scratchRunId,
+      scratchVisibility,
+      scratchCreatedByUserId,
+      ...row
+    }) => {
+      const neutral = { id: row.id, state: "unavailable" as const };
+      const normalizedScratchVisibility =
+        scratchVisibility === "private" || scratchVisibility === "project"
+          ? scratchVisibility
+          : null;
+      const scratchUnavailable =
+        row.runKind === "scratch" &&
+        (!scratchRunId ||
+          !canViewerReadScratchRun({
+            visibility: normalizedScratchVisibility,
+            createdByUserId: scratchCreatedByUserId,
+            viewerUserId: userId,
+          }));
 
-    if (
-      !canRead ||
-      !row.runId ||
-      !visibleRunId ||
-      !row.runKind ||
-      (governed && !readable.has(visibleRunId)) ||
-      (row.kind === "artifact" && !row.revisionTitle)
-    ) {
-      return neutral;
-    }
-    const href = `/${row.runKind === "scratch" ? "scratch-runs" : "runs"}/${row.runId}`;
+      if (
+        !canRead ||
+        !row.runId ||
+        !visibleRunId ||
+        !row.runKind ||
+        scratchUnavailable ||
+        (governed && !readable.has(visibleRunId)) ||
+        (row.kind === "artifact" && !row.revisionTitle)
+      ) {
+        return neutral;
+      }
+      const href = `/${row.runKind === "scratch" ? "scratch-runs" : "runs"}/${row.runId}`;
 
-    return {
-      ...row,
-      state: "available" as const,
-      href: row.revisionId
-        ? `/product/shared/${row.runId}?artifact=${row.revisionId}`
-        : href,
-    };
-  });
+      return {
+        ...row,
+        state: "available" as const,
+        href: row.revisionId
+          ? `/product/shared/${row.runId}?artifact=${row.revisionId}`
+          : href,
+      };
+    },
+  );
 }
 
 export async function listProductHandoffTasks(projectSlug: string, query = "") {

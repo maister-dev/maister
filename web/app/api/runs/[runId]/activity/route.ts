@@ -12,8 +12,13 @@ import {
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { bumpKeepalive } from "@/lib/runs/state-transitions";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/service";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs } = schemaModule as unknown as Record<string, any>;
@@ -91,6 +96,7 @@ export async function POST(
   const rows = await db
     .select({
       status: runs.status,
+      runKind: runs.runKind,
       projectId: runs.projectId,
       createdByUserId: runs.createdByUserId,
       localPackageId: runs.localPackageId,
@@ -102,10 +108,7 @@ export async function POST(
   if (!row) {
     log.debug({ runId }, "activity: unknown run");
 
-    return NextResponse.json(
-      { code: "PRECONDITION", message: "unknown run" },
-      { status: 404 },
-    );
+    return runUnavailableTo404(unavailableScratchRun())!;
   }
 
   // Keepalive is a read-scoped affordance ("I am looking at this run"), so
@@ -114,13 +117,26 @@ export async function POST(
   // exactly as the stream route treats it.
   try {
     if (row.projectId) {
-      await requireProjectRole(row.projectId, "viewer");
+      if (row.runKind === "scratch") {
+        await authorizeProjectScratchRun(
+          db,
+          runId,
+          sessionUser.id,
+          "readScratchRun",
+          { authMode: "session" },
+        );
+      } else {
+        await requireProjectRole(row.projectId, "viewer");
+      }
     } else {
       await assertLocalPackageAssistantActor(row, sessionUser.id, {
         requireLock: false,
       });
     }
   } catch (err) {
+    const unavailable = runUnavailableTo404(err);
+
+    if (unavailable) return unavailable;
     if (isMaisterError(err)) {
       return NextResponse.json(
         { code: err.code, message: err.message },

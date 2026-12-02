@@ -5,6 +5,12 @@ import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import pino from "pino";
 
+import {
+  extResourceNotFoundResponse,
+  extRunUnavailableTo404,
+  visibleRunProjectResolver,
+} from "../../../ext-run-visibility";
+
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -17,6 +23,10 @@ import {
   HUMAN_HITL_SCOPE,
   requiresPersonalHumanGrant,
 } from "@/lib/services/human-hitl-authority";
+import {
+  assertScratchRunVisibleForActor,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 import { respondToHitl } from "@/lib/services/hitl";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
@@ -24,6 +34,7 @@ import {
   httpStatusForExtCode,
   recordRequiredTokenAudit,
 } from "@/lib/tokens/ext-handler";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 import { tokenHasExactScope } from "@/lib/tokens/scopes";
 import { admitCompanyHitlRun } from "@/lib/runs/personal-hitl-reader";
 
@@ -74,15 +85,18 @@ export async function POST(
       hasCommittedWorkAudit: () => acceptanceAudited,
       allowGlobalActorWithoutProject: true,
       admitProjectlessResource: admitCompanyHitlRun(runId),
-      resolveProjectId: async ({ db }) => {
-        const runRows = await db
-          .select({ projectId: runs.projectId })
-          .from(runs)
-          .where(eq(runs.id, runId));
-
-        return runRows[0]?.projectId ?? null;
-      },
-      resolveScopeLabel: async ({ db }) => {
+      resolveProjectId: visibleRunProjectResolver(runId),
+      resolveScopeLabel: async ({ actor, db }) => {
+        try {
+          await assertScratchRunVisibleForActor(
+            db,
+            runId,
+            actorUserIdForToken(actor),
+          );
+        } catch (err) {
+          if (isRunUnavailableError(err)) return SCOPE;
+          throw err;
+        }
         const hitlRows = await db
           .select({ kind: hitlRequests.kind, schema: hitlRequests.schema })
           .from(hitlRequests)
@@ -118,10 +132,21 @@ export async function POST(
         );
 
       if (runRows.length === 0) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "run not found" },
-          { status: 404 },
+        return extResourceNotFoundResponse();
+      }
+
+      try {
+        await assertScratchRunVisibleForActor(
+          db,
+          runId,
+          actorUserIdForToken(ctx.actor),
         );
+      } catch (err) {
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
+
+        throw err;
       }
 
       // Existence-hide hitlRequest within this run.
@@ -262,6 +287,9 @@ export async function POST(
           },
         );
       } catch (err) {
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
         if (isMaisterError(err)) {
           // Genuine-absence (run/hitl not found) is already existence-hidden as
           // 404 by the pre-checks above. A service-thrown PRECONDITION here is

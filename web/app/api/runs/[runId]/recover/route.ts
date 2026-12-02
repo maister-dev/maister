@@ -4,8 +4,14 @@ import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
 import { requireProjectAction } from "@/lib/authz";
 import { authorizeCompanyRunUserAction } from "@/lib/agents/company-run-read-access";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { interactiveTaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
 import {
@@ -52,6 +58,16 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) {
+    log.warn(
+      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      "recover error",
+    );
+
+    return unavailable;
+  }
   if (isMaisterError(err)) {
     if (
       err.details?.reason === "launch_interactive_origin_required" ||
@@ -173,10 +189,7 @@ export async function POST(
     const run = rows[0];
 
     if (!run) {
-      return NextResponse.json(
-        { code: "PRECONDITION", message: `run not found: ${runId}` },
-        { status: 404 },
-      );
+      throw unavailableScratchRun();
     }
 
     if (run.companyId !== null) {
@@ -194,6 +207,14 @@ export async function POST(
           },
           { status: 409 },
         );
+    } else if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        db,
+        runId,
+        principal.userId,
+        "recoverRun",
+        { authMode: "session" },
+      );
     } else await requireProjectAction(run.projectId, "recoverRun");
 
     if (restartAttemptId && (run.companyId !== null || run.runKind !== "flow"))
@@ -210,6 +231,7 @@ export async function POST(
               interactiveTaskLaunchRecoveryAuthority(principal),
           }),
     };
+
     if (checkpointToken)
       await requireProjectAction(run.projectId, "readRepoFiles");
     const r = !restartAttemptId

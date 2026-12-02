@@ -38,6 +38,7 @@ import {
   readRecordedPullRequest,
 } from "@/lib/workbench-git/pull-request";
 import {
+  authorizeLifecycleRun,
   depsFromOptions,
   markLifecycleClaimFailed,
   requireActionAllowed,
@@ -119,7 +120,13 @@ export async function discardWorkbenchChanges(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "promoteRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "promoteRun",
+    sessionUser.id,
+  );
   requireActionAllowed(ctx, "discardChanges");
 
   const workspace = requireWorkspace(ctx);
@@ -372,7 +379,13 @@ export async function reattachWorkbench(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "recoverRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "recoverRun",
+    sessionUser.id,
+  );
   requireActionAllowed(ctx, "reattach");
 
   const workspace = ctx.workspace;
@@ -550,7 +563,13 @@ export async function openPullRequest(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "promoteRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "promoteRun",
+    sessionUser.id,
+  );
   await assertNativeProjectPublication(git.db, ctx.run);
   requireActionAllowed(ctx, "openPr");
 
@@ -746,17 +765,31 @@ export async function finalizePullRequestRun(
   const sessionUser = await deps.requireActiveSession();
   const promoteCtx: PromoteRunContext = {
     sessionUser,
-    authorize: (projectId) => deps.authorize(projectId, "promoteRun"),
+    authorize: (projectId) =>
+      authorizeLifecycleRun(
+        deps,
+        runId,
+        projectId,
+        "promoteRun",
+        sessionUser.id,
+      ),
   };
+
   if (!options?.deps) {
-    const [addressed] = await getDb().select({ projectId: workspaces.projectId })
-      .from(workspaces).where(and(
-        eq(workspaces.runId, runId),
-        eq(workspaces.ownershipKind, "host_owned"),
-      ));
+    const [addressed] = await getDb()
+      .select({ projectId: workspaces.projectId })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.runId, runId),
+          eq(workspaces.ownershipKind, "host_owned"),
+        ),
+      );
+
     if (addressed) {
       await promoteCtx.authorize(addressed.projectId);
       assertParkedPullRequestInput(input);
+
       return finalizeParkedPullRequest({ runId, ctx: promoteCtx });
     }
   }
@@ -764,7 +797,13 @@ export async function finalizePullRequestRun(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "promoteRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "promoteRun",
+    sessionUser.id,
+  );
   await assertNativeProjectPublication(gitDepsFromOptions(options).db, ctx.run);
   requireActionAllowed(ctx, "finalizePr");
 
@@ -831,7 +870,10 @@ export async function finalizePullRequestRun(
 }
 
 function assertParkedPullRequestInput(input: FinalizePullRequestInput): void {
-  if (input.reviewedTargetCommit !== undefined || input.allowTargetDrift !== undefined)
+  if (
+    input.reviewedTargetCommit !== undefined ||
+    input.allowTargetDrift !== undefined
+  )
     throw new MaisterError(
       "CONFIG",
       "reviewedTargetCommit and allowTargetDrift apply to a Review run only",

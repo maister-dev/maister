@@ -3,6 +3,11 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import {
+  extRunUnavailableTo404,
+  visibleRunProjectResolver,
+} from "../ext-run-visibility";
+
 import { installationReadAdapter } from "@/lib/agents/installation-facade";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -16,8 +21,10 @@ import {
   getRunActivityResponse,
   serializeRunActivityResponse,
 } from "@/lib/ext-activity/service";
+import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { runProjectResolver } from "@/lib/tokens/run-project";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 
 const ENDPOINT = "GET /api/v1/ext/runs/[runId]/activity";
 const log = pino({
@@ -28,6 +35,9 @@ const log = pino({
 type RouteParams = { params: Promise<{ runId: string }> };
 
 function extError(err: unknown): NextResponse {
+  const unavailable = extRunUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -44,14 +54,27 @@ export async function GET(
 ): Promise<NextResponse> {
   const { runId } = await params;
   const db = getDb();
+  const baseInstallation = installationReadAdapter(req, "activity", { runId });
+  const installation: typeof baseInstallation = {
+    ...baseInstallation,
+    work: async (ctx) => {
+      try {
+        await assertScratchRunVisibleForActor(db, runId, null);
+      } catch (error) {
+        return extError(error);
+      }
+
+      return baseInstallation.work(ctx);
+    },
+  };
 
   return handleExt(
     req,
     {
       scopeLabel: "runs:read",
-      installation: installationReadAdapter(req, "activity", { runId }),
+      installation,
       admitLibrarian: true,
-      resolveProjectId: runProjectResolver(runId),
+      resolveProjectId: visibleRunProjectResolver(runId),
       endpoint: ENDPOINT,
       method: "GET",
       db,
@@ -73,6 +96,11 @@ export async function GET(
             { code: "NOT_FOUND", message: "run not found" },
             { status: 404 },
           );
+
+        const viewerUserId = actorUserIdForToken(ctx.actor);
+
+        await assertScratchRunVisibleForActor(db, runId, viewerUserId);
+
         const recipient = {
           kind: "token" as const,
           tokenId: ctx.actor.tokenId,
@@ -85,6 +113,7 @@ export async function GET(
           salience,
           client: db,
           recipient,
+          viewerUserId,
         });
 
         if (!response) {

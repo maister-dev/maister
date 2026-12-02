@@ -151,6 +151,10 @@ import {
   assertRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
 } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 import { RunSourceUnavailable } from "@/components/runs/run-source-unavailable";
 import {
   buildPreparedDiffCacheEntry,
@@ -562,6 +566,21 @@ export default async function RunDetailLayout({
   const detail = await getRunDetail(runId);
 
   if (!detail) notFound();
+
+  try {
+    await authorizeProjectScratchRun(getDb(), runId, user.id, "readBoard", {
+      allowMissingScratchRowForNonScratch: true,
+      authMode: "session",
+    });
+  } catch (error) {
+    if (
+      isRunUnavailableError(error) ||
+      (isMaisterError(error) && error.code === "UNAUTHORIZED")
+    ) {
+      notFound();
+    }
+    throw error;
+  }
 
   const role =
     user.role === "admin"

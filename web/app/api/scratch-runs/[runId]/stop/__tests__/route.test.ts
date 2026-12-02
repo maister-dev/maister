@@ -1,12 +1,14 @@
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requireProjectAction } from "@/lib/authz";
 import {
-  runSessions as runSessionsTable,
   hitlRequests as hitlRequestsTable,
+  projectMembers as projectMembersTable,
+  runSessions as runSessionsTable,
   runs as runsTable,
   scratchRuns as scratchRunsTable,
+  users as usersTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -14,9 +16,11 @@ import { MaisterError } from "@/lib/errors";
 type Row = Record<string, unknown>;
 type Tables = {
   hitl_requests: Row[];
+  project_members: Row[];
   run_sessions: Row[];
   runs: Row[];
   scratch_runs: Row[];
+  users: Row[];
   workspaces: Row[];
 };
 type FakeDb = {
@@ -30,18 +34,22 @@ type FakeDb = {
 const dbState: { tables: Tables } = {
   tables: {
     hitl_requests: [],
+    project_members: [],
     run_sessions: [],
     runs: [],
     scratch_runs: [],
+    users: [],
     workspaces: [],
   },
 };
 
 function tableOf(t: unknown): keyof Tables {
+  if (t === projectMembersTable) return "project_members";
   if (t === runSessionsTable) return "run_sessions";
   if (t === hitlRequestsTable) return "hitl_requests";
   if (t === runsTable) return "runs";
   if (t === scratchRunsTable) return "scratch_runs";
+  if (t === usersTable) return "users";
   if (t === workspacesTable) return "workspaces";
   throw new Error("unknown table");
 }
@@ -133,7 +141,7 @@ vi.mock("@/lib/scheduler", () => ({
   assertScratchCapacityAvailableInTransaction: vi.fn(),
 }));
 vi.mock(import("@/lib/instance-config"), async (original) => ({
-  ...await original(),
+  ...(await original()),
   runtimeRoot: vi.fn(),
   worktreesRoot: vi.fn(),
 }));
@@ -166,10 +174,22 @@ function seedScratchRun(
 ): string {
   const runId = "run-stop";
 
+  dbState.tables.users.push({
+    id: "user-1",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+  dbState.tables.project_members.push({
+    projectId: "project-1",
+    userId: "user-1",
+    role: "member",
+  });
   dbState.tables.runs.push({
     id: runId,
     runKind: overrides.runKind ?? "scratch",
     projectId: "project-1",
+    createdByUserId: "user-1",
     status: overrides.runStatus ?? "Running",
     acpSessionId: "acp-1",
     currentStepId: "scratch-dialog",
@@ -179,6 +199,8 @@ function seedScratchRun(
     dbState.tables.scratch_runs.push({
       runId,
       projectId: "project-1",
+      createdByUserId: "user-1",
+      visibility: "private",
       dialogStatus: overrides.dialogStatus ?? "Running",
       updatedAt: null,
     });
@@ -203,8 +225,14 @@ function seedScratchRun(
   return runId;
 }
 
+let routeMod: typeof import("../route");
+
+beforeAll(async () => {
+  routeMod = await import("../route");
+}, 60_000);
+
 async function invokePost(runId: string) {
-  const { POST } = await import("../route");
+  const { POST } = routeMod;
   const req = new NextRequest(
     new Request(`http://localhost/api/scratch-runs/${runId}/stop`, {
       method: "POST",
@@ -217,9 +245,11 @@ async function invokePost(runId: string) {
 beforeEach(() => {
   dbState.tables = {
     hitl_requests: [],
+    project_members: [],
     run_sessions: [],
     runs: [],
     scratch_runs: [],
+    users: [],
     workspaces: [],
   };
   vi.mocked(deleteSession).mockClear();
@@ -345,12 +375,16 @@ describe("POST /api/scratch-runs/[runId]/stop", () => {
     });
   });
 
-  it("rejects non-scratch runs", async () => {
+  it("rejects non-scratch runs with 404 run_unavailable", async () => {
     const runId = seedScratchRun({ runKind: "flow" });
 
     const res = await invokePost(runId);
 
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "run_unavailable" },
+    });
     expect(deleteSession).not.toHaveBeenCalled();
   });
 

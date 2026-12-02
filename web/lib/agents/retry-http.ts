@@ -17,7 +17,8 @@ export function agentRetryErrorResponse(error: unknown): NextResponse {
     const status =
       reason === "retry_source_unavailable" ||
       reason === "retry_batch_source_unavailable" ||
-      reason === "retry_intent_unavailable"
+      reason === "retry_intent_unavailable" ||
+      reason === "run_unavailable"
         ? 404
         : error.code === "CONFIG"
           ? 400

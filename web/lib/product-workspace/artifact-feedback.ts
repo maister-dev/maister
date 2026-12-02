@@ -22,6 +22,7 @@ import { MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { sendScratchUserMessage } from "@/lib/scratch-runs/service";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "product-artifact-feedback",
@@ -44,6 +45,11 @@ export async function sendProductFeedback(
   input: z.infer<typeof productFeedbackSchema>,
 ) {
   const actor = await requireActiveSession();
+  const db = getDb() as Db;
+
+  await authorizeProjectScratchRun(db, runId, actor.id, "readRepoFiles", {
+    allowMissingScratchRowForNonScratch: true,
+  });
   const { run, canReadTranscript } = await authorizePeekRun(actor.id, runId);
 
   if (
@@ -59,8 +65,7 @@ export async function sendProductFeedback(
     );
   const projectId = run.projectId;
 
-  await requireProjectActionForUser(actor.id, projectId, "operateScratchRun");
-  const db = getDb() as Db;
+  await authorizeProjectScratchRun(db, runId, actor.id, "operateScratchRun");
   const id = sha(JSON.stringify([runId, actor.id, input.intentKey]));
   const requestDigest = sha(
     JSON.stringify([input.revisionId, input.targetId, input.comment]),
@@ -117,6 +122,12 @@ export async function sendProductFeedback(
               details: { reason: "feedback_turn_busy" },
             },
           );
+        await authorizeProjectScratchRun(
+          tx,
+          runId,
+          actor.id,
+          "operateScratchRun",
+        );
         if (
           !(await lockProjectWriteGrant(tx, projectId, actor.id, [
             "operateScratchRun",
@@ -185,6 +196,7 @@ export async function sendProductFeedback(
 
     return { messageId: response.messageId, delivery: response.delivery };
   } catch (error) {
+    await authorizeProjectScratchRun(db, runId, actor.id, "operateScratchRun");
     await authorizePeekRun(actor.id, runId);
     await requireProjectActionForUser(actor.id, projectId, "operateScratchRun");
     const replay = await readReceipt();

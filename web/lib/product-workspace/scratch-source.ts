@@ -7,10 +7,10 @@ import { asc, eq, and } from "drizzle-orm";
 
 import { readProductArtifactTarget } from "./artifact-target";
 
-import { requireProjectActionForUser } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { runMessages, scratchRuns } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 type ScratchPromptBlocks = ReturnType<typeof scratchPromptContentBlocks>;
 
@@ -45,11 +45,14 @@ export async function assertProductScratchSourceAccess(
   const context = await readScratchSource(db, runId);
 
   if (!context) return;
-  await requireProjectActionForUser(
+  await authorizeProjectScratchRun(
+    db,
+    context.source.runId,
     context.actorId,
-    context.projectId,
     "readRepoFiles",
+    { allowMissingScratchRowForNonScratch: true },
   );
+  await authorizeProjectScratchRun(db, runId, context.actorId, "readRepoFiles");
   await assertRunKnowledgeDisclosure(
     db,
     { kind: "user", userId: context.actorId },

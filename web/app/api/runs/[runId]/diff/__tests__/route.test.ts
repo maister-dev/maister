@@ -172,6 +172,8 @@ function seedScratchRun(
       baseBranch: "main",
       baseCommit: "abc1234",
       targetBranch: overrides.targetBranch ?? null,
+      createdByUserId: "user-1",
+      visibility: "project",
     });
   }
   dbState.tables.workspaces.push({

@@ -5,20 +5,34 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { GET } from "@/app/api/scratch-runs/[runId]/route";
 import * as schema from "@/lib/db/schema";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+const userId = randomUUID();
 let testDatabase: StartedPostgresTestDb;
 let db: StartedPostgresTestDb["db"];
+let GET: typeof import("@/app/api/scratch-runs/[runId]/route").GET;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({ id: "operator" })),
-  requireProjectAction: vi.fn(async () => {}),
+  requireActiveSession: vi.fn(async () => ({
+    id: userId,
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  })),
+  requireProjectAction: vi.fn(async () => ({
+    user: {
+      id: userId,
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+    },
+    role: "member",
+  })),
 }));
 
 beforeAll(async () => {
@@ -26,6 +40,7 @@ beforeAll(async () => {
     databaseName: "scratch_hitl_read_test",
   });
   db = testDatabase.db;
+  ({ GET } = await import("@/app/api/scratch-runs/[runId]/route"));
 }, 180_000);
 
 afterAll(async () => {
@@ -35,7 +50,6 @@ afterAll(async () => {
 it("scratch GET exposes the saved public answer until delivery and never leaks the host intent", async () => {
   const projectId = randomUUID();
   const runId = randomUUID();
-  const userId = randomUUID();
   const hitlRequestId = randomUUID();
 
   await db
@@ -49,10 +63,16 @@ it("scratch GET exposes the saved public answer until delivery and never leaks t
     repoPath: "/tmp/scratch-stored-answer",
     maisterYamlPath: "/tmp/scratch-stored-answer/maister.yaml",
   });
+  await db.insert(schema.projectMembers).values({
+    projectId,
+    userId,
+    role: "member",
+  });
   await db.insert(schema.runs).values({
     id: runId,
     runKind: "scratch",
     projectId,
+    createdByUserId: userId,
     flowVersion: "scratch",
     status: "NeedsInput",
   });

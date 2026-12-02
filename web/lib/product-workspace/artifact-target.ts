@@ -14,6 +14,7 @@ import { MaisterError } from "@/lib/errors";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
 import { ARTIFACT_PREVIEW_MAX_BYTES } from "@/lib/http/artifact-preview";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 export async function readProductArtifactTarget(args: {
   actorId: string;
@@ -23,6 +24,16 @@ export async function readProductArtifactTarget(args: {
   runId?: string;
 }) {
   const db = getDb() as Db;
+
+  if (args.runId) {
+    await authorizeProjectScratchRun(
+      db,
+      args.runId,
+      args.actorId,
+      "readRepoFiles",
+      { allowMissingScratchRowForNonScratch: true },
+    );
+  }
   const [revision] = await db
     .select()
     .from(productArtifactRevisions)
@@ -30,6 +41,13 @@ export async function readProductArtifactTarget(args: {
 
   if (!revision?.artifactId || (args.runId && revision.runId !== args.runId))
     throw new MaisterError("PRECONDITION", "Artifact revision unavailable");
+  await authorizeProjectScratchRun(
+    db,
+    revision.runId,
+    args.actorId,
+    "readRepoFiles",
+    { allowMissingScratchRowForNonScratch: true },
+  );
   const access = await authorizePeekRun(args.actorId, revision.runId);
 
   if (

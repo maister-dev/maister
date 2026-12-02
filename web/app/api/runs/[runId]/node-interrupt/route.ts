@@ -3,6 +3,8 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
@@ -10,6 +12,7 @@ import { loadRunProjectId } from "@/lib/flows/graph/runner-core";
 import { escalateNodeInterrupt } from "@/lib/runs/node-interrupt";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { executionHosts } from "@/lib/execution-host";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 // FIXME(any): dual drizzle-orm peer-dep variants — Db handle.
 type Db = any;
@@ -43,6 +46,16 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) {
+    log.warn(
+      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      "node interrupt refused",
+    );
+
+    return unavailable;
+  }
   if (isMaisterError(err)) {
     const status = httpStatusForCode(err.code);
 
@@ -80,7 +93,14 @@ export async function POST(
     const user = await requireActiveSession();
 
     const db = getDb() as Db;
-    const projectId = await loadRunProjectId(db, runId);
+    const auth = await authorizeProjectScratchRun(
+      db,
+      runId,
+      user.id,
+      "answerHitl",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
+    const projectId = auth.projectId ?? (await loadRunProjectId(db, runId));
 
     if (!projectId) {
       return NextResponse.json(
@@ -89,7 +109,9 @@ export async function POST(
       );
     }
 
-    await requireProjectAction(projectId, "answerHitl");
+    if (auth.runKind !== "scratch") {
+      await requireProjectAction(projectId, "answerHitl");
+    }
 
     // The live session is looked up by the server-owned runId, never taken from
     // a body field. `loadActiveRunSession` already prefers a row with a live

@@ -5,6 +5,8 @@ import { after, NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
@@ -55,6 +57,16 @@ function errorResponse(
   err: unknown,
   ctx: { runId: string; hitlRequestId: string },
 ): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) {
+    log.warn(
+      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      "respond error",
+    );
+
+    return unavailable;
+  }
   if (isMaisterError(err)) {
     const status =
       err.details?.reason === "json_body_too_large"

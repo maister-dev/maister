@@ -1,12 +1,21 @@
+import type { Db } from "@/lib/execution-host/db";
 import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
+import { notFound, redirect } from "next/navigation";
 
 import {
   parseFilePaneFile,
   renderRunFilePane,
 } from "@/components/runs/run-file-pane";
+import { getSessionUser } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
+import { isMaisterError } from "@/lib/errors";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 
 type PageProps = {
   params: Promise<{ runId: string }>;
@@ -28,6 +37,27 @@ export default async function ScratchRunFilePage({
 }: PageProps): Promise<ReactElement> {
   const { runId } = await params;
   const { file } = await searchParams;
+
+  const user = await getSessionUser();
+
+  if (!user) redirect("/login");
+
+  try {
+    await authorizeProjectScratchRun(
+      getDb() as unknown as Db,
+      runId,
+      user.id,
+      "readScratchRun",
+    );
+  } catch (err) {
+    if (
+      isRunUnavailableError(err) ||
+      (isMaisterError(err) && err.code === "UNAUTHORIZED")
+    ) {
+      notFound();
+    }
+    throw err;
+  }
 
   return renderRunFilePane({ runId, file: parseFilePaneFile(file) });
 }

@@ -1,14 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import {
   hitlRequests as hitlRequestsTable,
+  projectMembers as projectMembersTable,
   projects as projectsTable,
   runs as runsTable,
   scratchAttachments as scratchAttachmentsTable,
   scratchCapabilityProfiles as scratchCapabilityProfilesTable,
   scratchMessages as scratchMessagesTable,
   scratchRuns as scratchRunsTable,
+  users as usersTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -16,30 +18,35 @@ import { MaisterError } from "@/lib/errors";
 type Row = Record<string, unknown>;
 type Tables = {
   hitl_requests: Row[];
+  project_members: Row[];
   projects: Row[];
   runs: Row[];
   scratch_attachments: Row[];
   scratch_capability_profiles: Row[];
   scratch_messages: Row[];
   scratch_runs: Row[];
+  users: Row[];
   workspaces: Row[];
 };
 
 const dbState: { tables: Tables } = {
   tables: {
     hitl_requests: [],
+    project_members: [],
     projects: [],
     runs: [],
     scratch_attachments: [],
     scratch_capability_profiles: [],
     scratch_messages: [],
     scratch_runs: [],
+    users: [],
     workspaces: [],
   },
 };
 
 function tableOf(table: unknown): keyof Tables {
   if (table === hitlRequestsTable) return "hitl_requests";
+  if (table === projectMembersTable) return "project_members";
   if (table === projectsTable) return "projects";
   if (table === runsTable) return "runs";
   if (table === scratchAttachmentsTable) return "scratch_attachments";
@@ -48,6 +55,7 @@ function tableOf(table: unknown): keyof Tables {
   }
   if (table === scratchMessagesTable) return "scratch_messages";
   if (table === scratchRunsTable) return "scratch_runs";
+  if (table === usersTable) return "users";
   if (table === workspacesTable) return "workspaces";
   throw new Error("unknown table");
 }
@@ -127,14 +135,34 @@ vi.mock("@/lib/authz", () => ({
   })),
 }));
 
+let routeMod: typeof import("../route");
+
+beforeAll(async () => {
+  routeMod = await import("../route");
+}, 60_000);
+
 function seedScratchRun(): string {
   const runId = "scratch-get-run";
 
+  dbState.tables.users = [
+    {
+      id: "user-1",
+      name: "Alice Author",
+      email: "alice@example.test",
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+    },
+  ];
+  dbState.tables.project_members = [
+    { projectId: "project-1", userId: "user-1", role: "member" },
+  ];
   dbState.tables.projects = [{ id: "project-1", slug: "demo" }];
   dbState.tables.runs = [
     {
       id: runId,
       projectId: "project-1",
+      createdByUserId: "user-1",
       runnerId: "runner-claude",
       runnerResolutionTier: "projectDefault",
       capabilityAgent: "claude",
@@ -157,6 +185,11 @@ function seedScratchRun(): string {
   dbState.tables.scratch_runs = [
     {
       runId,
+      projectId: "project-1",
+      createdByUserId: "user-1",
+      visibility: "private",
+      visibilityChangedAt: null,
+      visibilityChangedBy: null,
       name: "Scratch",
       planMode: true,
       linkedTaskId: null,
@@ -296,9 +329,8 @@ describe("GET /api/scratch-runs/[runId]", () => {
 
   it("does not expose internal ACP or supervisor session handles", async () => {
     const runId = seedScratchRun();
-    const { GET } = await import("../route");
 
-    const res = await GET(new Request(`http://localhost/${runId}`), {
+    const res = await routeMod.GET(new Request(`http://localhost/${runId}`), {
       params: Promise.resolve({ runId }),
     });
     const body = (await res.json()) as {
@@ -316,6 +348,9 @@ describe("GET /api/scratch-runs/[runId]", () => {
     expect(body.run).not.toHaveProperty("executorId");
     expect(body.run).toMatchObject({
       projectSlug: "demo",
+      isOwn: true,
+      authorName: "Alice Author",
+      authorInitials: "AA",
       runnerId: "runner-claude",
       runnerResolutionTier: "projectDefault",
       capabilityAgent: "claude",
@@ -329,6 +364,11 @@ describe("GET /api/scratch-runs/[runId]", () => {
       },
     });
     expect(body.scratch).not.toHaveProperty("supervisorSessionId");
+    expect(body.scratch).toMatchObject({
+      visibility: "private",
+      visibilityChangedAt: null,
+      visibilityChangedBy: null,
+    });
     expect(body).toMatchObject({
       workspace: {
         id: "workspace-1",
@@ -373,6 +413,24 @@ describe("GET /api/scratch-runs/[runId]", () => {
       },
     ]);
   });
+
+  it("trims whitespace-only author name before computing authorName and authorInitials", async () => {
+    const runId = seedScratchRun();
+
+    dbState.tables.users[0]!.name = "   ";
+    dbState.tables.users[0]!.email = "  bob.smith@example.test  ";
+
+    const res = await routeMod.GET(new Request(`http://localhost/${runId}`), {
+      params: Promise.resolve({ runId }),
+    });
+    const body = (await res.json()) as {
+      run: { authorName: string | null; authorInitials: string | null };
+    };
+
+    expect(res.status).toBe(200);
+    expect(body.run.authorName).toBe("bob.smith@example.test");
+    expect(body.run.authorInitials).toBe("BS");
+  });
 });
 
 describe("PATCH /api/scratch-runs/[runId]", () => {
@@ -384,15 +442,38 @@ describe("PATCH /api/scratch-runs/[runId]", () => {
   function seedScratchForRename(name = "Old name"): string {
     const runId = "scratch-patch-run";
 
+    dbState.tables.users = [
+      {
+        id: "user-1",
+        name: "Alice Author",
+        email: "alice@example.test",
+        role: "member",
+        accountStatus: "active",
+        mustChangePassword: false,
+      },
+    ];
+    dbState.tables.project_members = [
+      { projectId: "project-1", userId: "user-1", role: "member" },
+    ];
     dbState.tables.runs = [
       {
         id: runId,
         projectId: "project-1",
+        createdByUserId: "user-1",
         runKind: "scratch",
         status: "Running",
       },
     ];
-    dbState.tables.scratch_runs = [{ runId, name, dialogStatus: "Running" }];
+    dbState.tables.scratch_runs = [
+      {
+        runId,
+        projectId: "project-1",
+        createdByUserId: "user-1",
+        visibility: "private",
+        name,
+        dialogStatus: "Running",
+      },
+    ];
 
     return runId;
   }
@@ -402,10 +483,14 @@ describe("PATCH /api/scratch-runs/[runId]", () => {
     body: unknown,
   ): Promise<{
     status: number;
-    json: { ok?: boolean; name?: string; code?: string };
+    json: {
+      ok?: boolean;
+      name?: string;
+      code?: string;
+      details?: Record<string, unknown>;
+    };
   }> {
-    const { PATCH } = await import("../route");
-    const res = await PATCH(
+    const res = await routeMod.PATCH(
       new Request(`http://localhost/${runId}`, {
         method: "PATCH",
         body: JSON.stringify(body),
@@ -469,7 +554,7 @@ describe("PATCH /api/scratch-runs/[runId]", () => {
     expect(res.json.code).toBe("CONFIG");
   });
 
-  it("returns PRECONDITION 409 for a non-scratch run", async () => {
+  it("returns PRECONDITION 404 run_unavailable for a non-scratch run", async () => {
     const runId = "flow-run";
 
     dbState.tables.runs = [
@@ -479,18 +564,20 @@ describe("PATCH /api/scratch-runs/[runId]", () => {
 
     const res = await patch(runId, { name: "Nope" });
 
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(404);
     expect(res.json.code).toBe("PRECONDITION");
+    expect(res.json.details).toEqual({ reason: "run_unavailable" });
   });
 
-  it("returns PRECONDITION 409 for a missing run", async () => {
+  it("returns PRECONDITION 404 run_unavailable for a missing run", async () => {
     dbState.tables.runs = [];
     dbState.tables.scratch_runs = [];
 
     const res = await patch("ghost", { name: "Nope" });
 
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(404);
     expect(res.json.code).toBe("PRECONDITION");
+    expect(res.json.details).toEqual({ reason: "run_unavailable" });
   });
 
   it("returns UNAUTHORIZED 403 for a viewer and does not write", async () => {

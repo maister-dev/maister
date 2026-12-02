@@ -301,7 +301,7 @@ export default async function ProjectBoardPage({
 
   const [pageData, { boardCount, panel }, projectDecisions, spaceOrigin] =
     await Promise.all([
-      getProjectPageData(project),
+      getProjectPageData(project, user.id),
       tab === "board"
         ? loadBoardPanel(project.id, user.id)
         : getBoardTaskCount(project.id).then((boardCount) => ({

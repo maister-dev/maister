@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { workspaces as workspaceTable } from "@/lib/db/schema";
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 
 import { createHash } from "node:crypto";
 
@@ -25,6 +26,11 @@ import {
   prepareDiffSummary,
   type DiffPrepResult,
 } from "@/lib/diff/prepare";
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import {
@@ -92,6 +98,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -550,11 +559,17 @@ export async function GET(
     const run = await loadRun(db, runId);
 
     if (!run || !run.projectId) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
     if (run.runKind === "scratch") {
-      await requireProjectAction(run.projectId, "readScratchRun");
+      await authorizeProjectScratchRun(
+        db as unknown as ExecutionDb,
+        runId,
+        user.id,
+        "readScratchRun",
+        { authMode: "session" },
+      );
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
       if (scope === "review") {

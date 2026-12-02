@@ -4,7 +4,15 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const mocks = vi.hoisted(() => ({
   requireActiveSession: vi.fn(),
@@ -99,7 +107,13 @@ const fakeDb: FakeDb = {
 
         if (name === "runs") {
           return [
-            { id: runId, runKind: "scratch", projectId, status: "Running" },
+            {
+              id: runId,
+              runKind: "scratch",
+              projectId,
+              createdByUserId: "user-1",
+              status: "Running",
+            },
           ];
         }
         if (name === "scratch_runs") {
@@ -108,8 +122,24 @@ const fakeDb: FakeDb = {
           return [
             {
               runId,
+              projectId,
+              createdByUserId: "user-1",
+              visibility: "private",
               dialogStatus: state.scratchStatus,
               supervisorSessionId: "supervisor-session-1",
+            },
+          ];
+        }
+        if (name === "project_members") {
+          return [{ projectId, userId: "user-1", role: "member" }];
+        }
+        if (name === "users") {
+          return [
+            {
+              id: "user-1",
+              role: "member",
+              accountStatus: "active",
+              mustChangePassword: false,
             },
           ];
         }
@@ -267,8 +297,15 @@ let POST: (
   req: NextRequest,
   ctx: { params: Promise<{ runId: string }> },
 ) => Promise<Response>;
+let MaisterError: typeof import("@/lib/errors").MaisterError;
+
+beforeAll(async () => {
+  ({ POST } = await import("../route"));
+  ({ MaisterError } = await import("@/lib/errors"));
+}, 60_000);
 
 beforeEach(async () => {
+  hostCatalogue.objects?.clear();
   state.scratchStatus = "WaitingForUser";
   state.inserts = [];
   state.updates = [];
@@ -286,12 +323,9 @@ beforeEach(async () => {
 
     return { stopReason: "end_turn" };
   });
-
-  ({ POST } = await import("../route"));
 });
 
 afterEach(async () => {
-  vi.resetModules();
   vi.clearAllMocks();
   if (state.runtimeRoot) {
     await rm(state.runtimeRoot, { recursive: true, force: true });
@@ -469,10 +503,8 @@ describe("POST /api/scratch-runs/[runId]/messages", () => {
   });
 
   it("leaves the dialog retryable when supervisor prompt delivery fails", async () => {
-    const { MaisterError: CurrentMaisterError } = await import("@/lib/errors");
-
     mocks.sendScratchPromptAndProjectEvents.mockRejectedValueOnce(
-      new CurrentMaisterError("EXECUTOR_UNAVAILABLE", "supervisor unavailable"),
+      new MaisterError("EXECUTOR_UNAVAILABLE", "supervisor unavailable"),
     );
 
     const res = await POST(request("Retryable prompt"), ctx());

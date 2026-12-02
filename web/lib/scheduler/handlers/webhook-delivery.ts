@@ -24,6 +24,10 @@ import {
 } from "@/lib/webhooks/backoff";
 import { matchSubscriptions } from "@/lib/webhooks/match";
 import { projectWebhookDataSql } from "@/lib/webhooks/knowledge-policy";
+import {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility";
 import { pushPayloadFor } from "@/lib/notifications/payload";
 import { sendPush, type PushTarget } from "@/lib/notifications/push-sender";
 import {
@@ -240,6 +244,7 @@ type EventRow = {
   project_slug: string | null;
   project_name: string | null;
   branch: string | null;
+  is_private_scratch: boolean;
 };
 
 type SubRow = {
@@ -304,10 +309,17 @@ async function runFanoutPass(
           WHERE w.run_id = e.run_id
           ORDER BY w.created_at
           LIMIT 1
-        ) AS branch
+        ) AS branch,
+        COALESCE(
+          e.run_id IS NOT NULL
+            AND r.id IS NOT NULL
+            AND NOT (${scratchRunVisibleSql(null, { runs: "r", scratchRuns: "sr" })}),
+          false
+        ) AS is_private_scratch
       FROM claimed_events c
       JOIN webhook_events e ON e.id = c.id
       LEFT JOIN runs r ON r.id = e.run_id
+      LEFT JOIN scratch_runs sr ON sr.run_id = r.id
       LEFT JOIN projects p ON p.id = e.project_id
       ORDER BY e.created_at
     `);
@@ -411,7 +423,7 @@ async function runFanoutPass(
               id: event.run_id,
               taskId: event.task_id,
               flowId: event.flow_id,
-              branch: event.branch,
+              branch: event.is_private_scratch ? null : event.branch,
               status: event.run_status ?? "",
             }
           : null,
@@ -423,6 +435,17 @@ async function runFanoutPass(
         SET payload = ${JSON.stringify(payload)}::jsonb, fanout_at = now()
         WHERE id = ${event.id}
       `);
+
+      if (event.is_private_scratch) {
+        log.debug(
+          {
+            eventId: event.id,
+            runId: event.run_id,
+          },
+          "[scheduler.webhook_delivery] suppressed external fanout for private scratch",
+        );
+        continue;
+      }
 
       const matched = matchSubscriptions(
         {
@@ -877,11 +900,43 @@ async function processWebhookDelivery(
   const sub = (subResult.rows ?? [])[0] as DrainSubRow | undefined;
 
   const evResult = await db.execute(sql`
-    SELECT jsonb_set(e.payload,'{data}',${projectWebhookDataSql(sql`e.run_id`, sql`e.payload->'data'`)}) AS payload, e.type
+    SELECT
+      jsonb_set(e.payload,'{data}',${projectWebhookDataSql(sql`e.run_id`, sql`e.payload->'data'`)}) AS payload,
+      e.type,
+      e.run_id,
+      COALESCE(NOT (${runIdVisibleToViewerSql(sql`e.run_id`, null)}), false) AS is_private_scratch
     FROM webhook_events e WHERE e.id = ${claimed.event_id}
   `);
   const eventRow = (evResult.rows ?? [])[0] as
-    { payload: WebhookEnvelopePayload | null; type: string } | undefined;
+    | {
+        payload: WebhookEnvelopePayload | null;
+        type: string;
+        run_id: string | null;
+        is_private_scratch: boolean;
+      }
+    | undefined;
+
+  if (eventRow?.is_private_scratch) {
+    log.debug(
+      {
+        eventId: claimed.event_id,
+        runId: eventRow.run_id,
+      },
+      "[scheduler.webhook_delivery] suppressed delivery for private scratch",
+    );
+
+    return finishDelivery(db, {
+      claimed,
+      attemptCount,
+      maxAttempts,
+      errorKind: "config",
+      httpStatus: undefined,
+      durationMs: 0,
+      errorDetail: "private_scratch_suppressed",
+      responseSnippet: null,
+      terminal: true,
+    });
+  }
 
   if (!sub || !eventRow?.payload) {
     // Subscription or frozen payload vanished — record a config failure rather

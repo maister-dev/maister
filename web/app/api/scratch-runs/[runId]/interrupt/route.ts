@@ -1,14 +1,23 @@
 import "server-only";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
+import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
-import { interruptScratchRun } from "@/lib/scratch-runs/service";
+import {
+  assertLocalPackageAssistantActor,
+  interruptScratchRun,
+} from "@/lib/scratch-runs/service";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs } = schemaModule as unknown as Record<string, any>;
@@ -22,46 +31,6 @@ type RouteParams = { params: Promise<{ runId: string }> };
 // FIXME(any): route tests use a minimal drizzle-like fake DB.
 type Db = { select: any };
 
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "CONFIG":
-      return 400;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "EXECUTOR_UNAVAILABLE":
-      return 503;
-    default:
-      return 500;
-  }
-}
-
-function errorResponse(err: unknown, runId: string): NextResponse {
-  if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
-    );
-  }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error(
-    { runId, err: message },
-    "POST /api/scratch-runs/[runId]/interrupt",
-  );
-
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
-}
-
 export async function POST(
   _req: Request,
   { params }: RouteParams,
@@ -69,20 +38,45 @@ export async function POST(
   const { runId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
+
+    log.debug(
+      {
+        route: "POST /api/scratch-runs/[runId]/interrupt",
+        runId,
+        userId: user.id,
+      },
+      "scratch interrupt request",
+    );
 
     const db = getDb() as unknown as Db;
     const runRows = await db.select().from(runs).where(eq(runs.id, runId));
     const run = runRows[0];
 
-    if (!run) {
-      throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
+    if (!run || run.runKind !== "scratch") {
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "operateScratchRun");
+    if (run.projectId) {
+      await authorizeProjectScratchRun(
+        db as unknown as ExecutionDb,
+        runId,
+        user.id,
+        "operateScratchRun",
+        { authMode: "session" },
+      );
+    } else {
+      await assertLocalPackageAssistantActor(run, user.id, {
+        requireLock: false,
+      });
+    }
 
     return NextResponse.json(await interruptScratchRun(runId));
   } catch (err) {
-    return errorResponse(err, runId);
+    return scratchRouteErrorResponse(err, {
+      log,
+      route: "POST /api/scratch-runs/[runId]/interrupt",
+      runId,
+    });
   }
 }

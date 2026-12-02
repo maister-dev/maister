@@ -49,6 +49,10 @@ import { resolveAgentConfig } from "@/lib/agents/config";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 import { resolveBaseCommit, statusPorcelain } from "@/lib/worktree";
 
 export const RETRY_PREVIEW_WINDOW_MS = 5 * 60_000;
@@ -113,6 +117,20 @@ export async function prepareAgentRetry(
       "Agent retry source is unavailable",
       { details: { reason: "retry_source_unavailable" } },
     );
+  if (source.runKind === "scratch") {
+    try {
+      await authorizeProjectScratchRun(db, runId, userId, "launchRun");
+    } catch (error) {
+      if (isRunUnavailableError(error)) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Agent retry source is unavailable",
+          { details: { reason: "retry_source_unavailable" } },
+        );
+      }
+      throw error;
+    }
+  }
   if (!source.projectId) throw retryRefusal("retry_source_unsupported");
   if (!isRetryTrigger(source.triggerSource))
     throw retryRefusal("retry_trigger_unsupported");

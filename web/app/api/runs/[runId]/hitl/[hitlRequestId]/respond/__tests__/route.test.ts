@@ -523,6 +523,8 @@ function seedPermissionRow(
       projectId: "proj-1",
       dialogStatus: overrides.scratchDialogStatus ?? "NeedsInput",
       supervisorSessionId: "sup-1",
+      createdByUserId: "user-1",
+      visibility: "project",
     });
   }
   dbState.tables.projects.push({ id: "proj-1", slug: "demo" });
@@ -1716,7 +1718,26 @@ describe("HITL respond route — error cases", () => {
     expect(hitl.respondedAt).toBeNull();
   });
 
-  it("unknown hitlRequestId (empty table) returns 409 PRECONDITION", async () => {
+  it("unknown runId (empty runs table) returns 404 PRECONDITION run_unavailable", async () => {
+    const res = await invokePost("run-missing", "unknown-hitl", {
+      optionId: "allow",
+    });
+
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "run_unavailable" },
+    });
+  });
+
+  it("unknown hitlRequestId (empty hitl_requests table) returns 409 PRECONDITION", async () => {
+    dbState.tables.runs.push({
+      id: "run-x",
+      projectId: "proj-1",
+      runKind: "flow",
+      status: "NeedsInput",
+      currentStepId: "plan",
+    });
     const res = await invokePost("run-x", "unknown-hitl", {
       optionId: "allow",
     });

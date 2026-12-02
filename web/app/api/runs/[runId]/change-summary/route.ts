@@ -3,6 +3,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
@@ -12,6 +13,7 @@ import {
   loadRunChangeSummaryAccess,
   parseRunChangeSummaryScope,
 } from "@/lib/runs/change-summary";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-run-change-summary",
@@ -39,6 +41,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -68,13 +73,13 @@ export async function GET(
     const scope = parseRunChangeSummaryScope(
       new URL(req.url).searchParams.get("scope"),
     );
-    const access = await loadRunChangeSummaryAccess(runId);
+    const access = await loadRunChangeSummaryAccess(runId, user.id);
 
     // A project-less local-package assistant run (ADR-097) is not addressable
     // through this project-scoped summary route — its diff is the Studio
     // editor's git-working-tree view, not a project workspace diff.
     if (!access || !access.projectId) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
     await requireProjectAction(
@@ -92,7 +97,7 @@ export async function GET(
     });
 
     if (!summary) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);

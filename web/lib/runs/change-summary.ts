@@ -22,6 +22,7 @@ import {
 import { filterReviewableChangeEntries } from "@/lib/runs/reviewable-changes";
 import { readReviewSource } from "@/lib/runs/review-source";
 import { requireRunProjectId } from "@/lib/runs/run-kind-invariants";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import {
   diffChangeStats,
   diffWorkingTreeChangeStats,
@@ -129,6 +130,7 @@ export function parseRunChangeSummaryScope(
 
 export async function loadRunChangeSummaryAccess(
   runId: string,
+  viewerUserId?: string,
 ): Promise<RunChangeSummaryAccess | null> {
   const rows = await db()
     .select({
@@ -140,13 +142,23 @@ export async function loadRunChangeSummaryAccess(
     .where(eq(runs.id, runId));
   const row = rows[0];
 
-  return row
-    ? {
-        runId: row.runId,
-        projectId: row.projectId,
-        runKind: row.runKind,
-      }
-    : null;
+  if (!row) return null;
+
+  if (row.runKind === "scratch" && viewerUserId !== undefined) {
+    await authorizeProjectScratchRun(
+      db(),
+      runId,
+      viewerUserId,
+      "readScratchRun",
+      { authMode: "session" },
+    );
+  }
+
+  return {
+    runId: row.runId,
+    projectId: row.projectId,
+    runKind: row.runKind,
+  };
 }
 
 async function loadRun(client: NodePgDatabase<typeof schema>, runId: string) {
@@ -483,6 +495,7 @@ async function getAddressedChangeSummary(
     },
     uncommitted: { available: true },
   };
+
   assertScopeAvailable(input.scope, scopes);
   await requireProjectAction(workspace.projectId, "readRepoFiles");
   const targetBranch =
@@ -532,6 +545,7 @@ async function getFlowChangeSummary(
     input.client,
     input.run,
   );
+
   if (retained.ownershipKind === "host_owned")
     return getAddressedChangeSummary(input, retained, project);
   const workspace = requireLegacyWorkspacePaths(retained);

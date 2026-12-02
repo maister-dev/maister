@@ -1,5 +1,7 @@
 import { eq } from "drizzle-orm";
 
+import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
+
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import {
   recordAutonomousReversal,
@@ -9,6 +11,10 @@ import { requireActiveSession, requireProjectActionForUser } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { readBoundedJson } from "@/lib/http/bounded-json";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 export async function POST(
@@ -28,13 +34,16 @@ export async function POST(
     const { runId, decisionId } = await params;
     const db = getDb();
     const [run] = await db
-      .select({ projectId: runs.projectId })
+      .select({ projectId: runs.projectId, runKind: runs.runKind })
       .from(runs)
       .where(eq(runs.id, runId));
 
-    if (!run?.projectId)
-      return privateJson({ code: "NOT_FOUND", message: "Run not found" }, 404);
-    await requireProjectActionForUser(user.id, run.projectId, "promoteRun");
+    if (!run?.projectId) throw unavailableScratchRun();
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "promoteRun");
+    } else {
+      await requireProjectActionForUser(user.id, run.projectId, "promoteRun");
+    }
     const body = reversalBody.safeParse(await readBoundedJson(request, 4096));
 
     if (!body.success)
@@ -55,6 +64,10 @@ export async function POST(
       reversal.created ? 201 : 200,
     );
   } catch (error: unknown) {
+    const unavailable = runUnavailableTo404(error);
+
+    if (unavailable) return unavailable;
+
     return privateErrorResponse(
       error,
       "/api/runs/{runId}/autonomous-decisions/{decisionId}/reverts",
