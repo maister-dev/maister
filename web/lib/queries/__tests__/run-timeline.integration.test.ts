@@ -11,6 +11,15 @@ import {
   testRunnerSnapshot,
 } from "@/lib/__tests__/runner-fixtures";
 import {
+  getRunCostSummary,
+  getRunTimeline,
+  getRunTimelineAndCostSummary,
+} from "@/lib/queries/run";
+import {
+  getRunNodeStatuses,
+  getRunNodeStatusesFromTimeline,
+} from "@/lib/queries/run-node-status";
+import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -22,16 +31,12 @@ let db: NodePgDatabase;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
-let getRunTimeline: typeof import("@/lib/queries/run").getRunTimeline;
-
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "run_timeline_test",
   });
 
   db = testDatabase.db;
-
-  ({ getRunTimeline } = await import("@/lib/queries/run"));
 }, 180_000);
 
 afterAll(async () => {
@@ -173,7 +178,9 @@ describe("getRunTimeline (integration)", () => {
     });
   });
 
-  it("returns ordered entries with current-vs-stale gates and the takeover handoff block", async () => {
+  it("shares one reconciled timeline and cost summary with the graph, including stale gates and handoff evidence", async ({
+    onTestFinished,
+  }) => {
     const { runId } = await seedRun();
     const ownerId = await seedUser("Reviewer Rae");
 
@@ -262,7 +269,68 @@ describe("getRunTimeline (integration)", () => {
       createdAt: new Date("2026-05-31T10:10:30.000Z"),
     });
 
-    const timeline = await getRunTimeline(runId);
+    await db.insert(fullSchema.executionEvents).values({
+      id: randomUUID(),
+      source: "manager",
+      sourceKey: `timeline-cost:${runId}`,
+      runId,
+      eventType: "usage.recorded",
+      payloadSchema: "maister.usage.recorded.v1",
+      payload: {
+        sessionName: "default",
+        model: "test-model",
+        nodeAttemptId: implementId,
+        inputTokens: 11,
+        outputTokens: 5,
+        cacheReadInputTokens: 3,
+        cacheCreationInputTokens: 2,
+        resumed: true,
+      },
+      occurredAt: new Date(),
+      receivedAt: new Date(),
+      runSequence: 0n,
+      ingestDisposition: "accepted",
+    });
+    const observed = vi.spyOn(testDatabase.pool, "query");
+
+    onTestFinished(() => observed.mockRestore());
+    const { timeline, costSummary } = await getRunTimelineAndCostSummary(runId);
+    const graph = await getRunNodeStatusesFromTimeline(runId, timeline);
+    const statements = observed.mock.calls.map(
+      ([query]: [string | { text: string }, ...unknown[]]) =>
+        typeof query === "string" ? query : query.text,
+    );
+
+    // The timeline reads the gate ledger once. Each cost reconciliation ends
+    // by reading the number of usage events incorporated in the run rollup.
+    expect({
+      timelineReads: statements.filter((query) =>
+        query.includes('from "gate_results"'),
+      ).length,
+      costReconciliations: statements.filter((query) =>
+        query.includes('select "source_event_count" from "run_cost_rollups"'),
+      ).length,
+    }).toEqual({ timelineReads: 1, costReconciliations: 1 });
+    expect(costSummary).toMatchObject({
+      totalTokens: 21,
+      resumeTokens: 21,
+      byModel: { "test-model": { inputTokens: 11, outputTokens: 5 } },
+    });
+    expect(timeline.entries[0].tokens).toEqual({
+      input: 11,
+      output: 5,
+      cacheRead: 3,
+      cacheCreation: 2,
+      total: 21,
+    });
+    expect(graph.nodes.checks).toMatchObject({
+      attempt: 2,
+      gates: [{ blocking: true, status: "passed" }],
+      rollup: "passed",
+    });
+    expect(await getRunTimeline(runId)).toEqual(timeline);
+    expect(await getRunCostSummary(runId)).toEqual(costSummary);
+    expect(await getRunNodeStatuses(runId)).toEqual(graph);
 
     // Ordered chronologically by (started_at, attempt): implement, checks#1,
     // review(takeover), checks#2.

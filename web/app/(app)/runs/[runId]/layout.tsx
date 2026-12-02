@@ -174,7 +174,10 @@ import {
 import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl";
 import { presentationLayout } from "@/lib/flows/graph/presentation-layout";
 import { buildGraphTopology } from "@/lib/queries/flow-graph-view";
-import { getRunNodeStatuses } from "@/lib/queries/run-node-status";
+import {
+  getRunNodeStatusesFromTimeline,
+  type RunNodeStatuses,
+} from "@/lib/queries/run-node-status";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 import {
   getFlowRunVerification,
@@ -182,12 +185,11 @@ import {
 } from "@/lib/queries/readiness";
 import {
   getRunCapabilityProfiles,
-  getRunCostSummary,
   getRunDetail,
   lifecycleActionsForViewer,
   getRunResolvedCapabilitySet,
   getRunSettings,
-  getRunTimeline,
+  getRunTimelineAndCostSummary,
 } from "@/lib/queries/run";
 import { getRunPackageProvenance } from "@/lib/local-packages/versions";
 import { buildCostSummaryFacts } from "@/lib/runs/cost-summary-facts";
@@ -543,7 +545,7 @@ function unavailableChangeSummary(reason: string): RunInspectorChangeSummary {
 // The persistent run-detail boundary (ADR-066 / FINDING A): a nested layout
 // receives `params` but NOT `searchParams`, and Next preserves it across child
 // soft-navigations that only change the query string. ALL runId-scoped heavy
-// loads (flow-graph compile + getRunNodeStatuses + buildReviewPanelData + the
+// loads (flow-graph compile + graph statuses + buildReviewPanelData + the
 // timeline/evidence/readiness/settings/capability reads) live here so a
 // `?file=`/`?wb=`/`?diffview=` change re-renders ONLY the child page — never
 // these loaders. The `?file=`-driven blob read + <CodeView> are the `children`.
@@ -637,8 +639,7 @@ export default async function RunDetailLayout({
   const scheduledRequest = canReadRepoFiles
     ? await loadRunScheduledRequest(getDb(), runId, detail.projectId)
     : null;
-  const timeline = await getRunTimeline(runId);
-  const costSummary = await getRunCostSummary(runId);
+  const { timeline, costSummary } = await getRunTimelineAndCostSummary(runId);
   const settings = await getRunSettings(runId);
   const capabilityProfiles = await getRunCapabilityProfiles(runId);
   const resolvedSet = await getRunResolvedCapabilitySet(runId);
@@ -841,7 +842,7 @@ export default async function RunDetailLayout({
   let flowGraphData: {
     topology: ReturnType<typeof buildGraphTopology>;
     layout: Record<string, { x: number; y: number }>;
-    statuses: Awaited<ReturnType<typeof getRunNodeStatuses>>;
+    statuses: RunNodeStatuses;
     nodeTooltips: Record<string, string>;
     labels: FlowGraphViewLabels;
     tabLabels: WorkbenchTabsLabels;
@@ -856,7 +857,7 @@ export default async function RunDetailLayout({
       const compiled = compileManifest(loadedM.manifest);
       const topology = buildGraphTopology(compiled);
       const graphLayout = presentationLayout(loadedM.manifest);
-      const nodeStatuses = await getRunNodeStatuses(runId);
+      const nodeStatuses = await getRunNodeStatusesFromTimeline(runId, timeline);
 
       flowGraphData = {
         topology,

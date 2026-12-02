@@ -1741,6 +1741,10 @@ export async function getRunCostSummary(
 ): Promise<RunCostSummary> {
   await reconcileRunCostRollups(runId);
 
+  return readRunCostSummary(runId);
+}
+
+async function readRunCostSummary(runId: string): Promise<RunCostSummary> {
   const rows = await db()
     .select({
       inputTokens: runCostRollups.inputTokens,
@@ -1780,6 +1784,18 @@ export async function getRunCostSummary(
   };
 }
 
+export async function getRunTimelineAndCostSummary(
+  runId: string,
+): Promise<{ timeline: RunTimeline; costSummary: RunCostSummary }> {
+  await reconcileRunCostRollups(runId);
+  const [timeline, costSummary] = await Promise.all([
+    readRunTimeline(runId),
+    readRunCostSummary(runId),
+  ]);
+
+  return { timeline, costSummary };
+}
+
 function durationMs(row: {
   startedAt: Date;
   endedAt: Date | null;
@@ -1798,6 +1814,10 @@ function durationMs(row: {
 export async function getRunTimeline(runId: string): Promise<RunTimeline> {
   await reconcileRunCostRollups(runId);
 
+  return readRunTimeline(runId);
+}
+
+async function readRunTimeline(runId: string): Promise<RunTimeline> {
   const client = db();
 
   const attemptRows = await client

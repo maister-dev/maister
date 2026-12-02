@@ -8,7 +8,11 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
-import { getRunTimeline, type TimelineEntry } from "@/lib/queries/run";
+import {
+  getRunTimeline,
+  type RunTimeline,
+  type TimelineEntry,
+} from "@/lib/queries/run";
 
 const { runWaits, runs } = schema;
 
@@ -124,6 +128,14 @@ export async function getRunNodeStatuses(
   runId: string,
 ): Promise<RunNodeStatuses> {
   const timeline = await getRunTimeline(runId);
+
+  return getRunNodeStatusesFromTimeline(runId, timeline);
+}
+
+export async function getRunNodeStatusesFromTimeline(
+  runId: string,
+  timeline: RunTimeline,
+): Promise<RunNodeStatuses> {
   const winners = highestAttemptByNode(timeline.entries);
 
   const nodes: Record<string, GraphNodeStatus> = {};

@@ -294,9 +294,10 @@ The live session view and selected node transcript show context for their own se
 - `getRunNodeStatuses(runId)` plus `GET /api/runs/{runId}/graph-status` keep
   node colors current via SSE-triggered refetch; consensus nodes use the same
   visual language and type tooltip as the Studio editor.
-- `getRunTimeline(runId)` (each `TimelineEntry` now carries the per-attempt
-  `resolvedPrompt`), `buildEvidenceGraph(runId)`,
-  `getFlowRunVerification(runId, projectId)`, `getRunCostSummary(runId)`,
+- The layout reconciles costs once and loads the timeline and cost summary
+  together. Initial graph statuses reuse that timeline, including gates and
+  retries. Each `TimelineEntry` carries the per-attempt `resolvedPrompt`.
+- `buildEvidenceGraph(runId)`, `getFlowRunVerification(runId, projectId)`,
   `getRunSettings(runId)`, and capability profile queries feed the selected
   node result and inspector summaries.
 - The header uses the shared `GET /api/runs/{runId}/peek/stream` connection.
