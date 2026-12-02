@@ -30,11 +30,14 @@ info:
     frame. Worktree paths, diff bodies, prompts, credentials and raw ACP frames
     are never forwarded.
 
-    *(Designed — ADR-231)* Project-scoped scratch runs with
+    *(Implemented — ADR-233)* Project-scoped scratch runs with
     `visibility = "private"` are filtered via `scratchRunVisibleSql` /
     `runIdVisibleToViewerSql`: they contribute **zero** `decisions`, `updates`,
     `changed` regions, `projectIds` entries, or `attention.tick` frames for any
     user other than `created_by_user_id` — including global administrators.
+    Run-related database wake notifications carry an internal run identity.
+    The stream checks its current visibility before emitting a live tick,
+    including for a commit older than the replay cursor.
 
     `attention.heartbeat` and `attention.stream_timeout` are synthetic web-tier
     messages. They carry no SSE `id` and never advance a replay cursor.
@@ -63,7 +66,7 @@ channels:
       description: |
         Authentication is principal-derived from the active session; there is no
         path or query parameter naming the reader. An unauthenticated request is
-        refused `401` before streaming begins. *(Designed — ADR-231)* All
+        refused `401` before streaming begins. *(Implemented — ADR-233)* All
         attention scans (`decisions`, `updates`, `changed`, `projectIds`)
         exclude other users' `private` scratch runs for every reader including
         global admins (`zero` ticks or counter deltas emitted on private-scratch

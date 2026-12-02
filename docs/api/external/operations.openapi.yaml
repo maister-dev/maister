@@ -2408,7 +2408,7 @@ paths:
         admission. Previously succeeded Librarian run receipts remain unchanged
         on replay; no historical run or operation is rewritten.
 
-        *(Designed — ADR-231)* External run surfaces enforce per-conversation
+        *(Implemented — ADR-233)* External run surfaces enforce per-conversation
         scratch visibility: non-personal tokens (`ownerUserId === null`) never
         see or mutate `private` scratch runs (`404 run_unavailable` / omitted),
         and personal tokens enforce `ownerUserId === created_by_user_id` even
@@ -3613,7 +3613,7 @@ paths:
         project scope. The summary excludes runner, workspace, and provider details.
         Installation responses use `Cache-Control: private, no-store`.
 
-        *(Designed — ADR-231)* When `runId` identifies a `private` scratch run,
+        *(Implemented — ADR-233)* When `runId` identifies a `private` scratch run,
         only a personal token whose `ownerUserId === created_by_user_id` (with
         active project access) succeeds; non-personal tokens (`ownerUserId === null`)
         and non-author personal tokens including global admins receive `404`
@@ -3720,7 +3720,7 @@ paths:
         librarian's own response is the separate session route
         `POST /api/librarian/turns/current/stop`.
 
-        *(Designed — ADR-231)* For `private` scratch runs, only a personal
+        *(Implemented — ADR-233)* For `private` scratch runs, only a personal
         token with `ownerUserId === created_by_user_id` may stop; non-personal
         tokens (`ownerUserId === null`) and non-author personal tokens
         including global admins receive `404 RunUnavailable`
@@ -3818,7 +3818,7 @@ paths:
         request, and `Idempotency-Key` is required. The project comes from the
         run row (`resolveProjectId`).
 
-        *(Designed — ADR-231)* For `private` scratch runs, only a personal
+        *(Implemented — ADR-233)* For `private` scratch runs, only a personal
         token with `ownerUserId === created_by_user_id` may recover;
         non-personal tokens (`ownerUserId === null`) and non-author personal
         tokens including global admins receive `404 RunUnavailable`
@@ -3928,7 +3928,7 @@ paths:
         **Identifiers (trust contour).** The `projectId` is derived SERVER-SIDE
         from the run row, existence-hidden `404` on mismatch. The body is empty.
 
-        *(Designed — ADR-231)* For `private` scratch runs, only a personal
+        *(Implemented — ADR-233)* For `private` scratch runs, only a personal
         token with `ownerUserId === created_by_user_id` may discard;
         non-personal tokens (`ownerUserId === null`) and non-author personal
         tokens including global admins receive `404 RunUnavailable`
@@ -4054,7 +4054,7 @@ paths:
         This route requires a project-bound token. A global personal token with
         no bound project returns 403 `UNAUTHORIZED`.
 
-        *(Designed — ADR-231)* Project-bound and non-personal tokens
+        *(Implemented — ADR-233)* Project-bound and non-personal tokens
         (`ownerUserId === null`) never see `private` scratch runs in `happened`,
         `now`, or `needsYou` (omitted completely).
       operationId: extActivityPulse
@@ -4144,7 +4144,7 @@ paths:
         an empty page. Event payloads and transport handles are excluded.
         Installation responses use `Cache-Control: private, no-store`.
 
-        *(Designed — ADR-231)* When `runId` identifies a `private` scratch run,
+        *(Implemented — ADR-233)* When `runId` identifies a `private` scratch run,
         non-personal tokens (`ownerUserId === null`) and non-author personal
         tokens including global admins fail closed with `404 RunUnavailable`
         (`PRECONDITION { reason: "run_unavailable" }`); only the author's
@@ -4319,7 +4319,7 @@ paths:
         token reads the owner's cross-project HITL inbox, over the same
         visible-project set.
 
-        *(Designed — ADR-231)* `private` scratch runs are visible only to their
+        *(Implemented — ADR-233)* `private` scratch runs are visible only to their
         author (`ownerUserId === created_by_user_id`); non-author personal
         tokens (including global admin personal tokens) omit them from `items`
         and `count`.
@@ -4438,7 +4438,7 @@ paths:
         recipient performs (session UI, or a global personal token with exact
         `hitl:respond:human`).
 
-        *(Designed — ADR-231)* `private` scratch runs are included only for
+        *(Implemented — ADR-233)* `private` scratch runs are included only for
         their author (`ownerUserId === created_by_user_id`); non-author personal
         tokens (including global admin personal tokens) omit them from `items`
         and `count`.
@@ -4661,7 +4661,7 @@ paths:
         must allow `readBoard` there on every request; a project the owner
         cannot read answers `404` exactly like a missing one.
 
-        *(Designed — ADR-231)* When `runId` identifies a `private` scratch run,
+        *(Implemented — ADR-233)* When `runId` identifies a `private` scratch run,
         non-personal tokens (`ownerUserId === null`) and non-author personal
         tokens including global admins fail closed with `404 RunUnavailable`
         (`PRECONDITION { reason: "run_unavailable" }`); only the author's
@@ -4793,7 +4793,7 @@ paths:
         permission/form or `hitl:respond:human` for human-only responses, and
         `project_id` equal to the server-derived run project.
 
-        *(Designed — ADR-231)* When `runId` identifies a `private` scratch run,
+        *(Implemented — ADR-233)* When `runId` identifies a `private` scratch run,
         non-personal tokens (`ownerUserId === null`) and non-author personal
         tokens including global admins fail closed with `404 RunUnavailable`
         (`PRECONDITION { reason: "run_unavailable" }`); only the author's
@@ -5252,7 +5252,7 @@ paths:
         `token_audit_log` row with `scope_used='activity:read'` and
         `project_id=NULL` after success.
 
-        *(Designed — ADR-231)* `private` scratch runs are visible only to their
+        *(Implemented — ADR-233)* `private` scratch runs are visible only to their
         author (`ownerUserId === created_by_user_id`); non-author personal
         tokens (including global admin personal tokens) omit them from `items`.
       operationId: extActivityFeed
@@ -5734,7 +5734,7 @@ paths:
         Writes a `token_audit_log` row with `scope_used='runs:message'`. No
         message text is logged.
 
-        *(Designed — ADR-231)* When `runId` identifies a `private` scratch run,
+        *(Implemented — ADR-233)* When `runId` identifies a `private` scratch run,
         non-personal tokens (`ownerUserId === null`) and non-author personal
         tokens including global admins fail closed with `404 RunUnavailable`
         (`PRECONDITION { reason: "run_unavailable" }`); only the author's
@@ -9594,7 +9594,7 @@ paths:
         `productArtifacts: true`. A keyed Product project scratch receives its
         own publication-only credential. A personal or installation token
         cannot supply Run identity.
-        *(Designed — ADR-231)* For `private` scratch runs, non-personal tokens
+        *(Implemented — ADR-233)* For `private` scratch runs, non-personal tokens
         (`ownerUserId === null`) without the matching Run-issued publication
         credential and non-author personal tokens including global admins
         fail closed with `404` (`PRECONDITION { reason: "run_unavailable" }`);
@@ -9627,7 +9627,7 @@ paths:
       operationId: getProductArtifactReceipt
       summary: Read a Run's scoped publication receipt
       description: |
-        *(Designed — ADR-231)* For `private` scratch runs, non-personal tokens
+        *(Implemented — ADR-233)* For `private` scratch runs, non-personal tokens
         (`ownerUserId === null`) without the matching Run-issued publication
         credential and non-author personal tokens including global admins
         fail closed with `404` (`PRECONDITION { reason: "run_unavailable" }`);
@@ -10929,7 +10929,7 @@ components:
         resource. For global personal tokens, this also covers projects the
         owner cannot currently access. Installation reads of addressed
         resources use the same 404 for missing and inaccessible targets.
-        *(Designed — ADR-231)* For `private` project-scoped scratch runs,
+        *(Implemented — ADR-233)* For `private` project-scoped scratch runs,
         non-personal tokens (`ownerUserId === null`) and non-author personal
         tokens (including global admins) fail closed with `404`
         (`PRECONDITION { reason: "run_unavailable" }`).
@@ -10938,7 +10938,7 @@ components:
           schema: { $ref: "#/components/schemas/ExtErrorBody" }
     RunUnavailable:
       description: |
-        (Designed — ADR-231) Run is missing, outside the token's scope, or a
+        (Implemented — ADR-233) Run is missing, outside the token's scope, or a
         `private` project-scoped scratch run addressed by a non-personal token
         (`ownerUserId === null`) or any non-author personal token including
         global admins (`PRECONDITION { reason: "run_unavailable" }`).
@@ -15186,7 +15186,7 @@ components:
                 A snake_case discriminator token the route documents; never a message.
                 (Designed — ADR-187/186) Discriminator of a `409 CONFLICT`:
                 `idempotency_payload_mismatch`, `duplicate_of_operation`, or
-                `stale_revision`. (Designed — ADR-231) On `404 PRECONDITION`:
+                `stale_revision`. (Implemented — ADR-233) On `404 PRECONDITION`:
                 `run_unavailable` for missing or non-author `private` scratch runs.
                 Absent on other refusals.
             operation:

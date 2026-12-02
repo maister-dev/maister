@@ -23,9 +23,9 @@ signals so I can make a human decision without this surface changing work.
 
 | Role | Capability |
 | --- | --- |
-| Project viewer/member/admin/owner | Read the Observatory only for visible projects. *(Designed — ADR-231)* Non-admin members/viewers have other users' `private` scratch runs excluded from all Observatory counts, token/cost rollups, and funnels via `scratchRunVisibleSql`. |
+| Project viewer/member/admin/owner | Read the Observatory only for visible projects. *(Implemented — ADR-233)* Non-admin members/viewers have other users' `private` scratch runs excluded from all Observatory counts, token/cost rollups, and funnels via `scratchRunVisibleSql`. |
 | Global viewer/member/admin | Read the portfolio scope permitted by existing project visibility (with non-admin viewers/members excluding other users' `private` scratches). |
-| Global admin | Has no write privilege on this surface; scheduler administration is elsewhere. *(Designed — ADR-231)* Sees anonymized aggregate counts, tokens, and costs including `private` scratch runs in Observatory overview and cost rollups, while `/runs` drill-down still omits non-author `private` scratches (`404 run_unavailable` on point routes). |
+| Global admin | Has no write privilege on this surface; scheduler administration is elsewhere. *(Implemented — ADR-233)* Sees anonymized aggregate counts, tokens, and costs including `private` scratch runs in Observatory overview and cost rollups, while `/runs` drill-down still omits non-author `private` scratches (`404 run_unavailable` on point routes). |
 
 ## Navigation
 
@@ -97,7 +97,7 @@ project page (the ledger has no flow filter); the **Platform** row (the ledger i
 without `project=` widens to every project instead of narrowing); and a cell
 whose constraints name different kinds, such as the Flow column of a `scratch`
 sub-row, which reads `0` precisely because the row holds no flow run. *(Designed
-— ADR-231)* For global admins, overview `scratch` cells include anonymized
+— ADR-233)* For global admins, overview `scratch` cells include anonymized
 `private` scratches in the aggregate count while the linked `/runs` ledger
 filters them out when the admin is not the author. See
 [`../system-analytics/observatory.md`](../system-analytics/observatory.md)
@@ -200,7 +200,7 @@ and [`../system-analytics/scheduler.md`](../system-analytics/scheduler.md).
 — runs by `(project_id, run_kind, bucket)` and tasks by `project_id` — plus one
 more on the project route for the per-flow / per-kind sub-rows. The query count is
 **fixed**, independent of how many projects are visible. Still RSC only: no new
-route, no migration, no index. *(Designed — ADR-231)* `observatory.ts` and
+route, no migration, no index. *(Implemented — ADR-233)* `observatory.ts` and
 `observatory-overview.ts` retain `private` scratches in aggregate counts/tokens/costs
 for global admins and filter other users' `private` scratches out via
 `scratchRunVisibleSql` for non-admin members and viewers.
@@ -235,7 +235,7 @@ no two surfaces can end up with different words for one value:
 
 - [ADR-134](../decisions.md#adr-134-observatory-agentization-and-commit-provenance)
 - [ADR-178](../decisions.md#adr-178-observatory-overview-table-day-aligned-period-url-views-and-auto-apply-filters)
-- [ADR-231](../decisions.md#adr-231-per-conversation-visibility-controls-for-project-scoped-scratch-runs)
+- [ADR-233](../decisions.md#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs)
 - [`components.md`](components.md)
 - [`runs/list.md`](runs/list.md)
 - [`../system-analytics/observatory.md`](../system-analytics/observatory.md)

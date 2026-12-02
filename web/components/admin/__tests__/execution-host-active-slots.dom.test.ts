@@ -70,18 +70,18 @@ async function mount(): Promise<void> {
   );
   document.body.append(host);
   root = createRoot(host);
-  await act(async () =>
-    root?.render(
-      createElement(NextIntlClientProvider, {
-        locale: "en",
-        messages: en,
-        children: createElement(
-          FeedbackProvider,
-          null,
-          createElement(ExecutionHostActiveSlots, { slots: [slot] }),
-        ),
-      }),
+  const providerProps = {
+    locale: "en",
+    messages: en,
+    children: createElement(
+      FeedbackProvider,
+      null,
+      createElement(ExecutionHostActiveSlots, { slots: [slot] }),
     ),
+  };
+
+  await act(async () =>
+    root?.render(createElement(NextIntlClientProvider, providerProps)),
   );
 }
 

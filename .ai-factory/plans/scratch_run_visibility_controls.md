@@ -18,10 +18,10 @@ Rationale: Standalone cross-workspace privacy and governance capability for proj
 
 ## Reserved Global Numbers & Pre-Merge Renumber Pass
 
-- **ADR:** `ADR-231` (`docs/decisions.md` + `docs/decisions/adr-231.md`; `max` at HEAD is `ADR-230`).
-- **Drizzle migration:** `0430_scratch_run_visibility.sql` (`idx: 430` in `web/lib/db/migrations/meta/_journal.json` + `meta/0430_snapshot.json`; `max` at HEAD is `idx: 429`).
+- **ADR:** `ADR-233` (`docs/decisions.md` + `docs/decisions/adr-233.md`; `max` at HEAD is `ADR-232`).
+- **Drizzle migration:** `0440_scratch_run_visibility.sql` (`idx: 440` in `web/lib/db/migrations/meta/_journal.json` + `meta/0440_snapshot.json`; `max` at HEAD is `idx: 439`).
 - **Consolidated ERD:** Regenerate `docs/db/erd.dbml` via `pnpm --filter maister-web db:erd` (never hand-edit; enforced by `pnpm validate:docs:all`).
-- **Renumber pass (mandatory before merge):** After rebasing onto `master`, verify `max(ADR-NNN)` and `max(idx)` in `_journal.json`; renumber `ADR-231` and/or `0430` (SQL file, `_journal.json`, snapshot, `docs/db/erd.dbml`, `docs/database-schema.md`, `docs/db/runs-domain.md`, and prose references) if `master` advanced, then confirm `drizzle-kit generate` reports "No schema changes" and `pnpm validate:docs:all` passes.
+- **Renumber pass (mandatory before merge):** After rebasing onto `master`, verify `max(ADR-NNN)` and `max(idx)` in `_journal.json`; renumber `ADR-233` and/or `0440` (SQL file, `_journal.json`, snapshot, `docs/db/erd.dbml`, `docs/database-schema.md`, `docs/db/runs-domain.md`, and prose references) if `master` advanced, then confirm `drizzle-kit generate` reports "No schema changes" and `pnpm validate:docs:all` passes.
 
 ## Deployment Touchpoints
 
@@ -37,8 +37,8 @@ Every requirement (`VIS-*`) and edge case (`EDGE-VIS-*`) below is frozen in **Wa
 
 | ID | Normative Requirement | Primary Enforcement Point | Authoritative Test Owner |
 | --- | --- | --- | --- |
-| `VIS-01` | `scratch_runs` carries `visibility` (`'private' \| 'project'`, `NOT NULL`, default `'private'`), audit columns `visibility_changed_at` / `visibility_changed_by`, enum CHECK, linked-task CHECK, and `(project_id, visibility, created_by_user_id)` partial index. | Migration `0430` + `web/lib/db/schema.ts` | `migration-0430-scratch-visibility.integration.test.ts` (Wave 1) |
-| `VIS-02` | Pre-existing `scratch_runs` rows backfill to `'project'`; newly launched project scratch runs default to `'private'` unless `visibility: "project"` is specified or `linkedTaskId` is set. | Migration `0430` + `launchScratchRunStaged` | `migration-0430-scratch-visibility.integration.test.ts` + `visibility-foundation.integration.test.ts` (Wave 1) |
+| `VIS-01` | `scratch_runs` carries `visibility` (`'private' \| 'project'`, `NOT NULL`, default `'private'`), audit columns `visibility_changed_at` / `visibility_changed_by`, enum CHECK, linked-task CHECK, and `(project_id, visibility, created_by_user_id)` partial index. | Migration `0440` + `web/lib/db/schema.ts` | `migration-0440-scratch-visibility.integration.test.ts` (Wave 1) |
+| `VIS-02` | Pre-existing `scratch_runs` rows backfill to `'project'`; newly launched project scratch runs default to `'private'` unless `visibility: "project"` is specified or `linkedTaskId` is set. | Migration `0440` + `launchScratchRunStaged` | `migration-0440-scratch-visibility.integration.test.ts` + `visibility-foundation.integration.test.ts` (Wave 1) |
 | `VIS-03` | When `visibility = 'project'`, existing project RBAC holds unchanged (`readScratchRun` for `viewer+`, `operateScratchRun` / `renameScratchRun` for `member+`, `readRepoFiles` for Product rail/files/transcript). | `authorizeProjectScratchRun` (`visibility.ts`) | `visibility.test.ts` (unit, Wave 1) + `scratch-visibility-routes.integration.test.ts` (Wave 2A) |
 | `VIS-04` | When `visibility = 'private'`, ONLY the author (`scratch_runs.created_by_user_id === viewer.id`) retaining active project membership/action may read, stream SSE, post messages, answer HITL, inspect diff/files/artifacts/commands/transcript/peek, rename, operate, or change visibility. | `authorizeProjectScratchRun` (`visibility.ts`) | `visibility.test.ts` (Wave 1) + `scratch-visibility-routes.integration.test.ts` (Wave 2A) + `runs-and-ext-visibility.integration.test.ts` (Wave 2B) |
 | `VIS-05` | All non-authors — **including global admins** — have zero access to private scratch content, titles, prompts, transcripts, diffs, files, or artifacts; every direct URL/API/SSE/MCP/ext-API route fails closed with `PRECONDITION { reason: "run_unavailable" }` / HTTP **404** (or RSC `notFound()`) without leaking existence. | `authorizeProjectScratchRun` + `unavailableScratchRun` | `scratch-visibility-routes.integration.test.ts` (Wave 2A) + `runs-and-ext-visibility.integration.test.ts` (Wave 2B) |
@@ -49,12 +49,12 @@ Every requirement (`VIS-*`) and edge case (`EDGE-VIS-*`) below is frozen in **Wa
 | `VIS-10` | Global admins see anonymized operational metadata for active private scratches on `/admin/execution-host` Active Slots: `author`, `project`, `type: "private_scratch"`, `status`, `elapsedMs`, `executionMs` (via `loadRunTimings`), and `usage` (tokens/cost), with `title: null`, `href: null`, `canOpen: false` — zero prompt/transcript/diff leakage. | `web/lib/execution-host/admin-status.ts` | `admin-telemetry-and-stop.integration.test.ts` (Wave 2C / Wave 4) |
 | `VIS-11` | Global admins can operationally stop a stuck active slot via `POST /api/admin/execution-host/slots/[runId]/stop` (honoring `promoteNextPending` slot release), receiving strictly `{ ok, runId, runStatus, supervisorStopped }` with zero content fields and while still getting `404` on all content routes. | `stopOperationalSlotAsAdmin` (`web/lib/runs/stop.ts`) + admin route | `admin-telemetry-and-stop.integration.test.ts` (Wave 2B / Wave 4) |
 | `VIS-12` | Observatory & cost rollups include private scratches in aggregate counts/tokens/costs for global admins (anonymized, no drill-down leakage in `/runs`), and filter other users' private scratches out for non-admin members/viewers. | `observatory.ts` + `observatory-overview.ts` | `admin-telemetry-and-stop.integration.test.ts` (Wave 2C) |
-| `VIS-13` | Author can transition `private -> project` via `PATCH /api/scratch-runs/[runId]/visibility` (with UI confirmation warning that project members gain history & diff access); teammates immediately gain project-RBAC access. | `updateScratchRunVisibility` + `ScratchVisibilityControl` | `scratch-visibility-routes.integration.test.ts` (Wave 2A) + `scratch-visibility-controls.test.tsx` (Wave 3A) |
+| `VIS-13` | Author can transition `private -> project` via `PATCH /api/scratch-runs/[runId]/visibility` (with UI confirmation warning that project members gain history & diff access); teammates immediately gain project-RBAC access. | `updateScratchRunVisibility` + `ScratchVisibilityControl` | `scratch-visibility-routes.integration.test.ts` (Wave 2A) + `scratch-visibility-controls.dom.test.ts` (Wave 3A) |
 | `VIS-14` | Author can transition `project -> private` ONLY when `linked_task_id IS NULL` and no `product_task_materials` reference exists; upon hiding, teammates immediately lose point access (`404`) and the conversation disappears from teammates' rails, lists, and personal archives. | `updateScratchRunVisibility` + `scratchRunVisibleSql` | `scratch-visibility-routes.integration.test.ts` (Wave 2A) + `visibility-e2e-races.integration.test.ts` (Wave 4) |
-| `VIS-15` | Linking a `private` scratch to a task — via post-launch `POST /api/scratch-runs/[runId]/link-task` OR via Product task handoff (`attachProductTaskMaterial`) — atomically promotes `visibility` to `'project'` in the SAME transaction, with explicit confirmation/notice in the UI dialog. | `linkScratchRunToTask` + `attachProductTaskMaterial` + `ScratchLinkTaskDialog` + `TaskHandoff` | `scratch-visibility-routes.integration.test.ts` (Wave 2A) + `scratch-visibility-controls.test.tsx` (Wave 3A) |
-| `VIS-16` | Launch UI (`ScratchLauncher` shared by Engineering `/scratch-runs/new` and Product `/product/projects/[slug]/new`) exposes segmented toggle `Private` (default) / `Project team`, locked to `Project team` when `linkedTaskId` is present; conversation header (`/scratch-runs/[runId]`) exposes clickable control for author and read-only `Project team` indicator for teammates. | `ScratchLauncher`, `ScratchVisibilityControl`, `RunHeader`, `ScratchRunDetailLayout` | `scratch-visibility-controls.test.tsx` (Wave 3A) |
-| `VIS-17` | Product rail splits each expanded project into **My conversations** (top; subtle lock icon for `private`, team icon for `project`) and collapsible **Team conversations** below (collapsed by default unless active route is a teammate's conversation; shows author name/initials). | `web/components/product-workspace/project-rail.tsx` | `project-rail-visibility.test.tsx` (Wave 3B) |
-| `VIS-18` | `product_run_archives` stays strictly personal per user: any teammate with access to a `project` scratch can archive/restore for themselves without affecting the author or others; button tooltip/aria-label reads `"Move to my archive"` / `"Переместить в мой архив"`. | `product_run_archives` + `setPersonalRunArchive` + `project-rail.tsx` | `product-visibility-read-models.integration.test.ts` (Wave 2A) + `project-rail-visibility.test.tsx` (Wave 3B) |
+| `VIS-15` | Linking a `private` scratch to a task — via post-launch `POST /api/scratch-runs/[runId]/link-task` OR via Product task handoff (`attachProductTaskMaterial`) — atomically promotes `visibility` to `'project'` in the SAME transaction, with explicit confirmation/notice in the UI dialog. | `linkScratchRunToTask` + `attachProductTaskMaterial` + `ScratchLinkTaskDialog` + `TaskHandoff` | `scratch-visibility-routes.integration.test.ts` (Wave 2A) + `scratch-visibility-controls.dom.test.ts` (Wave 3A) |
+| `VIS-16` | Launch UI (`ScratchLauncher` shared by Engineering `/scratch-runs/new` and Product `/product/projects/[slug]/new`) exposes segmented toggle `Private` (default) / `Project team`, locked to `Project team` when `linkedTaskId` is present; conversation header (`/scratch-runs/[runId]`) exposes clickable control for author and read-only `Project team` indicator for teammates. | `ScratchLauncher`, `ScratchVisibilityControl`, `RunHeader`, `ScratchRunDetailLayout` | `scratch-visibility-controls.dom.test.ts` (Wave 3A) |
+| `VIS-17` | Product rail splits each expanded project into **My conversations** (top; subtle lock icon for `private`, team icon for `project`) and collapsible **Team conversations** below (collapsed by default unless active route is a teammate's conversation; shows author name/initials). | `web/components/product-workspace/project-rail.tsx` | `project-rail-visibility.dom.test.ts` (Wave 3B) |
+| `VIS-18` | `product_run_archives` stays strictly personal per user: any teammate with access to a `project` scratch can archive/restore for themselves without affecting the author or others; button tooltip/aria-label reads `"Move to my archive"` / `"Переместить в мой архив"`. | `product_run_archives` + `setPersonalRunArchive` + `project-rail.tsx` | `product-visibility-read-models.integration.test.ts` (Wave 2A) + `project-rail-visibility.dom.test.ts` (Wave 3B) |
 | `VIS-19` | Full EN + RU copy across all new/modified client & server UI surfaces, passing `CLIENT_NAMESPACES` AST enforcement (`i18n-client-namespaces.test.ts`) and EN/RU key parity. | `web/messages/{en,ru}.json` + `web/i18n/client-namespaces.ts` | `i18n-client-namespaces.test.ts` (Wave 3.0 & Wave 4) |
 | `VIS-20` | Background system sweeps (`reconcile`, `keepalive-sweeper`, `workspace-gc`, `continuation-worker`, global concurrency cap `MAISTER_MAX_CONCURRENT_RUNS`) continue operating system-wide over `private` scratches identically to `project` scratches. | System workers unfiltered by viewer visibility | Verified by existing sweep suites + explicit assertion in `visibility-e2e-races.integration.test.ts` (Wave 4) |
 
@@ -67,7 +67,7 @@ Every requirement (`VIS-*`) and edge case (`EDGE-VIS-*`) below is frozen in **Wa
 | `EDGE-VIS-03` | Author of a `private` scratch is demoted to project `viewer` | Author retains read access (`readScratchRun`), loses write/mutate access (`operateScratchRun` → `403 UNAUTHORIZED`). | `visibility.test.ts` + `scratch-visibility-routes.integration.test.ts` |
 | `EDGE-VIS-04` | Launch request specifies `{ visibility: "private", linkedTaskId: "<uuid>" }` | Rejected before worktree/DB/supervisor side effects with `409 PRECONDITION { reason: "linked_task_requires_project_visibility" }`. | `visibility-foundation.integration.test.ts` |
 | `EDGE-VIS-05` | `launchKey` replay with same vs different `visibility` | Same `visibility` returns original run (including `visibility`); changed `visibility` under same `launchKey` rejects `409 CONFLICT`. | `visibility-foundation.integration.test.ts` |
-| `EDGE-VIS-06` | Author attempts `project -> private` while `linked_task_id IS NOT NULL` OR `product_task_materials` row exists | Rejected `409 CONFLICT { reason: "scratch_linked_to_task" }`; DB CHECK also backstops `(linked_task_id IS NOT NULL, visibility = 'private')`. | `migration-0430-scratch-visibility.integration.test.ts` + `scratch-visibility-routes.integration.test.ts` |
+| `EDGE-VIS-06` | Author attempts `project -> private` while `linked_task_id IS NOT NULL` OR `product_task_materials` row exists | Rejected `409 CONFLICT { reason: "scratch_linked_to_task" }`; DB CHECK also backstops `(linked_task_id IS NOT NULL, visibility = 'private')`. | `migration-0440-scratch-visibility.integration.test.ts` + `scratch-visibility-routes.integration.test.ts` |
 | `EDGE-VIS-07` | Non-author attempts `PATCH /visibility` on a `project` scratch vs `private` scratch | `403 UNAUTHORIZED { reason: "scratch_visibility_author_only" }` on `project` scratch; `404 run_unavailable` on `private` scratch. | `scratch-visibility-routes.integration.test.ts` |
 | `EDGE-VIS-08` | `POST /link-task` with same `taskId` vs different `taskId` (already linked) vs task from another project | Same `taskId` → idempotent `200 { alreadyLinked: true, promotedVisibility: false }`; different `taskId` → `409 CONFLICT { reason: "scratch_already_linked" }`; foreign project task → `409 PRECONDITION`. | `scratch-visibility-routes.integration.test.ts` |
 | `EDGE-VIS-09` | Concurrent `POST /link-task` vs `PATCH /visibility { visibility: "private" }` | Serialized under `lockScratchRunRows(tx, runId)`; second racer parks (`pg_stat_activity` verified in concurrency test); final DB state ALWAYS satisfies `linked_task_id IS NULL OR visibility = 'project'`. | `visibility-e2e-races.integration.test.ts` (Wave 4) |
@@ -102,8 +102,8 @@ Designed for conflict-free parallel execution with `/teamwork`. **Shared files (
 
 ```mermaid
 flowchart LR
-    W0["Wave 0 (Serial SDD Freeze)<br/>Tasks 0.1–0.2: ADR-231, Analytics, OpenAPI, AsyncAPI, ERD, Screens"]
-    W1["Wave 1 (Serial Core Foundation — TDD)<br/>Tasks 1.1–1.3: Migration 0430 + db:erd, visibility choke-point & service, launch visibility"]
+    W0["Wave 0 (Serial SDD Freeze)<br/>Tasks 0.1–0.2: ADR-233, Analytics, OpenAPI, AsyncAPI, ERD, Screens"]
+    W1["Wave 1 (Serial Core Foundation — TDD)<br/>Tasks 1.1–1.3: Migration 0440 + db:erd, visibility choke-point & service, launch visibility"]
 
     L2A["Lane 2A (Parallel — TDD)<br/>Scratch routes, visibility & link-task APIs,<br/>Product workspace read models & task handoff"]
     L2B["Lane 2B (Parallel — TDD)<br/>Shared /api/runs/*, HITL, workbench/stop,<br/>Admin operational stop, /api/v1/ext/* & MCP"]
@@ -165,7 +165,7 @@ All Wave 2 & Wave 3 parallel lanes compile directly against these Wave-1 exports
 
 ## Architectural Decisions & Contracts
 
-### 1. Data Model & DB Invariants (`scratch_runs`, Migration `0430`)
+### 1. Data Model & DB Invariants (`scratch_runs`, Migration `0440`)
 
 | Column / Constraint / Index | Definition | Enforcement |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ All Wave 2 & Wave 3 parallel lanes compile directly against these Wave-1 exports
 | `scratch_runs_linked_task_visibility_check` | `CHECK (linked_task_id IS NULL OR visibility = 'project')` | Guarantees no task-linked scratch run can ever be `private` (`EDGE-VIS-06`). |
 | `scratch_runs_project_visibility_owner_idx` | Partial index on `(project_id, visibility, created_by_user_id) WHERE project_id IS NOT NULL` | Index-backed visibility filtering for project lists/rails/ledgers. |
 
-- **Migration `0430_scratch_run_visibility.sql` execution order (4-leg contract: `schema.ts` + SQL + `_journal.json` + `meta/0430_snapshot.json` + `db:erd`):**
+- **Migration `0440_scratch_run_visibility.sql` execution order (4-leg contract: `schema.ts` + SQL + `_journal.json` + `meta/0440_snapshot.json` + `db:erd`):**
   1. `ALTER TABLE "scratch_runs" ADD COLUMN "visibility" text;`
   2. `UPDATE "scratch_runs" SET "visibility" = 'project' WHERE "visibility" IS NULL;` (backward-compatible backfill — ensures every existing row including linked rows satisfies the CHECK constraint).
   3. `ALTER TABLE "scratch_runs" ALTER COLUMN "visibility" SET DEFAULT 'private', ALTER COLUMN "visibility" SET NOT NULL;`
@@ -222,11 +222,11 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
 
 ## Commit Plan
 
-- **Commit 1** (Wave 0 — Tasks 0.1–0.2): `docs(scratch): specify per-conversation visibility controls and contracts (ADR-231)`
-- **Commit 2** (Wave 1 — Tasks 1.1–1.3): `feat(scratch): add visibility schema, migration 0430, central choke-point, and launch default`
+- **Commit 1** (Wave 0 — Tasks 0.1–0.2): `docs(scratch): specify per-conversation visibility controls and contracts (ADR-233)`
+- **Commit 2** (Wave 1 — Tasks 1.1–1.3): `feat(scratch): add visibility schema, migration 0440, central choke-point, and launch default`
 - **Commit 3** (Wave 2 — Lanes 2A, 2B, 2C merged): `feat(scratch): enforce visibility across APIs, read models, attention, webhooks, and admin active slots`
 - **Commit 4** (Wave 3 — Barrier 3.0 + Lanes 3A, 3B merged): `feat(ui): add scratch visibility controls, task-link promotion, Product rail grouping, Admin Active Slots UI, and EN/RU copy`
-- **Commit 5** (Wave 4 — Tasks 4.1–4.3): `test(scratch): finalize cross-surface concurrency/canary integration suites, migrate legacy tests, and mark ADR-231 implemented`
+- **Commit 5** (Wave 4 — Tasks 4.1–4.3): `test(scratch): finalize cross-surface concurrency/canary integration suites, migrate legacy tests, and mark ADR-233 implemented`
 
 ---
 
@@ -234,11 +234,11 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
 
 ### Wave 0: SDD Specification Freeze (Serial — Blocking Prerequisite for All Code)
 
-- [x] **Task 0.1: Author ADR-231 and update system-analytics & DB schema/ERD specs**
+- [x] **Task 0.1: Author ADR-233 and update system-analytics & DB schema/ERD specs**
   - **Lane:** Wave 0 (Serial) · **Traces to:** `VIS-01`..`VIS-20`, `EDGE-VIS-01`..`EDGE-VIS-14`
-  - **Owned files:** `docs/decisions.md`, `docs/decisions/adr-231.md`, `docs/system-analytics/scratch-runs.md`, `docs/system-analytics/product-workspace.md`, `docs/system-analytics/execution-hosts.md`, `docs/database-schema.md`, `docs/db/runs-domain.md`.
+  - **Owned files:** `docs/decisions.md`, `docs/decisions/adr-233.md`, `docs/system-analytics/scratch-runs.md`, `docs/system-analytics/product-workspace.md`, `docs/system-analytics/execution-hosts.md`, `docs/database-schema.md`, `docs/db/runs-domain.md`.
   - **Deliverables:**
-    - Create `docs/decisions/adr-231.md` and stub/index entry in `docs/decisions.md` locking every decision in §Architectural Decisions (including `launchRun` action name, `linked_task_id` CHECK invariant, lock ordering in `attachProductTaskMaterial`, outbound webhook suppression, unlink out-of-scope, admin operational telemetry + stop).
+    - Create `docs/decisions/adr-233.md` and stub/index entry in `docs/decisions.md` locking every decision in §Architectural Decisions (including `launchRun` action name, `linked_task_id` CHECK invariant, lock ordering in `attachProductTaskMaterial`, outbound webhook suppression, unlink out-of-scope, admin operational telemetry + stop).
     - Update `docs/system-analytics/scratch-runs.md` (following `docs/CLAUDE.md` R5/R5a/R6/R7): add `visibility` columns to Domain entities, add the normative allow-list visibility & transition tables, update the Expectations section (replace legacy V1 member-operates-all line; every bullet names its enforcement point; stay ≤12 bullets or split topical section per R5a), add `EDGE-VIS-*` edge cases, and add the new structured log events (`scratch_run.visibility.changed`, `scratch_run.visibility.denied`, `scratch_run.task_linked`, `admin.operational_stop`) to the telemetry table. Tag new sections `(Designed)`.
     - Update `docs/system-analytics/product-workspace.md` (My vs collapsible Team conversations grouping, personal archive semantics, task-handoff atomic promotion & lock ordering) and `docs/system-analytics/execution-hosts.md` (Active Slots anonymized operational telemetry via `loadRunTimings` + admin operational stop).
     - Update BOTH `docs/database-schema.md` (narrative table/columns/CHECK/index) AND `docs/db/runs-domain.md` (Mermaid `erDiagram`).
@@ -257,14 +257,14 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
 
 ---
 
-### Wave 1: Core Schema, Migration `0430`, Central Visibility Choke-Point & Launch Default (Serial Foundation — Strict TDD)
+### Wave 1: Core Schema, Migration `0440`, Central Visibility Choke-Point & Launch Default (Serial Foundation — Strict TDD)
 
-- [x] **Task 1.1: TDD — Schema columns, CHECK constraints, partial index, migration `0430`, and `db:erd`** (depends on 0.2)
+- [x] **Task 1.1: TDD — Schema columns, CHECK constraints, partial index, migration `0440`, and `db:erd`** (depends on 0.2)
   - **Lane:** Wave 1 (Serial) · **Traces to:** `VIS-01`, `VIS-02`, `EDGE-VIS-06`
-  - **Owned files:** `web/lib/db/schema.ts`, `web/lib/db/migrations/0430_scratch_run_visibility.sql`, `web/lib/db/migrations/meta/_journal.json`, `web/lib/db/migrations/meta/0430_snapshot.json`, `docs/db/erd.dbml`, `web/lib/db/__tests__/migration-0430-scratch-visibility.integration.test.ts`.
+  - **Owned files:** `web/lib/db/schema.ts`, `web/lib/db/migrations/0440_scratch_run_visibility.sql`, `web/lib/db/migrations/meta/_journal.json`, `web/lib/db/migrations/meta/0440_snapshot.json`, `docs/db/erd.dbml`, `web/lib/db/__tests__/migration-0440-scratch-visibility.integration.test.ts`.
   - **TDD Cycle:**
-    - **RED:** Write `web/lib/db/__tests__/migration-0430-scratch-visibility.integration.test.ts` (vitest `integration` project, `pg-container.ts`) applying migrations up to `0429`, inserting a pre-existing `scratch_runs` row (and one with `linked_task_id`), running `0430`, and asserting: pre-existing rows backfill to `'project'`; newly inserted row without `visibility` defaults to `'private'`; invalid visibility fails `scratch_runs_visibility_check`; `(linked_task_id IS NOT NULL, visibility = 'private')` fails `scratch_runs_linked_task_visibility_check`; partial index exists. Run to confirm RED.
-    - **GREEN:** Update `web/lib/db/schema.ts`, generate/author `0430_scratch_run_visibility.sql` + `_journal.json` + `0430_snapshot.json`, run `pnpm --filter maister-web db:erd` to regenerate `docs/db/erd.dbml`. Run integration test to confirm GREEN.
+    - **RED:** Write `web/lib/db/__tests__/migration-0440-scratch-visibility.integration.test.ts` (vitest `integration` project, `pg-container.ts`) applying migrations up to `0439`, inserting a pre-existing `scratch_runs` row (and one with `linked_task_id`), running `0440`, and asserting: pre-existing rows backfill to `'project'`; newly inserted row without `visibility` defaults to `'private'`; invalid visibility fails `scratch_runs_visibility_check`; `(linked_task_id IS NOT NULL, visibility = 'private')` fails `scratch_runs_linked_task_visibility_check`; partial index exists. Run to confirm RED.
+    - **GREEN:** Update `web/lib/db/schema.ts`, generate/author `0440_scratch_run_visibility.sql` + `_journal.json` + `0440_snapshot.json`, run `pnpm --filter maister-web db:erd` to regenerate `docs/db/erd.dbml`. Run integration test to confirm GREEN.
     - **REFACTOR:** Confirm `drizzle-kit generate` reports "No schema changes" and `pnpm --filter maister-web db:erd --check` passes.
   - **Logging:** Migration test logs SQLSTATE assertions only; no runtime logger in schema file.
 
@@ -363,9 +363,9 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
 
 - [x] **Task 3A: [Parallel Lane 3A] TDD — Launcher visibility toggle, Header visibility control, Post-launch Link-to-Task dialog, and Product `TaskHandoff` notice** (depends on 3.0)
   - **Lane:** Wave 3 — Lane 3A (Parallel with 3B) · **Traces to:** `VIS-13`, `VIS-14`, `VIS-15`, `VIS-16`
-  - **Owned files:** `web/components/scratch/scratch-launcher.tsx`, `web/components/product-workspace/launch-request.tsx`, `web/components/scratch/scratch-visibility-control.tsx` *(new)*, `web/components/scratch/scratch-link-task-dialog.tsx` *(new)*, `web/components/runs/run-header.tsx`, `web/components/scratch/scratch-conversation.tsx`, `web/components/product-workspace/task-handoff.tsx`, `web/app/(app)/scratch-runs/[runId]/layout.tsx`, `web/components/scratch/__tests__/scratch-visibility-controls.test.tsx` *(new)*.
+  - **Owned files:** `web/components/scratch/scratch-launcher.tsx`, `web/components/product-workspace/launch-request.tsx`, `web/components/scratch/scratch-visibility-control.tsx` *(new)*, `web/components/scratch/scratch-link-task-dialog.tsx` *(new)*, `web/components/runs/run-header.tsx`, `web/components/scratch/scratch-conversation.tsx`, `web/components/product-workspace/task-handoff.tsx`, `web/app/(app)/scratch-runs/[runId]/layout.tsx`, `web/components/scratch/__tests__/scratch-visibility-controls.dom.test.ts` *(new)*.
   - **TDD Cycle:**
-    - **RED:** Write `web/components/scratch/__tests__/scratch-visibility-controls.test.tsx` (vitest `unit` project) covering:
+    - **RED:** Write `web/components/scratch/__tests__/scratch-visibility-controls.dom.test.ts` (vitest `unit` project) covering:
       - `ScratchLauncher` defaults to `private`, toggles `private <-> project`, includes `visibility` in launch payload, and locks to `project` with inline hint when `linkedTaskId` is set.
       - `ScratchVisibilityControl`: author sees clickable button + `ConfirmDialog` (share warning for `private -> project`; hide warning for `project -> private`; disabled with reason when `linkedTaskId` is set); teammate sees read-only `Project team` badge.
       - `ScratchLinkTaskDialog`: shows automatic promotion warning banner when `visibility === "private"`, submits `POST /api/scratch-runs/[runId]/link-task`.
@@ -377,23 +377,23 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
 
 - [x] **Task 3B: [Parallel Lane 3B] TDD — Product rail My/Team grouping + personal archive clarity, and Admin Execution Host Active Slots UI** (depends on 3.0)
   - **Lane:** Wave 3 — Lane 3B (Parallel with 3A) · **Traces to:** `VIS-10`, `VIS-11`, `VIS-17`, `VIS-18`
-  - **Owned files:** `web/components/product-workspace/project-rail.tsx`, `web/components/admin/execution-host-active-slots.tsx` *(new)*, `web/components/admin/execution-host-status.tsx`, `web/components/product-workspace/__tests__/project-rail-visibility.test.tsx` *(new)*, `web/components/admin/__tests__/execution-host-active-slots.test.tsx` *(new)*.
+  - **Owned files:** `web/components/product-workspace/project-rail.tsx`, `web/components/admin/execution-host-active-slots.tsx` *(new)*, `web/components/admin/execution-host-status.tsx`, `web/components/product-workspace/__tests__/project-rail-visibility.dom.test.ts` *(new)*, `web/components/admin/__tests__/execution-host-active-slots.dom.test.ts` *(new)*.
   - **TDD Cycle:**
     - **RED:**
-      - Write `project-rail-visibility.test.tsx` (vitest `unit` project): splits conversations into **My conversations** (top, lock icon for `private`, team icon for `project`) and **Team conversations** (below, collapsed by default, auto-expanded when active `pathname` matches a teammate conversation, renders author name/initials); personal archive button carries `"Move to my archive"` tooltip & `aria-label` on both own and team items.
-      - Write `execution-host-active-slots.test.tsx` (vitest `unit` project): renders anonymized `Private scratch` badge with author/project/status/elapsed/execution/usage and NO title or href link; renders operational Stop button + `ConfirmDialog` calling `POST /api/admin/execution-host/slots/[runId]/stop`.
+      - Write `project-rail-visibility.dom.test.ts` (vitest `unit` project): splits conversations into **My conversations** (top, lock icon for `private`, team icon for `project`) and **Team conversations** (below, collapsed by default, auto-expanded when active `pathname` matches a teammate conversation, renders author name/initials); personal archive button carries `"Move to my archive"` tooltip & `aria-label` on both own and team items.
+      - Write `execution-host-active-slots.dom.test.ts` (vitest `unit` project): renders anonymized `Private scratch` badge with author/project/status/elapsed/execution/usage and NO title or href link; renders operational Stop button + `ConfirmDialog` calling `POST /api/admin/execution-host/slots/[runId]/stop`.
       - Run to confirm RED.
     - **GREEN:** Implement rail grouping + archive tooltip/aria-label in `project-rail.tsx`; create `execution-host-active-slots.tsx` and wire into `execution-host-status.tsx` (using HeroUI v3 wrappers, `@heroicons/react`, `ConfirmDialog`). Run to confirm GREEN.
     - **REFACTOR:** Extract small pure grouping helper (`partitionProjectConversations`) for clarity (KISS/SRP).
   - **Logging:** Localized client alerts only; server operational stop logs audit entry.
-  - **Wave 3 Merge Gate:** Run `pnpm --filter maister-web test:unit web/lib/__tests__/i18n-client-namespaces.test.ts`, `pnpm --filter maister-web typecheck`, `pnpm --filter maister-web lint`, and Wave 3 unit tests — 100% GREEN.
+  - **Wave 3 Merge Gate:** Run `pnpm --filter maister-web test:unit lib/__tests__/i18n-client-namespaces.test.ts`, `pnpm --filter maister-web typecheck`, `pnpm --filter maister-web lint`, and Wave 3 unit tests — 100% GREEN.
 <!-- Commit checkpoint 4: Wave 3 (Barrier 3.0 + Lanes 3A, 3B merged) -->
 
 ---
 
 ### Wave 4: Cross-Surface Concurrency/Canary Integration, Legacy Suite Closeout & Adversarial Verification (Serial)
 
-- [ ] **Task 4.1: TDD — Cross-surface concurrency racer, log-canary privacy check, system-sweep invariance & E2E seed alignment** (depends on 3A, 3B)
+- [x] **Task 4.1: TDD — Cross-surface concurrency racer, log-canary privacy check, system-sweep invariance & E2E seed alignment** (depends on 3A, 3B)
   - **Lane:** Wave 4 (Serial) · **Traces to:** `VIS-14`, `VIS-20`, `EDGE-VIS-09`, `EDGE-VIS-14`
   - **Owned files:** `web/lib/scratch-runs/__tests__/visibility-e2e-races.integration.test.ts` *(new)*, `web/e2e/_seed/seed-e2e.ts` (explicit `visibility: "project"` on multi-user seeded shared scratches where needed).
   - **TDD Cycle:**
@@ -404,15 +404,15 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
       4. Confirm runner discovery (`vitest --project unit --list` & `vitest --project integration --list`) includes every test file added across Waves 1–4.
   - **Logging (verbose):** Directly tests structured log output for required context fields and zero private-content leakage.
 
-- [ ] **Task 4.2: Flip Phase-0 `(Designed)` tags to `(Implemented)` and verify full docs & contract gates** (depends on 4.1)
+- [x] **Task 4.2: Flip Phase-0 `(Designed)` tags to `(Implemented)` and verify full docs & contract gates** (depends on 4.1)
   - **Lane:** Wave 4 (Serial) · **Traces to:** SDD docs parity
-  - **Owned files:** `docs/decisions/adr-231.md`, `docs/decisions.md`, `docs/system-analytics/{scratch-runs,product-workspace,execution-hosts}.md`.
+  - **Owned files:** `docs/decisions/adr-233.md`, `docs/decisions.md`, `docs/system-analytics/{scratch-runs,product-workspace,execution-hosts}.md`.
   - **Deliverables:**
     - Update implementation-status tags from `(Designed)` to `(Implemented)` where shipped, ensuring zero prose/table/code drift.
     - Run `pnpm validate:docs:all`, `pnpm validate:contracts`, `pnpm --filter maister-web db:erd --check`, and `npx @redocly/cli lint docs/api/web.openapi.yaml` — zero errors.
   - **Logging:** N/A (docs closeout).
 
-- [ ] **Task 4.3: Full Validation Gates & Adversarial Self-Review Closeout** (depends on 4.2)
+- [x] **Task 4.3: Full Validation Gates & Adversarial Self-Review Closeout** (depends on 4.2)
   - **Lane:** Wave 4 (Serial) · **Traces to:** All `VIS-01`..`VIS-20`, `EDGE-VIS-01`..`EDGE-VIS-14`
   - **Validation commands (every gate MUST be green; zero new lint warnings):**
     1. `pnpm --filter maister-web typecheck`
@@ -425,6 +425,8 @@ Namespaces (all verified in `web/i18n/client-namespaces.ts` — add `"adminExecu
     - Grep every route under `web/app/api/runs/[runId]/**`, `web/app/api/scratch-runs/**`, and `web/app/api/v1/ext/**` to verify ZERO routes bypass `authorizeProjectScratchRun` or leak `403` vs `404` on private scratches.
     - Verify global admin gets `404` on EVERY content route and sees ONLY anonymized operational metadata on `/admin/execution-host` + aggregate rollups on `/observatory`.
     - Verify zero `server-only` imports leaked into any `"use client"` component (`pnpm --filter maister-web build` or client-bundle smoke check).
-    - Verify pre-merge renumber checklist for `ADR-231` and migration `0430` if `master` has moved.
+    - Verify pre-merge renumber checklist for `ADR-233` and migration `0440` if `master` has moved.
+      Rebased onto local `master` at `3ebb171c7` and allocated ADR-233 and migration 0440 after checking the master index and journal.
   - **Logging:** Confirm production log levels respect `process.env.LOG_LEVEL` and zero sensitive content or `console.log` statements exist in the diff.
+  - **Acceptance:** Node 24.22.3 qualified the Wave 4 implementation at `6098608c8`. Full integration passed 6,979 tests with 11 configured skips. All 296 tests in the 27 new or migrated integration suites passed, including both PostgreSQL lock orders, the operational privacy canary, and the worker and capacity checks. Full unit passed 9,903 tests. The final test-only fixture cleanup passed its focused UI rerun, typecheck, and lint. Production build, docs, contracts, ERD, and Drizzle schema checks passed. Redocly reported zero errors.
 <!-- Commit checkpoint 5: Wave 4 (tasks 4.1–4.3) -->

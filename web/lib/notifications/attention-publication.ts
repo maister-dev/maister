@@ -25,6 +25,29 @@ export interface ChangedProject {
   atMs: number;
 }
 
+export type RunActivityHint = Readonly<{ projectId: string; runId: string }>;
+
+export async function readVisibleRunActivityProjects(
+  hints: readonly RunActivityHint[],
+  userId: string,
+): Promise<string[]> {
+  if (hints.length === 0) return [];
+
+  const identities = sql.join(
+    hints.map(
+      ({ projectId, runId }) => sql`(${projectId}::text, ${runId}::text)`,
+    ),
+    sql`, `,
+  );
+  const { rows } = await getDb().execute<{ project_id: string }>(sql`
+    SELECT DISTINCT hint.project_id
+      FROM (VALUES ${identities}) AS hint(project_id, run_id)
+     WHERE ${runIdVisibleToViewerSql(sql`hint.run_id`, userId)}
+  `);
+
+  return rows.map((row) => row.project_id);
+}
+
 export async function scanChangedProjects(
   projectIds: string[],
   since: string,

@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { ReviewSelector } from "@/lib/queries/knowledge-memory-reviews";
+import type { RunActivityHint } from "@/lib/notifications/attention-publication";
 
 /**
  * `GET /api/attention/stream` — the user-scoped attention stream (ADR-171,
@@ -23,7 +24,10 @@ import pino from "pino";
 
 import { computeDecisionsQueue } from "@/lib/queries/decisions";
 import { getDb } from "@/lib/db/client";
-import { scanChangedProjects } from "@/lib/notifications/attention-publication";
+import {
+  readVisibleRunActivityProjects,
+  scanChangedProjects,
+} from "@/lib/notifications/attention-publication";
 import { getUpdatesCountWithExpiry } from "@/lib/queries/updates";
 import { getNextWaitDecisionDeadline } from "@/lib/waits/attention";
 import {
@@ -271,6 +275,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       let previousRole: StreamAuthority["role"] | undefined;
       let knownProjects: Set<string> | null = null;
       let activity = new Set<string>();
+      let runActivity = new Map<string, RunActivityHint>();
       let wakeWaiter: (() => void) | undefined;
       let subscription:
         Awaited<ReturnType<typeof subscribeAttentionWake>> | undefined;
@@ -311,8 +316,15 @@ export async function GET(req: NextRequest): Promise<Response> {
           return;
         }
         if (hint.kind === "activity") {
-          activity.add(hint.projectId);
-          if (activity.size > MAX_PENDING_PROJECTS) {
+          if (hint.runId) {
+            runActivity.set(hint.runId, {
+              projectId: hint.projectId,
+              runId: hint.runId,
+            });
+          } else {
+            activity.add(hint.projectId);
+          }
+          if (activity.size + runActivity.size > MAX_PENDING_PROJECTS) {
             // A fresh subscription repairs a gap without retaining an unbounded backlog.
             close();
 
@@ -468,9 +480,11 @@ export async function GET(req: NextRequest): Promise<Response> {
           if (now >= refreshAfter && (dirty || now >= nextDeadline)) {
             const version = subscription.scopeVersion();
             const hintedProjects = activity;
+            const hintedRuns = runActivity;
             const ownerAuthority: boolean = authorityChanged;
 
             activity = new Set();
+            runActivity = new Map();
             authorityChanged = false;
             dirty = false;
 
@@ -500,10 +514,23 @@ export async function GET(req: NextRequest): Promise<Response> {
             const scopedActivity = [...hintedProjects].filter((id) =>
               visible.has(id),
             );
-            const scanIds = initial ? projectIds : scopedActivity;
-            const [rows, current] = await Promise.all([
-              scanIds.length ? scanChangedProjects(scanIds, watermark, user.id) : [],
+            const scopedRuns = [...hintedRuns.values()].filter((hint) =>
+              visible.has(hint.projectId),
+            );
+            const scanIds = initial
+              ? projectIds
+              : [
+                  ...new Set([
+                    ...scopedActivity,
+                    ...scopedRuns.map((hint) => hint.projectId),
+                  ]),
+                ];
+            const [rows, current, visibleRunProjects] = await Promise.all([
+              scanIds.length
+                ? scanChangedProjects(scanIds, watermark, user.id)
+                : [],
               readCounters(projectIds),
+              readVisibleRunActivityProjects(scopedRuns, user.id),
             ]);
 
             if (closed || signal.aborted) break;
@@ -511,7 +538,9 @@ export async function GET(req: NextRequest): Promise<Response> {
               // A grant or policy changed during projection. Re-read before emitting
               // counts or identities, preserving any still-authorized activity.
               for (const id of hintedProjects) activity.add(id);
-              if (activity.size > MAX_PENDING_PROJECTS) {
+              for (const [id, hint] of hintedRuns)
+                if (!runActivity.has(id)) runActivity.set(id, hint);
+              if (activity.size + runActivity.size > MAX_PENDING_PROJECTS) {
                 close();
                 break;
               }
@@ -534,11 +563,12 @@ export async function GET(req: NextRequest): Promise<Response> {
             const projects = new Set([
               ...rows.map((row) => row.projectId),
               ...scopedActivity,
+              ...visibleRunProjects,
             ]);
 
             if (rows.length) {
-              // Rows are sorted by full PG precision. A late commit may reuse the
-              // current cursor while its authorized project still needs a refetch.
+              // Rows are sorted by full PG precision. Authorized live hints also
+              // cover late commits that reuse the current cursor.
               watermark = rows[0].at;
               watermarkMs = rows[0].atMs;
             }

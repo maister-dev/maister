@@ -470,9 +470,9 @@ erDiagram
         text launch_key "0412: scoped Product draft replay"
         text launch_digest "0412: canonical admitted intent"
         jsonb product_source "0417: pinned same-project feedback source"
-        text visibility "0430 Designed ADR-231: private|project, NOT NULL default private, backfill project"
-        timestamptz visibility_changed_at "0430 Designed: audit timestamp"
-        text visibility_changed_by FK "0430 Designed: users.id ON DELETE SET NULL"
+        text visibility "0440 Implemented ADR-233: private|project, NOT NULL default private, backfill project"
+        timestamptz visibility_changed_at "0440 Implemented: audit timestamp"
+        text visibility_changed_by FK "0440 Implemented: users.id ON DELETE SET NULL"
         text created_by_user_id FK
         timestamp last_user_message_at
         timestamp last_agent_message_at
@@ -662,7 +662,7 @@ erDiagram
 > See [`../system-analytics/social-board.md`](../system-analytics/social-board.md)
 > and [ADR-083](../decisions.md#adr-083-social-board-substrate--per-project-task-numbering-typed-relations-polymorphic-actor).
 
-> **(Designed — ADR-231, migration `0430_scratch_run_visibility`.)**
+> **(Implemented — ADR-233, migration `0440_scratch_run_visibility`.)**
 > `SCRATCH_RUNS` adds `visibility` (`text NOT NULL DEFAULT 'private'`,
 > pre-existing rows backfilled to `'project'`), `visibility_changed_at`
 > (`timestamptz`), and `visibility_changed_by` (`text` FK `users.id ON DELETE
@@ -672,7 +672,7 @@ erDiagram
 > `scratch_runs_project_visibility_owner_idx` on `(project_id, visibility,
 > created_by_user_id) WHERE project_id IS NOT NULL`. See
 > [`../system-analytics/scratch-runs.md`](../system-analytics/scratch-runs.md)
-> and [ADR-231](../decisions/adr-231.md).
+> and [ADR-233](../decisions/adr-233.md).
 
 ### Personal librarian additions (Designed — ADR-185..187)
 

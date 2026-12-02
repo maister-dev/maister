@@ -17,6 +17,7 @@ import { publicHitlRespondError } from "@/lib/hitl-response-error";
 import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { structuredAskDeclaration } from "@/lib/structured-ask";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { respondToHitl } from "@/lib/services/hitl";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
@@ -148,16 +149,29 @@ export async function POST(
     const [owner] = await db
       .select({
         schema: hitlRequests.schema,
+        runKind: runs.runKind,
         projectId: runs.projectId,
         companyId: runs.companyId,
       })
       .from(hitlRequests)
       .innerJoin(runs, eq(runs.id, hitlRequests.runId))
       .where(and(eq(hitlRequests.id, hitlRequestId), eq(runs.id, runId)));
+
+    if (owner?.runKind === "scratch" && owner.projectId) {
+      await authorizeProjectScratchRun(
+        db,
+        runId,
+        sessionUser.id,
+        "answerHitl",
+        {
+          authMode: "session",
+        },
+      );
+    }
     const structured = structuredAskDeclaration(owner?.schema) !== undefined;
 
     if (structured) {
-      if (owner.projectId)
+      if (owner.projectId && owner.runKind !== "scratch")
         await requireProjectAction(owner.projectId, "answerHitl");
       else if (owner.companyId)
         await assertCompanyRunReadAccess(db, sessionUser.id, runId);
@@ -180,6 +194,7 @@ export async function POST(
           : [];
     } catch (err) {
       if (isMaisterError(err)) throw err;
+
       return errorResponse(
         new MaisterError(
           "CONFIG",

@@ -82,7 +82,7 @@ Expanded mode, top to bottom:
    block measured 3px even at eleven sections, so the cap fixes a latent defect
    rather than a new one. Under pressure the nav scrolls; the rail does not
    introduce grouping.
-2. **Active workspaces** — per-project groups of live runs. *(Designed — ADR-231)*
+2. **Active workspaces** — per-project groups of live runs. *(Implemented — ADR-233)*
    `getRailWorkspaceGroups` filters out other users' `private` scratch runs
    for all roles including global admins. The block's surface
    (compact rows, single colour-coded state dot, ticket-derived names + scratch
@@ -172,7 +172,7 @@ stateDiagram-v2
 ## Data & APIs
 
 - `getRailWorkspaceGroups(userId, role)` — active workspaces, RBAC-scoped and
-  *(Designed — ADR-231)* filtered via `scratchRunVisibleSql(userId)` so other
+  *(Implemented — ADR-233)* filtered via `scratchRunVisibleSql(userId)` so other
   users' `private` scratch runs are excluded for every role including global
   admins.
 - `railSectionForPathname(pathname)` — maps app routes to the active rail
@@ -205,7 +205,7 @@ labels), `gc` (TTL badges).
 
 - ADR: [ADR-065](../../decisions.md#adr-065) — platform ACP runner catalog +
   readiness recompute;
-  [ADR-231](../../decisions.md#adr-231-per-conversation-visibility-controls-for-project-scoped-scratch-runs) —
+  [ADR-233](../../decisions.md#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs) —
   per-conversation scratch visibility filtering.
 - Behavior: [`../../system-analytics/acp-runners.md`](../../system-analytics/acp-runners.md),
   [`../../system-analytics/social-board.md`](../../system-analytics/social-board.md)
@@ -233,7 +233,7 @@ Inbox has a neutral review badge alongside its amber decisions badge. Its access
 
 See the [Product workspace screen](../projects/product-workspace.md) and
 [`../../system-analytics/product-workspace.md`](../../system-analytics/product-workspace.md)
-for view switching and the presentation of this surface. *(Designed — ADR-231)*
+for view switching and the presentation of this surface. *(Implemented — ADR-233)*
 When expanded in Product mode, each project rail partitions visible
 conversations into **My conversations** (top; lock icon for `private`, team
 icon for `project`) and collapsible **Team conversations** below (collapsed by

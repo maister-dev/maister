@@ -4,10 +4,10 @@
 - **Route:** `/admin/execution-host`.
 - **Status:** Implemented (P0-7, 2026-09-22).
 - **Source:** `web/app/(app)/admin/execution-host/page.tsx`,
-  `web/components/admin/execution-host-status.tsx`, *(Designed — ADR-231)*
+  `web/components/admin/execution-host-status.tsx`, *(Implemented — ADR-233)*
   `web/components/admin/execution-host-active-slots.tsx`.
 - **Behavior:** [`../../system-analytics/execution-hosts.md`](../../system-analytics/execution-hosts.md),
-  [ADR-231](../../decisions.md#adr-231-per-conversation-visibility-controls-for-project-scoped-scratch-runs).
+  [ADR-233](../../decisions.md#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs).
 
 ## Poison diagnostics navigation
 
@@ -37,7 +37,7 @@ lag decoration.
 The scheduler panel links to `/admin/scheduler`; non-private run rows link to
 authorized run details (`title: null`, `href: null`, `canOpen: false` for
 another user's `private` scratch). Diagnostic panels are read-only; the
-**Active Slots** panel *(Designed — ADR-231)* exposes one scoped mutation route
+**Active Slots** panel *(Implemented — ADR-233)* exposes one scoped mutation route
 for global admins (`POST /api/admin/execution-host/slots/{runId}/stop`), which
 returns strictly `{ ok, runId, runStatus, supervisorStopped }` with zero private
 content fields.
@@ -111,7 +111,7 @@ content fields.
    carries the count as `strandedAgentTurns` on its summary — `null` when the
    read failed.
 7. Scheduler clock summary and link.
-8. **Active Slots** *(Designed — ADR-231)* — active runs occupying concurrency
+8. **Active Slots** *(Implemented — ADR-233)* — active runs occupying concurrency
    slots (`activeSlots` projected by `getAdminExecutionHostStatus` reusing
    `loadRunTimings` and `run_cost_rollups`): shows author, project, type
    (`Flow`, `Agent`, `Project scratch`, or anonymized `Private scratch`),
@@ -159,7 +159,7 @@ issues any query, so an unauthorized caller cannot distinguish a malformed
 cursor from a well-formed one, and a demotion between the proxy read and the
 render is still refused.
 
-*(Designed — ADR-231)* For active `private` scratch runs belonging to another
+*(Implemented — ADR-233)* For active `private` scratch runs belonging to another
 user, `getAdminExecutionHostStatus` omits `title`, prompt, branch, error text,
 and detail URLs from the serialized `activeSlots` DTO, and
 `POST /api/admin/execution-host/slots/{runId}/stop` returns strictly
@@ -183,7 +183,7 @@ returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
   additionally qualified against a PRODUCTION build in
   `clock-boot.integration.test.ts`, since `authInterrupts` behaves differently
   under `next dev`.
-- *(Designed — ADR-231)* Active Slots renders anonymized `Private scratch`
+- *(Implemented — ADR-233)* Active Slots renders anonymized `Private scratch`
   rows (`title: null`, `href: null`, `canOpen: false`, zero prompt/title/diff
   leakage) and operational **Stop** (`ConfirmDialog` →
   `POST /api/admin/execution-host/slots/{runId}/stop` returning strictly

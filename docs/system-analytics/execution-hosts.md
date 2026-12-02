@@ -1485,7 +1485,7 @@ poison index and snapshot. The scheduler head read omits the reverse seek.
 the boundary and snapshot. [C18 PostgreSQL coverage](../../web/lib/execution-host/events/__tests__/lag-read-model.integration.test.ts)
 exercises reverse navigation from a third page and an empty continuation.
 
-## Anonymized Active Slots telemetry and operational stop (Designed — ADR-231)
+## Anonymized Active Slots telemetry and operational stop (Implemented — ADR-233)
 
 To preserve global concurrency governance and stuck-slot recovery without
 exposing private scratch contents to global administrators:
@@ -1498,7 +1498,7 @@ exposing private scratch contents to global administrators:
 - **Anonymized projection for non-author `private` scratches:** Slots whose
   `run_kind = 'scratch'` and `visibility = 'private'` (where the admin is not
   the author) emit `type: "private_scratch"`, `author`, `project`, `status`,
-  `elapsedMs`, `executionMs`, `usage` (tokens/cost), `title: null`, `href: null`,
+  `elapsedMs`, `executionMs`, `usage` (recorded input, output, and cache token counts), `title: null`, `href: null`,
   `canOpen: false`, and `canOperationalStop: true`. Zero private titles,
   prompts, diffs, or branch names reach the admin DTO or logs.
 - **Operational stop route (`POST /api/admin/execution-host/slots/{runId}/stop`):**
@@ -1560,7 +1560,7 @@ See [the governing contract](waits.md).
 
 - Decision: [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces);
   amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres);
-  anonymized private-scratch Active Slots & stop (Designed): [ADR-231](../decisions/adr-231.md).
+  anonymized private-scratch Active Slots & stop (Implemented): [ADR-233](../decisions/adr-233.md).
 - ERD: [`../db/execution-hosts-domain.md`](../db/execution-hosts-domain.md);
   column reference: [`../database-schema.md`](../database-schema.md#execution-host-tables-implemented--adr-166-migration-0130).
 - Wire: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml)

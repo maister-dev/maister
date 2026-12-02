@@ -221,8 +221,7 @@ export async function authorizeProjectScratchRun(
   }
 
   const projectId = run.projectId ?? scratch.projectId ?? null;
-  const createdByUserId =
-    scratch.createdByUserId ?? run.createdByUserId ?? null;
+  const createdByUserId = scratch.createdByUserId;
 
   // Evaluate private isolation BEFORE project RBAC so global admins never bypass it.
   if (
@@ -393,8 +392,7 @@ export async function assertScratchRunVisibleForActor(
     throw unavailableScratchRun();
   }
 
-  const createdByUserId =
-    scratch.createdByUserId ?? run.createdByUserId ?? null;
+  const createdByUserId = scratch.createdByUserId;
 
   if (
     !canViewerReadScratchRun({

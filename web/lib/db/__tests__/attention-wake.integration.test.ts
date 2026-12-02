@@ -5,7 +5,11 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { ATTENTION_PLANE_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import { getCrossProjectHitlInbox } from "@/lib/queries/portfolio";
-import { seedProject, seedRun } from "@/test-support/execution-host-seed";
+import {
+  seedProject,
+  seedRun,
+  seedScratchRun,
+} from "@/test-support/execution-host-seed";
 import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
 
 let database: StartedPostgresTestDb;
@@ -166,7 +170,7 @@ it("keeps progress and counter invalidation separate and ignores lease, sequence
   );
   expect(await takeHints()).toEqual(
     expect.arrayContaining([
-      { kind: "activity", projectId: project },
+      { kind: "activity", projectId: project, runId: id },
       { kind: "project", projectId: project },
     ]),
   );
@@ -184,9 +188,12 @@ it("keeps progress and counter invalidation separate and ignores lease, sequence
 });
 
 it("rechecks an open project question when its Run captures a source the reader cannot access", async () => {
-  const runId = await seedRun(database.db, {
+  const { runId } = await seedScratchRun(database.db, {
     projectId: project,
+    createdByUserId: "second",
+    visibility: "project",
     status: "NeedsInput",
+    dialogStatus: "NeedsInput",
   });
   const list = () =>
     getCrossProjectHitlInbox(

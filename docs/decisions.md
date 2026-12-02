@@ -272,7 +272,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-230](#adr-230-cross-repo-initiative-confirmation-review-evidence-release-qualification-and-target-scoped-rollout) | Cross-repo initiative confirmation, review evidence, release qualification, and target-scoped rollout | Implemented | 2026-11-29 |
 | [ADR-231](#adr-231-oidc-and-oauth2-provider-federation-encrypted-token-persistence-role-synchronization-and-federated-logout) | OIDC and OAuth2 provider federation, encrypted token persistence, role synchronization, and federated logout | Implemented | 2026-12-01 |
 | [ADR-232](#adr-232-structured-ask-and-personal-human-answers) | Structured Ask and personal Human answers | Implemented | 2026-12-01 |
-| [ADR-233](#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs) | Per-conversation visibility controls for project-scoped scratch runs | Designed | 2026-12-02 |
+| [ADR-233](#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs) | Per-conversation visibility controls for project-scoped scratch runs | Implemented | 2026-12-02 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2648,7 +2648,7 @@ Full record: [`decisions/adr-232.md`](decisions/adr-232.md)
 
 ### ADR-233: Per-conversation visibility controls for project-scoped scratch runs
 
-**Status:** Designed
+**Status:** Implemented
 **Date:** 2026-12-02
 
 Full record: [`decisions/adr-233.md`](decisions/adr-233.md)

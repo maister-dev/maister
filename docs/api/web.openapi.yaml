@@ -6480,11 +6480,9 @@ paths:
                 required: [override]
                 properties:
                   override:
-                    nullable: true
-                    allOf:
-                      - {
-                          $ref: "#/components/schemas/EvaluationProjectOverride",
-                        }
+                    anyOf:
+                      - $ref: "#/components/schemas/EvaluationProjectOverride"
+                      - { type: object, nullable: true, enum: [null] }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/EvaluationNotFound" }
@@ -7294,11 +7292,9 @@ paths:
                 required: [current]
                 properties:
                   current:
-                    allOf:
-                      - {
-                          $ref: "#/components/schemas/EvaluationStandardizedRecipe",
-                        }
-                    nullable: true
+                    anyOf:
+                      - $ref: "#/components/schemas/EvaluationStandardizedRecipe"
+                      - { type: object, nullable: true, enum: [null] }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/EvaluationNotFound" }
@@ -8336,7 +8332,7 @@ paths:
       summary: Implemented — launch a manual scratch workspace
       description: |
         Requires project membership at `member` or above
-        (`requireProjectAction("launchRun")`). *(Designed — ADR-231)* Accepts
+        (`requireProjectAction("launchRun")`). *(Implemented — ADR-233)* Accepts
         optional `visibility` (`'private' | 'project'`, defaulting to
         `'private'`, or `'project'` when `linkedTaskId` is set; combining
         `{ visibility: "private", linkedTaskId }` is refused `409 PRECONDITION`
@@ -8454,7 +8450,7 @@ paths:
         Each page includes its messages' attachments and run-level attachments.
         Omit all paging parameters to read the full conversation.
         Requires project membership at `viewer` or above (`readScratchRun`).
-        *(Designed — ADR-231)* When `visibility = "private"`, only the author
+        *(Implemented — ADR-233)* When `visibility = "private"`, only the author
         (`created_by_user_id`) retaining active `readScratchRun` may read; all
         non-authors including global administrators receive `404`
         `RunUnavailable` (`PRECONDITION { reason: "run_unavailable" }`).
@@ -8567,7 +8563,7 @@ paths:
   /api/scratch-runs/{runId}/visibility:
     patch:
       tags: [scratch-runs]
-      summary: (Designed — ADR-231) Update per-conversation visibility
+      summary: (Implemented — ADR-233) Update per-conversation visibility
       description: |
         Author-only governance route (`authorizeProjectScratchRun` with
         `operateScratchRun` plus `created_by_user_id === viewer.id`). Acquires
@@ -8629,7 +8625,7 @@ paths:
   /api/scratch-runs/{runId}/link-task:
     post:
       tags: [scratch-runs]
-      summary: (Designed — ADR-231) Link a scratch run to a project task and promote visibility
+      summary: (Implemented — ADR-233) Link a scratch run to a project task and promote visibility
       description: |
         Requires `authorizeProjectScratchRun(operateScratchRun)` and verifies
         `taskId` belongs to `run.projectId`. Acquires `lockScratchRunRows(tx, runId)`,
@@ -8688,7 +8684,7 @@ paths:
       summary: Implemented — send a scratch dialog message
       description: |
         Requires project membership at `member` or above (`operateScratchRun`;
-        *(Designed — ADR-231)* author-only when `visibility = "private"`,
+        *(Implemented — ADR-233)* author-only when `visibility = "private"`,
         returning `404 RunUnavailable` to non-authors including global
         admins). The route appends the
         next user message under the run and `scratch_runs` row locks. Two arms
@@ -8784,7 +8780,7 @@ paths:
         `available_commands_update` snapshot captured for the run's live session
         (last-write-wins), for the running-scratch composer's autocomplete.
         Requires project membership at `viewer` or above (`readScratchRun`;
-        *(Designed — ADR-231)* author-only when `visibility = "private"`,
+        *(Implemented — ADR-233)* author-only when `visibility = "private"`,
         returning `404 RunUnavailable` to non-authors including global
         admins). `runId` is the URL
         param; the supervisor session is resolved from server state (the run
@@ -8828,7 +8824,7 @@ paths:
         The route reads the run id from the path, requires an active session
         and `operateScratchRun` project membership (or the launching creator
         for a project-less local-package assistant, without requiring its edit
-        lock; *(Designed — ADR-231)* `private` project-scoped scratches are
+        lock; *(Implemented — ADR-233)* `private` project-scoped scratches are
         author-only, returning `404 RunUnavailable` to non-authors including
         global admins), then delegates to the scratch lifecycle owner. An existing terminal dialog returns its
         current state without another supervisor deletion. A successful stop
@@ -8895,7 +8891,7 @@ paths:
       description: |
         Stop control in the composer. Forwards a protocol-level
         `session/cancel` to the supervisor (`operateScratchRun`; *(Designed —
-        ADR-231)* author-only when `visibility = "private"`, returning `404
+        ADR-233)* author-only when `visibility = "private"`, returning `404
         RunUnavailable` to non-authors including global admins), interrupting
         the current turn while keeping the ACP session live. Does NOT mutate the
         dialog status — the in-flight message turn settles `Running →
@@ -8947,7 +8943,7 @@ paths:
         owned worktree, records durable disposition, and transitions the run to
         `Abandoned`. The body is empty; run/project/path/session identity is
         server-derived. A project run requires `operateScratchRun` (*(Designed —
-        ADR-231)* author-only when `visibility = "private"`, returning `404
+        ADR-233)* author-only when `visibility = "private"`, returning `404
         RunUnavailable` to non-authors including global admins); a
         project-less local-package assistant run requires its launching user,
         without an active edit lock for Discard. Each terminal status write
@@ -9014,7 +9010,7 @@ paths:
       summary: Implemented — recover a scratch supervisor session
       description: |
         Requires project membership at `member` or above
-        (`operateScratchRun`; *(Designed — ADR-231)* author-only when
+        (`operateScratchRun`; *(Implemented — ADR-233)* author-only when
         `visibility = "private"`, returning `404 RunUnavailable` to non-authors
         including global admins); a project-less local-package assistant run
         instead requires its launching user holding the live edit lock
@@ -9617,6 +9613,8 @@ paths:
         map. `runId` is the url-param; `projectId`/`flow_id`/pinned manifest are
         server-state. dagre seeds positions client-side; authored positions merge
         on top.
+        A private scratch outside the caller's access returns 404 with
+        `PRECONDITION { reason: "run_unavailable" }` before reading graph data.
       operationId: getRunGraph
       parameters:
         - name: runId
@@ -9647,6 +9645,8 @@ paths:
         `runs.current_step_id` + `runs.status`. The client refetches this ONLY on
         an SSE event tick (debounced), never on a timer, and stops once the run is
         terminal (ADR-052 — no polling).
+        A private scratch outside the caller's access returns 404 with
+        `PRECONDITION { reason: "run_unavailable" }` before reading graph data.
       operationId: getRunGraphStatus
       parameters:
         - name: runId
@@ -18884,8 +18884,9 @@ paths:
                     Replaces the stored header map for sse/http transport.
                     Ignored for stdio.
                 bearerTokenEnv:
-                  allOf: [{ $ref: "#/components/schemas/McpBearerTokenEnv" }]
-                  nullable: true
+                  anyOf:
+                    - $ref: "#/components/schemas/McpBearerTokenEnv"
+                    - { type: object, nullable: true, enum: [null] }
                 supportedAgents:
                   type: array
                   items:
@@ -21761,7 +21762,7 @@ paths:
   /api/admin/execution-host/slots/{runId}/stop:
     post:
       tags: [admin]
-      summary: (Designed — ADR-231) Operationally stop an active execution slot as global admin
+      summary: (Implemented — ADR-233) Operationally stop an active execution slot as global admin
       description: |
         Requires global administrator (`requireGlobalRole("admin")`). Stops an
         active run slot (`Pending`, `Running`, `NeedsInput`, `NeedsInputIdle`,
@@ -22150,7 +22151,7 @@ paths:
         required in addition to the existing project/content grant. An unavailable
         source or incomplete capture returns a safe 409 PRECONDITION before content;
         revocation terminates the affected channel and cancels upstream reads without
-        retaining DB locks. *(Designed — ADR-231)* Project-scoped `private` scratch
+        retaining DB locks. *(Implemented — ADR-233)* Project-scoped `private` scratch
         runs fail closed with `404` (`run_unavailable`) for non-authors including
         global admins and close on mid-stream `project -> private` transition.
       operationId: subscribeRunPeek
@@ -27071,7 +27072,7 @@ paths:
       summary: Create or attach reviewed Product material
       description: |
         Requires an active session, createTask or editTask, and current Run and source disclosure before every commit or replay.
-        (Designed — ADR-231) When `runId` identifies a scratch run, enforces `authorizeProjectScratchRun` BEFORE idempotency receipt lookup (`404 RunUnavailable` for non-authors on `private` scratches), acquires `projects FOR NO KEY UPDATE` (if `create`) → `lockProjectWriteGrant` → `runs FOR NO KEY UPDATE NOWAIT` → `scratch_runs FOR UPDATE NOWAIT` (`55P03` maps to `409 run_write_busy`), atomically promotes `private -> project`, and sets `scratch_runs.linked_task_id` only if currently `NULL` in the same transaction.
+        (Implemented — ADR-233) When `runId` identifies a scratch run, enforces `authorizeProjectScratchRun` BEFORE idempotency receipt lookup (`404 RunUnavailable` for non-authors on `private` scratches), acquires `projects FOR NO KEY UPDATE` (if `create`) → `lockProjectWriteGrant` → `runs FOR NO KEY UPDATE NOWAIT` → `scratch_runs FOR UPDATE NOWAIT` (`55P03` maps to `409 run_write_busy`), atomically promotes `private -> project`, and sets `scratch_runs.linked_task_id` only if currently `NULL` in the same transaction.
       parameters:
         - name: slug
           in: path
@@ -28913,7 +28914,7 @@ components:
           schema: { $ref: "#/components/schemas/NotFoundBody" }
     RunUnavailable:
       description: |
-        (Designed — ADR-231) Run is missing, inaccessible, or a `private`
+        (Implemented — ADR-233) Run is missing, inaccessible, or a `private`
         project-scoped scratch run addressed by any non-author (including
         global administrators). Fails closed without revealing existence
         (`PRECONDITION` with `details.reason = "run_unavailable"`).
@@ -28926,7 +28927,7 @@ components:
             details: { reason: run_unavailable }
     RunOrResourceNotFound:
       description: |
-        (Designed — ADR-231) Resource not found (`NotFoundBody`) OR a `private`
+        (Implemented — ADR-233) Resource not found (`NotFoundBody`) OR a `private`
         project-scoped scratch run / unavailable run concealed as `404`
         (`MaisterErrorBody` with `code: PRECONDITION` and
         `details.reason: "run_unavailable"`).
@@ -32710,7 +32711,7 @@ components:
           type: string
           nullable: true
         value:
-          nullable: true
+          description: Published JSON value, including null.
         valueBytes:
           type: integer
           minimum: 0
@@ -33654,8 +33655,9 @@ components:
               taskId: { type: string, format: uuid, nullable: true }
               title: { type: string }
               options:
-                allOf: [{ $ref: "#/components/schemas/AgentRetryOptions" }]
-                nullable: true
+                anyOf:
+                  - $ref: "#/components/schemas/AgentRetryOptions"
+                  - { type: object, nullable: true, enum: [null] }
               reason: { type: string, nullable: true }
         runners:
           { $ref: "#/components/schemas/AgentRetryOptions/properties/runners" }
@@ -33678,8 +33680,9 @@ components:
             properties:
               runId: *a2
               receipt:
-                allOf: [{ $ref: "#/components/schemas/AgentRetryReceipt" }]
-                nullable: true
+                anyOf:
+                  - $ref: "#/components/schemas/AgentRetryReceipt"
+                  - { type: object, nullable: true, enum: [null] }
               reason: { type: string, nullable: true }
               state: { type: string, enum: [accepted, refused, unknown] }
     AgentRetryReceipt:
@@ -35265,9 +35268,9 @@ components:
           description: Independent definition purpose; omitted legacy
             definitions resolve code_delivery.
         completion:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/OperationalCompletionDeclaration"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
           description: Required operational contract declaration, null for
             legacy code delivery.
 
@@ -35392,7 +35395,6 @@ components:
         reviewForAssignments: { type: boolean, default: false }
         shareEventContext: { type: boolean, default: false }
     ProjectSourceReview:
-      nullable: true
       anyOf:
         - type: object
           properties:
@@ -35462,6 +35464,7 @@ components:
             - eventCursor
             - sourceSharing
           additionalProperties: false
+        - { type: object, nullable: true, enum: [null] }
     AgentScheduleView:
       type: object
       additionalProperties: false
@@ -37119,9 +37122,9 @@ components:
             - operational
             - null
         operationalOutcome:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/OperationalOutcome"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
           description:
             Implemented — actual resulting run outcome, separate from scheduler
             dispatch success.
@@ -37542,17 +37545,17 @@ components:
           pattern: ^[a-f0-9]{64}$
           description: Protects the displayed selected Flow revision, immutable package cut, runner catalog and current task configuration. Not an authorization grant.
         qualification:
-          nullable: true
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/TaskQualificationSummary"
+            - { type: object, nullable: true, enum: [null] }
         activeLaunch:
-          nullable: true
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/TaskLaunchReceipt"
+            - { type: object, nullable: true, enum: [null] }
         enforcementRefusal:
-          nullable: true
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/NodeEnforcementRefusal"
+            - { type: object, nullable: true, enum: [null] }
         task:
           type: object
           additionalProperties: false
@@ -38149,7 +38152,7 @@ components:
           type: string
           enum: [private, project]
           description: |
-            (Designed — ADR-231) Per-conversation visibility mode. Defaults to
+            (Implemented — ADR-233) Per-conversation visibility mode. Defaults to
             `project` when `linkedTaskId` is set, otherwise `private`. Explicit
             `{ visibility: "private", linkedTaskId }` is refused `409 PRECONDITION`
             (`linked_task_requires_project_visibility`). Hashed into `launchDigest`
@@ -38368,28 +38371,28 @@ components:
         visibility:
           type: string
           enum: [private, project]
-          description: (Designed — ADR-231) Per-conversation visibility mode.
+          description: (Implemented — ADR-233) Per-conversation visibility mode.
         visibilityChangedAt:
           type: string
           format: date-time
           nullable: true
-          description: (Designed — ADR-231) Timestamp of the latest visibility change.
+          description: (Implemented — ADR-233) Timestamp of the latest visibility change.
         visibilityChangedBy:
           type: string
           format: uuid
           nullable: true
-          description: (Designed — ADR-231) User ID that performed the latest visibility change.
+          description: (Implemented — ADR-233) User ID that performed the latest visibility change.
         isOwn:
           type: boolean
-          description: (Designed — ADR-231) True when the authenticated viewer is `created_by_user_id`.
+          description: (Implemented — ADR-233) True when the authenticated viewer is `created_by_user_id`.
         authorName:
           type: string
           nullable: true
-          description: (Designed — ADR-231) Author display name for rail/header provenance.
+          description: (Implemented — ADR-233) Author display name for rail/header provenance.
         authorInitials:
           type: string
           nullable: true
-          description: (Designed — ADR-231) Author initials for rail/header provenance.
+          description: (Implemented — ADR-233) Author initials for rail/header provenance.
     ScratchRunResponse:
       type: object
       required: [runId, dialogUrl, status]
@@ -38437,7 +38440,7 @@ components:
       additionalProperties: false
       required: [ok, runId, runStatus, supervisorStopped]
       description: |
-        (Designed — ADR-231) Strictly anonymized operational stop response;
+        (Implemented — ADR-233) Strictly anonymized operational stop response;
         carries zero private prompt, title, branch, or diff fields.
       properties:
         ok: { type: boolean, enum: [true] }
@@ -38694,15 +38697,15 @@ components:
             createdByDisplayName: { type: string, nullable: true }
             isOwn:
               type: boolean
-              description: (Designed — ADR-231) True when the authenticated viewer is `created_by_user_id`.
+              description: (Implemented — ADR-233) True when the authenticated viewer is `created_by_user_id`.
             authorName:
               type: string
               nullable: true
-              description: (Designed — ADR-231) Author display name.
+              description: (Implemented — ADR-233) Author display name.
             authorInitials:
               type: string
               nullable: true
-              description: (Designed — ADR-231) Author initials.
+              description: (Implemented — ADR-233) Author initials.
             status:
               type: string
               enum:
@@ -38747,7 +38750,7 @@ components:
             visibility:
               type: string
               enum: [private, project]
-              description: (Designed — ADR-231) Per-conversation visibility mode.
+              description: (Implemented — ADR-233) Per-conversation visibility mode.
             visibilityChangedAt: { type: string, format: date-time, nullable: true }
             visibilityChangedBy: { type: string, format: uuid, nullable: true }
             baseBranch: { type: string }
@@ -43036,8 +43039,9 @@ components:
           description: Endpoint URL for `sse`/`http` transport. Null for stdio.
         headers: { $ref: "#/components/schemas/McpHeaderMap" }
         bearerTokenEnv:
-          allOf: [{ $ref: "#/components/schemas/McpBearerTokenEnv" }]
-          nullable: true
+          anyOf:
+            - $ref: "#/components/schemas/McpBearerTokenEnv"
+            - { type: object, nullable: true, enum: [null] }
         description:
           type: string
           nullable: true
@@ -43100,8 +43104,9 @@ components:
           description: Required when `transport=sse` or `transport=http`. Null/omitted for stdio.
         headers: { $ref: "#/components/schemas/McpHeaderMap" }
         bearerTokenEnv:
-          allOf: [{ $ref: "#/components/schemas/McpBearerTokenEnv" }]
-          nullable: true
+          anyOf:
+            - $ref: "#/components/schemas/McpBearerTokenEnv"
+            - { type: object, nullable: true, enum: [null] }
         supportedAgents:
           type: array
           items: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
@@ -43144,8 +43149,9 @@ components:
           nullable: true
         headers: { $ref: "#/components/schemas/McpHeaderMap" }
         bearerTokenEnv:
-          allOf: [{ $ref: "#/components/schemas/McpBearerTokenEnv" }]
-          nullable: true
+          anyOf:
+            - $ref: "#/components/schemas/McpBearerTokenEnv"
+            - { type: object, nullable: true, enum: [null] }
         description:
           type: string
           nullable: true
@@ -43188,8 +43194,9 @@ components:
           description: Required when `transport=sse` or `transport=http`.
         headers: { $ref: "#/components/schemas/McpHeaderMap" }
         bearerTokenEnv:
-          allOf: [{ $ref: "#/components/schemas/McpBearerTokenEnv" }]
-          nullable: true
+          anyOf:
+            - $ref: "#/components/schemas/McpBearerTokenEnv"
+            - { type: object, nullable: true, enum: [null] }
         description:
           type: string
           nullable: true
@@ -43227,8 +43234,9 @@ components:
           nullable: true
         headers: { $ref: "#/components/schemas/McpHeaderMap" }
         bearerTokenEnv:
-          allOf: [{ $ref: "#/components/schemas/McpBearerTokenEnv" }]
-          nullable: true
+          anyOf:
+            - $ref: "#/components/schemas/McpBearerTokenEnv"
+            - { type: object, nullable: true, enum: [null] }
         supportedAgents:
           type: array
           items: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
@@ -44167,13 +44175,13 @@ components:
         requester: { $ref: "#/components/schemas/UserRef" }
         recipient: { $ref: "#/components/schemas/UserRef" }
         answer:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/TaskClarificationAnswer"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         answeredBy:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/UserRef"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         answeredAt: { type: string, format: date-time, nullable: true }
         cancelReason:
           type: string
@@ -44332,9 +44340,9 @@ components:
           nullable: true
           enum: [Backlog, InFlight, Done, Abandoned, null]
         workStage:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/WorkStage"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
 
     LibrarianUpdateCard:
       type: object
@@ -44376,15 +44384,15 @@ components:
               task.clarification_cancelled,
             ]
         task:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/LibrarianTaskChip"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         runId: { type: string, format: uuid, nullable: true }
         runStatus: { type: string, nullable: true }
         workStage:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/WorkStage"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         promotedKind:
           type: string
           nullable: true
@@ -44720,9 +44728,9 @@ components:
           type: string
           enum: [accepted, queued, withdrawn, withdrawn_by_reset, processed]
         subject:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/LibrarianSubject"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         turnId: { type: string, format: uuid, nullable: true }
         card:
           type: object
@@ -44738,9 +44746,9 @@ components:
             additionalNote: { type: string, nullable: true, maxLength: 2000 }
             lookupLabels: { $ref: "#/components/schemas/StructuredAskLookupLabels" }
         update:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/LibrarianUpdateCard"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         taskChips:
           type: array
           items: { $ref: "#/components/schemas/LibrarianTaskChip" }
@@ -44790,9 +44798,9 @@ components:
           type: array
           items: { $ref: "#/components/schemas/LibrarianMessage" }
         activeTurn:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/LibrarianTurn"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         pendingOperations:
           type: array
           description: The current segment's operations still `admitted` or `unknown`.
@@ -44881,9 +44889,9 @@ components:
           type: array
           items: { $ref: "#/components/schemas/LibrarianMessage" }
         activeTurn:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/LibrarianTurn"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         currentWork:
           type: array
           maxItems: 20
@@ -44940,9 +44948,9 @@ components:
       properties:
         message: { $ref: "#/components/schemas/LibrarianMessage" }
         turn:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/LibrarianTurnRef"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
           description: The message's turn; null only on a repeat of a message that was withdrawn.
 
     LibrarianCardDecisionBody:

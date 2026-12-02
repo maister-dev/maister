@@ -17,7 +17,12 @@ const channel = "maister_attention_wake";
 const log = pino({ name: "attention.stream-wake" });
 const notification = z.union([
   z.strictObject({
-    kind: z.enum(["activity", "project"]),
+    kind: z.literal("activity"),
+    projectId: z.string().min(1),
+    runId: z.string().min(1).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("project"),
     projectId: z.string().min(1),
   }),
   z.strictObject({

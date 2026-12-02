@@ -95,14 +95,14 @@ async function mount(
   actions.readArchivedProjectConversations.mockResolvedValue([]);
   document.body.append(host);
   root = createRoot(host);
+  const providerProps = {
+    locale: "en",
+    messages: en,
+    children: createElement(ProjectRail, { projects: [project] }),
+  };
+
   await act(async () =>
-    root?.render(
-      createElement(NextIntlClientProvider, {
-        locale: "en",
-        messages: en,
-        children: createElement(ProjectRail, { projects: [project] }),
-      }),
-    ),
+    root?.render(createElement(NextIntlClientProvider, providerProps)),
   );
 }
 

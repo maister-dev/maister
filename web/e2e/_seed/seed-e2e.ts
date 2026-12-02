@@ -5882,9 +5882,9 @@ async function seedM27Fixture(
     `INSERT INTO scratch_runs
        (run_id, project_id, name, initial_prompt, work_mode, reasoning_effort,
         plan_mode, base_branch, base_commit, target_branch, dialog_status,
-        created_by_user_id)
+        created_by_user_id, visibility)
      VALUES ($1, $2, 'M27 scratch lifecycle', 'Exercise scratch lifecycle controls.',
-        'auto', 'high', 'off', 'main', $3, 'main', 'Review', $4)`,
+        'auto', 'high', 'off', 'main', $3, 'main', 'Review', $4, 'project')`,
     [ids.scratchRun, ids.project, baseCommit, userId],
   );
 
@@ -6349,9 +6349,9 @@ async function seedScratchDetailFixture(
     `INSERT INTO scratch_runs
        (run_id, project_id, name, initial_prompt, work_mode, reasoning_effort,
         plan_mode, base_branch, base_commit, target_branch, dialog_status,
-        created_by_user_id)
+        created_by_user_id, visibility)
      VALUES ($1, $2, 'Scratch detail fixture', 'Edit the README.', 'auto', 'high',
-        'off', 'main', $3, 'main', 'WaitingForUser', $4)`,
+        'off', 'main', $3, 'main', 'WaitingForUser', $4, 'project')`,
     [ids.run, ids.project, baseCommit, userId],
   );
   const messages: Array<[number, "user" | "assistant", string]> = [

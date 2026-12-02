@@ -3,10 +3,13 @@ import "server-only";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
+import { getDb } from "@/lib/db/client";
+import { requireActiveSession } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 import { getRunNodeStatuses } from "@/lib/queries/run-node-status";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-run-graph-status",
@@ -31,6 +34,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -54,15 +60,18 @@ export async function GET(
   const { runId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
+
+    await authorizeProjectScratchRun(getDb(), runId, user.id, "readBoard", {
+      allowMissingScratchRowForNonScratch: true,
+      authMode: "session",
+    });
 
     const loaded = await loadRunManifest(runId);
 
     if (!loaded) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
-
-    await requireProjectAction(loaded.projectId, "readBoard");
 
     if (!loaded.compatible) {
       return NextResponse.json({

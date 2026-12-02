@@ -83,7 +83,7 @@ flowchart TD
 | Archive, Undo and Restore | Archive removes a personal rail row. It leaves the open conversation usable and offers Undo. Restore returns the row to the active list. Direct authorized links remain valid. |
 | Project switch, reload or account switch | Re-evaluate current authority. Clear project/account-specific cached rows on scope change. Capture unsent input across view or Preview switches under the same viewer/project/Run. |
 
-Source authorization precedes labels, counts, pages and content. A `project`-visibility scratch needs the native read action (`readScratchRun`) and separate operate authority (`operateScratchRun`) for input, while a `private` scratch restricts both read and operate exclusively to its author (`created_by_user_id`), failing closed with `404 PRECONDITION { reason: "run_unavailable" }` for all non-authors including global admins (`Designed` — [ADR-231](../decisions/adr-231.md)). Task and operational Run readers use their native guards. Only the authorized native input or HITL decision owner can act. Archived projects preserve authorized transcript and preview reads. Product task handoff and follow-up launch require an active project. Company, Librarian, Studio and other projectless scopes keep their existing routes and behavior.
+Source authorization precedes labels, counts, pages and content. A `project`-visibility scratch needs the native read action (`readScratchRun`) and separate operate authority (`operateScratchRun`) for input, while a `private` scratch restricts both read and operate exclusively to its author (`created_by_user_id`), failing closed with `404 PRECONDITION { reason: "run_unavailable" }` for all non-authors including global admins (`Implemented` — [ADR-233](../decisions/adr-233.md)). Task and operational Run readers use their native guards. Only the authorized native input or HITL decision owner can act. Archived projects preserve authorized transcript and preview reads. Product task handoff and follow-up launch require an active project. Company, Librarian, Studio and other projectless scopes keep their existing routes and behavior.
 
 The route and archive actions derive the actor from an active session. The conversation list service accepts a scoped cursor and limit (default 25, maximum 100). Each read checks a bounded chunk in descending timestamp and Run ID order and batch-authorizes governed Runs. A page can contain no visible rows and still return a continuation. The authenticated, opaque cursor binds the last scanned position to the viewer, project and archive filter.
 
@@ -110,7 +110,7 @@ the conversation rail. A capacity wait remains in the launch queue.
 | PW-11 | Discussion only, pinned artifact only and both work for new/eligible existing tasks in the same project. Lost response, concurrent repeat, changed intent payload and rollback produce the specified task count and receipts. A task-only reader sees no protected material. Project-scoped search can find older tasks by title or number. A stale selection can be refreshed with its destination and draft intact. | T17 | The PW-11 case in `product-workspace-queries.integration.test.ts` exercises the task-material route for both destinations, rollback and concurrency. PW-08 follows its task and source links |
 | PW-12 | A populated installation upgrades additively and the previous app can still read the old records. Production UI retains keyboard focus, meaningful accessible names, EN/RU, both themes and narrow layouts. Logs correlate operations and omit private content. | T03–T04, T11–T18 | `migration-product-workspace.integration.test.ts` (new) for populated upgrades. Existing journeys own targeted locale/theme variants. Capture representative structured logs |
 
-### Visibility rail grouping, personal archive preservation, and task handoff (Designed — ADR-231)
+### Visibility rail grouping, personal archive preservation, and task handoff (Implemented — ADR-233)
 
 - **Visibility-filtered read models:** `getProjectConversations`, `loadProjectConversationSummaries`, `getArchivedProjectConversations`, `getProductWorkOverview`, and `Spaces` overview filter scratch rows with `scratchRunVisibleSql(viewer.id)` and project `visibility`, `isOwn`, `authorName`, and `authorInitials`.
 - **Rail grouping:** Each expanded project in the Product rail splits conversations into **My conversations** (top, displaying a lock indicator for `private` and a team indicator for `project`) and a collapsible **Team conversations** group below (collapsed by default unless the active route targets a teammate's conversation; displays author name/initials).
@@ -139,7 +139,7 @@ the conversation rail. A capacity wait remains in the launch queue.
 
 - [Presentation decision](../decisions/adr-226.md)
 - [Delivery decision](../decisions/adr-227.md)
-- [Scratch visibility decision](../decisions/adr-231.md)
+- [Scratch visibility decision](../decisions/adr-233.md)
 - [Product screens](../screens/projects/product-workspace.md)
 - [Artifact contract](artifacts.md#product-results-implemented)
 - [Task handoff](tasks.md#product-material-implemented)
