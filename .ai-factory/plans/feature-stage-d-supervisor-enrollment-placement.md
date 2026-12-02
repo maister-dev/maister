@@ -33,7 +33,7 @@ Ship installation, **both** transports, recovery, placement and inventory togeth
 Proposed CLI contract for the downloaded release, using the origin and invitation file supplied to the operator. These commands are **deliverables**, not commands available in this checkout.
 
 ```sh
-maister-supervisor install-service --release-dir /opt/maister-supervisor/releases/RELEASE
+maister-supervisor install-service --release-dir /path/to/signed/CANDIDATE --verification-key /path/to/trusted/release-verification.pem
 maister-supervisor enroll --instance https://maister.example.org --invitation-stdin --slots 1 < /run/secrets/maister-invitation
 maister-supervisor service start
 maister-supervisor status
@@ -293,7 +293,9 @@ Migrations 0435–0437 now separate expansion, resumable primary-key backfill an
 
 The local Linux arm64 image built from the signed archive at source revision `0b071057bce43dfda5a17a309edb5f50985773b4`. The container reported the same build ID and backend, returned loopback health and shut down on SIGTERM. The packaged MCP façade passed the existing tools/list contract across all toolsets. The two-build CI job is registered and its workflow parses. Hosted CI has its own execution receipt.
 
-T04 remains open for installed service and hosted archive-pair receipts. T05 and T06 retain the service installer, enrollment and credential workflow.
+The installed workload checkpoint adds the signed Linux installer, immutable release directory, systemd socket and workload unit, and the packaged ACP gate and native path-guard assets. The older archive reproduced a missing gate at process startup. Two updated Darwin arm64 archives passed the signed pair verifier, including the real Git child and the bundled MCP stdio checks. Three focused supervisor integration cases passed, including health and SIGTERM through an inherited Unix socket and rejection of a missing activation socket. The Ubuntu artifact CI job now starts the installed workload service, compares its logged build, and requires the workload UID to be denied access to the connector-owned socket.
+
+T04 remains open for the hosted archive-pair and installed systemd receipts. T05 remains open for connector startup, protected key state, capacity controls, macOS/container layouts and the accepted-workload boundary. T06 retains the invitation and credential workflow.
 
 - [ ] **T04. Build distinguishable supervisor artifacts** Add a versioned supervisor-only archive/build target and supervisor-only OCI target with a common release-manifest contract. Wire build/publish tooling to a reviewed release tag, bind per-platform artifacts/checksums/digests to the build ID, include runtime and façade dependencies, fail shipping an unidentifiable artifact. Generate two independently distinguishable builds in CI. Verify health/hello from direct Node, installed service and container. Keep publishing actual releases an operator action.
 - [ ] **T05. Install and run the headless service** Implement install, service, status, cap/pause and key handling in `supervisor/`, `deploy/`, Compose and the installer. Persist operational roots, separate connector/workload identities and verify executable discovery, Git, host-native login and façade/stdin from the installed working directory. Run the actual service on fresh users/volumes. Verify restricted job access to connector state, FDs, IPC and diagnostics. Gate with V2.

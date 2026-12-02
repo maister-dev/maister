@@ -51,6 +51,10 @@ import {
 import { runtimeRoot } from "./runtime-root";
 import { loadStandTransport } from "./stand-operations/transport";
 import { resolveWorkspaceRoots } from "./workspace-roots";
+import {
+  inheritedWorkloadSocket,
+  listenOnWorkloadSocket,
+} from "./workload-listener";
 
 const DEFAULT_PORT = 7777;
 const DEFAULT_SHUTDOWN_GRACE_MS = 15_000;
@@ -180,8 +184,19 @@ export function bootExecutionHost(deps: {
   }
 }
 
-export async function start(): Promise<void> {
-  const port = envInt("MAISTER_SUPERVISOR_PORT", DEFAULT_PORT);
+type Listener =
+  { kind: "direct"; port: number } | { kind: "workload"; fd: number };
+
+export async function start(
+  listener: Listener = {
+    kind: "direct",
+    port: envInt("MAISTER_SUPERVISOR_PORT", DEFAULT_PORT),
+  },
+): Promise<void> {
+  const importConfig = resolveImportAdmissionConfig(process.env);
+  if (listener.kind === "workload" && importConfig) {
+    throw new Error("Historical import requires a direct execution host");
+  }
   const shutdownGraceMs = envInt(
     "MAISTER_SHUTDOWN_GRACE_MS",
     DEFAULT_SHUTDOWN_GRACE_MS,
@@ -207,7 +222,7 @@ export async function start(): Promise<void> {
   );
 
   logger.info(
-    { port, runtimeRoot: root, logLevel, heartbeatIntervalMs },
+    { listener, runtimeRoot: root, logLevel, heartbeatIntervalMs },
     "supervisor-starting",
   );
   // The pending-permission registry parsed the cap at import, before any
@@ -284,7 +299,6 @@ export async function start(): Promise<void> {
   // D9 / S4.3: historical import admission is an out-of-band operator act read
   // once at boot. Nothing on the TCP listener can turn it on, shutdown disables
   // it, and a restart mints the next generation over the same durable ledger.
-  const importConfig = resolveImportAdmissionConfig(process.env);
   let importListener: ImportListener | undefined;
   let importLedger: ImportProgressLedger | undefined;
 
@@ -333,10 +347,14 @@ export async function start(): Promise<void> {
     );
   }
 
-  const host = process.argv.includes("--loopback") ? "127.0.0.1" : "0.0.0.0";
-
-  await app.listen({ port, host });
-  logger.info({ port, host }, "supervisor-listening");
+  if (listener.kind === "workload") {
+    await listenOnWorkloadSocket(app, listener.fd);
+    logger.info("supervisor-workload-listening");
+  } else {
+    const host = process.argv.includes("--loopback") ? "127.0.0.1" : "0.0.0.0";
+    await app.listen({ port: listener.port, host });
+    logger.info({ port: listener.port, host }, "supervisor-listening");
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
@@ -403,15 +421,28 @@ export async function start(): Promise<void> {
 // binding a port. Vitest sets process.env.VITEST in every test worker; prod and
 // dev (tsx) never set it.
 async function runEntryPoint(): Promise<void> {
+  if (process.argv[2] === "--workload-socket") {
+    if (process.argv.length !== 3)
+      throw new Error("--workload-socket takes no arguments");
+    await start({ kind: "workload", fd: inheritedWorkloadSocket() });
+    return;
+  }
   if (process.argv.slice(2).includes("--release-info")) {
     const { values } = parseArgs({
-      options: { "release-info": { type: "boolean" }, "release-manifest": { type: "string" } },
+      options: {
+        "release-info": { type: "boolean" },
+        "release-manifest": { type: "string" },
+      },
     });
-    const manifest = readSupervisorRelease(values["release-manifest"] ?? installedReleaseManifest);
+    const manifest = readSupervisorRelease(
+      values["release-manifest"] ?? installedReleaseManifest,
+    );
     process.stdout.write(`${JSON.stringify(manifest)}\n`);
     return;
   }
-  if (!process.env.VITEST) await start();
+  if (process.env.VITEST) return;
+  if (process.argv.length !== 2) throw new Error("Unknown supervisor startup arguments");
+  await start();
 }
 
 runEntryPoint().catch((err: unknown) => {

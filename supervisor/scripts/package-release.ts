@@ -104,6 +104,34 @@ try {
       `--outfile=${join(deployedDir, "dist/main.js")}`,
     );
   }
+  pnpm(
+    "--filter",
+    "@maister/mcp",
+    "exec",
+    "esbuild",
+    join(repo, "supervisor/src/session-process-gate.mjs"),
+    "--bundle",
+    "--platform=node",
+    "--format=esm",
+    `--outfile=${join(supervisorDir, "dist/session-process-gate.mjs")}`,
+  );
+  await mkdir(join(root, "runtime"));
+  await copyFile(
+    join(repo, "runtime/native-path-guard.mjs"),
+    join(root, "runtime/native-path-guard.mjs"),
+  );
+  await copyFile(
+    join(repo, "runtime/supervisor-release-verification.mjs"),
+    join(root, "runtime/supervisor-release-verification.mjs"),
+  );
+  await mkdir(join(root, "deploy"));
+  for (const file of [
+    "maister-supervisor.mjs",
+    "maister-supervisor-workload.service",
+    "maister-supervisor-workload.socket",
+  ]) {
+    await copyFile(join(repo, "deploy", file), join(root, "deploy", file));
+  }
 
   const observed = execFileSync(
     process.execPath,
@@ -136,6 +164,8 @@ try {
       "mcp/package.json",
       "mcp/dist",
       "mcp/node_modules",
+      "runtime",
+      "deploy",
     ],
     {
       stdio: "inherit",

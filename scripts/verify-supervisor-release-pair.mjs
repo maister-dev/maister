@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { createHash, createPublicKey, verify } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { execFile, fork } from "node:child_process";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
+
+import {
+  supervisorArchiveName,
+  verifySupervisorArchive,
+} from "../runtime/supervisor-release-verification.mjs";
 
 const exec = promisify(execFile);
 const [releaseDir, publicKeyFile, sourceRevision] = process.argv.slice(2);
@@ -20,11 +23,46 @@ if (
 }
 
 const root = resolve(releaseDir);
-const key = createPublicKey(await readFile(publicKeyFile));
+async function verifyProcessGate(installDir) {
+  const gate = fork(
+    join(installDir, "supervisor/dist/session-process-gate.mjs"),
+    {
+      cwd: tmpdir(),
+      execArgv: [],
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
+      timeout: 10_000,
+    },
+  );
+  let adapterStarted = false;
+  let stdout = "";
+  gate.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+  gate.on("message", (message) => {
+    if (message?.kind === "execution_started") adapterStarted = true;
+  });
+  const closed = new Promise((resolve, reject) => {
+    gate.once("error", reject);
+    gate.once("close", (code) => resolve(code));
+  });
+  gate.send({
+    kind: "execute",
+    binary: "git",
+    arguments: ["--version"],
+    environment: { PATH: process.env.PATH },
+  });
+  assert.equal(await closed, 0, "The archived process gate must start Git");
+  assert.ok(adapterStarted, "Process gate must confirm descendant startup");
+  assert.match(stdout, /^git version /u);
+
+  await exec(
+    process.execPath,
+    ["--check", join(installDir, "runtime/native-path-guard.mjs")],
+    { cwd: tmpdir(), timeout: 10_000 },
+  );
+}
 
 async function verifyArtifact(candidateDir) {
   const archiveNames = (await readdir(candidateDir)).filter((name) =>
-    name.endsWith(".tar.gz"),
+    supervisorArchiveName.test(name),
   );
   assert.equal(
     archiveNames.length,
@@ -33,18 +71,7 @@ async function verifyArtifact(candidateDir) {
   );
   const [archiveName] = archiveNames;
   const archive = join(candidateDir, archiveName);
-  const checksum = await readFile(archive + ".sha256");
-  const signature = await readFile(archive + ".sha256.sig");
-  assert.equal(key.asymmetricKeyType, "ed25519");
-  assert.ok(
-    verify(null, checksum, key, signature),
-    "Checksum signature must match the trusted release key",
-  );
-
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(archive)) hash.update(chunk);
-  const sha256 = hash.digest("hex");
-  assert.equal(checksum.toString("utf8"), sha256 + "  " + archiveName + "\n");
+  const sha256 = await verifySupervisorArchive(archive, publicKeyFile);
 
   const installDir = await mkdtemp(join(tmpdir(), "maister-release-verify-"));
   try {
@@ -61,6 +88,7 @@ async function verifyArtifact(candidateDir) {
     assert.equal(observed.revision, sourceRevision);
     assert.equal(observed.target, `${process.platform}-${process.arch}`);
     assert.equal(observed.backend.id, "host-process");
+    await verifyProcessGate(installDir);
     await exec(
       "pnpm",
       [

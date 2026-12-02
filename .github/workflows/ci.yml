@@ -533,7 +533,7 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - name: Verify two builds and boot the Linux OCI entry point
+      - name: Verify two signed builds, systemd startup and the Linux OCI entry point
         shell: bash
         run: |
           set -euo pipefail
@@ -552,6 +552,36 @@ jobs:
           candidates=("$fixture_dir/releases"/*)
           candidate="${candidates[0]}"
           archives=("$candidate"/*.tar.gz)
+          # Use the job's supported Node binary on the disposable systemd runner.
+          sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
+          sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \
+            --release-dir "$candidate" --verification-key "$fixture_dir/release-verification.pem"
+          sudo systemd-analyze verify maister-supervisor-workload.socket maister-supervisor-workload.service
+          sudo maister-supervisor service start
+          sudo -u maister-connector timeout 15 sh -ec '
+            until curl -fsS --max-time 2 --unix-socket /run/maister-supervisor/workload.sock http://localhost/health; do
+              sleep 0.25
+            done
+          '
+          if sudo -u maister-workload curl -fsS --max-time 2 \
+              --unix-socket /run/maister-supervisor/workload.sock http://localhost/health; then
+            echo "Workload UID unexpectedly connected to the connector-owned socket" >&2
+            exit 1
+          fi
+          sudo journalctl --unit maister-supervisor-workload.service --output cat \
+            | node --input-type=module -e '
+                import assert from "node:assert/strict";
+                import { readFileSync } from "node:fs";
+                const lines = readFileSync(0, "utf8").trim().split("\n");
+                const observed = lines.filter(line => line.startsWith("{")).map(JSON.parse)
+                  .find(event => event.msg === "supervisor-release-resolved");
+                assert.equal(observed?.release.buildId, process.argv[1]);
+                assert.equal(observed?.release.revision, process.env.GITHUB_SHA);
+                assert.ok(lines.some(line => line.includes("supervisor-workload-listening")));
+                assert.ok(!lines.some(line => line.includes("supervisor-listening")));
+              ' "${candidate##*/}"
+          sudo maister-supervisor status
+          sudo maister-supervisor service stop
           cp "$fixture_dir/release-verification.pem" "$candidate/release-verification.pem"
           docker build --file deploy/maister-supervisor.release.Dockerfile \
             --build-arg "ARCHIVE=${archives[0]##*/}" --tag maister-stage-d-artifact:ci "$candidate"
