@@ -82,7 +82,9 @@ Expanded mode, top to bottom:
    block measured 3px even at eleven sections, so the cap fixes a latent defect
    rather than a new one. Under pressure the nav scrolls; the rail does not
    introduce grouping.
-2. **Active workspaces** — per-project groups of live runs. The block's surface
+2. **Active workspaces** — per-project groups of live runs. *(Designed — ADR-231)*
+   `getRailWorkspaceGroups` filters out other users' `private` scratch runs
+   for all roles including global admins. The block's surface
    (compact rows, single colour-coded state dot, ticket-derived names + scratch
    rename, linked flow/issue chips, runner info chip, hover/focus icon actions,
    TTL/archived badges) is documented in
@@ -169,7 +171,10 @@ stateDiagram-v2
 
 ## Data & APIs
 
-- `getRailWorkspaceGroups(userId, role)` — active workspaces, RBAC-scoped.
+- `getRailWorkspaceGroups(userId, role)` — active workspaces, RBAC-scoped and
+  *(Designed — ADR-231)* filtered via `scratchRunVisibleSql(userId)` so other
+  users' `private` scratch runs are excluded for every role including global
+  admins.
 - `railSectionForPathname(pathname)` — maps app routes to the active rail
   section (`/` → Home, `/settings` → Settings, `/inbox` → Inbox, run detail
   routes → Projects). Total over the app's prefixes, where `null` ("nothing
@@ -199,7 +204,9 @@ labels), `gc` (TTL badges).
 ## Linked artifacts
 
 - ADR: [ADR-065](../../decisions.md#adr-065) — platform ACP runner catalog +
-  readiness recompute.
+  readiness recompute;
+  [ADR-231](../../decisions.md#adr-231-per-conversation-visibility-controls-for-project-scoped-scratch-runs) —
+  per-conversation scratch visibility filtering.
 - Behavior: [`../../system-analytics/acp-runners.md`](../../system-analytics/acp-runners.md),
   [`../../system-analytics/social-board.md`](../../system-analytics/social-board.md)
   (inbox fanout),
@@ -224,4 +231,12 @@ Inbox has a neutral review badge alongside its amber decisions badge. Its access
 
 ## Product workspace (Implemented)
 
-See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.
+See the [Product workspace screen](../projects/product-workspace.md) and
+[`../../system-analytics/product-workspace.md`](../../system-analytics/product-workspace.md)
+for view switching and the presentation of this surface. *(Designed — ADR-231)*
+When expanded in Product mode, each project rail partitions visible
+conversations into **My conversations** (top; lock icon for `private`, team
+icon for `project`) and collapsible **Team conversations** below (collapsed by
+default unless the active route is a teammate's conversation; displays author
+name/initials), and labels personal archive controls `"Move to my archive"`
+(`product_run_archives`, strictly per-user).

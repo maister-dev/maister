@@ -8336,7 +8336,13 @@ paths:
       summary: Implemented — launch a manual scratch workspace
       description: |
         Requires project membership at `member` or above
-        (`requireProjectAction("launchRun")`). Body-controlled identifiers are
+        (`requireProjectAction("launchRun")`). *(Designed — ADR-231)* Accepts
+        optional `visibility` (`'private' | 'project'`, defaulting to
+        `'private'`, or `'project'` when `linkedTaskId` is set; combining
+        `{ visibility: "private", linkedTaskId }` is refused `409 PRECONDITION`
+        with `{ reason: "linked_task_requires_project_visibility" }`, and
+        effective `visibility` is included in `launchDigest` for `launchKey`
+        replay parity). Body-controlled identifiers are
         limited to project, optional runner override, optional linked task,
         branch choices,
         attachments, and selected capability ids. The body MUST NOT include
@@ -8423,8 +8429,11 @@ paths:
           description: |
             Branch/worktree/capacity conflict or precondition failure
             (`CONFLICT` / `PRECONDITION`). Includes invisible project,
-            invalid branch, invalid filename/path, too many files, oversized
-            file, and oversized total multipart payload.
+            invalid branch, `{ visibility: "private", linkedTaskId }`
+            (`PRECONDITION { reason: "linked_task_requires_project_visibility" }`),
+            mismatched `visibility` on `launchKey` replay (`CONFLICT`),
+            invalid filename/path, too many files, oversized file, and
+            oversized total multipart payload.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -8444,6 +8453,13 @@ paths:
         chronological page. The initial page contains the newest messages.
         Each page includes its messages' attachments and run-level attachments.
         Omit all paging parameters to read the full conversation.
+        Requires project membership at `viewer` or above (`readScratchRun`).
+        *(Designed — ADR-231)* When `visibility = "private"`, only the author
+        (`created_by_user_id`) retaining active `readScratchRun` may read; all
+        non-authors including global administrators receive `404`
+        `RunUnavailable` (`PRECONDITION { reason: "run_unavailable" }`).
+        `runId` comes from the URL; project, workspace, supervisor session,
+        ACP session, and capability profile paths are derived from server state.
       operationId: getScratchRun
       parameters:
         - name: runId
@@ -8477,6 +8493,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: Scratch run not found or not scratch (`PRECONDITION`).
           content:
@@ -8486,7 +8504,9 @@ paths:
       tags: [scratch-runs]
       summary: Implemented — rename a scratch run
       description: |
-        Requires project membership at `member` or above (`renameScratchRun`).
+        Requires project membership at `member` or above (`renameScratchRun`),
+        and author ownership when `visibility = "private"` (`404 RunUnavailable`
+        for non-authors including global admins).
         `runId` comes from the URL; the project is derived from server state
         (the run row), never the body. The body carries only the new `name`
         (trimmed, 1..200 chars). Flow / agent runs are renamed by editing their
@@ -8536,18 +8556,141 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: Scratch run not found or not scratch (`PRECONDITION`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
 
+  /api/scratch-runs/{runId}/visibility:
+    patch:
+      tags: [scratch-runs]
+      summary: (Designed — ADR-231) Update per-conversation visibility
+      description: |
+        Author-only governance route (`authorizeProjectScratchRun` with
+        `operateScratchRun` plus `created_by_user_id === viewer.id`). Acquires
+        `lockScratchRunRows(tx, runId)`. Transitioning `project -> private`
+        is refused `409 CONFLICT { reason: "scratch_linked_to_task" }` if
+        `linked_task_id IS NOT NULL` or any `product_task_materials` reference
+        exists. Non-authors receive `404 RunUnavailable` on `private` scratches
+        and `403 UNAUTHORIZED { reason: "scratch_visibility_author_only" }` on
+        `project` scratches.
+      operationId: patchScratchRunVisibility
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PatchScratchVisibilityBody" }
+      responses:
+        "200":
+          description: Visibility updated (or idempotent no-op).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PatchScratchVisibilityResponse" }
+        "400":
+          $ref: "#/components/responses/Config"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: |
+            Caller lacks `operateScratchRun` (`UNAUTHORIZED`), account is
+            inactive / requires password change, or a non-author attempted to
+            change visibility on a `project` scratch run
+            (`UNAUTHORIZED { reason: "scratch_visibility_author_only" }`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              example:
+                code: UNAUTHORIZED
+                message: Only the scratch run author can change visibility
+                details: { reason: scratch_visibility_author_only }
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
+        "409":
+          description: |
+            Transition refused (`CONFLICT { reason: "scratch_linked_to_task" }`
+            when attempting `project -> private` on a run with `linked_task_id`
+            or any `product_task_materials` reference, or `PRECONDITION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              example:
+                code: CONFLICT
+                message: Scratch runs linked to a task or Product material cannot be made private
+                details: { reason: scratch_linked_to_task }
+
+  /api/scratch-runs/{runId}/link-task:
+    post:
+      tags: [scratch-runs]
+      summary: (Designed — ADR-231) Link a scratch run to a project task and promote visibility
+      description: |
+        Requires `authorizeProjectScratchRun(operateScratchRun)` and verifies
+        `taskId` belongs to `run.projectId`. Acquires `lockScratchRunRows(tx, runId)`,
+        sets `linked_task_id = taskId`, and atomically promotes `private -> project`
+        in the same transaction. Re-linking the same `taskId` returns idempotent
+        `200 { alreadyLinked: true, promotedVisibility: false }`.
+      operationId: linkScratchRunToTask
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LinkScratchTaskBody" }
+      responses:
+        "200":
+          description: Task linked (and visibility promoted if previously private).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LinkScratchTaskResponse" }
+        "400":
+          $ref: "#/components/responses/Config"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
+        "409":
+          description: |
+            Link refused: run is already linked to a different task
+            (`CONFLICT { reason: "scratch_already_linked" }`), or `taskId`
+            does not belong to `run.projectId` (`PRECONDITION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              examples:
+                already-linked:
+                  summary: Already linked to a different task
+                  value:
+                    code: CONFLICT
+                    message: Scratch run is already linked to another task
+                    details: { reason: scratch_already_linked }
+                foreign-task:
+                  summary: Task belongs to a different project or does not exist
+                  value:
+                    code: PRECONDITION
+                    message: Task is unavailable in this project
+
   /api/scratch-runs/{runId}/messages:
     post:
       tags: [scratch-runs]
       summary: Implemented — send a scratch dialog message
       description: |
-        Requires project membership at `member` or above. The route appends the
+        Requires project membership at `member` or above (`operateScratchRun`;
+        *(Designed — ADR-231)* author-only when `visibility = "private"`,
+        returning `404 RunUnavailable` to non-authors including global
+        admins). The route appends the
         next user message under the run and `scratch_runs` row locks. Two arms
         (Implemented — ADR-182):
 
@@ -8610,6 +8753,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: |
             Scratch run not found, not scratch, `Starting`, `NeedsInput` or
@@ -8638,7 +8783,10 @@ paths:
         (Designed — capability composer, FR-A1…A3) Returns the latest ACP
         `available_commands_update` snapshot captured for the run's live session
         (last-write-wins), for the running-scratch composer's autocomplete.
-        Requires project membership at `viewer` or above. `runId` is the URL
+        Requires project membership at `viewer` or above (`readScratchRun`;
+        *(Designed — ADR-231)* author-only when `visibility = "private"`,
+        returning `404 RunUnavailable` to non-authors including global
+        admins). `runId` is the URL
         param; the supervisor session is resolved from server state (the run
         row / registry) — no body, no body-controlled cross-resource id.
         Scratch-only: flow nodes are non-interactive (static-catalog autocomplete).
@@ -8664,6 +8812,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: Scratch run not found or not scratch (`PRECONDITION`).
           content:
@@ -8678,7 +8828,9 @@ paths:
         The route reads the run id from the path, requires an active session
         and `operateScratchRun` project membership (or the launching creator
         for a project-less local-package assistant, without requiring its edit
-        lock), then delegates to the scratch lifecycle owner. An existing terminal dialog returns its
+        lock; *(Designed — ADR-231)* `private` project-scoped scratches are
+        author-only, returning `404 RunUnavailable` to non-authors including
+        global admins), then delegates to the scratch lifecycle owner. An existing terminal dialog returns its
         current state without another supervisor deletion. A successful stop
         reports whether the session was terminated and whether its workspace
         remains active; it does not return the generic `OkResult` envelope.
@@ -8718,6 +8870,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: Scratch run not found, not scratch, or transition lost to a conflicting owner (`PRECONDITION` / `CONFLICT`).
           content:
@@ -8740,7 +8894,9 @@ paths:
       summary: Implemented — interrupt the agent's in-flight turn (keeps the session)
       description: |
         Stop control in the composer. Forwards a protocol-level
-        `session/cancel` to the supervisor (`operateScratchRun`), interrupting
+        `session/cancel` to the supervisor (`operateScratchRun`; *(Designed —
+        ADR-231)* author-only when `visibility = "private"`, returning `404
+        RunUnavailable` to non-authors including global admins), interrupting
         the current turn while keeping the ACP session live. Does NOT mutate the
         dialog status — the in-flight message turn settles `Running →
         WaitingForUser` on its own when the supervisor resolves the cancelled
@@ -8768,6 +8924,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: Scratch run not found or not scratch (`PRECONDITION`).
           content:
@@ -8788,7 +8946,9 @@ paths:
         supervisor stop. It preserves recoverable Git state, removes only an
         owned worktree, records durable disposition, and transitions the run to
         `Abandoned`. The body is empty; run/project/path/session identity is
-        server-derived. A project run requires `operateScratchRun`; a
+        server-derived. A project run requires `operateScratchRun` (*(Designed —
+        ADR-231)* author-only when `visibility = "private"`, returning `404
+        RunUnavailable` to non-authors including global admins); a
         project-less local-package assistant run requires its launching user,
         without an active edit lock for Discard. Each terminal status write
         closes open permission rows in the same transaction, preserving stored
@@ -8830,6 +8990,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: Scratch run not found, not scratch, or cannot be discarded in its current state (`PRECONDITION` / `CONFLICT`).
           content:
@@ -8852,7 +9014,9 @@ paths:
       summary: Implemented — recover a scratch supervisor session
       description: |
         Requires project membership at `member` or above
-        (`operateScratchRun`); a project-less local-package assistant run
+        (`operateScratchRun`; *(Designed — ADR-231)* author-only when
+        `visibility = "private"`, returning `404 RunUnavailable` to non-authors
+        including global admins); a project-less local-package assistant run
         instead requires its launching user holding the live edit lock
         (ADR-097). **(Implemented — 2026-09-27 review fix)** Auth-first: the
         session is checked before the body is parsed (an unauthenticated
@@ -8980,6 +9144,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: |
             Scratch run has no resume handle or cannot be recovered, or a
@@ -9054,7 +9220,9 @@ paths:
         branch = `workspaces.branch`, gated `readBoard` (project `viewer` — the diff
         is run-scoped, matching the M18 review panel; run state is NOT restricted to
         `Review`). **Scratch runs:** base metadata comes from `scratch_runs`, gated
-        `readScratchRun`; the response carries the same prepared
+        `readScratchRun` (and author-only when `visibility = "private"`, returning
+        `404 RunOrResourceNotFound` with `PRECONDITION { reason: "run_unavailable" }`
+        to non-authors including global admins); the response carries the same prepared
         `files`/`perFile`/`scope`/`scopes` shape as flow runs (M35, T3.3).
       operationId: getRunDiff
       parameters:
@@ -9145,7 +9313,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: Workspace metadata missing, workspace removed, or base metadata unavailable (`PRECONDITION`).
           content:
@@ -9191,7 +9359,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
 
   /api/runs/{runId}/change-summary:
     get:
@@ -9345,7 +9513,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: Workspace metadata missing, workspace removed, or base metadata unavailable (`PRECONDITION`).
           content:
@@ -9436,7 +9604,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
 
   /api/runs/{runId}/graph:
     get:
@@ -9466,7 +9634,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
 
   /api/runs/{runId}/graph-status:
     get:
@@ -9496,7 +9664,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
 
   /api/runs/{runId}/files:
     get:
@@ -9539,7 +9707,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
 
   /api/runs/{runId}/transcript:
     get:
@@ -9623,7 +9791,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           $ref: "#/components/responses/Precondition"
 
@@ -9681,7 +9849,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           $ref: "#/components/responses/Precondition"
 
@@ -9794,7 +9962,10 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: Run not found, or not visible to the caller's projects.
+          description: |
+            Run not found, not visible to the caller's projects, or a `private`
+            project-scoped scratch run addressed by a non-author including global
+            admins (`PRECONDITION { reason: "run_unavailable" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -9903,7 +10074,9 @@ paths:
         "404":
           description: |
             Artifact not found under this run, not visible to the caller's
-            projects, its `locator` resolves to a path outside the run
+            projects, a `private` project-scoped scratch run addressed by a
+            non-author including global admins (`PRECONDITION { reason: "run_unavailable" }`),
+            its `locator` resolves to a path outside the run
             directory (path-confinement violation — never served), or its
             execution object's host bytes are missing while the catalogue
             row is retained (`runtime_object_missing`).
@@ -9986,7 +10159,7 @@ paths:
           $ref: "#/components/responses/Precondition"
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
 
   /api/runs/{runId}/runtime-objects/{objectId}/content:
     get:
@@ -10043,7 +10216,7 @@ paths:
           $ref: "#/components/responses/Precondition"
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
         "410":
           {
             description: The catalogue holds a tombstone (`runtime_object_deleted`) whose metadata remains while the bytes are gone.,
@@ -10137,6 +10310,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
         "409":
           description: |
             Promotion refused (`PRECONDITION` / `CONFLICT`). `PRECONDITION`:
@@ -10322,7 +10497,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: |
             `PRECONDITION` — ineligible run (wrong status/kind, shared tree,
@@ -10389,7 +10564,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: |
             `PRECONDITION` — run not `Done`, not top-level `flow|agent`, a
@@ -10444,6 +10619,7 @@ paths:
                     { $ref: "#/components/schemas/DeliveryPolicy" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
           description: Run is not in Review, has no auto trigger, was updated concurrently, or its delivery already started (`details.reason`).
           content:
@@ -10490,6 +10666,7 @@ paths:
                   hold: { $ref: "#/components/schemas/PromotionHold" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
           description: Run not found.
           content:
@@ -10526,6 +10703,7 @@ paths:
                   cleared: { type: boolean, enum: [true] }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
           description: Run not found.
           content:
@@ -10554,6 +10732,7 @@ paths:
               schema: { $ref: "#/components/schemas/RunAutoPromotionPanel" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
           description: Run not found.
           content:
@@ -10617,7 +10796,7 @@ paths:
                       $ref: "#/components/schemas/GateChatMessage"
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
     post:
       tags: [hitl]
@@ -10706,7 +10885,7 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
         "409":
           description: |
             Gate-chat unavailable for this pause (permission-kind,
@@ -10809,7 +10988,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: |
             A concurrent resolution won the write-once claim (`CONFLICT`), or
@@ -10892,6 +11071,7 @@ paths:
             }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
           description: |
             `PRECONDITION`: run or review gate is absent/closed, the run is not
@@ -10987,7 +11167,8 @@ paths:
         complete the specialist assignment. Native wait facts commit with the HITL.
 
         Scratch runs reuse this endpoint for permission cards rendered inside
-        the scratch dialog. The URL `runId` and `hitlRequestId` identify the
+        the scratch dialog (`404 RunUnavailable` for non-authors including global
+        admins when `visibility = "private"`). The URL `runId` and `hitlRequestId` identify the
         pending request; supervisor session id, ACP request id, allowed options,
         and scratch dialog state are read from server state.
 
@@ -11651,6 +11832,8 @@ paths:
                     code: EXECUTOR_UNAVAILABLE
                     message: Your answer is saved; delivery is pending. Retry delivery to send it.
                     details: { reason: delivery_unavailable }
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
   /api/runs/{runId}/results/{revision}:
     get:
       tags: [runs]
@@ -11746,7 +11929,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
     post:
       tags: [review-comments]
       summary: Implemented (ADR-072) — create a root comment or a reply
@@ -11824,7 +12007,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: |
             Either the review gate is not open (`PRECONDITION` — wrong
@@ -11908,7 +12091,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: |
             The review gate is not open (`PRECONDITION`), or `{status}` was
@@ -11950,7 +12133,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: The review gate is not open (`PRECONDITION`).
           content:
@@ -12046,7 +12229,10 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: Run not found, or not visible to the caller's projects.
+          description: |
+            Run not found, not visible to the caller's projects, or a `private`
+            project-scoped scratch run addressed by a non-author including global
+            admins (`PRECONDITION { reason: "run_unavailable" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12186,7 +12372,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
-          description: Run not found, or not visible to the caller's projects.
+          description: |
+            Run not found, not visible to the caller's projects, or a `private`
+            project-scoped scratch run addressed by a non-author including global
+            admins (`PRECONDITION { reason: "run_unavailable" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12385,7 +12574,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
-          description: Run not found, or not visible to the caller's projects.
+          description: |
+            Run not found, not visible to the caller's projects, or a `private`
+            project-scoped scratch run addressed by a non-author including global
+            admins (`PRECONDITION { reason: "run_unavailable" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12668,7 +12860,10 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: Run not found, or not visible to the caller's projects.
+          description: |
+            Run not found, not visible to the caller's projects, or a `private`
+            project-scoped scratch run addressed by a non-author including global
+            admins (`PRECONDITION { reason: "run_unavailable" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12826,7 +13021,10 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: Run not found, or not visible to the caller's projects.
+          description: |
+            Run not found, not visible to the caller's projects, or a `private`
+            project-scoped scratch run addressed by a non-author including global
+            admins (`PRECONDITION { reason: "run_unavailable" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12941,7 +13139,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: Run lookup yielded no project. Insufficient project access returns 403.
+          description: "Run lookup yielded no project, or a `private` project-scoped scratch run addressed by a non-author including global admins (`PRECONDITION { reason: \"run_unavailable\" }`). Insufficient project access on visible runs returns 403."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -13062,7 +13260,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: Run not found (`PRECONDITION`).
+          description: "Run not found (`PRECONDITION`), or a `private` project-scoped scratch run addressed by a non-author including global admins (`PRECONDITION { reason: \"run_unavailable\" }`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -13326,9 +13524,11 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: |
-            No run with this id is visible to the caller. The route answers
-            `PRECONDITION` here, not `CONFLICT` — the membership check runs
-            only after the run row resolves.
+            No run with this id is visible to the caller (including a `private`
+            project-scoped scratch run addressed by a non-author or global
+            admin, `PRECONDITION { reason: "run_unavailable" }`). The route
+            answers `PRECONDITION` here, not `CONFLICT` — the membership check
+            runs only after the run row resolves.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -13414,7 +13614,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: |
             Run is in a conflicting non-terminal state that is not discardable
@@ -13511,7 +13711,7 @@ paths:
                     description: Whether this request stopped a live supervisor session; a reconciled or repeated stop can be false.
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
         "409":
           description: Run is not in a stoppable live state, or run kind is unsupported.
           content:
@@ -13561,7 +13761,7 @@ paths:
                       supervisorStopped: { type: boolean }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
         "409":
           description: Not stoppable, unsupported run kind, or preserve failure (run left in `Review`).
           content:
@@ -13611,6 +13811,7 @@ paths:
                       supervisorStopped: { type: boolean }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
         "409":
           description: Not stoppable, unsupported run kind, preserve failure, or stale run-status CAS (run left in `Review`).
           content:
@@ -13653,7 +13854,7 @@ paths:
                 }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
         "409":
           description: Live state, missing/removed workspace, or preserve failure.
           content:
@@ -13692,7 +13893,7 @@ paths:
                 }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
         "409":
           description: Live state, missing/removed workspace, preserve failure, stale run-status CAS, or unsafe removal.
           content:
@@ -13860,7 +14061,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
-          description: "(ADR-181 — Implemented) Unknown run (`details.reason: run_not_found`)."
+          description: "(ADR-181 — Implemented) Unknown run (`details.reason: run_not_found`) or a `private` project-scoped scratch run addressed by a non-author including global admins (`details.reason: run_unavailable`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -13936,6 +14137,7 @@ paths:
                     items: { type: string }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
           description: Missing/removed workspace, live state, or git metadata read conflict.
           content:
@@ -13992,6 +14194,7 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
           description: Clean worktree, live state, missing/removed workspace, lifecycle claim race, or git commit conflict.
           content:
@@ -14082,7 +14285,10 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
-          description: Run not found, or not visible to the caller's projects.
+          description: |
+            Run not found, not visible to the caller's projects, or a `private`
+            project-scoped scratch run addressed by a non-author including global
+            admins (`PRECONDITION { reason: "run_unavailable" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -14132,7 +14338,7 @@ paths:
         "400": { description: Invalid page parameters. }
         "401": { description: Authentication required. }
         "403": { description: Current Run or repository access refused. }
-        "404": { description: No retained addressed workspace for the Run. }
+        "404": { description: "No retained addressed workspace for the Run, or a `private` project-scoped scratch run addressed by a non-author including global admins (`PRECONDITION { reason: \"run_unavailable\" }`)." }
         "409": { description: "Cursor, ownership or history bound refused." }
         "503": { description: The selected host or its projected evidence is unavailable. }
   /api/runs/{runId}/git-state:
@@ -14248,7 +14454,9 @@ paths:
         "404":
           description: |
             Unknown run (`PRECONDITION` with `details.reason: run_not_found`,
-            mapped to 404).
+            mapped to 404), or a `private` project-scoped scratch run addressed
+            by a non-author including global admins
+            (`PRECONDITION { reason: "run_unavailable" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -14308,7 +14516,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
-          description: "Unknown run (`details.reason: run_not_found`)."
+          description: "Unknown run (`details.reason: run_not_found`) or a `private` project-scoped scratch run addressed by a non-author including global admins (`details.reason: run_unavailable`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -14394,7 +14602,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
-          description: Unknown run.
+          description: "Unknown run, or a `private` project-scoped scratch run addressed by a non-author including global admins (`PRECONDITION { reason: \"run_unavailable\" }`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -14504,7 +14712,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
-          description: Unknown run.
+          description: "Unknown run, or a `private` project-scoped scratch run addressed by a non-author including global admins (`PRECONDITION { reason: \"run_unavailable\" }`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -14597,7 +14805,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
-          description: "Unknown run (`details.reason: run_not_found`)."
+          description: "Unknown run (`details.reason: run_not_found`) or a `private` project-scoped scratch run addressed by a non-author including global admins (`details.reason: run_unavailable`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -15901,7 +16109,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
-          description: Run not found.
+          description: |
+            Run not found or unavailable (`PRECONDITION { reason: "run_unavailable" }`
+            when a `private` project-scoped scratch run is addressed by a non-author,
+            including global admins).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -21547,6 +21758,35 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { $ref: "#/components/responses/Config" }
 
+  /api/admin/execution-host/slots/{runId}/stop:
+    post:
+      tags: [admin]
+      summary: (Designed — ADR-231) Operationally stop an active execution slot as global admin
+      description: |
+        Requires global administrator (`requireGlobalRole("admin")`). Stops an
+        active run slot (`Pending`, `Running`, `NeedsInput`, `NeedsInputIdle`,
+        `HumanWorking`) — including another user's `private` scratch run via
+        `stopOperationalSlotAsAdmin` (`promoteNextPending` slot release) —
+        without returning any private prompt, title, branch, or diff fields.
+        Direct content routes still return `404 RunUnavailable` to the admin.
+      operationId: adminStopExecutionHostSlot
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Anonymized operational stop result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminOperationalStopResponse" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ExecutorUnavailable" }
+
   /api/runs/{runId}/operational/acknowledge:
     post:
       operationId: acknowledgeOperationalRun
@@ -21597,7 +21837,7 @@ paths:
         "403": &a3
           $ref: "#/components/responses/Forbidden"
         "404": &a4
-          description: Run not found or not visible.
+          description: "Run not found, not visible, or a `private` project-scoped scratch run addressed by a non-author including global admins (`PRECONDITION { reason: \"run_unavailable\" }`)."
         "409": &a5
           description: Wrong run kind, stale reason/revision or conflicting lifecycle intent.
   /api/runs/{runId}/operational/continuation/retry:
@@ -21910,7 +22150,9 @@ paths:
         required in addition to the existing project/content grant. An unavailable
         source or incomplete capture returns a safe 409 PRECONDITION before content;
         revocation terminates the affected channel and cancels upstream reads without
-        retaining DB locks.
+        retaining DB locks. *(Designed — ADR-231)* Project-scoped `private` scratch
+        runs fail closed with `404` (`run_unavailable`) for non-authors including
+        global admins and close on mid-stream `project -> private` transition.
       operationId: subscribeRunPeek
       security:
         - sessionCookie: []
@@ -26827,7 +27069,9 @@ paths:
     post:
       operationId: attachProductTaskMaterial
       summary: Create or attach reviewed Product material
-      description: Requires an active session, createTask or editTask, and current Run and source disclosure before every commit or replay.
+      description: |
+        Requires an active session, createTask or editTask, and current Run and source disclosure before every commit or replay.
+        (Designed — ADR-231) When `runId` identifies a scratch run, enforces `authorizeProjectScratchRun` BEFORE idempotency receipt lookup (`404 RunUnavailable` for non-authors on `private` scratches), acquires `projects FOR NO KEY UPDATE` (if `create`) → `lockProjectWriteGrant` → `runs FOR NO KEY UPDATE NOWAIT` → `scratch_runs FOR UPDATE NOWAIT` (`55P03` maps to `409 run_write_busy`), atomically promotes `private -> project`, and sets `scratch_runs.linked_task_id` only if currently `NULL` in the same transaction.
       parameters:
         - name: slug
           in: path
@@ -26852,7 +27096,7 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialReceipt" } } }
         "401": { description: Active session required }
         "403": { description: Task or source authority refused }
-        "404": { description: "Project, task or source unavailable" }
+        "404": { description: "Project, task, or source unavailable (`404 RunUnavailable` with `PRECONDITION { reason: \"run_unavailable\" }` when `runId` is a `private` scratch run addressed by a non-author including global admins)" }
         "409":
           description: Changed source or intent input, or a concurrent execution update. Refresh the selected message snapshot for discussion_selection_changed. Repeat the same intent for run_write_busy.
           content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialConflict" } } }
@@ -28667,6 +28911,31 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/NotFoundBody" }
+    RunUnavailable:
+      description: |
+        (Designed — ADR-231) Run is missing, inaccessible, or a `private`
+        project-scoped scratch run addressed by any non-author (including
+        global administrators). Fails closed without revealing existence
+        (`PRECONDITION` with `details.reason = "run_unavailable"`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+          example:
+            code: PRECONDITION
+            message: Run is unavailable
+            details: { reason: run_unavailable }
+    RunOrResourceNotFound:
+      description: |
+        (Designed — ADR-231) Resource not found (`NotFoundBody`) OR a `private`
+        project-scoped scratch run / unavailable run concealed as `404`
+        (`MaisterErrorBody` with `code: PRECONDITION` and
+        `details.reason: "run_unavailable"`).
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - { $ref: "#/components/schemas/NotFoundBody" }
+              - { $ref: "#/components/schemas/MaisterErrorBody" }
     TrustSetupConflict:
       description: The project or target is unavailable, the trust operation conflicts, or setup is pending or requires recovery. Only an explicit trustAccepted receipt confirms committed trust and identifies the specific declaration. Refresh that project’s Packages view.
       content:
@@ -37876,6 +38145,15 @@ components:
           default: ""
         linkedTaskId: { type: string, format: uuid }
         linkedIssueUrl: { type: string, maxLength: 2048 }
+        visibility:
+          type: string
+          enum: [private, project]
+          description: |
+            (Designed — ADR-231) Per-conversation visibility mode. Defaults to
+            `project` when `linkedTaskId` is set, otherwise `private`. Explicit
+            `{ visibility: "private", linkedTaskId }` is refused `409 PRECONDITION`
+            (`linked_task_requires_project_visibility`). Hashed into `launchDigest`
+            for `launchKey` replay parity.
         attachments:
           type: array
           maxItems: 20
@@ -38087,6 +38365,31 @@ components:
         workMode: { type: string, enum: [auto, plan_first, manual_approval] }
         reasoningEffort: { type: string, enum: [low, high, extra, ultra] }
         planMode: { type: string, enum: [off, plan-first] }
+        visibility:
+          type: string
+          enum: [private, project]
+          description: (Designed — ADR-231) Per-conversation visibility mode.
+        visibilityChangedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: (Designed — ADR-231) Timestamp of the latest visibility change.
+        visibilityChangedBy:
+          type: string
+          format: uuid
+          nullable: true
+          description: (Designed — ADR-231) User ID that performed the latest visibility change.
+        isOwn:
+          type: boolean
+          description: (Designed — ADR-231) True when the authenticated viewer is `created_by_user_id`.
+        authorName:
+          type: string
+          nullable: true
+          description: (Designed — ADR-231) Author display name for rail/header provenance.
+        authorInitials:
+          type: string
+          nullable: true
+          description: (Designed — ADR-231) Author initials for rail/header provenance.
     ScratchRunResponse:
       type: object
       required: [runId, dialogUrl, status]
@@ -38094,6 +38397,53 @@ components:
         runId: { type: string, format: uuid }
         dialogUrl: { type: string }
         status: { $ref: "#/components/schemas/ScratchRun" }
+    PatchScratchVisibilityBody:
+      type: object
+      additionalProperties: false
+      required: [visibility]
+      properties:
+        visibility:
+          type: string
+          enum: [private, project]
+    PatchScratchVisibilityResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, runId, visibility, visibilityChangedAt, visibilityChangedBy]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        runId: { type: string, format: uuid }
+        visibility: { type: string, enum: [private, project] }
+        visibilityChangedAt: { type: string, format: date-time, nullable: true }
+        visibilityChangedBy: { type: string, format: uuid, nullable: true }
+    LinkScratchTaskBody:
+      type: object
+      additionalProperties: false
+      required: [taskId]
+      properties:
+        taskId: { type: string, format: uuid }
+    LinkScratchTaskResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, runId, linkedTaskId, alreadyLinked, promotedVisibility, visibility]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        runId: { type: string, format: uuid }
+        linkedTaskId: { type: string, format: uuid }
+        alreadyLinked: { type: boolean }
+        promotedVisibility: { type: boolean }
+        visibility: { type: string, enum: [private, project] }
+    AdminOperationalStopResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, runId, runStatus, supervisorStopped]
+      description: |
+        (Designed — ADR-231) Strictly anonymized operational stop response;
+        carries zero private prompt, title, branch, or diff fields.
+      properties:
+        ok: { type: boolean, enum: [true] }
+        runId: { type: string, format: uuid }
+        runStatus: { type: string, enum: [Review, Abandoned] }
+        supervisorStopped: { type: boolean }
     StudioAssistantIntent:
       type: string
       description: |
@@ -38342,6 +38692,17 @@ components:
               enum: [claude, codex, gemini, opencode, mimo]
             createdByUserId: { type: string, format: uuid, nullable: true }
             createdByDisplayName: { type: string, nullable: true }
+            isOwn:
+              type: boolean
+              description: (Designed — ADR-231) True when the authenticated viewer is `created_by_user_id`.
+            authorName:
+              type: string
+              nullable: true
+              description: (Designed — ADR-231) Author display name.
+            authorInitials:
+              type: string
+              nullable: true
+              description: (Designed — ADR-231) Author initials.
             status:
               type: string
               enum:
@@ -38383,6 +38744,12 @@ components:
             planMode: { type: string, enum: [off, plan-first] }
             linkedTaskId: { type: string, format: uuid, nullable: true }
             linkedIssueUrl: { type: string, nullable: true }
+            visibility:
+              type: string
+              enum: [private, project]
+              description: (Designed — ADR-231) Per-conversation visibility mode.
+            visibilityChangedAt: { type: string, format: date-time, nullable: true }
+            visibilityChangedBy: { type: string, format: uuid, nullable: true }
             baseBranch: { type: string }
             baseCommit: { type: string }
             targetBranch: { type: string, nullable: true }

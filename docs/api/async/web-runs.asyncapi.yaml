@@ -63,6 +63,13 @@ channels:
         role on the project derived from the run row. Projectless local-package
         assistant and librarian runs are restricted to their server-derived
         creator, with active-user rechecks on the stream loop cadence.
+        *(Designed — ADR-231)* Project-scoped scratch runs with
+        `visibility = "private"` are strictly creator-only (`created_by_user_id === viewer.id`
+        retaining active `readScratchRun`); all non-authors including global
+        administrators fail closed with HTTP `404` (`PRECONDITION { reason: "run_unavailable" }`).
+        During the stream's 2,500 ms / batch re-verification loop, a mid-stream
+        `project -> private` transition closes non-author streams immediately
+        without emitting further frames.
 
         Enrolled native evidence runs and company runs additionally require
         current access to their complete server-recorded source union.
@@ -128,6 +135,11 @@ channels:
         bursts coalesce auth rechecks to 2,500 ms (Implemented).
         With `?inspector=1` the anchor also receives `inspector.changed` for its workspace
         or billed usage. Shared workspace updates use the anchor identity.
+        *(Designed — ADR-231)* Project-scoped `private` scratch runs restrict
+        peek subscription and `authorizePeekRun` to `created_by_user_id` (even vs
+        global admins, failing closed with `404 run_unavailable`), and close /
+        deny non-author streams on re-verification after a `project -> private`
+        visibility transition.
         HTTP heartbeats are transport-only and perform no data polling.
       message:
         oneOf:

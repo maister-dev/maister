@@ -1485,6 +1485,32 @@ poison index and snapshot. The scheduler head read omits the reverse seek.
 the boundary and snapshot. [C18 PostgreSQL coverage](../../web/lib/execution-host/events/__tests__/lag-read-model.integration.test.ts)
 exercises reverse navigation from a third page and an empty continuation.
 
+## Anonymized Active Slots telemetry and operational stop (Designed — ADR-231)
+
+To preserve global concurrency governance and stuck-slot recovery without
+exposing private scratch contents to global administrators:
+
+- **Active Slots read model (`getAdminExecutionHostStatus`):** `activeSlots`
+  queries active runs (`Pending`, `Running`, `NeedsInput`, `NeedsInputIdle`,
+  `HumanWorking`), reusing `loadRunTimings` (`web/lib/queries/run-timing.ts`)
+  and `run_cost_rollups` directly without selecting prompt, title, branch, or
+  error-message content columns for foreign private scratches.
+- **Anonymized projection for non-author `private` scratches:** Slots whose
+  `run_kind = 'scratch'` and `visibility = 'private'` (where the admin is not
+  the author) emit `type: "private_scratch"`, `author`, `project`, `status`,
+  `elapsedMs`, `executionMs`, `usage` (tokens/cost), `title: null`, `href: null`,
+  `canOpen: false`, and `canOperationalStop: true`. Zero private titles,
+  prompts, diffs, or branch names reach the admin DTO or logs.
+- **Operational stop route (`POST /api/admin/execution-host/slots/{runId}/stop`):**
+  Calls `requireGlobalRole("admin")` and `stopOperationalSlotAsAdmin`
+  (`web/lib/runs/stop.ts`, passing the internal-only
+  `allowAdminPrivateScratchOperationalStop: true` flag after validating the
+  stoppable status allow-list `{Pending, Running, NeedsInput, NeedsInputIdle, HumanWorking}`),
+  honors `promoteNextPending` concurrency slot release, logs
+  `admin.operational_stop`, and returns strictly
+  `{ ok, runId, runStatus, supervisorStopped }` with zero content fields while
+  all content routes continue returning `404 PRECONDITION { reason: "run_unavailable" }`.
+
 ## Expectations
 
 - **HST-01:** A session requiring evidence may dispatch only when its exact assigned host passes the applicable checks in `assertEnforcementEvidence` or `assertReadOnlySessionCreateEvidence`.
@@ -1533,7 +1559,8 @@ See [the governing contract](waits.md).
 ## Linked artifacts
 
 - Decision: [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces);
-  amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres).
+  amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres);
+  anonymized private-scratch Active Slots & stop (Designed): [ADR-231](../decisions/adr-231.md).
 - ERD: [`../db/execution-hosts-domain.md`](../db/execution-hosts-domain.md);
   column reference: [`../database-schema.md`](../database-schema.md#execution-host-tables-implemented--adr-166-migration-0130).
 - Wire: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml)

@@ -30,6 +30,12 @@ info:
     frame. Worktree paths, diff bodies, prompts, credentials and raw ACP frames
     are never forwarded.
 
+    *(Designed — ADR-231)* Project-scoped scratch runs with
+    `visibility = "private"` are filtered via `scratchRunVisibleSql` /
+    `runIdVisibleToViewerSql`: they contribute **zero** `decisions`, `updates`,
+    `changed` regions, `projectIds` entries, or `attention.tick` frames for any
+    user other than `created_by_user_id` — including global administrators.
+
     `attention.heartbeat` and `attention.stream_timeout` are synthetic web-tier
     messages. They carry no SSE `id` and never advance a replay cursor.
     Activating or settling a checkpointed ordinary Flow question changes the eligible recipient's existing attention.tick counters. Only the existing authorized assignment read returns question contents.
@@ -57,7 +63,11 @@ channels:
       description: |
         Authentication is principal-derived from the active session; there is no
         path or query parameter naming the reader. An unauthenticated request is
-        refused `401` before streaming begins.
+        refused `401` before streaming begins. *(Designed — ADR-231)* All
+        attention scans (`decisions`, `updates`, `changed`, `projectIds`)
+        exclude other users' `private` scratch runs for every reader including
+        global admins (`zero` ticks or counter deltas emitted on private-scratch
+        HITL, crashes, or completions for non-authors).
 
         Replay is exclusive of `Last-Event-ID`, with a `lastEventId` query
         fallback for clients that cannot set the header. A negative,
