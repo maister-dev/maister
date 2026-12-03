@@ -3,6 +3,7 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { peekQuery, peekResponse, parsePeekRunId } from "@/lib/runs/peek-http";
 import { readTranscriptPage } from "@/lib/runs/transcript-page";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
@@ -12,6 +13,10 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { getRunDetail } from "@/lib/queries/run";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import {
   getAgentRunTranscript,
   getRunNodeTranscript,
@@ -44,6 +49,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -135,10 +143,26 @@ export async function GET(
       (detail as { runKind?: string }).runKind === "librarian" ||
       (detail as { runKind?: string }).runKind === "space_librarian"
     ) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(detail.projectId, "readRepoFiles");
+    const authorizeScratchRead =
+      detail.runKind === "scratch"
+        ? () =>
+            authorizeProjectScratchRun(
+              getDb(),
+              runId,
+              user.id,
+              "readRepoFiles",
+              { authMode: "session" },
+            )
+        : undefined;
+
+    if (authorizeScratchRead) {
+      await authorizeScratchRead();
+    } else {
+      await requireProjectAction(detail.projectId, "readRepoFiles");
+    }
     const recipient = { kind: "user" as const, userId: user.id };
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
@@ -151,6 +175,7 @@ export async function GET(
       const transcript = await getAgentRunTranscript(runId);
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+      await authorizeScratchRead?.();
 
       return NextResponse.json({
         messages: transcript.messages,
@@ -185,6 +210,7 @@ export async function GET(
     const transcript = await getRunNodeTranscript(runId, nodeId);
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+    await authorizeScratchRead?.();
 
     return NextResponse.json({
       compatible: true,

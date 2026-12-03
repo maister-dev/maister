@@ -9,6 +9,12 @@ import type {
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 
+import {
+  extResourceNotFoundResponse,
+  extRunUnavailableTo404,
+  visibleRunProjectResolver,
+} from "../ext-run-visibility";
+
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { isMaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
@@ -19,7 +25,7 @@ import {
   getHitlRequestsForRun,
   projectQuestionForm,
 } from "@/lib/queries/hitl";
-import { runProjectResolver } from "@/lib/tokens/run-project";
+import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import {
   externalHitlDetails,
@@ -30,6 +36,7 @@ import {
 import { admitCompanyHitlRun, personalHitlReader } from "@/lib/runs/personal-hitl-reader";
 import { structuredAskDeclaration } from "@/lib/structured-ask";
 import { privateJson } from "@/lib/api/private-json";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs } = schemaModule as unknown as Record<string, any>;
@@ -103,7 +110,7 @@ export async function GET(
       admitLibrarian: true,
       allowGlobalActorWithoutProject: true,
       admitProjectlessResource: admitCompanyHitlRun(runId),
-      resolveProjectId: runProjectResolver(runId),
+      resolveProjectId: visibleRunProjectResolver(runId),
       endpoint: ENDPOINT,
       method: "GET",
       requireScope: true,
@@ -126,11 +133,12 @@ export async function GET(
           );
 
         if (runRows.length === 0) {
-          return NextResponse.json(
-            { code: "NOT_FOUND", message: "run not found" },
-            { status: 404 },
-          );
+          return extResourceNotFoundResponse();
         }
+
+        const viewerUserId = actorUserIdForToken(ctx.actor);
+
+        await assertScratchRunVisibleForActor(db, runId, viewerUserId);
 
         const recipient = {
           kind: "token" as const,
@@ -142,6 +150,7 @@ export async function GET(
         const rows = await getHitlRequestsForRun(runId, ctx.projectId || null, {
           db,
           hitlRequestId: query.schemaRequestId,
+          viewerUserId,
         });
 
         const externallyVisible = rows.filter(
@@ -166,6 +175,7 @@ export async function GET(
             ctx.actor, runId, row.id, details.structuredAsk, query.schemaCursor,
           );
           await assertRunKnowledgeDisclosure(db, recipient, runId);
+          await assertScratchRunVisibleForActor(db, runId, viewerUserId);
 
           return privateJson({ schemaChunk });
         }
@@ -195,12 +205,16 @@ export async function GET(
         });
 
         await assertRunKnowledgeDisclosure(db, recipient, runId);
+        await assertScratchRunVisibleForActor(db, runId, viewerUserId);
 
         return privateJson({
           hitl: result.items,
           nextCursor: result.nextCursor,
         });
       } catch (error) {
+        const unavailable = extRunUnavailableTo404(error);
+
+        if (unavailable) return unavailable;
         if (!isMaisterError(error)) throw error;
 
         return NextResponse.json(

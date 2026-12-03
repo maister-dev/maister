@@ -8,12 +8,18 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { extractAnchorContent } from "@/lib/review-comments/anchor";
 import { httpStatusForCode, toCommentDto } from "@/lib/review-comments/dto";
 import {
@@ -67,6 +73,16 @@ function errorResponse(
   err: unknown,
   ctx: { runId: string; method: "GET" | "POST" },
 ): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) {
+    log.warn(
+      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      "review-comments error",
+    );
+
+    return unavailable;
+  }
   if (isMaisterError(err)) {
     const status = httpStatusForCode(err.code);
 
@@ -125,10 +141,16 @@ export async function GET(
     const run = await loadRun(dbh, runId);
 
     if (!run) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "readBoard");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(dbh, runId, user.id, "readBoard", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(run.projectId, "readBoard");
+    }
     const recipient = { kind: "user" as const, userId: user.id };
 
     await assertRunKnowledgeDisclosure(dbh, recipient, runId);
@@ -201,10 +223,20 @@ export async function POST(
     const run = await loadRun(dbh, runId);
 
     if (!run) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        dbh,
+        runId,
+        sessionUser.id,
+        "answerHitl",
+        { authMode: "session" },
+      );
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
     const recipient = { kind: "user" as const, userId: sessionUser.id };
 
     await assertRunKnowledgeDisclosure(dbh, recipient, runId);

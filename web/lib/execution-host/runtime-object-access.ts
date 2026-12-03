@@ -8,6 +8,7 @@ import { MaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 function runtimeObjectNotFound(): MaisterError {
   return new MaisterError("PRECONDITION", "runtime object was not found", {
@@ -45,7 +46,16 @@ export async function authorizeRuntimeObjectActor(
     return;
   }
   if (loaded.projectId) {
-    await requireProjectAction(loaded.projectId, "readBoard");
+    if (loaded.runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        getDb(),
+        loaded.object.runId,
+        userId,
+        "readBoard",
+      );
+    } else {
+      await requireProjectAction(loaded.projectId, "readBoard");
+    }
     await assertRunKnowledgeDisclosure(
       getDb(),
       { kind: "user", userId },
@@ -87,7 +97,16 @@ export async function authorizeRuntimeObjectContentActor(
   await assertNotIsolatedLibrarianRun(loaded);
 
   if (loaded.projectId) {
-    await requireProjectAction(loaded.projectId, "readRepoFiles");
+    if (loaded.runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        getDb(),
+        loaded.object.runId,
+        userId,
+        "readRepoFiles",
+      );
+    } else {
+      await requireProjectAction(loaded.projectId, "readRepoFiles");
+    }
     await assertRunKnowledgeDisclosure(
       getDb(),
       { kind: "user", userId },

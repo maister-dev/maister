@@ -11,6 +11,7 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 
 import { webhookEvents } from "@/lib/db/schema";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
 import { projectWebhookDataSql } from "@/lib/webhooks/knowledge-policy";
 
 const log = pino({
@@ -78,6 +79,11 @@ export async function emitWebhookEvent(
           sql`${JSON.stringify(input.data)}::jsonb`,
         ),
     payload: null,
+    // Private facts stay available to the owner's attention stream, but must
+    // never enter external fanout even if the conversation is later shared.
+    fanoutAt: userScoped
+      ? null
+      : sql`CASE WHEN NOT (${runIdVisibleToViewerSql(sql`${input.runId}::text`, null)}) THEN now() END`,
     occurredAt: input.occurredAt ?? new Date(),
   });
 

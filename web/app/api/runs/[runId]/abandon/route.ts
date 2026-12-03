@@ -4,11 +4,17 @@ import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
 import {
   cancelActiveAssignmentsForRun,
   ensureUserActor,
 } from "@/lib/assignments/service";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { cleanupRunMaterializations } from "@/lib/capabilities/cleanup";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -51,6 +57,16 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) {
+    log.warn(
+      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      "abandon error",
+    );
+
+    return unavailable;
+  }
   if (isMaisterError(err)) {
     const status = httpStatusForCode(err.code);
 
@@ -98,13 +114,20 @@ export async function POST(
     const run = rows[0];
 
     if (!run) {
-      return NextResponse.json(
-        { code: "PRECONDITION", message: `run not found: ${runId}` },
-        { status: 404 },
-      );
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      if (run.projectId) {
+        await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
+          authMode: "session",
+        });
+      } else if (run.createdByUserId !== user.id) {
+        throw unavailableScratchRun();
+      }
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
 
     const actor = await ensureUserActor({
       db,

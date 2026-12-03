@@ -11,6 +11,8 @@ import type {
 
 import { z } from "zod";
 
+import { scratchVisibilitySchema } from "@/lib/scratch-runs/visibility-contract";
+
 export const scratchPlanModeSchema = z.enum(["off", "plan-first"]);
 export const scratchWorkModeSchema = z.enum([
   "auto",
@@ -56,6 +58,7 @@ export const scratchLaunchInputSchema = z
     prompt: z.string().max(60_000).default(""),
     linkedTaskId: z.string().guid().optional(),
     linkedIssueUrl: z.string().url().max(2048).optional(),
+    visibility: scratchVisibilitySchema.optional(),
     attachments: z.array(scratchAttachmentInputSchema).max(20).default([]),
     capabilities: z
       .object({

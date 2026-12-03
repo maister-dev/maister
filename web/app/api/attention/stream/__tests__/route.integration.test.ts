@@ -39,6 +39,7 @@ import { platformAcpRunners, runSessions, runs } from "@/lib/db/schema";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import { seedScratchRun } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -563,7 +564,13 @@ describe("IT-ATN-17 a render that is current gets no tick", () => {
       {
         id: render.cursor,
         data: {
-          changed: ["decisions", "work", "activity", "reviews"],
+          changed: [
+            "decisions",
+            "work",
+            "activity",
+            "reviews",
+            "conversations",
+          ],
           projectIds: [],
         },
       },
@@ -1176,6 +1183,112 @@ it("delivers committed activity older than the stream cursor and ignores a rolle
   }
 }, 10000);
 
+it("checks live run activity against scratch visibility even for older commits", async () => {
+  const controller = new AbortController();
+  const membership = randomUUID();
+  const privateEventId = randomUUID();
+  const visibleEventId = randomUUID();
+  const { runId } = await seedScratchRun(db, {
+    projectId: fx.foreignProject,
+    createdByUserId: fx.other,
+    visibility: "private",
+  });
+
+  await pool.query(
+    "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
+    [membership, fx.foreignProject, fx.member],
+  );
+  try {
+    const response = await GET(streamRequest(controller));
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+
+    try {
+      const initial = parseFrame(
+        decoder.decode((await reader.read()).value).trim(),
+      );
+
+      await pool.query(
+        `INSERT INTO webhook_events (id, project_id, run_id, type, data, occurred_at)
+         VALUES ($1, $2, $3, 'run.needs_input', '{}', now()-interval '1 hour'),
+                ($4, $5, $6, 'run.needs_input', '{}', now()-interval '1 hour')`,
+        [
+          privateEventId,
+          fx.foreignProject,
+          runId,
+          visibleEventId,
+          fx.project,
+          fx.run,
+        ],
+      );
+      const next = parseFrame(
+        decoder.decode((await reader.read()).value).trim(),
+      );
+
+      expect(next).toMatchObject({
+        event: "attention.tick",
+        id: initial.id,
+        data: { projectIds: [fx.project] },
+      });
+      expect(next.data?.changed).toContain("activity");
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    controller.abort();
+    await pool.query("DELETE FROM webhook_events WHERE id IN ($1, $2)", [
+      privateEventId,
+      visibleEventId,
+    ]);
+    await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+    await pool.query("DELETE FROM project_members WHERE id=$1", [membership]);
+  }
+}, 10000);
+
+it("invalidates a teammate's conversation lists on hide and re-share", async () => {
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), 5000);
+  const { runId } = await seedScratchRun(db, {
+    projectId: fx.project,
+    createdByUserId: fx.other,
+    visibility: "project",
+  });
+
+  try {
+    const response = await GET(streamRequest(controller));
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+
+    try {
+      expect((await reader.read()).done).toBe(false);
+      for (const visibility of ["private", "project"]) {
+        await pool.query(
+          "UPDATE scratch_runs SET visibility=$1 WHERE run_id=$2",
+          [visibility, runId],
+        );
+        const frame = parseFrame(
+          decoder.decode((await reader.read()).value).trim(),
+        );
+
+        expect(frame).toMatchObject({
+          event: "attention.tick",
+          data: {
+            projectIds: [fx.project],
+            changed: expect.arrayContaining(["conversations"]),
+          },
+        });
+        expect(JSON.stringify(frame)).not.toContain(runId);
+      }
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    clearTimeout(cutoff);
+    controller.abort();
+    await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+  }
+}, 10000);
+
 it("refreshes region permissions after losing a project role with the same counts and visible project IDs", async () => {
   const controller = new AbortController();
   const membership = randomUUID();
@@ -1207,7 +1320,13 @@ it("refreshes region permissions after losing a project role with the same count
           decisions: initial.data?.decisions,
           updates: initial.data?.updates,
           reviews: initial.data?.reviews,
-          changed: ["decisions", "work", "activity", "reviews"],
+          changed: [
+            "decisions",
+            "work",
+            "activity",
+            "reviews",
+            "conversations",
+          ],
           projectIds: [],
         },
       });

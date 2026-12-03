@@ -5,6 +5,7 @@ import type { WorkbenchRunStatus } from "@/lib/workbench-lifecycle/policy";
 import type { HitlAnswerState } from "@/lib/hitl-response-contract";
 import type { QuickReply } from "@/lib/run-transcript/transcript";
 import type { TranscriptStructuredAsk } from "@/lib/runs/structured-ask-transcript";
+import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 
 import { deriveWorkbenchLifecycleActions } from "@/lib/workbench-lifecycle/policy";
 import {
@@ -75,14 +76,22 @@ export type ScratchDetail = {
     currentStepId: string | null;
     startedAt: string;
     endedAt: string | null;
+    createdByUserId?: string | null;
     createdByDisplayName: string | null;
+    isOwn?: boolean;
+    authorName?: string | null;
+    authorInitials?: string | null;
   };
   scratch: {
     name: string | null;
     workMode: "auto" | "plan_first" | "manual_approval";
     reasoningEffort: "low" | "high" | "extra" | "ultra";
     planMode: "off" | "plan-first";
+    linkedTaskId?: string | null;
     linkedIssueUrl: string | null;
+    visibility?: ScratchVisibility;
+    visibilityChangedAt?: string | null;
+    visibilityChangedBy?: string | null;
     baseBranch: string;
     baseCommit: string;
     targetBranch: string | null;

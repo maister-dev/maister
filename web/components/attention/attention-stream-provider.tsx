@@ -42,6 +42,7 @@ export function AttentionStreamProvider({
     () => ({
       tick: stream.tick,
       shellTick: stream.shellTick,
+      conversationTick: stream.conversationTick,
       changed: stream.changed,
       liveness: stream.liveness,
       reviewResync: stream.reviewResync,
@@ -51,6 +52,7 @@ export function AttentionStreamProvider({
     [
       stream.tick,
       stream.shellTick,
+      stream.conversationTick,
       stream.changed,
       stream.liveness,
       stream.reviewResync,
@@ -63,6 +65,10 @@ export function AttentionStreamProvider({
       {children}
     </AttentionStreamContext.Provider>
   );
+}
+
+export function useConversationAttentionTick(): number {
+  return useContext(AttentionStreamContext)?.conversationTick ?? 0;
 }
 
 /**

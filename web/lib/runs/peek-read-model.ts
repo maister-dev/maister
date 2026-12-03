@@ -35,6 +35,11 @@ import { deriveResultStatus } from "@/lib/run-results/status";
 import { parsePeekRunId } from "@/lib/runs/peek-http";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import { loadRunTerminalCause } from "@/lib/runs/terminal-cause";
+import {
+  assertScratchRunVisibleForActor,
+  authorizeProjectScratchRun,
+  runIdVisibleToViewerSql,
+} from "@/lib/scratch-runs/visibility";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
 const cursorSchema = z
@@ -72,6 +77,7 @@ type ScopeRow = {
   id: string;
   projectId: string | null;
   parentRunId: string | null;
+  runKind: RunKind;
   depth: number;
   cycle: boolean;
 };
@@ -144,11 +150,17 @@ export async function authorizePeekRun(
     return { run, user, canReadTranscript: true };
   }
   try {
-    const access = await requireProjectRoleForUser(
-      userId,
-      run.projectId,
-      "viewer",
-    );
+    const access =
+      run.runKind === "scratch"
+        ? (
+            await authorizeProjectScratchRun(
+              getDb(),
+              runId,
+              userId,
+              "readScratchRun",
+            )
+          ).access
+        : await requireProjectRoleForUser(userId, run.projectId, "viewer");
 
     await assertRunKnowledgeDisclosure(
       getDb(),
@@ -160,7 +172,7 @@ export async function authorizePeekRun(
       run,
       user,
       canReadTranscript: projectRolesForActions(["readRepoFiles"]).includes(
-        access.role,
+        access?.role ?? "viewer",
       ),
     };
   } catch (error) {
@@ -178,15 +190,15 @@ export async function peekPath(
 ): Promise<string[]> {
   const chain = await getDb().execute<ScopeRow>(sql`
     WITH RECURSIVE chain AS (
-      SELECT id, project_id, parent_run_id, 0 AS depth, ARRAY[id] AS visited, false AS cycle
+      SELECT id, project_id, parent_run_id, run_kind, 0 AS depth, ARRAY[id] AS visited, false AS cycle
       FROM runs WHERE id=${selectedId}
       UNION ALL
-      SELECT parent.id,parent.project_id,parent.parent_run_id,child.depth+1,
+      SELECT parent.id,parent.project_id,parent.parent_run_id,parent.run_kind,child.depth+1,
              child.visited || parent.id,parent.id=ANY(child.visited)
       FROM runs parent JOIN chain child ON parent.id=child.parent_run_id
       WHERE child.id<>${anchorId} AND child.depth<64 AND NOT child.cycle
     )
-    SELECT id,project_id AS "projectId",parent_run_id AS "parentRunId",depth,cycle FROM chain ORDER BY depth`);
+    SELECT id,project_id AS "projectId",parent_run_id AS "parentRunId",run_kind AS "runKind",depth,cycle FROM chain ORDER BY depth`);
   const anchorIndex = chain.rows.findIndex((row) => row.id === anchorId);
 
   const last = chain.rows.at(-1);
@@ -208,6 +220,9 @@ export async function peekPath(
   const authorizedProjects = new Set<string>();
 
   for (const row of path) {
+    if (row.runKind === "scratch" && row.projectId) {
+      await assertScratchRunVisibleForActor(getDb(), row.id, userId);
+    }
     if (!row.projectId) {
       await authorizePeekRun(userId, row.id);
     } else if (!authorizedProjects.has(row.projectId)) {
@@ -289,7 +304,7 @@ function summaryDto(row: SummaryRow): RunPeekSummary {
 function visibility(user: SessionUser, alias: "r" | "child"): SQL {
   const field = (name: string) => sql.raw(`${alias}.${name}`);
 
-  return sql`(${user.role === "admin"} AND ${field("project_id")} IS NOT NULL OR EXISTS(SELECT 1 FROM project_members pm WHERE pm.project_id=${field("project_id")} AND pm.user_id=${user.id}) OR ${field("project_id")} IS NULL AND ${field("run_kind")} = 'scratch' AND ${field("local_package_id")} IS NOT NULL AND ${field("created_by_user_id")}=${user.id})`;
+  return sql`((((${user.role === "admin"} AND ${field("project_id")} IS NOT NULL) OR EXISTS(SELECT 1 FROM project_members pm WHERE pm.project_id=${field("project_id")} AND pm.user_id=${user.id})) AND ${runIdVisibleToViewerSql(field("id"), user.id)}) OR (${field("project_id")} IS NULL AND ${field("run_kind")} = 'scratch' AND ${field("local_package_id")} IS NOT NULL AND ${field("created_by_user_id")}=${user.id}))`;
 }
 
 function summaryColumns(user: SessionUser): SQL {

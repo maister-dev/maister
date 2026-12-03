@@ -27,6 +27,8 @@ import {
   structuredAskDeclaration,
   structuredAskSchema,
 } from "@/lib/structured-ask";
+import pino from "pino";
+
 import {
   readableKnowledgeRunIds,
   assertRunsKnowledgeDisclosure,
@@ -58,6 +60,12 @@ import {
   type BudgetBreachClaimStage,
   type BudgetBreachRunStatus,
 } from "@/lib/runs/budget-breach-fork";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+
+const log = pino({
+  name: "queries-hitl",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 const {
   actorIdentities,
@@ -92,7 +100,7 @@ function db(): NodePgDatabase<typeof schema> {
 export async function getHitlRequestsForRun(
   runId: string,
   projectId: string | null,
-  deps?: { db?: NodePgDatabase<typeof schema>; hitlRequestId?: string },
+  deps?: { db?: NodePgDatabase<typeof schema>; hitlRequestId?: string; viewerUserId?: string | null },
 ): Promise<(HitlRequest & { responseIsNotNull: boolean })[]> {
   const client = deps?.db ?? db();
 
@@ -109,6 +117,7 @@ export async function getHitlRequestsForRun(
         projectId === null
           ? and(isNull(runs.projectId), isNotNull(runs.companyId))
           : eq(runs.projectId, projectId),
+        runIdVisibleToViewerSql(runs.id, deps?.viewerUserId ?? null),
       ),
     );
 
@@ -516,10 +525,20 @@ export function isInboxVisibleHitlRow(
 
 export async function getHitlInbox(
   projectId: string,
-  deps?: { db?: NodePgDatabase<typeof schema>; recipient?: KnowledgeRecipient },
+  deps?: {
+    db?: NodePgDatabase<typeof schema>;
+    recipient?: KnowledgeRecipient;
+    viewerUserId?: string | null;
+  },
 ): Promise<HitlInbox> {
   const now = new Date();
   const client = deps?.db ?? db();
+  const viewerUserId =
+    deps?.viewerUserId !== undefined
+      ? deps.viewerUserId
+      : deps?.recipient?.kind === "user"
+        ? deps.recipient.userId
+        : null;
 
   const rows = await client
     .select({
@@ -569,6 +588,7 @@ export async function getHitlInbox(
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
         eq(runs.projectId, projectId),
+        runIdVisibleToViewerSql(runs.id, viewerUserId),
         or(
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
           and(
@@ -653,6 +673,15 @@ export async function getHitlInbox(
       deps.recipient,
       visibleRows.filter((row) => row.nativeKnowledge).map((row) => row.runId),
     );
+
+  log.debug(
+    {
+      surface: "hitl_inbox",
+      viewerId: viewerUserId,
+      returnedCount: items.length,
+    },
+    "hitl inbox filtered",
+  );
 
   return {
     items,

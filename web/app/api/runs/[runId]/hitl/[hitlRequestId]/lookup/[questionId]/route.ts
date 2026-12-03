@@ -6,6 +6,7 @@ import { privateJson, privateErrorResponse } from "@/lib/api/private-json";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { isRunUnavailableError } from "@/lib/scratch-runs/visibility";
 import { readRunStructuredAskOptions } from "@/lib/services/structured-ask-options";
 
 type RouteParams = {
@@ -30,8 +31,9 @@ export async function GET(
     return privateJson(page);
   } catch (error) {
     if (
-      isMaisterError(error) &&
-      error.details?.reason === "structured_ask_lookup_unavailable"
+      isRunUnavailableError(error) ||
+      (isMaisterError(error) &&
+        error.details?.reason === "structured_ask_lookup_unavailable")
     )
       return privateJson(
         { code: "NOT_FOUND", message: "Lookup question is unavailable" },

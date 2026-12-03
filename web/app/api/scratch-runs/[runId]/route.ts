@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { ScratchDetail } from "@/lib/scratch-runs/dialog";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -12,8 +13,12 @@ import {
   readTranscriptStructuredAsks,
   resolveTranscriptAskReferences,
 } from "@/lib/runs/structured-ask-transcript";
+import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  assertRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -32,6 +37,11 @@ import {
   scratchVisibleMessageContent,
 } from "@/lib/scratch-runs/message-page";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/service";
+import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const {
@@ -51,7 +61,7 @@ const log = pino({
 
 type RouteParams = { params: Promise<{ runId: string }> };
 // FIXME(any): route tests use a minimal drizzle-like fake DB.
-type Db = { select: any; update: any };
+type Db = { select: any };
 type ScratchWorkspaceRow = {
   id?: string;
   branch: string;
@@ -97,79 +107,14 @@ type PublicRunnerSnapshot = {
   permissionPolicy: string;
 };
 
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "CONFIG":
-      return 400;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    default:
-      return 500;
-  }
-}
+function initialsOf(name: string | null, email: string | null): string {
+  const source = (name ?? email ?? "?").trim();
+  const parts = source.split(/[\s@.]+/).filter(Boolean);
 
-function errorResponse(err: unknown): NextResponse {
-  if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
-    );
-  }
-  const message = err instanceof Error ? err.message : String(err);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
 
-  log.error({ err: message }, "/api/scratch-runs/[runId] error");
-
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
-}
-
-async function loadScratchRun(db: Db, runId: string) {
-  const runRows = await db.select().from(runs).where(eq(runs.id, runId));
-  const baseRun = runRows[0];
-
-  if (!baseRun) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
-  }
-
-  // M42 (ADR-114): runner identity + resume handle come from the run's ACTIVE
-  // session (run_sessions), not the dropped runs columns.
-  const activeSession = await loadActiveRunSession(db, runId);
-  const run = {
-    ...baseRun,
-    runnerId: activeSession?.runnerId ?? null,
-    runnerResolutionTier: activeSession?.runnerResolutionTier ?? null,
-    capabilityAgent: activeSession?.capabilityAgent ?? null,
-    runnerSnapshot: activeSession?.runnerSnapshot ?? null,
-    acpSessionId: activeSession?.acpSessionId ?? null,
-  };
-
-  if (run.runKind !== "scratch") {
-    throw new MaisterError("PRECONDITION", `run is not scratch: ${runId}`);
-  }
-
-  const scratchRows = await db
-    .select()
-    .from(scratchRuns)
-    .where(eq(scratchRuns.runId, runId));
-  const scratch = scratchRows[0];
-
-  if (!scratch) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `scratch metadata not found: ${runId}`,
-    );
-  }
-
-  return { run, scratch };
+  return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
 function publicWorkspace(
@@ -336,20 +281,61 @@ export async function GET(
   try {
     const sessionUser = await requireActiveSession();
 
-    const db = getDb() as unknown as Db;
-    const { run, scratch } = await loadScratchRun(db, runId);
+    log.debug(
+      {
+        route: "GET /api/scratch-runs/[runId]",
+        runId,
+        userId: sessionUser.id,
+      },
+      "scratch detail request",
+    );
 
-    // ADR-097: a project scratch run keeps its project-scoped read gate; a
-    // project-less local-package assistant run is private to its launching user
-    // (created_by_user_id) — any other active user is denied. No lock needed to
-    // READ (a crashed transcript stays viewable after the editor lock lapses).
-    if (run.projectId) {
-      await requireProjectAction(run.projectId, "readScratchRun");
+    const db = getDb() as unknown as Db;
+    const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+    const baseRun = runRows[0];
+
+    if (!baseRun || baseRun.runKind !== "scratch") {
+      throw unavailableScratchRun();
+    }
+
+    const authorizeProjectRead = () =>
+      authorizeProjectScratchRun(
+        db as unknown as ExecutionDb,
+        runId,
+        sessionUser.id,
+        "readScratchRun",
+        { authMode: "session" },
+      );
+
+    // ADR-097: a project scratch run enforces visibility + project RBAC via
+    // authorizeProjectScratchRun; a project-less local-package assistant run is
+    // private to its launching user (created_by_user_id).
+    if (baseRun.projectId) {
+      await authorizeProjectRead();
     } else {
-      await assertLocalPackageAssistantActor(run, sessionUser.id, {
+      await assertLocalPackageAssistantActor(baseRun, sessionUser.id, {
         requireLock: false,
       });
     }
+
+    const [activeSession, scratchRows] = await Promise.all([
+      loadActiveRunSession(db, runId),
+      db.select().from(scratchRuns).where(eq(scratchRuns.runId, runId)),
+    ]);
+    const scratch = scratchRows[0];
+
+    if (!scratch) {
+      throw unavailableScratchRun();
+    }
+
+    const run = {
+      ...baseRun,
+      runnerId: activeSession?.runnerId ?? null,
+      runnerResolutionTier: activeSession?.runnerResolutionTier ?? null,
+      capabilityAgent: activeSession?.capabilityAgent ?? null,
+      runnerSnapshot: activeSession?.runnerSnapshot ?? null,
+      acpSessionId: activeSession?.acpSessionId ?? null,
+    };
 
     const pageRequest = scratchMessagePageRequest(req);
     const [
@@ -468,6 +454,48 @@ export async function GET(
       }
     }
 
+    const [context, resolvedMessages, terminalCause] = await Promise.all([
+      readContextSnapshot(getDb(), runId),
+      resolveTranscriptAskReferences(getDb(), sessionUser.id, runId, messages),
+      loadScratchTerminalCause(
+        db,
+        runId,
+        run.status,
+        scratch.errorCode,
+        scratch.errorMetadata?.reason,
+      ),
+    ]);
+
+    if (scratch.productSource) {
+      try {
+        await assertRunKnowledgeDisclosure(
+          getDb(),
+          { kind: "user", userId: sessionUser.id },
+          runId,
+        );
+      } catch (error) {
+        if (isRunKnowledgeUnavailable(error)) throw unavailableScratchRun();
+        throw error;
+      }
+    }
+    const auth = run.projectId ? await authorizeProjectRead() : null;
+    const createdByUserId = auth
+      ? auth.createdByUserId
+      : (run.createdByUserId ?? scratch.createdByUserId ?? null);
+    const isOwn = auth?.isOwn ?? createdByUserId === sessionUser.id;
+    const trimmedName = creator?.name?.trim() || null;
+    const trimmedEmail = creator?.email?.trim() || null;
+    const authorName = trimmedName ?? trimmedEmail;
+    const authorInitials =
+      trimmedName || trimmedEmail
+        ? initialsOf(trimmedName, trimmedEmail)
+        : null;
+    const visibility = auth?.visibility ?? scratch.visibility ?? "private";
+    const visibilityChangedAt =
+      auth?.visibilityChangedAt ?? scratch.visibilityChangedAt ?? null;
+    const visibilityChangedBy =
+      auth?.visibilityChangedBy ?? scratch.visibilityChangedBy ?? null;
+
     return NextResponse.json({
       ...(asks.size > 0 || activeAsk
         ? {
@@ -477,7 +505,7 @@ export async function GET(
             },
           }
         : {}),
-      context: await readContextSnapshot(getDb(), runId),
+      context,
       run: {
         id: run.id,
         projectId: run.projectId,
@@ -486,8 +514,11 @@ export async function GET(
         runnerResolutionTier: run.runnerResolutionTier,
         capabilityAgent: run.capabilityAgent,
         runnerSnapshot: publicRunnerSnapshot(run.runnerSnapshot),
-        createdByUserId: run.createdByUserId ?? scratch.createdByUserId ?? null,
-        createdByDisplayName: creator?.name ?? creator?.email ?? null,
+        createdByUserId,
+        createdByDisplayName: authorName,
+        isOwn,
+        authorName,
+        authorInitials,
         status: run.status,
         currentStepId: run.currentStepId,
         startedAt: run.startedAt,
@@ -498,8 +529,11 @@ export async function GET(
         workMode: scratch.workMode,
         reasoningEffort: scratch.reasoningEffort,
         planMode: scratch.planMode,
-        linkedTaskId: scratch.linkedTaskId,
+        linkedTaskId: auth ? auth.linkedTaskId : (scratch.linkedTaskId ?? null),
         linkedIssueUrl: scratch.linkedIssueUrl,
+        visibility,
+        visibilityChangedAt,
+        visibilityChangedBy,
         baseBranch: scratch.baseBranch,
         baseCommit: scratch.baseCommit,
         targetBranch: scratch.targetBranch,
@@ -511,23 +545,12 @@ export async function GET(
         lastAgentMessageAt: scratch.lastAgentMessageAt,
       },
       workspace: publicWorkspace(workspaceRows[0]),
-      messages: await resolveTranscriptAskReferences(
-        getDb(),
-        sessionUser.id,
-        runId,
-        messages,
-      ),
+      messages: resolvedMessages,
       ...(transcript.page
         ? { messagePage: { ...transcript.page, activeAsk } }
         : {}),
       attachments: transcript.attachments.map(publicAttachment),
-      terminalCause: await loadScratchTerminalCause(
-        db,
-        runId,
-        run.status,
-        scratch.errorCode,
-        scratch.errorMetadata?.reason,
-      ),
+      terminalCause,
       capabilityProfile: publicCapabilityProfile(profileRows[0]),
       pendingHitl: pendingHitl
         ? {
@@ -548,7 +571,11 @@ export async function GET(
         : null,
     });
   } catch (err) {
-    return errorResponse(err);
+    return scratchRouteErrorResponse(err, {
+      log,
+      route: "GET /api/scratch-runs/[runId]",
+      runId,
+    });
   }
 }
 
@@ -559,16 +586,35 @@ export async function PATCH(
   const { runId } = await params;
 
   try {
-    await requireActiveSession();
+    const sessionUser = await requireActiveSession();
 
-    const db = getDb() as unknown as Db;
-    // projectId is server-state (resolved from the run row), never a body
-    // field. loadScratchRun also enforces the scratch-only guard: a missing
-    // or non-scratch run throws PRECONDITION (409).
-    const { run } = await loadScratchRun(db, runId);
-    const projectId = run.projectId as string;
+    log.debug(
+      {
+        route: "PATCH /api/scratch-runs/[runId]",
+        runId,
+        userId: sessionUser.id,
+      },
+      "scratch rename request",
+    );
 
-    await requireProjectAction(projectId, "renameScratchRun");
+    const db = getDb() as unknown as ExecutionDb;
+    const authorizeRename = async (
+      connection: ExecutionDb,
+    ): Promise<string> => {
+      const auth = await authorizeProjectScratchRun(
+        connection,
+        runId,
+        sessionUser.id,
+        "renameScratchRun",
+        { authMode: "session" },
+      );
+
+      if (!auth.projectId) throw unavailableScratchRun();
+
+      return auth.projectId;
+    };
+
+    await authorizeRename(db);
 
     // name is body-controlled: validated for shape only (trimmed, 1..200,
     // non-empty) and written through a parameterized UPDATE — never used as a
@@ -584,15 +630,26 @@ export async function PATCH(
       throw new MaisterError("CONFIG", "name must be 1 to 200 characters");
     }
 
-    await db
-      .update(scratchRuns)
-      .set({ name })
-      .where(eq(scratchRuns.runId, runId));
+    const projectId = await db.transaction(async (tx) => {
+      await lockScratchRunRows(tx, runId);
+      const projectId = await authorizeRename(tx);
+
+      await tx
+        .update(schemaModule.scratchRuns)
+        .set({ name })
+        .where(eq(schemaModule.scratchRuns.runId, runId));
+
+      return projectId;
+    });
 
     log.info({ runId, projectId }, "scratch run renamed");
 
     return NextResponse.json({ ok: true, name });
   } catch (err) {
-    return errorResponse(err);
+    return scratchRouteErrorResponse(err, {
+      log,
+      route: "PATCH /api/scratch-runs/[runId]",
+      runId,
+    });
   }
 }

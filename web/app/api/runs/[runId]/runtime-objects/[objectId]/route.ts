@@ -3,15 +3,21 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
+
 import { httpStatusForAuthz, requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { getRuntimeObjectForRun } from "@/lib/execution-host/runtime-objects";
 import { authorizeRuntimeObjectActor } from "@/lib/execution-host/runtime-object-access";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 
 type RouteParams = { params: Promise<{ runId: string; objectId: string }> };
 
 function errorResponse(error: unknown): NextResponse {
+  const unavailable = runUnavailableTo404(error);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(error)) {
     if (error.details?.reason === "runtime_object_not_found") {
       return NextResponse.json({ message: "not found" }, { status: 404 });
@@ -38,7 +44,7 @@ export async function GET(
     const { runId, objectId } = await params;
 
     if (!z.string().guid().safeParse(objectId).success) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
     const loaded = await getRuntimeObjectForRun({
       db: getDb(),
@@ -47,7 +53,7 @@ export async function GET(
     });
 
     if (!loaded) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
     await authorizeRuntimeObjectActor(loaded, sessionUser.id);
     const { object } = loaded;

@@ -31,6 +31,7 @@ import {
 } from "@/lib/queries/updates";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { queryTokensSpentSince } from "@/lib/runs/cost-rollups";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
 import * as schema from "@/lib/db/schema";
 
 const { domainEvents, workspaces } = schema;
@@ -96,6 +97,7 @@ export type DigestLabels = Record<NowTileId | "empty", string>;
  */
 export interface NowTileOptions {
   decisionsQueue?: typeof getDecisionsQueue;
+  client?: NodePgDatabase<typeof schema>;
 }
 
 export async function getNowTileCounts(
@@ -103,7 +105,7 @@ export async function getNowTileCounts(
   now: Date = new Date(),
   opts: NowTileOptions = {},
 ): Promise<DigestWindow> {
-  const client = getDb() as NodePgDatabase<typeof schema>;
+  const client = opts.client ?? (getDb() as NodePgDatabase<typeof schema>);
   const decisionsQueue = opts.decisionsQueue ?? getDecisionsQueue;
   const projectIds = await getVisibleProjectIds(user.id, user.role, client);
   const cursor = await getActivityCursor(user.id, client);
@@ -131,6 +133,7 @@ export async function getNowTileCounts(
             inArray(workspaces.projectId, projectIds),
             isNotNull(workspaces.promotedAt),
             gte(workspaces.promotedAt, since),
+            runIdVisibleToViewerSql(workspaces.runId, user.id),
           ),
         ),
       client
@@ -141,11 +144,15 @@ export async function getNowTileCounts(
             inArray(domainEvents.projectId, projectIds),
             eq(domainEvents.kind, "run.crashed"),
             gt(domainEvents.occurredAt, since),
+            runIdVisibleToViewerSql(domainEvents.runId, user.id),
           ),
         ),
-      decisionsQueue(user.id, user.role),
+      decisionsQueue(user.id, user.role, {}, client),
       getUpdatesCount(user.id, user.role, now),
-      queryTokensSpentSince(projectIds, since, { client }),
+      queryTokensSpentSince(projectIds, since, {
+        client,
+        viewerUserId: user.id,
+      }),
     ]);
 
   // "New" decisions only — a queue item that was already waiting before the

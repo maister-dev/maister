@@ -85,6 +85,7 @@ vi.mock("@/lib/authz", () => ({
     role: "admin",
   })),
   requireProjectAction: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => undefined),
 }));
 
 let launchScratchRunStaged: typeof import("@/lib/scratch-runs/service").launchScratchRunStaged;
@@ -906,10 +907,14 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
   }, 60_000);
 
   it("Q2: an interrupt is a fenced `session.cancel` against the live session", async () => {
-    const result = await interruptScratchRun(runId, {
-      db,
-      executionHosts: hosts,
-    });
+    const result = await interruptScratchRun(
+      runId,
+      { userId: USER_ID },
+      {
+        db,
+        executionHosts: hosts,
+      },
+    );
 
     expect(result.runId).toBe(runId);
     expect(

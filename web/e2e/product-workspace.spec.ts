@@ -5,7 +5,9 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { expect, test } from "@playwright/test";
+import { drizzle } from "drizzle-orm/node-postgres";
 
+import { seedScratchRun } from "../test-support/execution-host-seed";
 import { invocationFromEnvironment } from "../test-support/process-invocation";
 
 import { countRows, withE2EDb } from "./_seed/db";
@@ -609,6 +611,85 @@ test("PW-06 rechecks project access before an expanded board loads @product-brow
     await withE2EDb((pool) =>
       pool.query("DELETE FROM project_members WHERE id=$1", [grantId]),
     );
+  }
+});
+
+test("a teammate's open Product rail updates when a Scratch conversation is hidden and shared", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const fixtures = loadFixtures();
+  const { projectId, projectSlug } = fixtures.byKey.scratch;
+  const member = fixtures.users.memberCandidate;
+  const runId = randomUUID();
+  const grantId = randomUUID();
+  const title = `Conversation visibility ${runId.slice(0, 8)}`;
+  const context = await browser.newContext({
+    baseURL,
+    storageState: { cookies: [], origins: [] },
+  });
+
+  try {
+    await withE2EDb(async (pool) => {
+      await pool.query(
+        "INSERT INTO project_members (id, project_id, user_id, role) VALUES ($1,$2,$3,'member')",
+        [grantId, projectId, member.id],
+      );
+      await seedScratchRun(drizzle(pool), {
+        runId,
+        projectId,
+        createdByUserId: fixtures.users.admin.id,
+        visibility: "project",
+        status: "Done",
+        dialogStatus: "Done",
+        name: title,
+      });
+    });
+    const teammate = await context.newPage();
+
+    await Promise.all([page.goto("/work"), teammate.goto("/login")]);
+    await teammate.locator('input[name="email"]').fill(member.email);
+    await teammate.locator('input[name="password"]').fill(member.password);
+    await teammate.locator('form button[type="submit"]').click();
+    await teammate.waitForURL((url) => !url.pathname.startsWith("/login"));
+    await teammate.goto(`/product/projects/${projectSlug}`);
+    const rail = teammate.locator("#product-project-rail");
+
+    await rail.getByRole("button", { name: "Team conversations" }).click();
+    const conversation = rail.getByRole("link", { name: title, exact: true });
+
+    await expect(conversation).toBeVisible();
+    await expect(teammate.getByTestId("run-stream-liveness")).toHaveText(
+      "Live",
+    );
+    for (const visibility of ["private", "project"]) {
+      const status = await page.evaluate(
+        async ({ runId, visibility }) => {
+          const response = await fetch(
+            `/api/scratch-runs/${runId}/visibility`,
+            {
+              method: "PATCH",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ visibility }),
+            },
+          );
+
+          return response.status;
+        },
+        { runId, visibility },
+      );
+
+      expect(status).toBe(200);
+      if (visibility === "private") await expect(conversation).toHaveCount(0);
+      else await expect(conversation).toBeVisible();
+    }
+  } finally {
+    await context.close();
+    await withE2EDb(async (pool) => {
+      await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+      await pool.query("DELETE FROM project_members WHERE id=$1", [grantId]);
+    });
   }
 });
 

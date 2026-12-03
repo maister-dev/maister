@@ -22,27 +22,44 @@ import {
   companyFlowCanAbandon,
   finalizeCompanyFlowRun,
 } from "@/lib/run-results/company-flow-terminal";
-import { ensureCompanyUserActor } from "@/lib/assignments/service";
-import { requireActiveSession, requireActiveUserById } from "@/lib/authz";
+import {
+  ensureCompanyUserActor,
+  systemCloseActiveAssignmentsForRun,
+} from "@/lib/assignments/service";
+import {
+  requireActiveSession,
+  requireActiveUserById,
+  requireGlobalRole,
+} from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import {
   executionAssignments,
   executionCommands,
   runs,
+  scratchRuns,
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
 import { cascadeAbandonRunTreeAndStopSessions } from "@/lib/orchestrator/cascade";
-import { CASCADE_NON_TERMINAL_RUN_STATUSES, getRunSubtreeIds } from "@/lib/queries/run";
+import {
+  CASCADE_NON_TERMINAL_RUN_STATUSES,
+  getRunSubtreeIds,
+} from "@/lib/queries/run";
 import {
   addressedFlowStopStates,
   claimAddressedFlowStop,
   settleAddressedWorkloadStops,
 } from "@/lib/execution-host/workspace-stop";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
+import {
+  markAbandoned,
+  releaseHumanWorking,
+} from "@/lib/runs/state-transitions";
 import { promoteNextPending } from "@/lib/scheduler";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import {
   recordProjectRunStopped,
@@ -56,21 +73,32 @@ async function retireAddressedFlowExecution(
   db: Db,
   claim: AddressedStopClaim,
 ): Promise<boolean> {
-  await assertTaskLaunchUserAuthority(db, claim.projectId, claim.requestedBy, ["recoverRun"]);
+  await assertTaskLaunchUserAuthority(db, claim.projectId, claim.requestedBy, [
+    "recoverRun",
+  ]);
   await settleAddressedWorkloadStops(db, claim);
   const hosts = createExecutionHosts({ db });
   const client = await hosts.forAssignment({ id: claim.assignmentId });
   let supervisorStopped = claim.commands.length > 0;
+
   for (const session of await client.sessionsForRun()) {
     if (session.status !== "live") continue;
-    await assertTaskLaunchUserAuthority(db, claim.projectId, claim.requestedBy, [
-      "recoverRun",
-    ]);
+    await assertTaskLaunchUserAuthority(
+      db,
+      claim.projectId,
+      claim.requestedBy,
+      ["recoverRun"],
+    );
     await client.deleteSession(session.sessionId);
     supervisorStopped = true;
   }
-  const identity = { id: claim.runId, executionAssignmentId: claim.assignmentId };
+  const identity = {
+    id: claim.runId,
+    executionAssignmentId: claim.assignmentId,
+  };
+
   await assertAgentExecutionQuiescent(db, identity, undefined, hosts);
+
   return supervisorStopped;
 }
 
@@ -80,25 +108,40 @@ async function retireAddressedChild(
   userId: string,
 ): Promise<void> {
   const [assignment] = child.executionAssignmentId
-    ? await db.select().from(executionAssignments).where(eq(executionAssignments.id, child.executionAssignmentId))
+    ? await db
+        .select()
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, child.executionAssignmentId))
     : [];
+
   if (assignment?.state === "active") {
     const claim = await claimAddressedFlowStop(db, child.id, userId);
+
     if (!claim.alreadyStopped) await retireAddressedFlowExecution(db, claim);
+
     return;
   }
   await assertAgentExecutionQuiescent(db, child);
   if (assignment) {
-    const [uncertain] = await db.select({ id: executionCommands.id })
-      .from(executionCommands).where(and(
-        eq(executionCommands.executionAssignmentId, assignment.id),
-        eq(executionCommands.kind, "workspace.run"),
-        sql`(${executionCommands.result}->>'quiescence' IS DISTINCT FROM 'proved'
+    const [uncertain] = await db
+      .select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.executionAssignmentId, assignment.id),
+          eq(executionCommands.kind, "workspace.run"),
+          sql`(${executionCommands.result}->>'quiescence' IS DISTINCT FROM 'proved'
           AND ${executionCommands.state} NOT IN ('failed', 'fenced'))`,
-      )).limit(1);
+        ),
+      )
+      .limit(1);
+
     if (uncertain)
-      throw new MaisterError("CONFLICT", "An addressed child still needs workload retirement evidence",
-        { details: { reason: "addressed_stop_pending", runId: child.id } });
+      throw new MaisterError(
+        "CONFLICT",
+        "An addressed child still needs workload retirement evidence",
+        { details: { reason: "addressed_stop_pending", runId: child.id } },
+      );
   }
 }
 
@@ -108,21 +151,30 @@ async function stopAddressedFlowForUser(
   runId: string,
 ): Promise<StopWorkbenchRunResult> {
   const claim = await claimAddressedFlowStop(db, runId, userId);
+
   if (claim.alreadyStopped)
     return { ok: true, runId, runStatus: "Review", supervisorStopped: false };
-  await cascadeAbandonRunTreeAndStopSessions(runId, claim.taskId, "user_stopped", {
-    db,
-    logLabel: "[addressed-stop]",
-    confirmAddressedChildRetirement: (child) => retireAddressedChild(db, child, claim.requestedBy),
-  });
+  await cascadeAbandonRunTreeAndStopSessions(
+    runId,
+    claim.taskId,
+    "user_stopped",
+    {
+      db,
+      logLabel: "[addressed-stop]",
+      confirmAddressedChildRetirement: (child) =>
+        retireAddressedChild(db, child, claim.requestedBy),
+    },
+  );
   const supervisorStopped = await retireAddressedFlowExecution(db, claim);
   const identity = { id: runId, executionAssignmentId: claim.assignmentId };
+
   await db.transaction(async (tx) => {
     const [run] = await tx
       .select()
       .from(runs)
       .where(eq(runs.id, runId))
       .for("no key update");
+
     if (
       !run ||
       run.executionAssignmentId !== claim.assignmentId ||
@@ -140,9 +192,13 @@ async function stopAddressedFlowForUser(
       .from(executionAssignments)
       .where(eq(executionAssignments.id, claim.assignmentId))
       .for("no key update");
-    await assertTaskLaunchUserAuthority(tx, claim.projectId, claim.requestedBy, [
-      "recoverRun",
-    ]);
+
+    await assertTaskLaunchUserAuthority(
+      tx,
+      claim.projectId,
+      claim.requestedBy,
+      ["recoverRun"],
+    );
     if (
       run.status === "Review" &&
       assignment?.state === "released" &&
@@ -158,10 +214,25 @@ async function stopAddressedFlowForUser(
         },
       );
     const descendants = await getRunSubtreeIds(runId, tx);
-    const [child] = descendants.length ? await tx.select({ id: runs.id }).from(runs)
-      .where(and(inArray(runs.id, descendants), inArray(runs.status, CASCADE_NON_TERMINAL_RUN_STATUSES))).limit(1) : [];
-    if (child) throw new MaisterError("CONFLICT", "An addressed child still needs retirement",
-      { details: { reason: "addressed_stop_pending", runId: child.id } });
+    const [child] = descendants.length
+      ? await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(
+            and(
+              inArray(runs.id, descendants),
+              inArray(runs.status, CASCADE_NON_TERMINAL_RUN_STATUSES),
+            ),
+          )
+          .limit(1)
+      : [];
+
+    if (child)
+      throw new MaisterError(
+        "CONFLICT",
+        "An addressed child still needs retirement",
+        { details: { reason: "addressed_stop_pending", runId: child.id } },
+      );
     await assertAgentSessionBindingsQuiescent(tx, identity);
     await recordProjectRunStopped(tx, {
       runId,
@@ -226,6 +297,7 @@ export async function recoverAddressedFlowStop(db: Db): Promise<void> {
       asc(executionAssignments.id),
     )
     .limit(1);
+
   if (ready?.userId)
     await stopAddressedFlowForUser(db, ready.userId, ready.runId);
 }
@@ -234,7 +306,7 @@ async function authorizeCompanyStop(
   db: Db,
   userId: string,
   runId: string,
-): Promise<Run> {
+): Promise<Run & { companyId: string }> {
   try {
     return await db.transaction(async (tx) => {
       const [run] = await tx
@@ -243,10 +315,7 @@ async function authorizeCompanyStop(
         .where(eq(runs.id, runId))
         .for("update");
 
-      if (!run || run.companyId === null)
-        throw new MaisterError("PRECONDITION", "Run is unavailable", {
-          details: { reason: "run_not_found" },
-        });
+      if (!run || run.companyId === null) throw unavailableScratchRun();
       await authorizeCompanyRunUserAction(
         tx,
         userId,
@@ -267,13 +336,11 @@ async function authorizeCompanyStop(
           },
         );
 
-      return run;
+      return { ...run, companyId: run.companyId };
     });
   } catch (error) {
     if (isMaisterError(error) && error.details?.reason === "run_unavailable")
-      throw new MaisterError("PRECONDITION", "Run is unavailable", {
-        details: { reason: "run_not_found" },
-      });
+      throw unavailableScratchRun();
     throw error;
   }
 }
@@ -283,7 +350,7 @@ export async function claimCompanyStop(
   db: Db,
   userId: string,
   runId: string,
-): Promise<Run> {
+): Promise<Run & { companyId: string }> {
   return db.transaction(async (tx) => {
     const run = await authorizeCompanyStop(tx, userId, runId);
 
@@ -328,7 +395,7 @@ export async function claimCompanyStop(
       "company cancellation intent retained before session teardown",
     );
 
-    return claimed;
+    return { ...claimed, companyId: run.companyId };
   });
 }
 
@@ -367,7 +434,16 @@ export async function stopRunForUser(
     return stopWorkbenchRun(runId, {
       deps: workbenchLifecycleDepsForUser(user.id),
     });
-  const run = await claimCompanyStop(db, user.id, runId);
+
+  return stopCompanyRunForUser(db, user.id, runId);
+}
+
+async function stopCompanyRunForUser(
+  db: Db,
+  userId: string,
+  runId: string,
+): Promise<StopWorkbenchRunResult> {
+  const run = await claimCompanyStop(db, userId, runId);
 
   if (run.status === "Abandoned")
     return {
@@ -385,7 +461,7 @@ export async function stopRunForUser(
 
     for (const session of await client.sessionsForRun()) {
       if (session.status !== "live") continue;
-      await authorizeCompanyStop(db, user.id, runId);
+      await authorizeCompanyStop(db, userId, runId);
       await client.deleteSession(session.sessionId);
       supervisorStopped = true;
     }
@@ -399,7 +475,7 @@ export async function stopRunForUser(
         rootDb: db,
         runId,
         requested: "Abandoned",
-        userId: user.id,
+        userId,
         errorCode: null,
         reason: "operator",
         driverToken: run.flowDriverToken ?? undefined,
@@ -414,11 +490,11 @@ export async function stopRunForUser(
 
       // A concurrent stop can finalize and release the assignment while this
       // request is proving quiescence against its earlier snapshot.
-      const current = await authorizeCompanyStop(db, user.id, runId);
+      const current = await authorizeCompanyStop(db, userId, runId);
 
       if (
         current.status !== "Abandoned" ||
-        current.companyCancellationIntent?.userId !== user.id
+        current.companyCancellationIntent?.userId !== userId
       )
         throw error;
 
@@ -427,8 +503,8 @@ export async function stopRunForUser(
   } else {
     const actor = await ensureCompanyUserActor({
       db,
-      companyId: owner.companyId,
-      userId: user.id,
+      companyId: run.companyId,
+      userId,
     });
     const prepared = await prepareAgentRunFinalization(runId, "Abandoned", {
       db,
@@ -442,7 +518,7 @@ export async function stopRunForUser(
       },
     });
     const result = await db.transaction(async (tx) => {
-      await authorizeCompanyStop(tx, user.id, runId);
+      await authorizeCompanyStop(tx, userId, runId);
 
       return prepared.apply(tx);
     });
@@ -451,7 +527,7 @@ export async function stopRunForUser(
     finalized = result.finalized;
   }
   if (!finalized) {
-    const current = await authorizeCompanyStop(db, user.id, runId);
+    const current = await authorizeCompanyStop(db, userId, runId);
 
     if (current.status !== "Abandoned")
       throw new MaisterError(
@@ -465,8 +541,8 @@ export async function stopRunForUser(
   log.info(
     {
       runId,
-      companyId: owner.companyId,
-      userId: user.id,
+      companyId: run.companyId,
+      userId,
       supervisorStopped,
       finalized,
     },
@@ -474,4 +550,288 @@ export async function stopRunForUser(
   );
 
   return { ok: true, runId, runStatus: "Abandoned", supervisorStopped };
+}
+
+const ADMIN_STOPPABLE_SLOT_STATUSES = new Set([
+  "Pending",
+  "Running",
+  "NeedsInput",
+  "NeedsInputIdle",
+  "HumanWorking",
+]);
+
+export type AdminOperationalStopResult = {
+  ok: true;
+  runId: string;
+  runStatus: "Review" | "Abandoned";
+  supervisorStopped: boolean;
+};
+
+function stopSlotConflict(runStatus: Run["status"]): MaisterError {
+  if (isSettledRunStatus(runStatus))
+    return new MaisterError("CONFLICT", "Run settled before stop could apply", {
+      details: { reason: "slot_already_settled", runStatus },
+    });
+
+  return new MaisterError(
+    "CONFLICT",
+    "Execution slot can no longer be stopped",
+    {
+      details: { reason: "slot_not_stoppable", status: runStatus },
+    },
+  );
+}
+
+async function stopActiveScratchSlot(
+  db: Db,
+  runId: string,
+  internalGate: { allowAdminPrivateScratchOperationalStop: true },
+): Promise<{ runStatus: "Review" | "Abandoned"; supervisorStopped: boolean }> {
+  if (!internalGate.allowAdminPrivateScratchOperationalStop) {
+    throw unavailableScratchRun();
+  }
+
+  const { stopScratchWorkbench } = await import("@/lib/scratch-runs/service");
+  const res = await stopScratchWorkbench(runId, { db });
+
+  if (!res.stopped) throw stopSlotConflict(res.runStatus);
+  if (res.runStatus !== "Review" && res.runStatus !== "Abandoned")
+    throw new MaisterError(
+      "CRASH",
+      "Scratch stop returned an unexpected state",
+      {
+        details: { runId, runStatus: res.runStatus },
+      },
+    );
+
+  return {
+    runStatus: res.runStatus,
+    supervisorStopped: res.supervisorStopped,
+  };
+}
+
+async function stopLiveHostSessionsForSlot(
+  db: Db,
+  runId: string,
+  executionAssignmentId: string | null,
+): Promise<boolean> {
+  if (!executionAssignmentId) return false;
+  const client = await createExecutionHosts({ db }).forAssignment({
+    id: executionAssignmentId,
+  });
+  let stopped = false;
+
+  for (const session of await client.sessionsForRun()) {
+    if (session.status !== "live") continue;
+    await client.deleteSession(session.sessionId);
+    stopped = true;
+  }
+
+  return stopped;
+}
+
+/**
+ * Operational slot stop for global admins (`VIS-11`).
+ * Never returns private content (title, prompt, diff, branch) and always
+ * honors concurrency-cap release via `promoteNextPending`.
+ */
+export async function stopOperationalSlotAsAdmin(
+  runId: string,
+  opts: { db?: Db } = {},
+): Promise<AdminOperationalStopResult> {
+  const adminUser = await requireGlobalRole("admin");
+  const db: Db = opts.db ?? getDb();
+
+  const [run] = await db
+    .select({
+      id: runs.id,
+      projectId: runs.projectId,
+      companyId: runs.companyId,
+      runKind: runs.runKind,
+      status: runs.status,
+      executionAssignmentId: runs.executionAssignmentId,
+      workspaceOwnership: workspaces.ownershipKind,
+    })
+    .from(runs)
+    .leftJoin(
+      workspaces,
+      and(eq(workspaces.runId, runs.id), isNull(workspaces.removedAt)),
+    )
+    .where(eq(runs.id, runId));
+
+  if (
+    !run ||
+    run.runKind === "librarian" ||
+    run.runKind === "space_librarian"
+  ) {
+    throw unavailableScratchRun();
+  }
+
+  if (!ADMIN_STOPPABLE_SLOT_STATUSES.has(run.status))
+    throw stopSlotConflict(run.status);
+
+  let scratchVisibility: string | null = null;
+  let hasScratchRow = false;
+
+  if (run.runKind === "scratch") {
+    const [scratchRow] = await db
+      .select({ visibility: scratchRuns.visibility })
+      .from(scratchRuns)
+      .where(eq(scratchRuns.runId, runId));
+
+    hasScratchRow = scratchRow !== undefined;
+    scratchVisibility = scratchRow?.visibility ?? null;
+  }
+
+  let runStatus: "Review" | "Abandoned";
+  let supervisorStopped = false;
+  const poolToPromote = run.runKind === "agent" ? "agent" : "flow";
+
+  if (run.companyId !== null) {
+    const stopped = await stopCompanyRunForUser(db, adminUser.id, runId);
+
+    runStatus = stopped.runStatus;
+    supervisorStopped = stopped.supervisorStopped;
+  } else if (run.runKind === "scratch") {
+    if (hasScratchRow) {
+      const stopped = await stopActiveScratchSlot(db, runId, {
+        allowAdminPrivateScratchOperationalStop: true,
+      });
+
+      runStatus = stopped.runStatus;
+      supervisorStopped = stopped.supervisorStopped;
+    } else {
+      supervisorStopped =
+        run.status === "Pending"
+          ? false
+          : await stopLiveHostSessionsForSlot(
+              db,
+              runId,
+              run.executionAssignmentId,
+            );
+      await db.transaction(async (tx) => {
+        await markAbandoned(runId, {
+          db: tx,
+          cause: { code: null, reason: "operator", source: "workbench" },
+        });
+        await systemCloseActiveAssignmentsForRun({
+          db: tx,
+          runId,
+          reason: "admin operational stop",
+        });
+      });
+      runStatus = "Abandoned";
+    }
+  } else if (run.runKind === "agent") {
+    supervisorStopped =
+      run.status === "Pending"
+        ? false
+        : await stopLiveHostSessionsForSlot(
+            db,
+            runId,
+            run.executionAssignmentId,
+          );
+
+    if (run.status === "Pending") {
+      await db.transaction(async (tx) => {
+        await markAbandoned(runId, {
+          db: tx,
+          cause: { code: null, reason: "operator", source: "workbench" },
+        });
+        await systemCloseActiveAssignmentsForRun({
+          db: tx,
+          runId,
+          reason: "admin operational stop",
+        });
+      });
+    } else {
+      const res = await prepareAgentRunFinalization(runId, "Abandoned", {
+        db,
+        reason: "operator",
+        closeOpenHitl: true,
+        closeAssignments: {
+          kind: "system",
+          reason: "admin operational stop",
+        },
+      });
+      const txRes = await db.transaction(async (tx) => res.apply(tx));
+
+      await res.afterCommit(txRes);
+    }
+    runStatus = "Abandoned";
+  } else if (
+    run.workspaceOwnership === "host_owned" &&
+    run.status !== "Pending"
+  ) {
+    const res = await stopAddressedFlowForUser(db, adminUser.id, runId);
+
+    runStatus = res.runStatus;
+    supervisorStopped = res.supervisorStopped;
+  } else if (run.status === "Pending" || run.status === "HumanWorking") {
+    if (run.status === "HumanWorking") {
+      await releaseHumanWorking(runId, { db });
+    }
+    await db.transaction(async (tx) => {
+      await markAbandoned(runId, {
+        db: tx,
+        cause: { code: null, reason: "operator", source: "workbench" },
+      });
+      await systemCloseActiveAssignmentsForRun({
+        db: tx,
+        runId,
+        reason: "admin operational stop",
+      });
+    });
+    runStatus = "Abandoned";
+  } else {
+    supervisorStopped = await stopLiveHostSessionsForSlot(
+      db,
+      runId,
+      run.executionAssignmentId,
+    );
+    await db.transaction(async (tx) => {
+      await recordProjectRunStopped(
+        tx as unknown as Parameters<typeof recordProjectRunStopped>[0],
+        {
+          runId,
+          endedAt: new Date(),
+          reason: "admin operational stop",
+        },
+      );
+    });
+    runStatus = "Review";
+  }
+
+  try {
+    await promoteNextPending({ db, pool: poolToPromote });
+  } catch (err) {
+    log.error(
+      {
+        runId,
+        pool: poolToPromote,
+        err: err instanceof Error ? err.message : String(err),
+      },
+      "promoteNextPending after admin.operational_stop failed",
+    );
+  }
+
+  log.info(
+    {
+      adminUserId: adminUser.id,
+      runId,
+      projectId: run.projectId,
+      runKind: run.runKind,
+      visibility: scratchVisibility,
+      nextStatus: runStatus,
+      supervisorStopped,
+    },
+    "admin.operational_stop",
+  );
+
+  return {
+    ok: true,
+    runId,
+    runStatus,
+    supervisorStopped,
+  };
 }

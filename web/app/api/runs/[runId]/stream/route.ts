@@ -35,7 +35,12 @@ import {
   shouldReplayRunStream,
   streamReadyEvent,
 } from "@/lib/runs/stream-options";
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/service";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 
 const log = pino({
@@ -330,6 +335,7 @@ function canonicalRunEventStream(input: {
           // The client may have aborted while a database read completed.
         }
       };
+      const isScratch = input.run.runKind === "scratch";
       const verifyStreamAuth = async (): Promise<void> => {
         const now = Date.now();
         const elapsedMs = now - lastAuthCheck;
@@ -338,11 +344,20 @@ function canonicalRunEventStream(input: {
           await assertCompanyRunReadAccess(getDb(), input.userId, input.run.id);
         } else {
           if (input.run.projectId) {
-            await requireProjectRoleForUser(
-              input.userId,
-              input.run.projectId,
-              "viewer",
-            );
+            if (isScratch) {
+              await authorizeProjectScratchRun(
+                getDb(),
+                input.run.id,
+                input.userId,
+                "readScratchRun",
+              );
+            } else {
+              await requireProjectRoleForUser(
+                input.userId,
+                input.run.projectId,
+                "viewer",
+              );
+            }
           } else {
             await requireActiveUserById(input.userId);
           }
@@ -476,7 +491,7 @@ function canonicalRunEventStream(input: {
           }
 
           if (
-            (governed && hasOutgoing) ||
+            ((governed || isScratch) && hasOutgoing) ||
             (isTerminal && hasOutgoing) ||
             Date.now() - lastAuthCheck >= AUTH_RECHECK_INTERVAL_MS
           ) {
@@ -662,10 +677,7 @@ export async function GET(
   const run = await loadRunLite(runId);
 
   if (!run || run.runKind === "space_librarian") {
-    return NextResponse.json(
-      { code: "PRECONDITION", message: `run not found: ${runId}` },
-      { status: 404 },
-    );
+    return runUnavailableTo404(unavailableScratchRun())!;
   }
 
   // Derive ownership from the retained Run; company reads require explicit current grants.
@@ -673,7 +685,20 @@ export async function GET(
     if (run.companyId) {
       await assertCompanyRunReadAccess(getDb(), sessionUser.id, runId);
     } else if (run.projectId) {
-      await requireProjectRoleForUser(sessionUser.id, run.projectId, "viewer");
+      if (run.runKind === "scratch") {
+        await authorizeProjectScratchRun(
+          getDb(),
+          runId,
+          sessionUser.id,
+          "readScratchRun",
+        );
+      } else {
+        await requireProjectRoleForUser(
+          sessionUser.id,
+          run.projectId,
+          "viewer",
+        );
+      }
     } else {
       await assertLocalPackageAssistantActor(run, sessionUser.id, {
         requireLock: false,
@@ -685,6 +710,9 @@ export async function GET(
       runId,
     );
   } catch (err) {
+    const unavailable = runUnavailableTo404(err);
+
+    if (unavailable) return unavailable;
     if (isMaisterError(err)) {
       const status =
         (err.details?.reason === "run_unavailable" ? 404 : null) ??

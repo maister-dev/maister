@@ -1,23 +1,21 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import {
   maisterErrorBody,
   pushConflictFields,
+  runUnavailableTo404,
 } from "../workbench-lifecycle/route-utils";
 
 import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import * as schema from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { syncRunTarget } from "@/lib/runs/sync-target";
-
-const { runs } = schema as unknown as Record<string, any>;
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-run-sync",
@@ -66,6 +64,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { ...maisterErrorBody(err), ...pushConflictFields(err) },
@@ -88,13 +89,19 @@ function validationResponse(message: string): NextResponse {
   return NextResponse.json({ code: "CONFIG", message }, { status: 422 });
 }
 
-async function runProjectId(runId: string): Promise<string | null> {
-  const rows = await getDb()
-    .select({ projectId: runs.projectId })
-    .from(runs)
-    .where(eq(runs.id, runId));
+async function authorizeSyncRun(
+  runId: string,
+  userId: string,
+): Promise<string | null> {
+  const auth = await authorizeProjectScratchRun(
+    getDb(),
+    runId,
+    userId,
+    "promoteRun",
+    { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+  );
 
-  return rows[0]?.projectId ?? null;
+  return auth.projectId;
 }
 
 export async function POST(
@@ -108,7 +115,7 @@ export async function POST(
 
     // Parsed AFTER the authentication gate — an anonymous caller must never
     // reach this request's body (its sibling `reopen/route.ts` is the model).
-    // Still ABOVE `runProjectId`, so an authenticated caller's malformed body is
+    // Still ABOVE `authorizeSyncRun`, so an authenticated caller's malformed body is
     // answered 422 rather than the run's 404.
     let body: SyncBody;
 
@@ -119,7 +126,7 @@ export async function POST(
     }
 
     // projectId is server-derived from the run row, never a body field.
-    const projectId = await runProjectId(runId);
+    const projectId = await authorizeSyncRun(runId, sessionUser.id);
 
     if (!projectId) {
       return NextResponse.json(
@@ -127,8 +134,6 @@ export async function POST(
         { status: 404 },
       );
     }
-
-    await requireProjectAction(projectId, "promoteRun");
 
     // A runnerId is not used by the mechanical path, but validate it against the
     // platform catalog (unknown → 422) and pass it through for the Task 10 resolver.

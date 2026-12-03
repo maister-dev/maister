@@ -19,7 +19,7 @@ import {
   vi,
 } from "vitest";
 
-import { domainEvents } from "@/lib/db/schema";
+import { domainEvents, runs, scratchRuns } from "@/lib/db/schema";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -347,6 +347,25 @@ describe("workbench stop — scratch runs", () => {
     );
 
     expect(run.rows[0].status).toBe("Abandoned");
+  });
+
+  it("refuses a stop whose Scratch run already finished", async () => {
+    const { runId } = await seedScratchRun({ hasWorkspace: true });
+
+    await testDatabase.db.transaction(async (tx) => {
+      await tx
+        .update(runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(eq(runs.id, runId));
+      await tx
+        .update(scratchRuns)
+        .set({ dialogStatus: "Done", visibility: "project" })
+        .where(eq(scratchRuns.runId, runId));
+    });
+    await expect(stopWorkbenchRun(runId)).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "run_state_changed", status: "Done" },
+    });
   });
 
   it("stops then archives a live scratch run with a worktree (combined op)", async () => {

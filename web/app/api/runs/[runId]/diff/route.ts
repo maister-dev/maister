@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { workspaces as workspaceTable } from "@/lib/db/schema";
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 
 import { createHash } from "node:crypto";
 
@@ -25,6 +26,11 @@ import {
   prepareDiffSummary,
   type DiffPrepResult,
 } from "@/lib/diff/prepare";
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import {
@@ -92,6 +98,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -379,6 +388,7 @@ async function addressedDiffResponse(
     userId: string;
     signal: AbortSignal;
     includeRaw: boolean;
+    authorizeScratchRead?: () => Promise<unknown>;
   }>,
 ): Promise<NextResponse> {
   const { runId, workspace, scope, priorReviewTipSha, signal } = input;
@@ -452,6 +462,7 @@ async function addressedDiffResponse(
     { kind: "user", userId: input.userId },
     runId,
   );
+  await input.authorizeScratchRead?.();
 
   const body = assembleDiffHttpJson(
     {
@@ -550,11 +561,22 @@ export async function GET(
     const run = await loadRun(db, runId);
 
     if (!run || !run.projectId) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
     if (run.runKind === "scratch") {
-      await requireProjectAction(run.projectId, "readScratchRun");
+      const authorizeScratchRead = (
+        action: "readScratchRun" | "readRepoFiles",
+      ) =>
+        authorizeProjectScratchRun(
+          db as unknown as ExecutionDb,
+          runId,
+          user.id,
+          action,
+          { authMode: "session" },
+        );
+
+      await authorizeScratchRead("readScratchRun");
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
       if (scope === "review") {
@@ -578,6 +600,7 @@ export async function GET(
           userId: user.id,
           signal: req.signal,
           includeRaw,
+          authorizeScratchRead: () => authorizeScratchRead("readRepoFiles"),
         });
       // The scratch agent edits files without committing, so the diff must be
       // base commit → WORKING TREE (committed + uncommitted + untracked), not
@@ -609,6 +632,7 @@ export async function GET(
       });
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+      await authorizeScratchRead("readScratchRun");
 
       const bodyJson = assembleDiffHttpJson(
         {

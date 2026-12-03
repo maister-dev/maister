@@ -31,6 +31,7 @@ import { git, initRepoWithWorktree } from "@/test-support/git-fixture";
 import {
   seedProject,
   seedRun,
+  seedScratchRun,
   seedWorkspace,
 } from "@/test-support/execution-host-seed";
 import { seedActiveUser } from "@/test-support/librarian-seed";
@@ -42,12 +43,17 @@ import {
 let db: Db;
 let database: StartedPostgresTestDb;
 let GET_LOOKUP: typeof import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route").GET;
+let GET_BROWSER_LOOKUP: typeof import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route").GET;
 let POST_RESPONSE: typeof import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route").POST;
 let GET_HITL: typeof import("@/app/api/v1/ext/runs/[runId]/hitl/route").GET;
 let GET_INBOX: typeof import("@/app/api/v1/ext/hitl/route").GET;
 
+const browser = vi.hoisted(() => ({ userId: null as string | null }));
+
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/auth", () => ({ auth: async () => null }));
+vi.mock("@/auth", () => ({
+  auth: async () => (browser.userId ? { user: { id: browser.userId } } : null),
+}));
 
 beforeAll(async () => {
   database = await startMainAndBrainPostgresTestDb({
@@ -56,6 +62,8 @@ beforeAll(async () => {
   db = database.db as Db;
   ({ GET: GET_LOOKUP } =
     await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route"));
+  ({ GET: GET_BROWSER_LOOKUP } =
+    await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route"));
   ({ POST: POST_RESPONSE } =
     await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route"));
   ({ GET: GET_HITL } =
@@ -161,6 +169,110 @@ it("R1-03 resolves a lookup on the exact Run question under live personal-token 
 
   expect([403, 404]).toContain(denied.status);
   expect(await denied.text()).not.toContain("English");
+});
+
+it("gives private Scratch lookup options only to their author through either reader", async () => {
+  const projectId = await seedProject(database.db);
+  const authorId = await seedActiveUser(database.db);
+  const teammateId = await seedActiveUser(database.db);
+
+  await db.insert(projectMembers).values([
+    { projectId, userId: authorId, role: "member" },
+    { projectId, userId: teammateId, role: "member" },
+  ]);
+
+  const { runId } = await seedScratchRun(database.db, {
+    projectId,
+    createdByUserId: authorId,
+    visibility: "private",
+    status: "NeedsInput",
+    dialogStatus: "NeedsInput",
+  });
+  const hitlRequestId = randomUUID();
+  const questionId = "selection";
+  const item = { id: "draft", label: "Private draft option" };
+
+  await db.insert(hitlRequests).values({
+    id: hitlRequestId,
+    runId,
+    stepId: "ask",
+    kind: "form",
+    prompt: "Choose a draft",
+    schema: {
+      structuredAsk: {
+        kind: "structured_ask",
+        version: 1,
+        sections: [
+          {
+            title: "Drafts",
+            questions: [
+              {
+                id: questionId,
+                type: "lookup",
+                label: "Select a draft",
+                required: true,
+                mode: "single",
+                source: { kind: "static", options: [item] },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  async function readAs(userId: string): Promise<[Response, Response]> {
+    const token = await issueToken(
+      {
+        projectId: null,
+        ownerUserId: userId,
+        name: "Scratch lookup reader",
+        tokenKind: "user",
+        scopes: ["hitl:read"],
+      },
+      db,
+    );
+    const path = `runs/${runId}/hitl/${hitlRequestId}/lookup/${questionId}`;
+    const params = {
+      params: Promise.resolve({ runId, hitlRequestId, questionId }),
+    };
+
+    browser.userId = userId;
+
+    try {
+      return await Promise.all([
+        GET_BROWSER_LOOKUP(
+          new NextRequest(`http://localhost/api/${path}`),
+          params,
+        ),
+        GET_LOOKUP(
+          new NextRequest(`http://localhost/api/v1/ext/${path}`, {
+            headers: { authorization: `Bearer ${token.secret}` },
+          }),
+          params,
+        ),
+      ]);
+    } finally {
+      browser.userId = null;
+    }
+  }
+
+  for (const response of await readAs(authorId)) {
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ items: [item], nextCursor: null });
+  }
+  const [browserDenied, tokenDenied] = await readAs(teammateId);
+
+  for (const [response, message] of [
+    [browserDenied, "Lookup question is unavailable"],
+    [tokenDenied, "resource not found"],
+  ] as const) {
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      code: "NOT_FOUND",
+      message,
+    });
+  }
 });
 
 it("R1-03 refuses a real but cross-project task as a lookup answer without claiming the request", async () => {

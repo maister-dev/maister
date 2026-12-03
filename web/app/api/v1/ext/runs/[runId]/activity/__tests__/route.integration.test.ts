@@ -13,6 +13,10 @@ const routeMocks = vi.hoisted(() => ({
 vi.mock("@/lib/brain/knowledge-run-disclosure", () => ({
   assertRunKnowledgeDisclosure: vi.fn(async () => undefined),
 }));
+vi.mock("@/lib/scratch-runs/visibility", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/scratch-runs/visibility")>()),
+  assertScratchRunVisibleForActor: vi.fn(async () => undefined),
+}));
 vi.mock("@/lib/tokens/run-project", () => ({
   runProjectResolver: () => async () => "proj-1",
 }));
@@ -212,6 +216,7 @@ describe("GET /api/v1/ext/runs/[runId]/activity", () => {
         salience: "normal",
         client: { name: "db" },
         recipient: { kind: "token", tokenId: "tok-1" },
+        viewerUserId: null,
       },
     );
     await expect(res.json()).resolves.toEqual({
@@ -335,6 +340,7 @@ describe("GET /api/v1/ext/runs/[runId]/activity", () => {
         salience: "normal",
         client: { name: "db" },
         recipient: { kind: "token", tokenId: "tok-1" },
+        viewerUserId: null,
       },
     );
   });

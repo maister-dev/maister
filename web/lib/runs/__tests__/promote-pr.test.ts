@@ -528,6 +528,8 @@ function seedGithubScratchRun(): string {
     dialogStatus: "Review",
     supervisorSessionId: "sup-1",
     updatedAt: null,
+    createdByUserId: "user-1",
+    visibility: "project",
   });
   dbState.tables.projects.push({
     id: "project-1",

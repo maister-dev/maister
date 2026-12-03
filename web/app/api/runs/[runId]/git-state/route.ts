@@ -7,7 +7,8 @@ import {
   type RouteParams,
 } from "../workbench-lifecycle/route-utils";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { requireActiveSession } from "@/lib/authz";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import {
   gitStateProjectId,
   loadGitState,
@@ -24,9 +25,17 @@ export async function GET(
 
   try {
     const user = await requireActiveSession();
-    const projectId = await gitStateProjectId(runId);
+    const auth = await authorizeProjectScratchRun(
+      (await import("@/lib/db/client")).getDb(),
+      runId,
+      user.id,
+      "recoverRun",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
 
-    await requireProjectAction(projectId, "recoverRun");
+    if (!auth.projectId) {
+      await gitStateProjectId(runId);
+    }
 
     return NextResponse.json(
       await loadGitState({

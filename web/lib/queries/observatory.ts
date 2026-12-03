@@ -18,7 +18,6 @@ import {
   CRASHED_REWORK_CLAIM_DECISION,
   FAILED_REWORK_CLAIM_DECISION,
 } from "@/lib/flows/graph/attempt-decisions";
-
 import { getDb } from "@/lib/db/client";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import * as schema from "@/lib/db/schema";
@@ -40,6 +39,10 @@ import {
 } from "@/lib/queries/autonomous-completion";
 import { isDeliveryRunKind } from "@/lib/observatory/run-kind";
 import { requireRunProjectId } from "@/lib/runs/run-kind-invariants";
+import {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility";
 import {
   buildCoverageMap,
   declaredGatesFromManifests,
@@ -86,6 +89,7 @@ const {
   projects,
   runCostRollups,
   runs,
+  scratchRuns,
 } = schema;
 
 type ArtifactKind = (typeof schema.artifactInstances.$inferSelect)["kind"];
@@ -110,6 +114,8 @@ export interface ObservatoryFilters {
   // resolves against the caller's visible projects — never a raw predicate.
   projectSlug?: string;
   runKind?: ObservatoryRunKind;
+  // VIS-12: global admin sees anonymized aggregates; non-admin filters private scratches.
+  viewer?: { userId: string | null; globalRole: GlobalRole };
 }
 
 export interface ObservatoryProjectSummary {
@@ -490,33 +496,57 @@ export async function getCostSummary(
     nodeCostConditions.push(eq(runs.runKind, filters.runKind));
   }
 
+  const filterPrivateScratches =
+    Boolean(filters.viewer) && filters.viewer!.globalRole !== "admin";
+
+  if (filterPrivateScratches) {
+    const visibleClause = scratchRunVisibleSql(filters.viewer!.userId);
+
+    runCostConditions.push(visibleClause);
+    nodeCostConditions.push(visibleClause);
+  }
+
   const [runRows, nodeRows] = await Promise.all([
-    client
-      .select({
-        projectId: runCostRollups.projectId,
-        flowId: runCostRollups.flowId,
-        runKind: runs.runKind,
-        inputTokens: runCostRollups.inputTokens,
-        outputTokens: runCostRollups.outputTokens,
-        cacheReadTokens: runCostRollups.cacheReadTokens,
-        cacheCreationTokens: runCostRollups.cacheCreationTokens,
-        resumeInputTokens: runCostRollups.resumeInputTokens,
-        resumeOutputTokens: runCostRollups.resumeOutputTokens,
-        resumeCacheReadTokens: runCostRollups.resumeCacheReadTokens,
-        resumeCacheCreationTokens: runCostRollups.resumeCacheCreationTokens,
-        byModel: runCostRollups.byModel,
-        byRunner: runCostRollups.byRunner,
-        flowRefId: flows.flowRefId,
-      })
-      .from(runCostRollups)
-      .innerJoin(runs, eq(runs.id, runCostRollups.runId))
-      .leftJoin(flows, eq(flows.id, runCostRollups.flowId))
-      .where(and(...runCostConditions)),
-    client
-      .select({ nodeId: nodeAttemptCostRollups.nodeId })
-      .from(nodeAttemptCostRollups)
-      .innerJoin(runs, eq(runs.id, nodeAttemptCostRollups.runId))
-      .where(and(...nodeCostConditions)),
+    (() => {
+      const base = client
+        .select({
+          projectId: runCostRollups.projectId,
+          flowId: runCostRollups.flowId,
+          runKind: runs.runKind,
+          inputTokens: runCostRollups.inputTokens,
+          outputTokens: runCostRollups.outputTokens,
+          cacheReadTokens: runCostRollups.cacheReadTokens,
+          cacheCreationTokens: runCostRollups.cacheCreationTokens,
+          resumeInputTokens: runCostRollups.resumeInputTokens,
+          resumeOutputTokens: runCostRollups.resumeOutputTokens,
+          resumeCacheReadTokens: runCostRollups.resumeCacheReadTokens,
+          resumeCacheCreationTokens: runCostRollups.resumeCacheCreationTokens,
+          byModel: runCostRollups.byModel,
+          byRunner: runCostRollups.byRunner,
+          flowRefId: flows.flowRefId,
+        })
+        .from(runCostRollups)
+        .innerJoin(runs, eq(runs.id, runCostRollups.runId))
+        .leftJoin(flows, eq(flows.id, runCostRollups.flowId));
+
+      return (
+        filterPrivateScratches
+          ? base.leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+          : base
+      ).where(and(...runCostConditions));
+    })(),
+    (() => {
+      const base = client
+        .select({ nodeId: nodeAttemptCostRollups.nodeId })
+        .from(nodeAttemptCostRollups)
+        .innerJoin(runs, eq(runs.id, nodeAttemptCostRollups.runId));
+
+      return (
+        filterPrivateScratches
+          ? base.leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+          : base
+      ).where(and(...nodeCostConditions));
+    })(),
   ]);
 
   const projectsWithCost = new Set<string>();
@@ -687,6 +717,11 @@ async function getBudgetSummary(
   if (filters.runKind && filters.runKind !== "all") {
     conditions.push(eq(runs.runKind, filters.runKind));
   }
+  if (filters.viewer && filters.viewer.globalRole !== "admin") {
+    conditions.push(
+      runIdVisibleToViewerSql(domainEvents.runId, filters.viewer.userId),
+    );
+  }
 
   const rows = await client
     .select({
@@ -798,10 +833,14 @@ export async function getPortfolioObservatory(
     "getPortfolioObservatory scope and period resolved",
   );
 
+  const effectiveFilters: ObservatoryFilters = {
+    ...filters,
+    viewer: filters.viewer ?? { userId, globalRole },
+  };
   const readModel = await loadObservatoryRows(
     client,
     visibleProjects,
-    filters,
+    effectiveFilters,
     now,
   );
   const portfolio = buildPortfolio(
@@ -811,8 +850,8 @@ export async function getPortfolioObservatory(
     harnessNeverFiredMin(),
   );
   const [cost, budget, overview, autonomous] = await Promise.all([
-    getCostSummary(client, visibleProjects, filters),
-    getBudgetSummary(client, visibleProjects, filters, now),
+    getCostSummary(client, visibleProjects, effectiveFilters),
+    getBudgetSummary(client, visibleProjects, effectiveFilters, now),
     getObservatoryOverview(client, visibleProjects, {
       since: period.since,
       until: period.until,
@@ -823,6 +862,7 @@ export async function getPortfolioObservatory(
       // a question nobody asked.
       includePlatform: globalRole === "admin" && scoped.length === 0,
       includeBreakdown: false,
+      viewer: effectiveFilters.viewer,
     }),
     getAutonomousCompletionCounts(
       client,
@@ -895,6 +935,7 @@ export async function getProjectObservatory(
       runKind: filters.runKind ?? "all",
       includePlatform: false,
       includeBreakdown: true,
+      viewer: filters.viewer,
     }),
     getAutonomousCompletionCounts(client, [projectId], period, filters.runKind),
   ]);

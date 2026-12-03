@@ -18,6 +18,10 @@ import {
 import { RunSourceUnavailable } from "@/components/runs/run-source-unavailable";
 import { workbenchMaxFileBytes } from "@/lib/instance-config";
 import { getRunDetail } from "@/lib/queries/run";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 import { readBlob, repoRelPathSchema } from "@/lib/worktree";
 
 const log = pino({
@@ -68,7 +72,23 @@ export async function renderRunFilePane({
   );
   const recipient = { kind: "user" as const, userId: user.id };
 
+  async function authorizeScratchRead(): Promise<void> {
+    if (detail?.runKind !== "scratch") return;
+    try {
+      await authorizeProjectScratchRun(
+        getDb(),
+        runId,
+        user.id,
+        "readRepoFiles",
+      );
+    } catch (error) {
+      if (isRunUnavailableError(error)) notFound();
+      throw error;
+    }
+  }
+
   try {
+    await authorizeScratchRead();
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
   } catch (error) {
     if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
@@ -108,6 +128,7 @@ export async function renderRunFilePane({
     path: file,
     maxBytes: workbenchMaxFileBytes(),
   });
+  const viewer = await CodeView({ blob, labels, path: file });
 
   try {
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
@@ -115,13 +136,12 @@ export async function renderRunFilePane({
     if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
     throw error;
   }
+  await authorizeScratchRead();
 
   // Non-empty text gets a copy-to-clipboard header over the viewer (the viewer
   // itself dispatches Markdown -> rich, else -> Shiki source). Binary, empty,
   // too-large, and not-found states have nothing to copy.
   if (blob.kind === "text" && blob.content !== "") {
-    const viewer = await CodeView({ blob, labels, path: file });
-
     return (
       <FilePaneShell
         content={blob.content}
@@ -136,5 +156,5 @@ export async function renderRunFilePane({
     );
   }
 
-  return CodeView({ blob, labels, path: file });
+  return viewer;
 }

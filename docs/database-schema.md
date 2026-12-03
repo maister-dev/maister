@@ -3547,6 +3547,10 @@ agent path drives `Review→Running→…→Review`. Behavior:
   activePromptIntent?,           // nullable private jsonb (migration 0192);
                                  //   version-1 object, at most 4 MiB;
                                  //   transactional dispatch/re-drive (ADR-192)
+  visibility: 'private' | 'project', // (Implemented — ADR-233, 0440) NOT NULL,
+                                 //   default 'private' (backfill 'project')
+  visibilityChangedAt?,          // (Implemented — ADR-233, 0440) timestamptz
+  visibilityChangedBy?,          // (Implemented — ADR-233, 0440) FK -> users.id (ON DELETE SET NULL)
   createdByUserId,               // FK -> users.id
   lastUserMessageAt?,
   lastAgentMessageAt?,
@@ -3582,8 +3586,13 @@ plan-first behavior and is derived from `workMode`: `plan_first` maps to
 `plan-first`; all other work modes map to `off`.
 
 Index: `scratch_runs_project_status_idx` on `(projectId, dialogStatus)` for
-active workspace lists. The primary key on `runId` covers detail joins from
-`runs`.
+active workspace lists. *(Implemented — ADR-233, migration `0440`)* Partial index
+`scratch_runs_project_visibility_owner_idx` on `(projectId, visibility,
+createdByUserId)` WHERE `project_id IS NOT NULL` supports visibility-filtered
+rails/lists, alongside `scratch_runs_visibility_check` (`CHECK (visibility IN
+('private', 'project'))`) and `scratch_runs_linked_task_visibility_check`
+(`CHECK (linked_task_id IS NULL OR visibility = 'project')`). The primary key on
+`runId` covers detail joins from `runs`.
 
 Migration `0192_scratch_prompt_intent` adds `active_prompt_intent` without
 backfilling existing rows. `scratch_runs_prompt_intent_shape_check` accepts NULL
@@ -5599,6 +5608,7 @@ Created via Drizzle:
 | `librarian_messages` | `librarian_messages_segment_seq_idx` | `(segmentId, seq)` | **(Implemented, migration 0410)** IDX-10 segment message retrieval. |
 | `librarian_turns` | `librarian_turns_segment_knowledge_idx` | `(segmentId)` PARTIAL WHERE `knowledge_access IS NOT NULL` | **(Implemented, migration 0410)** IDX-11 segment knowledge-turn retrieval. |
 | `scratch_runs`              | `scratch_runs_project_status_idx`                | `(projectId, dialogStatus)`                                                          | Project scratch workspace lists.                                                                                                                                                 |
+| `scratch_runs`              | `scratch_runs_project_visibility_owner_idx`      | `(projectId, visibility, createdByUserId)` PARTIAL WHERE `project_id IS NOT NULL`    | **(Implemented — ADR-233, migration 0440)** Visibility-filtered project scratch rails, lists, and attention queries.                                                                 |
 | `scratch_attachments`       | `scratch_attachments_run_idx`                    | `(runId)`                                                                            | Run-level attachment lookup.                                                                                                                                                     |
 | `scratch_attachments`       | `scratch_attachments_message_idx`                | `(messageId)`                                                                        | Message attachment lookup.                                                                                                                                                       |
 | `node_attempts`             | `node_attempts_run_step_attempt_uq`              | `(runId, nodeId, attempt)` UNIQUE                                                    | **(ADR-027)** Append-only one row per (run, node, attempt)                                                                                                                       |
@@ -5654,6 +5664,7 @@ Created via Drizzle:
 | `runs`                      | `runs_project_status_kind_idx`                   | `(projectId, status, runKind)`                                                       | Active workspace queries across Flow and scratch runs.                                                                                                                           |
 | `runs`                      | `runs_kind_task_idx`                             | `(runKind, taskId)`                                                                  | Board/latest-attempt lookups that explicitly exclude scratch runs.                                                                                                               |
 | `scratch_runs`              | `scratch_runs_project_status_idx`                | `(projectId, dialogStatus)`                                                          | Project scratch workspace lists.                                                                                                                                                 |
+| `scratch_runs`              | `scratch_runs_project_visibility_owner_idx`      | `(projectId, visibility, createdByUserId)` PARTIAL WHERE `project_id IS NOT NULL`    | **(Implemented — ADR-233, migration 0440)** Visibility-filtered project scratch rails, lists, and attention queries.                                                                 |
 | `scratch_attachments`       | `scratch_attachments_run_idx`                    | `(runId)`                                                                            | Run-level attachment lookup.                                                                                                                                                     |
 | `scratch_attachments`       | `scratch_attachments_message_idx`                | `(messageId)`                                                                        | Message attachment lookup.                                                                                                                                                       |
 | `node_attempts`             | `node_attempts_run_step_attempt_uq`              | `(runId, nodeId, attempt)` UNIQUE                                                    | **(ADR-027)** Append-only one row per (run, node, attempt)                                                                                                                       |
@@ -6292,3 +6303,17 @@ CHECK expressions use `IS TRUE` for required combinations so SQL nulls cannot sa
 **R1-04.** The upgrade must preserve every historic row's former schema, answer and ownership values and reject inconsistent new provenance and cross-owner anchors.
 
 Use the staged PostgreSQL migration harness on populated predecessor data. Check legacy pending, accepted and delivered rows, fresh DB install, repeated migrator invocation, actual named constraints, and an empty second Drizzle generate. Every migration ships as schema, SQL, journal and snapshot. Keep pre-upgrade readers active only while no tagged data has been admitted. Deploy additive schema first, upgrade all serving readers/writers, then admit v1 declarations and exact personal grants. Roll back to a compatible reader once v1 rows exist. Never delete accepted questions to roll back; the native recovery worker reconciles pending delivery.
+
+## Scratch run visibility persistence (`0440` Implemented — ADR-233)
+
+- `0440_scratch_run_visibility` **(Implemented — [ADR-233](decisions/adr-233.md))**:
+  adds `scratch_runs.visibility` (`text NOT NULL DEFAULT 'private'`, backfilling
+  pre-existing rows to `'project'` before setting `DEFAULT 'private'` and `NOT NULL`),
+  nullable `visibility_changed_at` (`timestamptz`), and nullable
+  `visibility_changed_by` (`text` FK `users.id ON DELETE SET NULL`). Enforces
+  `scratch_runs_visibility_check` (`CHECK (visibility IN ('private', 'project'))`),
+  `scratch_runs_linked_task_visibility_check` (`CHECK (linked_task_id IS NULL OR visibility = 'project')`),
+  and partial index `scratch_runs_project_visibility_owner_idx` on
+  `(project_id, visibility, created_by_user_id) WHERE project_id IS NOT NULL`.
+
+Apply `0440` using the [non-rolling Web cutover and rollback procedure](deployment.md#16-scratch-conversation-visibility-adr-233).

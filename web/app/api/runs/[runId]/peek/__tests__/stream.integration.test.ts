@@ -1135,3 +1135,138 @@ it("shared contextUsageOnly SQL predicate handles malformed JSONB and SQL NULL p
     })),
   );
 });
+
+it("project-scoped scratch run revokes immediately (< 2.5s) on transcript hint after project -> private", async () => {
+  const authorId = randomUUID();
+  const scratchId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
+    [authorId, `${authorId}@test.invalid`],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,user_id,project_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), authorId, projectId],
+  );
+  await database.pool.query(
+    `INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,created_by_user_id)
+     VALUES ($1,$2,'scratch','Running','scratch','manual',$3)`,
+    [scratchId, projectId, authorId],
+  );
+  await database.pool.query(
+    `INSERT INTO scratch_runs(run_id,project_id,name,initial_prompt,base_branch,base_commit,dialog_status,created_by_user_id,visibility)
+     VALUES ($1,$2,'Shared Scratch','Prompt','main','abc123','Running',$3,'project')`,
+    [scratchId, projectId, authorId],
+  );
+
+  // Connect as teammate (userId), NOT authorId.
+  const response = await streamGet(
+    new NextRequest(`http://localhost/api/runs/${scratchId}/peek/stream`),
+    { params: Promise.resolve({ runId: scratchId }) },
+  );
+
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+
+  try {
+    expect(await frame(reader)).toEqual({
+      type: "peek.ready",
+      anchorRunId: scratchId,
+      selectedRunId: null,
+      selectionState: "none",
+    });
+
+    // Immediately hide scratch (well inside 2,500 ms) and emit a transcript hint.
+    await database.pool.query(
+      "UPDATE scratch_runs SET visibility = 'private' WHERE run_id = $1",
+      [scratchId],
+    );
+    await database.pool.query(
+      "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,1,'assistant','secret message after hide')",
+      [randomUUID(), scratchId],
+    );
+
+    const nextFrame = await Promise.race([
+      frame(reader),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("Timed out waiting for immediate revocation")),
+          2_000,
+        ),
+      ),
+    ]);
+
+    expect(nextFrame).toEqual({
+      type: "peek.resync",
+      reason: "transport",
+    });
+    expect((await reader.read()).done).toBe(true);
+  } finally {
+    await reader.cancel();
+  }
+});
+
+it("project-scoped scratch run revokes on idle recheck after project -> private with zero hints", async () => {
+  const authorId = randomUUID();
+  const scratchId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
+    [authorId, `${authorId}@test.invalid`],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,user_id,project_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), authorId, projectId],
+  );
+  await database.pool.query(
+    `INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,created_by_user_id)
+     VALUES ($1,$2,'scratch','Running','scratch','manual',$3)`,
+    [scratchId, projectId, authorId],
+  );
+  await database.pool.query(
+    `INSERT INTO scratch_runs(run_id,project_id,name,initial_prompt,base_branch,base_commit,dialog_status,created_by_user_id,visibility)
+     VALUES ($1,$2,'Idle Scratch','Prompt','main','abc123','Running',$3,'project')`,
+    [scratchId, projectId, authorId],
+  );
+
+  const response = await streamGet(
+    new NextRequest(`http://localhost/api/runs/${scratchId}/peek/stream`),
+    { params: Promise.resolve({ runId: scratchId }) },
+  );
+
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+
+  try {
+    expect(await frame(reader)).toEqual({
+      type: "peek.ready",
+      anchorRunId: scratchId,
+      selectedRunId: null,
+      selectionState: "none",
+    });
+
+    // Hide scratch with ZERO DB hints (idle connection).
+    await database.pool.query(
+      "UPDATE scratch_runs SET visibility = 'private' WHERE run_id = $1",
+      [scratchId],
+    );
+
+    const nextFrame = await Promise.race([
+      frame(reader),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("Timed out waiting for idle auth recheck")),
+          5_000,
+        ),
+      ),
+    ]);
+
+    expect(nextFrame).toEqual({
+      type: "peek.resync",
+      reason: "transport",
+    });
+    expect((await reader.read()).done).toBe(true);
+  } finally {
+    await reader.cancel();
+  }
+});

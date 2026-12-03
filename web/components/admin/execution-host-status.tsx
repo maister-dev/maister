@@ -20,6 +20,7 @@ import Link from "next/link";
 import clsx from "clsx";
 
 import { CursorPager } from "@/components/navigation/cursor-pager";
+import { ExecutionHostActiveSlots } from "@/components/admin/execution-host-active-slots";
 import {
   formatDuration,
   formatInstant,
@@ -846,6 +847,19 @@ export async function ExecutionHostStatus({
         hosts={status.hosts}
         selectedHost={status.selectedHost}
       />
+
+      {status.activeSlots ? (
+        <Panel
+          subtitle={t("activeSlots.subtitle")}
+          title={t("activeSlots.title")}
+        >
+          {isPanelUnavailable(status.activeSlots) ? (
+            <PanelUnavailable t={t} />
+          ) : (
+            <ExecutionHostActiveSlots slots={status.activeSlots} />
+          )}
+        </Panel>
+      ) : null}
 
       {lag === null ? (
         <Panel subtitle={t("streams.subtitle")} title={t("streams.title")}>

@@ -8,6 +8,7 @@ import {
   attachProductTaskMaterial,
   productTaskMaterialSchema,
 } from "@/lib/product-workspace/task-material";
+import { SCRATCH_SHARE_CONFIRMATION_REQUIRED } from "@/lib/scratch-runs/visibility-contract";
 
 const log = pino({
   name: "product-task-material-http",
@@ -84,7 +85,8 @@ export async function POST(
         code,
         message: "Task material unavailable",
         ...(reason === "discussion_selection_changed" ||
-        reason === "run_write_busy"
+        reason === "run_write_busy" ||
+        reason === SCRATCH_SHARE_CONFIRMATION_REQUIRED
           ? { reason }
           : {}),
       },

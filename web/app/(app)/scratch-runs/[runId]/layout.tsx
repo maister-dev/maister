@@ -1,16 +1,21 @@
+import type { Db } from "@/lib/execution-host/db";
 import type { ReactElement, ReactNode } from "react";
 
 import { eq } from "drizzle-orm";
+import { LinkIcon } from "@heroicons/react/24/outline";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { scratchRuns } from "@/lib/db/schema";
-import { readPinnedProductArtifact } from "@/lib/product-workspace/artifact-read";
+import {
+  listProductArtifactLinks,
+  readPinnedProductArtifact,
+  type ProductArtifactLink,
+} from "@/lib/product-workspace/artifact-read";
 import { ScratchResultWorkspace } from "@/components/product-workspace/scratch-result-workspace";
 import { loadProductTaskHandoff } from "@/lib/product-workspace/task-material";
-import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { LiveRunInspector } from "@/components/runs/live-run-inspector";
@@ -23,17 +28,24 @@ import { RunOutcome } from "@/components/runs/run-outcome";
 import { RunShell, type RunShellLabels } from "@/components/runs/run-shell";
 import { RunStreamProvider } from "@/components/runs/run-stream-provider";
 import { ScratchInspectorActions } from "@/components/scratch/scratch-inspector-actions";
+import { ScratchLinkTaskDialog } from "@/components/scratch/scratch-link-task-dialog";
+import { ScratchVisibilityControl } from "@/components/scratch/scratch-visibility-control";
+import { StatusChip } from "@/components/ui/status-chip";
 import FileTree, {
   type FileTreeLabels,
 } from "@/components/workbench/file-tree";
 import RunDiff, { type RunDiffLabels } from "@/components/workbench/run-diff";
 import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
 import { type WorkbenchTabsLabels } from "@/components/workbench/workbench-tabs";
-import { getProjectRole, getSessionUser } from "@/lib/authz";
+import { getSessionUser } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { worktreesRoot } from "@/lib/instance-config";
 import { formatRunWorktreePath } from "@/lib/project-path-display";
 import { getRunCostSummary, getRunDetail } from "@/lib/queries/run";
+import {
+  assertRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { getRunChangeSummary } from "@/lib/runs/change-summary";
 import { buildCostSummaryFacts } from "@/lib/runs/cost-summary-facts";
 import { formatRunDuration } from "@/lib/runs/live-inspector";
@@ -41,6 +53,10 @@ import {
   buildScratchSessionFlowSummary,
   getScratchSessionSummary,
 } from "@/lib/scratch-runs/session-summary";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 
 type LayoutProps = {
   children: ReactNode;
@@ -74,21 +90,40 @@ export default async function ScratchRunDetailLayout({
 
   if (!user) redirect("/login");
 
+  const authorizeRead = async () => {
+    try {
+      return await authorizeProjectScratchRun(
+        getDb() as unknown as Db,
+        runId,
+        user.id,
+        "readScratchRun",
+      );
+    } catch (err) {
+      if (
+        isRunUnavailableError(err) ||
+        (isMaisterError(err) && err.code === "UNAUTHORIZED")
+      ) {
+        notFound();
+      }
+      throw err;
+    }
+  };
+  const auth = await authorizeRead();
+
+  const { visibility, linkedTaskId, isOwn } = auth;
+  const role = auth.access?.role;
+
+  if (!role || visibility === null) notFound();
+  const canAct = role === "owner" || role === "admin" || role === "member";
+
   const detail = await getRunDetail(runId);
 
   if (!detail || detail.runKind !== "scratch") notFound();
 
-  const role =
-    user.role === "admin"
-      ? "owner"
-      : await getProjectRole(user.id, detail.projectId);
-
-  // Hide existence from non-members (mirrors the run detail page).
-  if (!role) notFound();
-
-  const [t, tWorkbench, locale] = await Promise.all([
+  const [t, tWorkbench, tScratch, locale] = await Promise.all([
     getTranslations("run"),
     getTranslations("workbench"),
+    getTranslations("scratch"),
     getLocale(),
   ]);
   const costSummary = await getRunCostSummary(detail.runId);
@@ -124,18 +159,27 @@ export default async function ScratchRunDetailLayout({
     productPresentation && detail.projectId
       ? await loadProductTaskHandoff(detail.projectSlug, detail.runId)
       : undefined;
-  const [followup] = productPresentation
-    ? await getDb()
-        .select({ source: scratchRuns.productSource })
-        .from(scratchRuns)
-        .where(eq(scratchRuns.runId, detail.runId))
-    : [];
-  const basedOn = followup?.source
-    ? await readPinnedProductArtifact(
+  const [followup] = await getDb()
+    .select({ source: scratchRuns.productSource })
+    .from(scratchRuns)
+    .where(eq(scratchRuns.runId, detail.runId));
+  let basedOn: ProductArtifactLink | null = null;
+
+  if (productPresentation && followup?.source) {
+    try {
+      basedOn = await readPinnedProductArtifact(
         followup.source.runId,
         followup.source.revisionId,
-      )
-    : null;
+      );
+    } catch (err) {
+      if (
+        !isRunUnavailableError(err) &&
+        (!isMaisterError(err) || err.code !== "UNAUTHORIZED")
+      ) {
+        throw err;
+      }
+    }
+  }
   const runnerLabel =
     productPresentation && productRunner
       ? [productRunner.id, productRunner.model, session?.reasoningEffort]
@@ -259,6 +303,20 @@ export default async function ScratchRunDetailLayout({
   const promoteTargetBranch = targetBranch;
   const shellSubtitle = `${t("eyebrow")} / ${detail.projectSlug}`;
 
+  if (followup?.source) {
+    try {
+      await assertRunKnowledgeDisclosure(
+        getDb(),
+        { kind: "user", userId: user.id },
+        runId,
+      );
+    } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) notFound();
+      throw error;
+    }
+  }
+  await authorizeRead();
+
   return (
     <RunStreamProvider runId={detail.runId} runStatus={detail.status}>
       <RunShell
@@ -303,6 +361,28 @@ export default async function ScratchRunDetailLayout({
             summary={t("scratchOutcome")}
           />
         }
+        policyBadge={
+          <div className="flex flex-wrap items-center gap-2">
+            <ScratchVisibilityControl
+              canChange={isOwn && canAct}
+              linkedTaskId={linkedTaskId}
+              runId={detail.runId}
+              visibility={visibility}
+            />
+            {linkedTaskId ? (
+              <StatusChip casing="normal" size="md" tone="muted">
+                <LinkIcon aria-hidden="true" className="size-4" />
+                {tScratch("linkTask.linkedBadge")}
+              </StatusChip>
+            ) : canAct ? (
+              <ScratchLinkTaskDialog
+                projectSlug={detail.projectSlug}
+                runId={detail.runId}
+                visibility={visibility}
+              />
+            ) : null}
+          </div>
+        }
         projectHref={`${productPresentation ? "/product" : ""}/projects/${detail.projectSlug}`}
         projectLabel={
           productText ? productText("projectWork") : t("backToBoard")
@@ -314,8 +394,12 @@ export default async function ScratchRunDetailLayout({
       >
         <div className="grid min-w-0 max-w-full gap-5">
           <ScratchResultWorkspace
-            canAct={role === "owner" || role === "admin" || role === "member"}
-            handoff={handoff}
+            canAct={canAct}
+            handoff={
+              handoff
+                ? { ...handoff, scratchVisibility: visibility }
+                : undefined
+            }
             links={artifactLinks}
             productPresentation={productPresentation}
             runId={detail.runId}

@@ -34,6 +34,7 @@ import { humanActivityEventPredicate } from "@/lib/queries/human-activity";
 import { getDb } from "@/lib/db/client";
 import { visibleProjectPredicate } from "@/lib/queries/visible-projects";
 import { openRelationBlockerEdges } from "@/lib/social/relations";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "queries-updates",
@@ -95,6 +96,7 @@ export async function getUpdatesCountWithExpiry(
       WHERE domain_events.occurred_at > (SELECT since FROM cutoff)
         AND domain_events.kind = ANY(${sql.param(ATTENTION_EVENT_KINDS)}::text[])
         AND ${humanActivityEventPredicate()}
+        AND ${runIdVisibleToViewerSql(sql`domain_events.run_id`, userId)}
       GROUP BY domain_events.task_id
     )
     SELECT (SELECT count(*) FROM unread WHERE event_kind <> 'clarification_requested')

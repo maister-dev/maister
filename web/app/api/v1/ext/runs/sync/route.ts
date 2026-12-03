@@ -6,7 +6,11 @@ import { z } from "zod";
 
 import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { getDb } from "@/lib/db/client";
-import { socialActorForToken } from "@/lib/tokens/verify";
+import {
+  assertScratchRunVisibleForActor,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
+import { actorUserIdForToken, socialActorForToken } from "@/lib/tokens/verify";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { isLaunchedLineageRun } from "@/lib/evaluations/membership";
@@ -118,6 +122,24 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           { status: 404 },
         );
       }
+
+      try {
+        await assertScratchRunVisibleForActor(
+          db,
+          body.runId,
+          actorUserIdForToken(ctx.actor),
+        );
+      } catch (err) {
+        if (isMaisterError(err) && isRunUnavailableError(err)) {
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: 404 },
+          );
+        }
+
+        throw err;
+      }
+
       const [workspace] = await db
         .select({ removedAt: workspaces.removedAt })
         .from(workspaces)

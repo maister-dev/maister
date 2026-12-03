@@ -169,6 +169,8 @@ function seedScratchRun(
       dialogStatus: overrides.dialogStatus ?? "Review",
       supervisorSessionId: null,
       updatedAt: null,
+      createdByUserId: "user-1",
+      visibility: "project",
     });
   }
   dbState.tables.workspaces.push({
@@ -272,21 +274,31 @@ describe("POST /api/runs/[runId]/promote", () => {
     const runId = seedScratchRun({ runKind: "flow" });
     const authorize = vi.mocked(requireProjectAction);
     const allow = authorize.getMockImplementation();
-    if (!allow) throw new Error("Project authorization fixture was not configured");
 
-    await authorize.withImplementation(async (...args) => {
-      if (args[1] === "readRepoFiles")
-        throw new MaisterError("UNAUTHORIZED", "Repository files are restricted");
-      return allow(...args);
-    }, async () => {
-      const response = await invokePost(runId, {
-        reviewedSource: {
-          head: "a".repeat(40),
-          fingerprint: `sha256:${"b".repeat(64)}`,
-        },
-      });
-      expect(response.status).toBe(403);
-    });
+    if (!allow)
+      throw new Error("Project authorization fixture was not configured");
+
+    await authorize.withImplementation(
+      async (...args) => {
+        if (args[1] === "readRepoFiles")
+          throw new MaisterError(
+            "UNAUTHORIZED",
+            "Repository files are restricted",
+          );
+
+        return allow(...args);
+      },
+      async () => {
+        const response = await invokePost(runId, {
+          reviewedSource: {
+            head: "a".repeat(40),
+            fingerprint: `sha256:${"b".repeat(64)}`,
+          },
+        });
+
+        expect(response.status).toBe(403);
+      },
+    );
     expect(authorize).toHaveBeenLastCalledWith("project-1", "readRepoFiles");
     expect(promoteLocalMerge).not.toHaveBeenCalled();
     expect(dbState.tables.runs[0]?.status).toBe("Review");

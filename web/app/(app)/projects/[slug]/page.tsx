@@ -87,7 +87,7 @@ import { getPlatformStatus } from "@/lib/execution-host";
 import { listTokenAudit, TOKEN_AUDIT_PAGE_SIZE } from "@/lib/tokens/audit-list";
 import { listTokens } from "@/lib/tokens/list";
 import { getProjectSpaceOriginContext } from "@/lib/spaces/overview";
-import { listBranches } from "@/lib/worktree";
+import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 
 const VALID_TABS: readonly ProjectTab[] = [
   "board",
@@ -301,7 +301,7 @@ export default async function ProjectBoardPage({
 
   const [pageData, { boardCount, panel }, projectDecisions, spaceOrigin] =
     await Promise.all([
-      getProjectPageData(project),
+      getProjectPageData(project, user.id),
       tab === "board"
         ? loadBoardPanel(project.id, user.id)
         : getBoardTaskCount(project.id).then((boardCount) => ({
@@ -341,9 +341,12 @@ export default async function ProjectBoardPage({
   // <select> has a matching value.
   const repoBranches =
     tab === "repo"
-      ? await listBranches(project.repoPath, { includeRemotes: true }).catch(
-          () => [project.mainBranch],
-        )
+      ? await listVisibleProjectBranches({
+          db: getDb(),
+          projectId: project.id,
+          repoPath: project.repoPath,
+          viewerUserId: user.id,
+        }).catch(() => [project.mainBranch])
       : [];
   const requestedRef = one(rawRef);
   const currentRef =

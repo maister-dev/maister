@@ -6,6 +6,7 @@ import type { RunOutcomeBucket } from "@/lib/runs/outcome-bucket";
 import type { SQL } from "drizzle-orm";
 
 import { sql } from "drizzle-orm";
+import pino from "pino";
 
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { getDb } from "@/lib/db/client";
@@ -20,6 +21,12 @@ import {
 } from "@/lib/runs/outcome-bucket";
 import { dateStart, nextDateStart } from "@/lib/utc-day";
 import { parsePageParam } from "@/lib/numbered-page";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+
+const log = pino({
+  name: "queries-runs-list",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export const RUNS_LIST_STATUSES = [
   "Pending",
@@ -255,7 +262,10 @@ function buildRunPredicates(
   user: RunsListUser,
   filters: RunsListFilters,
 ): SQL[] {
-  const predicates: SQL[] = [visibleProjectsPredicate(user)];
+  const predicates: SQL[] = [
+    visibleProjectsPredicate(user),
+    scratchRunVisibleSql(user.id, { runs: "r", scratchRuns: "sr" }),
+  ];
 
   if (filters.projectSlug) {
     predicates.push(sql`p.slug = ${filters.projectSlug}`);
@@ -360,6 +370,7 @@ function runsListQuery(args: {
       , cutover.failed_at AS cutover_failed_at
     FROM runs r
     INNER JOIN projects p ON p.id = r.project_id
+    LEFT JOIN scratch_runs sr ON sr.run_id = r.id
     LEFT JOIN tasks t ON t.id = r.task_id
     LEFT JOIN flows f ON f.id = r.flow_id
     ${latestWorkspaceLateralSql("r")}
@@ -398,6 +409,7 @@ function runsListCountQuery(args: {
     SELECT count(*) AS total_count
     FROM runs r
     INNER JOIN projects p ON p.id = r.project_id
+    LEFT JOIN scratch_runs sr ON sr.run_id = r.id
     ${args.filters.bucket ? latestWorkspaceLateralSql("r") : sql``}
     LEFT JOIN LATERAL (
       SELECT s.id
@@ -571,6 +583,15 @@ export async function listRunsPage(args: {
     runsListQuery({ filters, pageSize, user: args.user }),
   );
   const rawRows = (runsResult.rows ?? []) as RawRunsListRow[];
+
+  log.debug(
+    {
+      surface: "runs_list",
+      viewerId: args.user.id,
+      returnedCount: rawRows.length,
+    },
+    "runs list filtered",
+  );
 
   return {
     filters,

@@ -76,7 +76,7 @@ async function hasGovernedPeekRun(runIds: readonly string[]): Promise<boolean> {
   if (runIds.length === 0) return false;
   const rows = await getDb()
     .select({
-      isGoverned: sql<boolean>`COALESCE(${runs.companyId} IS NOT NULL OR ${runDisclosureGovernedSql({ id: runs.id, knowledgeAccess: runs.knowledgeAccess, resultContract: runs.resultContract })}, false)`,
+      isGoverned: sql<boolean>`COALESCE(${runs.companyId} IS NOT NULL OR ${runs.runKind} = 'scratch' OR ${runDisclosureGovernedSql({ id: runs.id, knowledgeAccess: runs.knowledgeAccess, resultContract: runs.resultContract })}, false)`,
     })
     .from(runs)
     .where(inArray(runs.id, [...runIds]));
@@ -131,6 +131,7 @@ export async function GET(
     let activePathIds: string[] = initialPath ?? [anchor];
     let governedScope =
       anchorAccess.run.companyId !== null ||
+      anchorAccess.run.runKind === "scratch" ||
       (await hasGovernedPeekRun(activePathIds));
     let lastAuthCheckedAt = Date.now();
     let hintsProcessed = 0;
@@ -141,12 +142,14 @@ export async function GET(
     let lost = false;
     const pending = new Map<string, PeekHint>();
     let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let idleAuthTimer: ReturnType<typeof setInterval> | null = null;
     let release: (() => Promise<void>) | null = null;
     const cleanup = async (): Promise<void> => {
       if (closed) return;
       closed = true;
       pending.clear();
       if (heartbeat) clearInterval(heartbeat);
+      if (idleAuthTimer) clearInterval(idleAuthTimer);
       request.signal.removeEventListener("abort", abort);
       const owned = release;
 
@@ -232,6 +235,7 @@ export async function GET(
         activePathIds = [anchor];
         governedScope =
           anchorAccess.run.companyId !== null ||
+          anchorAccess.run.runKind === "scratch" ||
           (await hasGovernedPeekRun(activePathIds));
       } else {
         activePathIds = nextPath;
@@ -347,6 +351,29 @@ export async function GET(
         working = false;
       }
     };
+    const runIdleAuthRecheck = async (): Promise<void> => {
+      if (closed || !controller || !governedScope || working) return;
+      if (Date.now() - lastAuthCheckedAt < AUTH_RECHECK_INTERVAL_MS) return;
+      working = true;
+      try {
+        await recheckAccess();
+      } catch (error) {
+        log.warn(
+          {
+            anchorRunId: anchor,
+            code: isMaisterError(error) ? error.code : "CRASH",
+          },
+          "peek stream idle authorization recheck failed",
+        );
+        send({ type: "peek.resync", reason: "transport" });
+        finish();
+      } finally {
+        working = false;
+        if (!closed && pending.size > 0) {
+          void drain();
+        }
+      }
+    };
 
     release = await subscribePeekChanges(
       (hint) => {
@@ -399,6 +426,9 @@ export async function GET(
             finish();
           }
         }, 15000);
+        idleAuthTimer = setInterval(() => {
+          void runIdleAuthRecheck();
+        }, 500);
         void drain();
       },
       async cancel() {

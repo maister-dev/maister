@@ -839,6 +839,7 @@
   `.ai-factory/plans/claude-peaceful-lamport-84s9c3.md`,
   `docs/system-analytics/m51-traceability.md`,
   `docs/system-analytics/librarian-traceability.md`)
+  [ADR-233](../docs/decisions/adr-233.md) extends the attention and Product read models with per-conversation Scratch visibility.
 
 ## Completed
 

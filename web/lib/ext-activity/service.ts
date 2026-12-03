@@ -48,9 +48,20 @@ import {
   getWholeRunTranscriptMessages,
   projectRunTranscript,
 } from "@/lib/runs/run-transcript-projector";
+import {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility";
 
-const { domainEvents, nodeAttempts, projects, runMessages, runs, tasks } =
-  schema;
+const {
+  domainEvents,
+  nodeAttempts,
+  projects,
+  runMessages,
+  runs,
+  scratchRuns,
+  tasks,
+} = schema;
 
 const PULSE_PAGE_SIZE = 100;
 const ACTIVE_PULSE_RUN_STATUSES = [
@@ -91,6 +102,7 @@ async function loadRunRow(
   projectId: string,
   runId: string,
   client: DbClient,
+  viewerUserId: string | null = null,
 ): Promise<RunRow | null> {
   const rows = await client
     .select({
@@ -109,7 +121,14 @@ async function loadRunRow(
     .from(runs)
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .leftJoin(tasks, eq(tasks.id, runs.taskId))
-    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)))
+    .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+    .where(
+      and(
+        eq(runs.id, runId),
+        eq(runs.projectId, projectId),
+        scratchRunVisibleSql(viewerUserId),
+      ),
+    )
     .limit(1);
 
   const row = rows[0];
@@ -136,6 +155,7 @@ async function loadRunRow(
 async function loadActiveRunRows(
   projectId: string,
   client: DbClient,
+  viewerUserId: string | null = null,
 ): Promise<RunRow[]> {
   const rows = await client
     .select({
@@ -154,10 +174,12 @@ async function loadActiveRunRows(
     .from(runs)
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .leftJoin(tasks, eq(tasks.id, runs.taskId))
+    .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
     .where(
       and(
         eq(runs.projectId, projectId),
         inArray(runs.status, [...ACTIVE_PULSE_RUN_STATUSES]),
+        scratchRunVisibleSql(viewerUserId),
       ),
     )
     .orderBy(asc(runs.startedAt), asc(runs.id));
@@ -371,10 +393,12 @@ export async function getActivityPulse(
     now?: Date;
     client?: DbClient;
     recipient?: KnowledgeRecipient;
+    viewerUserId?: string | null;
   },
 ): Promise<ActivityPulseResponse> {
   const client = input.client ?? db();
   const now = input.now ?? new Date();
+  const viewerUserId = input.viewerUserId ?? null;
   // `needsYou` is a required input to buildRunSnapshot below, so it cannot move
   // past the snapshot loop — but it has no dependency on `promotable`, so the
   // two synthesized blocks are fetched as one wave rather than in series.
@@ -382,6 +406,9 @@ export async function getActivityPulse(
     listProjectNeedsYou(projectId, {
       db: client,
       ...(input.recipient ? { recipient: input.recipient } : {}),
+      ...(input.viewerUserId !== undefined
+        ? { viewerUserId: input.viewerUserId }
+        : {}),
     }),
     listProjectPromotable(projectId, { db: client }),
     listMentionCandidateAgents(client, projectId),
@@ -390,6 +417,10 @@ export async function getActivityPulse(
   const pulseKindPredicate = notInArray(domainEvents.kind, [
     ...NON_ATTENTION_EVENT_KINDS,
   ]);
+  const visibilityPredicate = runIdVisibleToViewerSql(
+    domainEvents.runId,
+    viewerUserId,
+  );
   const maxIdRows = await client
     .select({ id: domainEvents.id })
     .from(domainEvents)
@@ -398,6 +429,7 @@ export async function getActivityPulse(
         eq(domainEvents.projectId, projectId),
         committedHorizon,
         pulseKindPredicate,
+        visibilityPredicate,
       ),
     )
     .orderBy(desc(domainEvents.id))
@@ -423,6 +455,7 @@ export async function getActivityPulse(
               sql`${domainEvents.id} > ${input.since.toString()}::bigint`,
               committedHorizon,
               pulseKindPredicate,
+              visibilityPredicate,
             ),
           )
           .orderBy(asc(domainEvents.id))
@@ -450,7 +483,7 @@ export async function getActivityPulse(
       : happenedMapped.length > 0
         ? BigInt(happenedMapped[happenedMapped.length - 1].id)
         : input.since;
-  const activeRuns = await loadActiveRunRows(projectId, client);
+  const activeRuns = await loadActiveRunRows(projectId, client, viewerUserId);
   const snapshots = await Promise.all(
     activeRuns.map((run) =>
       buildRunSnapshot(run, needsYou, input.salience, now, client).then(
@@ -500,6 +533,7 @@ export async function getRunActivityResponse(
     now?: Date;
     client?: DbClient;
     recipient?: KnowledgeRecipient;
+    viewerUserId?: string | null;
   },
 ): Promise<{
   items: RunActivityItem[];
@@ -508,7 +542,8 @@ export async function getRunActivityResponse(
   now: ActivityRunSnapshot;
 } | null> {
   const client = input.client ?? db();
-  const run = await loadRunRow(projectId, runId, client);
+  const viewerUserId = input.viewerUserId ?? null;
+  const run = await loadRunRow(projectId, runId, client, viewerUserId);
 
   if (!run) return null;
 
@@ -516,6 +551,9 @@ export async function getRunActivityResponse(
   const needsYou = await listProjectNeedsYou(projectId, {
     db: client,
     ...(input.recipient ? { recipient: input.recipient } : {}),
+    ...(input.viewerUserId !== undefined
+      ? { viewerUserId: input.viewerUserId }
+      : {}),
   });
   const { snapshot, items } = await buildRunSnapshot(
     run,

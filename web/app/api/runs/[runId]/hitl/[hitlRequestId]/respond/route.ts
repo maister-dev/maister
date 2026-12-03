@@ -5,6 +5,8 @@ import { after, NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
@@ -15,6 +17,7 @@ import { publicHitlRespondError } from "@/lib/hitl-response-error";
 import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { structuredAskDeclaration } from "@/lib/structured-ask";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { respondToHitl } from "@/lib/services/hitl";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
@@ -55,6 +58,16 @@ function errorResponse(
   err: unknown,
   ctx: { runId: string; hitlRequestId: string },
 ): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) {
+    log.warn(
+      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      "respond error",
+    );
+
+    return unavailable;
+  }
   if (isMaisterError(err)) {
     const status =
       err.details?.reason === "json_body_too_large"
@@ -136,16 +149,29 @@ export async function POST(
     const [owner] = await db
       .select({
         schema: hitlRequests.schema,
+        runKind: runs.runKind,
         projectId: runs.projectId,
         companyId: runs.companyId,
       })
       .from(hitlRequests)
       .innerJoin(runs, eq(runs.id, hitlRequests.runId))
       .where(and(eq(hitlRequests.id, hitlRequestId), eq(runs.id, runId)));
+
+    if (owner?.runKind === "scratch" && owner.projectId) {
+      await authorizeProjectScratchRun(
+        db,
+        runId,
+        sessionUser.id,
+        "answerHitl",
+        {
+          authMode: "session",
+        },
+      );
+    }
     const structured = structuredAskDeclaration(owner?.schema) !== undefined;
 
     if (structured) {
-      if (owner.projectId)
+      if (owner.projectId && owner.runKind !== "scratch")
         await requireProjectAction(owner.projectId, "answerHitl");
       else if (owner.companyId)
         await assertCompanyRunReadAccess(db, sessionUser.id, runId);
@@ -168,6 +194,7 @@ export async function POST(
           : [];
     } catch (err) {
       if (isMaisterError(err)) throw err;
+
       return errorResponse(
         new MaisterError(
           "CONFIG",

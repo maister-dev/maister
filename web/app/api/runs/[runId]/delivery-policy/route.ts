@@ -5,6 +5,8 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -13,6 +15,10 @@ import {
   switchDeliveryPolicyToManual,
   type DeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 const { runs, workspaces } = schemaModule as unknown as Record<string, any>;
 
@@ -53,6 +59,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
@@ -138,6 +147,41 @@ export async function PATCH(
   const { runId } = await params;
 
   try {
+    const user = await requireActiveSession();
+
+    const db = getDb() as any;
+    const rows = await db
+      .select({
+        id: runs.id,
+        projectId: runs.projectId,
+        runKind: runs.runKind,
+        status: runs.status,
+        deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+      })
+      .from(runs)
+      .where(eq(runs.id, runId));
+    const row = rows[0] as
+      | {
+          id: string;
+          projectId: string | null;
+          runKind: string;
+          status: string;
+          deliveryPolicySnapshot: DeliveryPolicy | null;
+        }
+      | undefined;
+
+    if (!row || !row.projectId) {
+      throw unavailableScratchRun();
+    }
+
+    if (row.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "promoteRun", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(row.projectId, "promoteRun");
+    }
+
     let body: z.infer<typeof patchBodySchema>;
 
     try {
@@ -148,33 +192,6 @@ export async function PATCH(
         `invalid PATCH body: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-
-    await requireActiveSession();
-
-    const db = getDb() as any;
-    const rows = await db
-      .select({
-        id: runs.id,
-        projectId: runs.projectId,
-        status: runs.status,
-        deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
-      })
-      .from(runs)
-      .where(eq(runs.id, runId));
-    const row = rows[0] as
-      | {
-          id: string;
-          projectId: string;
-          status: string;
-          deliveryPolicySnapshot: DeliveryPolicy | null;
-        }
-      | undefined;
-
-    if (!row) {
-      throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
-    }
-
-    await requireProjectAction(row.projectId, "promoteRun");
 
     if (body.action === "set_task_resolution") {
       const deliveryPolicy = await setTaskResolution(runId, body.resolvesTask);

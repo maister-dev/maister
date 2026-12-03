@@ -84,9 +84,13 @@ export default async function ProjectObservatoryPage({
   const displayRepoPath = formatProjectRepoPath(project.repoPath, reposRoot());
   const parsed = parseObservatorySearchParams(await searchParams);
   const { filters } = parsed;
+  const scopedFilters = {
+    ...filters,
+    viewer: { userId: user.id, globalRole: user.role },
+  };
   const current = { ...parsed.current, project: undefined };
   const [observatory, boardCount, brainIndexingAvailable] = await Promise.all([
-    getProjectObservatory(project.id, filters),
+    getProjectObservatory(project.id, scopedFilters),
     getBoardTaskCount(project.id),
     isProjectBrainIndexingAvailable(project),
   ]);
@@ -94,7 +98,11 @@ export default async function ProjectObservatoryPage({
     current.view === "quality" &&
     current.nodeId &&
     isFlowLedgerApplicable(current.runKind)
-      ? await getNodeObservatoryDetail(project.id, current.nodeId, filters)
+      ? await getNodeObservatoryDetail(
+          project.id,
+          current.nodeId,
+          scopedFilters,
+        )
       : null;
 
   return (

@@ -41,10 +41,10 @@ moment.
 
 | Role | Sees / does |
 | --- | --- |
-| Project viewer | Sees scratch run metadata and run-scoped diff where project membership permits run visibility. |
-| Project member | Sends follow-up messages, attaches context, answers pending permission/HITL prompts, browses repo files through `readRepoFiles`, and uses allowed lifecycle actions. |
-| Project admin / owner | Has member capabilities plus project-level delivery actions where configured. |
-| Global admin | Bypasses project role checks as owner-equivalent. |
+| Project viewer | Sees `project`-visible scratch run metadata and run-scoped diff where project membership permits run visibility; sees read-only `Project team` badge. For another user's `private` scratch, receives `404` / `notFound()`. |
+| Project member | Sees own `private` and any `project` scratches; sends follow-up messages, attaches context, answers pending permission/HITL prompts, browses repo files through `readRepoFiles`, links tasks (`ScratchLinkTaskDialog`), and uses allowed lifecycle actions. Only the author (`created_by_user_id`) can toggle visibility (`403 scratch_visibility_author_only` on `project` scratches; `404 run_unavailable` on `private` scratches). |
+| Project admin / owner | Has member capabilities on `project` scratches (and own `private` scratches) plus project-level delivery actions where configured; cannot read or operate another user's `private` scratch (`404`). |
+| Global admin | Bypasses project role checks as owner-equivalent for `project`-visible scratches, **except** *(Implemented — ADR-233)* `private` scratches (`visibility = 'private'`): non-author global admins have zero access to content, titles, transcripts, diffs, files, or artifacts and fail closed with `404` (`PRECONDITION { reason: "run_unavailable" }` / RSC `notFound()`). |
 
 While a turn runs the composer stays editable and **Send** stays the
 primary action (Implemented — ADR-182): the message is either steered into the
@@ -95,7 +95,15 @@ flowchart TD
 The scratch screen uses the conversation as the primary center:
 
 1. **Run header** - scratch name or branch, status, branch, base branch, work
-   mode, reasoning effort, and token/context meter.
+   mode, reasoning effort, token/context meter, *(Implemented — ADR-233)*
+   `ScratchVisibilityControl` (author-clickable `Private` / `Project team`
+   segmented/pill control backed by `ConfirmDialog` share/hide warnings, locked
+   to `Project team` when task-linked, or a read-only `Project team` indicator
+   for non-author teammates), and `ScratchLinkTaskDialog` trigger to link an
+   unlinked conversation to a project task (with an explicit confirmation notice
+   when linking atomically promotes `private -> project`). If sharing becomes
+   necessary while the dialog is open, the warning appears and the selected
+   task stays selected for confirmation.
 2. **Conversation transcript** - user and assistant turns, Markdown rendering,
    tool-call groups, thought blocks, permission prompts, copied assistant output,
    message-level attachments, raw legacy events behind disclosure controls, and
@@ -254,6 +262,19 @@ The composer shows the active session’s horizontal context bar and compaction 
   untracked files), since a scratch agent edits files without committing.
 - `POST /api/runs/{runId}/hitl/{hitlRequestId}/respond` answers permission,
   form, or human prompts.
+- `PATCH /api/scratch-runs/{runId}/visibility` *(Implemented — ADR-233)* updates
+  `visibility` (`'private' | 'project'`) for the author (`operateScratchRun`);
+  refuses non-authors with `404 run_unavailable` on `private` or `403
+  scratch_visibility_author_only` on `project`, and refuses `project -> private`
+  with `409 scratch_linked_to_task` when `linked_task_id` or a
+  `product_task_materials` reference exists.
+- `POST /api/scratch-runs/{runId}/link-task` *(Implemented — ADR-233)* links an
+  unlinked scratch run to a task in the same project and atomically promotes
+  `private -> project` in the same transaction (`409 scratch_already_linked` if
+  already linked to a different task).
+- All `/api/scratch-runs/{runId}*` and shared `/api/runs/{runId}/*` endpoints
+  fail closed with `404 PRECONDITION { reason: "run_unavailable" }` for
+  non-authors (including global admins) when `visibility = 'private'` *(Implemented — ADR-233)*.
 - Workbench routes are listed in [`workbench.md`](workbench.md).
 
 Behavior lives in
@@ -273,7 +294,8 @@ lifecycle actions.
   [`../../system-analytics/hitl.md`](../../system-analytics/hitl.md).
 - ADRs: [ADR-053](../../decisions.md#adr-053-workbench-file-tree-git-tracked-only-member-gated-reads),
   [ADR-066](../../decisions.md#adr-066-editor-and-diff-rendering-stack-shiki-git-diff-view-codemirror),
-  [ADR-082](../../decisions.md#adr-082-review-diff-completeness-with-dirty-state-protocol-and-scope-switcher).
+  [ADR-082](../../decisions.md#adr-082-review-diff-completeness-with-dirty-state-protocol-and-scope-switcher),
+  [ADR-233](../../decisions.md#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs).
 - Source: `web/app/(app)/scratch-runs/[runId]/page.tsx`,
   `web/components/scratch/scratch-dialog.tsx`,
   `web/components/scratch/scratch-transcript.tsx`,

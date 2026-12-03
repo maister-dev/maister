@@ -20,8 +20,10 @@ import {
 import { setPersonalRunArchive, setWorkspaceMode } from "./preferences";
 
 import { requireActiveSession } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "product-workspace-actions",
@@ -115,18 +117,39 @@ export async function lookupPinnedArtifact(
   }
 }
 
+export type ProductRunProject = Readonly<{ id: string; isOwn: boolean }>;
+
 export async function readProductRunProject(
   runId: string,
-): Promise<string | null> {
+): Promise<ProductRunProject | null> {
   try {
     const user = await requireActiveSession();
 
     if (typeof runId !== "string" || runId.length > 128) return null;
     const { run, canReadTranscript } = await authorizePeekRun(user.id, runId);
 
-    return canReadTranscript && !run.companyId && !run.localPackageId
-      ? run.projectId
-      : null;
+    if (
+      !canReadTranscript ||
+      run.companyId ||
+      run.localPackageId ||
+      !run.projectId
+    ) {
+      return null;
+    }
+
+    const isOwn =
+      run.runKind === "scratch"
+        ? (
+            await authorizeProjectScratchRun(
+              getDb(),
+              runId,
+              user.id,
+              "readRepoFiles",
+            )
+          ).isOwn
+        : run.createdByUserId === user.id;
+
+    return { id: run.projectId, isOwn };
   } catch (error) {
     log.debug(
       { runId, code: isMaisterError(error) ? error.code : "CRASH" },

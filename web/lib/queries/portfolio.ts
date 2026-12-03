@@ -26,6 +26,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import pino from "pino";
 
 import {
   getActiveAgentExecutions,
@@ -85,6 +86,15 @@ import {
   taskOpenSql,
   type ActiveAttentionReason,
 } from "@/lib/runs/active-attention";
+import {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility";
+
+const log = pino({
+  name: "queries-portfolio",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 const {
   actorIdentities,
@@ -479,6 +489,7 @@ export async function getPortfolio(
           inArray(runs.status, [...ACTIVE_RUN_STATUSES]),
           operationalActiveWorkspacePredicate(),
           isNull(workspaces.removedAt),
+          scratchRunVisibleSql(userId),
         ),
       )
       .orderBy(desc(runs.startedAt)),
@@ -494,11 +505,13 @@ export async function getPortfolio(
       })
       .from(runs)
       .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+      .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
       .where(
         and(
           inArray(runs.projectId, projectIds),
           eq(runs.status, "Done"),
           isNull(workspaces.removedAt),
+          scratchRunVisibleSql(userId),
         ),
       )
       .orderBy(desc(runs.endedAt)),
@@ -524,6 +537,7 @@ export async function getPortfolio(
           inArray(assignments.status, ["open", "claimed"]),
           inArray(runs.status, [...ACTIONABLE_ASSIGNMENT_RUN_STATUSES]),
           isNull(workspaces.removedAt),
+          runIdVisibleToViewerSql(runs.id, userId),
         ),
       )
       .orderBy(desc(assignments.createdAt)),
@@ -551,6 +565,7 @@ export async function getPortfolio(
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
           isNull(hitlRequests.respondedAt),
           isNull(workspaces.removedAt),
+          runIdVisibleToViewerSql(runs.id, userId),
         ),
       )
       .orderBy(desc(hitlRequests.createdAt)),
@@ -847,6 +862,15 @@ export async function getPortfolio(
       .map((row) => row.runId),
   );
 
+  log.debug(
+    {
+      surface: "portfolio",
+      viewerId: userId,
+      returnedCount: totalActiveWorkspaces,
+    },
+    "portfolio read model filtered",
+  );
+
   return {
     onboarding: derivePortfolioOnboarding({
       enabledFlowCount: launchableFlowCount,
@@ -1077,6 +1101,7 @@ export async function getRailWorkspaceGroups(
     operationalActiveWorkspacePredicate(),
     activeAttentionPredicate(),
     isNull(workspaces.removedAt),
+    scratchRunVisibleSql(userId),
   );
 
   const rows =
@@ -1222,7 +1247,7 @@ export async function getRailWorkspaceGroups(
     groups.set(row.projectId, group);
   }
 
-  return [...groups.values()]
+  const result = [...groups.values()]
     .map((group) => ({
       ...group,
       workspaces: group.workspaces.sort(
@@ -1237,6 +1262,17 @@ export async function getRailWorkspaceGroups(
         ? a.projectName.localeCompare(b.projectName)
         : timeDiff;
     });
+
+  log.debug(
+    {
+      surface: "rail_workspace_groups",
+      viewerId: userId,
+      returnedCount: result.reduce((sum, g) => sum + g.workspaces.length, 0),
+    },
+    "rail workspace groups filtered",
+  );
+
+  return result;
 }
 
 export async function getRailWorkspaces(
@@ -1433,6 +1469,7 @@ export async function getCrossProjectHitlInbox(
         ),
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
+        runIdVisibleToViewerSql(runs.id, userId),
         scope.flowQuestionState === "awaiting_answer"
           ? isNull(hitlRequests.flowAnswerAcceptedAt)
           : undefined,
@@ -1593,6 +1630,15 @@ export async function getCrossProjectHitlInbox(
       visibleRows.filter((row) => row.nativeKnowledge).map((row) => row.runId),
     );
   });
+
+  log.debug(
+    {
+      surface: "cross_project_hitl_inbox",
+      viewerId: userId,
+      returnedCount: items.length,
+    },
+    "cross-project hitl inbox filtered",
+  );
 
   return { items, count: items.length };
 }

@@ -57,10 +57,14 @@ it("continues past a fully protected rail page without exposing its cursor posit
     "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
     [randomUUID(), projectId, viewer],
   );
-  const last = await seedRun(database.db, { projectId, status: "Done" });
+  const last = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "Done",
+  });
   const { rows } = await database.pool.query<{ id: string }>(
     `INSERT INTO runs (id,project_id,run_kind,status,flow_version,flow_revision,started_at,knowledge_access)
-     SELECT gen_random_uuid(),$1,'scratch','Done','scratch','manual',now() + make_interval(secs => i),
+     SELECT gen_random_uuid(),$1,'flow','Done','scratch','manual',now() + make_interval(secs => i),
             '{"schemaVersion":1,"state":"unknown","generation":1,"restrictions":[]}'::jsonb
      FROM generate_series(1,100) AS s(i) RETURNING id`,
     [projectId],
@@ -126,7 +130,13 @@ it("PW-02 pages retained Runs at tied sort positions and scopes archive and curs
   const ids = [];
 
   for (let index = 0; index < 26; index++) {
-    ids.push(await seedRun(database.db, { projectId, status: "Done" }));
+    ids.push(
+      await seedRun(database.db, {
+        projectId,
+        runKind: "flow",
+        status: "Done",
+      }),
+    );
   }
   await database.pool.query(
     "UPDATE runs SET started_at = '2026-04-01 00:00:00.000123+00' WHERE project_id=$1",
@@ -273,7 +283,11 @@ it("PW-05 keeps running and queued project work distinct and withholds execution
   );
   const working = await seedRun(database.db, { projectId, status: "Running" });
   const idle = await seedRun(database.db, { projectId, status: "Running" });
-  const pending = await seedRun(database.db, { projectId, status: "Pending" });
+  const pending = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "Pending",
+  });
 
   await database.pool.query(
     "INSERT INTO scratch_runs (run_id,project_id,created_by_user_id,name,initial_prompt,base_branch,base_commit,dialog_status) VALUES ($1,$2,$3,'Review payment schedule','Review','main',$4,'Running'),($5,$2,$3,'Waiting for feedback','Review','main',$4,'WaitingForUser')",
@@ -380,7 +394,11 @@ it("PW-11 commits one native task and pinned discussion per intent, then recheck
     "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($4,$1,$2,'member'),($5,$1,$3,'viewer')",
     [projectId, actor, taskOnly, randomUUID(), randomUUID()],
   );
-  const runId = await seedRun(database.db, { projectId, status: "Done" });
+  const runId = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "Done",
+  });
   const messageId = randomUUID();
 
   await database.pool.query(

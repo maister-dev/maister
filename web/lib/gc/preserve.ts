@@ -21,6 +21,7 @@ export interface PreserveWorktreeArgs {
   baseRef: string;
   runId: string;
   archivePush?: boolean;
+  authorizeArchivePush?: () => Promise<boolean>;
 }
 
 export interface PreserveResult {
@@ -143,8 +144,10 @@ export async function preserveWorktree(
 
       if (args.archivePush) {
         const remotes = (await git(worktreePath, ["remote"])).trim();
+        const publish =
+          remotes !== "" && (await args.authorizeArchivePush?.()) !== false;
 
-        if (remotes !== "") {
+        if (publish) {
           try {
             await git(worktreePath, [
               "push",
@@ -163,6 +166,8 @@ export async function preserveWorktree(
               "GC preserve: archive push failed (local ref preserves the work)",
             );
           }
+        } else if (remotes !== "") {
+          log.debug({ runId }, "archive visibility keeps preservation local");
         }
       }
 

@@ -1077,7 +1077,42 @@ describe("respondToHitl service — graph review decision", () => {
 });
 
 describe("respondToHitl service — error cases", () => {
+  it("unknown runId returns PRECONDITION run_unavailable", async () => {
+    const actor: HitlActor = {
+      kind: "user",
+      userId: "u-test",
+      label: "Test User",
+    };
+
+    try {
+      await respondToHitl(
+        {
+          runId: "run-missing",
+          hitlRequestId: "unknown-hitl",
+          body: { optionId: "allow" },
+        },
+        actor,
+        { db: fakeDb },
+      );
+      expect.fail("should throw");
+    } catch (err) {
+      if (err instanceof MaisterError) {
+        expect(err.code).toBe("PRECONDITION");
+        expect(err.details).toEqual({ reason: "run_unavailable" });
+      } else {
+        throw err;
+      }
+    }
+  });
+
   it("unknown hitlRequestId returns PRECONDITION error", async () => {
+    dbState.tables.runs.push({
+      id: "run-x",
+      projectId: "proj-1",
+      runKind: "flow",
+      status: "NeedsInput",
+      currentStepId: "plan",
+    });
     const actor: HitlActor = {
       kind: "user",
       userId: "u-test",

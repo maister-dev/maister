@@ -278,13 +278,17 @@ describe("PUT/DELETE promotion-hold", () => {
     expect(await runHold(runId)).toBeNull();
   });
 
-  it("PUT on an unknown run → 409", async () => {
+  it("PUT on an unknown run → 404 run_unavailable", async () => {
     const res = await holdRoute.PUT(
       new NextRequest("http://x", { method: "PUT", body: "{}" }),
       { params: Promise.resolve({ runId: randomUUID() }) },
     );
 
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "run_unavailable" },
+    });
   });
 
   it("unauthenticated PUT with an invalid body → 401, never 422 (auth precedes body parse)", async () => {

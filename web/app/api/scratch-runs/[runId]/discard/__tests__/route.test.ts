@@ -1,11 +1,13 @@
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   localPackages as localPackagesTable,
   hitlRequests as hitlRequestsTable,
+  projectMembers as projectMembersTable,
   runs as runsTable,
   scratchRuns as scratchRunsTable,
+  users as usersTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -20,8 +22,10 @@ type Row = Record<string, unknown>;
 type Tables = {
   hitl_requests: Row[];
   local_packages: Row[];
+  project_members: Row[];
   runs: Row[];
   scratch_runs: Row[];
+  users: Row[];
   workspaces: Row[];
 };
 type FakeDb = {
@@ -36,8 +40,10 @@ const dbState: { tables: Tables; inserted: Row[] } = {
   tables: {
     hitl_requests: [],
     local_packages: [],
+    project_members: [],
     runs: [],
     scratch_runs: [],
+    users: [],
     workspaces: [],
   },
   // Only the domain-event outbox inserts on this route.
@@ -47,8 +53,10 @@ const dbState: { tables: Tables; inserted: Row[] } = {
 function tableOf(t: unknown): keyof Tables {
   if (t === localPackagesTable) return "local_packages";
   if (t === hitlRequestsTable) return "hitl_requests";
+  if (t === projectMembersTable) return "project_members";
   if (t === runsTable) return "runs";
   if (t === scratchRunsTable) return "scratch_runs";
+  if (t === usersTable) return "users";
   if (t === workspacesTable) return "workspaces";
   throw new Error("unknown table");
 }
@@ -197,20 +205,40 @@ function seedScratchRun(
     projectId: string | null;
     localPackageId: string | null;
     createdByUserId: string | null;
+    visibility: "private" | "project";
     workspace: boolean;
   }> = {},
 ): string {
   const runId = "run-discard";
   const projectId =
     overrides.projectId === undefined ? "project-1" : overrides.projectId;
+  const createdByUserId =
+    overrides.createdByUserId === undefined
+      ? projectId
+        ? "user-1"
+        : null
+      : overrides.createdByUserId;
   const hasWorkspace = overrides.workspace ?? true;
 
+  if (projectId) {
+    dbState.tables.users.push({
+      id: "user-1",
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+    });
+    dbState.tables.project_members.push({
+      projectId,
+      userId: "user-1",
+      role: "member",
+    });
+  }
   dbState.tables.runs.push({
     id: runId,
     runKind: overrides.runKind ?? "scratch",
     projectId,
     localPackageId: overrides.localPackageId ?? null,
-    createdByUserId: overrides.createdByUserId ?? null,
+    createdByUserId,
     status: overrides.runStatus ?? "Running",
     acpSessionId: "acp-1",
     hostSessionId: overrides.supervisorSessionId ?? null,
@@ -221,6 +249,8 @@ function seedScratchRun(
     dbState.tables.scratch_runs.push({
       runId,
       projectId,
+      createdByUserId,
+      visibility: overrides.visibility ?? "project",
       dialogStatus: overrides.dialogStatus ?? "Running",
       updatedAt: null,
     });
@@ -240,8 +270,14 @@ function seedScratchRun(
   return runId;
 }
 
+let routeMod: typeof import("../route");
+
+beforeAll(async () => {
+  routeMod = await import("../route");
+}, 60_000);
+
 async function invokePost(runId: string) {
-  const { POST } = await import("../route");
+  const { POST } = routeMod;
   const req = new NextRequest(
     new Request(`http://localhost/api/scratch-runs/${runId}/discard`, {
       method: "POST",
@@ -255,8 +291,10 @@ beforeEach(() => {
   dbState.tables = {
     hitl_requests: [],
     local_packages: [],
+    project_members: [],
     runs: [],
     scratch_runs: [],
+    users: [],
     workspaces: [],
   };
   dbState.inserted = [];
@@ -420,12 +458,16 @@ describe("POST /api/scratch-runs/[runId]/discard", () => {
     expect(dbState.tables.scratch_runs[0].dialogStatus).toBe("Running");
   });
 
-  it("rejects non-scratch runs before worktree removal", async () => {
+  it("rejects non-scratch runs with 404 run_unavailable before worktree removal", async () => {
     const runId = seedScratchRun({ runKind: "flow" });
 
     const res = await invokePost(runId);
 
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "run_unavailable" },
+    });
     expect(deleteSession).not.toHaveBeenCalled();
     expect(removeOwnedWorktree).not.toHaveBeenCalled();
   });

@@ -21,6 +21,10 @@ import { BRAIN_POLICY } from "./policy";
 import { MaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
 import { isUniqueViolation } from "@/lib/db/pg-error";
+import {
+  assertProjectAutomationSourceAvailable,
+  lockProjectAutomationSource,
+} from "@/lib/domain-events/project-automation";
 
 const log = pino({
   name: "brain:retain",
@@ -107,6 +111,14 @@ export async function retain(
 
   // Embed OUTSIDE the transaction (network) — the tx does DB work only.
   const segments = splitForEmbedding(content);
+
+  if (provenance.sourceDomainEventId != null)
+    await assertProjectAutomationSourceAvailable(
+      db,
+      projectId,
+      provenance.sourceDomainEventId,
+    );
+
   const vectors = await client.embed(segments);
   const n = client.dimensions;
   const dimRaw = sql.raw(String(n));
@@ -123,6 +135,11 @@ export async function retain(
       // Claim delivered events in the same transaction as their knowledge effect.
       // Redelivery cannot create additional claims, source evidence or confidence.
       if (provenance.sourceDomainEventId != null) {
+        await lockProjectAutomationSource(
+          tx,
+          projectId,
+          provenance.sourceDomainEventId,
+        );
         const claimed = await tx.execute(sql`
           INSERT INTO brain_harvested_events (project_id, domain_event_id)
           VALUES (${projectId}, ${provenance.sourceDomainEventId})

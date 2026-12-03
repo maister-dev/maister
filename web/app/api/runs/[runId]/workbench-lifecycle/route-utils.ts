@@ -5,7 +5,13 @@ import type { ZodType } from "zod";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
+import { requireActiveSession, type ProjectAction } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 
 export type RouteParams = { params: Promise<{ runId: string }> };
 
@@ -15,9 +21,15 @@ const log = pino({
 });
 
 function httpStatusForCode(code: string, reason?: unknown): number {
-  // C29: an unknown run is a 404 on every family-A route (the shared loader
-  // tags it), not the 409 its PRECONDITION code would otherwise map to.
-  if (code === "PRECONDITION" && reason === "run_not_found") return 404;
+  // C29: an unknown or unavailable run is a 404 on every family-A route (the
+  // shared loader / visibility guard tags it), not the 409 its PRECONDITION
+  // code would otherwise map to.
+  if (
+    code === "PRECONDITION" &&
+    (reason === "run_not_found" || reason === "run_unavailable")
+  ) {
+    return 404;
+  }
 
   switch (code) {
     case "UNAUTHENTICATED":
@@ -115,10 +127,57 @@ function errorPayload(err: MaisterError): Record<string, unknown> {
   };
 }
 
+export function runUnavailableTo404(err: unknown): NextResponse | null {
+  if (!isRunUnavailableError(err)) return null;
+
+  return NextResponse.json(maisterErrorBody(err as MaisterError), {
+    status: 404,
+    headers: { "Cache-Control": "private, no-store" },
+  });
+}
+
+export async function guardOperationalScratchRoute(
+  runId: string,
+  action: ProjectAction,
+): Promise<NextResponse | null> {
+  try {
+    const user = await requireActiveSession();
+    const db = getDb();
+
+    await authorizeProjectScratchRun(db, runId, user.id, action, {
+      allowMissingScratchRowForNonScratch: true,
+      authMode: "session",
+    });
+
+    return null;
+  } catch (err) {
+    return errorResponse(err, {
+      runId,
+      route: "POST /api/runs/[runId]/operational",
+    });
+  }
+}
+
 export function errorResponse(
   err: unknown,
   ctx: { runId: string; route: string },
 ): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) {
+    log.warn(
+      {
+        ...ctx,
+        code: "PRECONDITION",
+        reason: "run_unavailable",
+        status: 404,
+      },
+      "workbench lifecycle route error",
+    );
+
+    return unavailable;
+  }
+
   if (isMaisterError(err)) {
     const status = httpStatusForCode(err.code, err.details?.reason);
 

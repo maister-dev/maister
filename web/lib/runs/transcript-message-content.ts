@@ -9,6 +9,7 @@ import { getDb } from "@/lib/db/client";
 import { protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
 import { MaisterError } from "@/lib/errors";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 const messageIdSchema = z.string().min(1).max(512);
 const attemptSchema = z.string().uuid();
@@ -172,6 +173,16 @@ export async function openTranscriptMessageContent(input: {
       { kind: "user", userId: input.userId },
       input.runId,
       body,
+      access.run.projectId && access.run.runKind === "scratch"
+        ? async () => {
+            await authorizeProjectScratchRun(
+              db,
+              input.runId,
+              input.userId,
+              "readRepoFiles",
+            );
+          }
+        : undefined,
     ),
     bytes: message.bytes,
     role: message.role,

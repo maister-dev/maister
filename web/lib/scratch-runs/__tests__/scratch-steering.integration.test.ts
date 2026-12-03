@@ -56,15 +56,25 @@ vi.mock("@/lib/db/client", () => ({
   getDb: () => db,
   closeDb: async () => {},
 }));
+const MOCK_SESSION_USER = {
+  id: USER_ID,
+  email: "scratch@test",
+  role: "admin" as const,
+  accountStatus: "active" as const,
+  mustChangePassword: false,
+};
+
 vi.mock("@/lib/authz", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/authz")>()),
-  requireActiveSession: vi.fn(async () => ({
-    id: USER_ID,
-    email: "scratch@test",
-    role: "admin",
+  requireActiveSession: vi.fn(async () => MOCK_SESSION_USER),
+  requireProjectAction: vi.fn(async () => ({
+    user: MOCK_SESSION_USER,
+    role: "owner" as const,
   })),
-  requireProjectAction: vi.fn(async () => undefined),
-  requireProjectActionForUser: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => ({
+    user: MOCK_SESSION_USER,
+    role: "owner" as const,
+  })),
 }));
 
 type Service = typeof import("@/lib/scratch-runs/service");
@@ -1221,7 +1231,9 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     const queued = await send(runId, "after the stop");
 
     expect(queued).toMatchObject({ delivery: "queued" });
-    expect(await service.interruptScratchRun(runId, { db })).toMatchObject({
+    expect(
+      await service.interruptScratchRun(runId, { userId: USER_ID }, { db }),
+    ).toMatchObject({
       cancelled: true,
     });
     await done.catch(() => undefined);

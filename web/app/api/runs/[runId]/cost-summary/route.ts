@@ -3,10 +3,12 @@ import "server-only";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { getRunCostSummary, getRunTreeCostSummary } from "@/lib/queries/run";
 import { loadRunChangeSummaryAccess } from "@/lib/runs/change-summary";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-run-cost-summary",
@@ -34,6 +36,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -58,15 +63,15 @@ export async function GET(
   const { runId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
 
-    const access = await loadRunChangeSummaryAccess(runId);
+    const access = await loadRunChangeSummaryAccess(runId, user.id);
 
     // A project-less local-package assistant run (ADR-097) is not addressable
     // through this project-scoped route — the Studio assistant surfaces its own
     // live token-budget meter in the docked panel header.
     if (!access || !access.projectId) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
     await requireProjectAction(

@@ -11,12 +11,17 @@ import {
   librarianCardProposalSchema,
   proposeLibrarianCard,
 } from "@/lib/librarian/cards";
+import {
+  assertScratchRunVisibleForActor,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
   handleExt,
   httpStatusForExtCode,
   recordRequiredTokenAudit,
 } from "@/lib/tokens/ext-handler";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 
 const ENDPOINT = "POST /api/v1/ext/librarian/cards";
 
@@ -59,6 +64,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         const proposal = librarianCardProposalSchema.parse(
           await readVaultJson(req),
         );
+
+        if ("runId" in proposal && typeof proposal.runId === "string") {
+          await assertScratchRunVisibleForActor(
+            db,
+            proposal.runId,
+            actorUserIdForToken(ctx.actor),
+          );
+        }
+
         const [turn] = await db
           .select({
             conversationId: librarianTurns.conversationId,
@@ -114,6 +128,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           { status: 201 },
         );
       } catch (err) {
+        if (isMaisterError(err) && isRunUnavailableError(err)) {
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: 404 },
+          );
+        }
         if (!isMaisterError(err)) throw err;
 
         return NextResponse.json(

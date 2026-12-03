@@ -5,19 +5,26 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import {
+  extResourceNotFoundResponse,
+  extRunUnavailableTo404,
+  visibleRunProjectResolver,
+} from "../ext-run-visibility";
+
 import { sendAgentMessage } from "@/lib/agents/launch";
 import { getDb } from "@/lib/db/client";
 import { librarianOperations, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { refreshSucceededLibrarianReceipt } from "@/lib/librarian/operations";
 import { sendScratchUserMessage } from "@/lib/scratch-runs/service";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
   handleExt,
   httpStatusForExtCode,
   recordRequiredTokenAudit,
 } from "@/lib/tokens/ext-handler";
-import { runProjectResolver } from "@/lib/tokens/run-project";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 
 const ENDPOINT = "POST /api/v1/ext/runs/[runId]/operator-message";
 const bodySchema = z
@@ -44,7 +51,7 @@ export async function POST(
       endpoint: ENDPOINT,
       method: "POST",
       admitLibrarian: true,
-      resolveLibrarianProjectId: runProjectResolver(runId),
+      resolveLibrarianProjectId: visibleRunProjectResolver(runId),
       successAuditInWork: true,
       idempotency: {
         kind: "run_operator_message",
@@ -54,16 +61,6 @@ export async function POST(
       db,
     },
     async (ctx) => {
-      if (!ctx.actor.ownerUserId) {
-        return NextResponse.json(
-          {
-            code: "UNAUTHORIZED",
-            message: "operator message requires a user owner",
-          },
-          { status: 403 },
-        );
-      }
-
       let body: z.infer<typeof bodySchema>;
 
       try {
@@ -82,24 +79,50 @@ export async function POST(
         .select({
           id: runs.id,
           runKind: runs.runKind,
-          createdByUserId: runs.createdByUserId,
         })
         .from(runs)
         .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
 
       if (!run) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "run not found" },
-          { status: 404 },
-        );
+        return extResourceNotFoundResponse();
       }
-      if (
-        run.runKind === "scratch" &&
-        run.createdByUserId !== ctx.actor.ownerUserId
-      ) {
+
+      if (run.runKind === "scratch") {
+        try {
+          const auth = await authorizeProjectScratchRun(
+            db,
+            runId,
+            actorUserIdForToken(ctx.actor),
+            "operateScratchRun",
+          );
+
+          if (
+            ctx.actor.ownerUserId &&
+            auth.createdByUserId !== ctx.actor.ownerUserId
+          ) {
+            return extResourceNotFoundResponse();
+          }
+        } catch (err) {
+          const unavailable = extRunUnavailableTo404(err);
+
+          if (unavailable) return unavailable;
+          if (isMaisterError(err)) {
+            return NextResponse.json(
+              { code: err.code, message: err.message, details: err.details },
+              { status: httpStatusForExtCode(err.code) },
+            );
+          }
+          throw err;
+        }
+      }
+
+      if (!ctx.actor.ownerUserId) {
         return NextResponse.json(
-          { code: "NOT_FOUND", message: "run not found" },
-          { status: 404 },
+          {
+            code: "UNAUTHORIZED",
+            message: "operator message requires a user owner",
+          },
+          { status: 403 },
         );
       }
 
@@ -248,6 +271,9 @@ export async function POST(
             });
           }
         }
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
         if (!isMaisterError(err)) throw err;
 
         return NextResponse.json(

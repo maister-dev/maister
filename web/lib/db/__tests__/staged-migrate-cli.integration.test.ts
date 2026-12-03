@@ -14,6 +14,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createMigrationRootBefore } from "@/lib/db/m43-cutover-migration-root";
+import { retireIdleTestDatabaseSessions } from "@/test-support/migrate-test-database";
 import {
   startBarePostgresTestDb,
   type StartedPostgresTestDb,
@@ -274,6 +275,7 @@ describe("db:migrate --stage execution-ab", () => {
       [runId],
     );
 
+    await retireIdleTestDatabaseSessions(testDatabase.pool);
     const result = await runMigrationCli(["--stage", "execution-ab-finalize"]);
 
     expect(result.exitCode).toBe(0);

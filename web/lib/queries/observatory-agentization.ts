@@ -16,6 +16,7 @@ import {
 } from "@/lib/queries/observatory-agentization-core";
 import { observatoryPeriodBounds } from "@/lib/observatory/period";
 import { isDeliveryRunKind } from "@/lib/observatory/run-kind";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 
 export interface ProjectAgentizationSummary {
   agentization: AgentizationSummary;
@@ -37,13 +38,19 @@ export async function getProjectAgentization(
   // the run rows by `started_at` too would drop a long-lived run whose merge
   // landed inside the window while its commit stayed in the denominator.
   const { since, until } = observatoryPeriodBounds(input.filters, input.now);
+  const filterPrivateScratches =
+    Boolean(input.filters.viewer) &&
+    input.filters.viewer!.globalRole !== "admin";
   const runConditions = [eq(schema.runs.projectId, input.projectId)];
 
   if (runKind !== "all") {
     runConditions.push(eq(schema.runs.runKind, runKind));
   }
+  if (filterPrivateScratches) {
+    runConditions.push(scratchRunVisibleSql(input.filters.viewer!.userId));
+  }
 
-  const runRows = await client
+  const baseRunsQuery = client
     .select({
       id: schema.runs.id,
       runKind: schema.runs.runKind,
@@ -60,8 +67,16 @@ export async function getProjectAgentization(
       startedAt: schema.runs.startedAt,
     })
     .from(schema.runs)
-    .leftJoin(schema.workspaces, eq(schema.workspaces.runId, schema.runs.id))
-    .where(and(...runConditions));
+    .leftJoin(schema.workspaces, eq(schema.workspaces.runId, schema.runs.id));
+
+  const runRows = await (
+    filterPrivateScratches
+      ? baseRunsQuery.leftJoin(
+          schema.scratchRuns,
+          eq(schema.scratchRuns.runId, schema.runs.id),
+        )
+      : baseRunsQuery
+  ).where(and(...runConditions));
 
   const runIds = runRows.map((row) => row.id);
   const [hitlRows, reviewRows, takeoverRows, deliveryRows] = await Promise.all([

@@ -38,7 +38,9 @@ export interface AttentionTickFrame {
   updates: number;
   reviews?: number;
   reviewVersion?: string;
-  changed: Array<"decisions" | "work" | "activity" | "reviews">;
+  changed: Array<
+    "decisions" | "work" | "activity" | "reviews" | "conversations"
+  >;
   projectIds: string[];
 }
 
@@ -56,6 +58,8 @@ export interface UseAttentionStreamResult {
   tick: number;
   /** Frames that invalidate a server-rendered region, excluding detail-only changes. */
   shellTick: number;
+  /** Count independently so a later frame cannot mask a conversation change. */
+  conversationTick: number;
   /**
    * Regions the latest frame says moved. EMPTY on the connect-time snapshot;
    * consumers still refetch on that tick to catch changes since server render
@@ -128,6 +132,7 @@ export function useAttentionStream(
 ): UseAttentionStreamResult {
   const [tick, setTick] = useState(0);
   const [shellTick, setShellTick] = useState(0);
+  const [conversationTick, setConversationTick] = useState(0);
   const [changed, setChanged] = useState<AttentionTickFrame["changed"]>([]);
   const [liveness, setLiveness] =
     useState<RunStreamLifecycleKind>("connecting");
@@ -257,6 +262,8 @@ export function useAttentionStream(
 
           setChanged(frame.changed);
           setTick((current) => current + 1);
+          if (frame.changed.includes("conversations"))
+            setConversationTick((current) => current + 1);
           const matchesRenderedReviewQueue =
             frame.changed.length === 1 &&
             frame.changed[0] === "reviews" &&
@@ -363,5 +370,13 @@ export function useAttentionStream(
     };
   }, [enabled, reconnectKey, reviewKind, reviewId]);
 
-  return { tick, shellTick, changed, liveness, reviewResync, reconnect };
+  return {
+    tick,
+    shellTick,
+    conversationTick,
+    changed,
+    liveness,
+    reviewResync,
+    reconnect,
+  };
 }

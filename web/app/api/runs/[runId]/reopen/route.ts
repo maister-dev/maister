@@ -1,16 +1,15 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
 import pino from "pino";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
+import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import * as schema from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { reopenRun } from "@/lib/runs/reopen";
-
-const { runs } = schema as unknown as Record<string, any>;
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-run-reopen",
@@ -38,6 +37,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -54,13 +56,19 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   );
 }
 
-async function runProjectId(runId: string): Promise<string | null> {
-  const rows = await getDb()
-    .select({ projectId: runs.projectId })
-    .from(runs)
-    .where(eq(runs.id, runId));
+async function authorizeReopenRun(
+  runId: string,
+  userId: string,
+): Promise<string | null> {
+  const auth = await authorizeProjectScratchRun(
+    getDb(),
+    runId,
+    userId,
+    "promoteRun",
+    { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+  );
 
-  return rows[0]?.projectId ?? null;
+  return auth.projectId;
 }
 
 export async function POST(
@@ -73,7 +81,7 @@ export async function POST(
     const sessionUser = await requireActiveSession();
 
     // projectId is server-derived from the run row, never a body field.
-    const projectId = await runProjectId(runId);
+    const projectId = await authorizeReopenRun(runId, sessionUser.id);
 
     if (!projectId) {
       return NextResponse.json(
@@ -81,8 +89,6 @@ export async function POST(
         { status: 404 },
       );
     }
-
-    await requireProjectAction(projectId, "promoteRun");
 
     const result = await reopenRun({
       runId,

@@ -25,10 +25,23 @@ info:
     and opaque reviewVersion. Both fields travel together. Review-only changes
     can reuse the prior cursor and carry no project IDs.
 
+    A Scratch visibility change marks the `conversations` region for authorized
+    projects so open Product rails and archives can re-read their lists. The
+    invalidation contains no conversation identifier or content.
+
     Every frame is filtered through the reader's **current** visible projects; a
     project outside that set never appears in `projectIds` and never causes a
     frame. Worktree paths, diff bodies, prompts, credentials and raw ACP frames
     are never forwarded.
+
+    *(Implemented — ADR-233)* Project-scoped scratch runs with
+    `visibility = "private"` are filtered via `scratchRunVisibleSql` /
+    `runIdVisibleToViewerSql`: they contribute **zero** `decisions`, `updates`,
+    `changed` regions, `projectIds` entries, or `attention.tick` frames for any
+    user other than `created_by_user_id` — including global administrators.
+    Run-related database wake notifications carry an internal run identity.
+    The stream checks its current visibility before emitting a live tick,
+    including for a commit older than the replay cursor.
 
     `attention.heartbeat` and `attention.stream_timeout` are synthetic web-tier
     messages. They carry no SSE `id` and never advance a replay cursor.
@@ -57,7 +70,11 @@ channels:
       description: |
         Authentication is principal-derived from the active session; there is no
         path or query parameter naming the reader. An unauthenticated request is
-        refused `401` before streaming begins.
+        refused `401` before streaming begins. *(Implemented — ADR-233)* All
+        attention scans (`decisions`, `updates`, `changed`, `projectIds`)
+        exclude other users' `private` scratch runs for every reader including
+        global admins (`zero` ticks or counter deltas emitted on private-scratch
+        HITL, crashes, or completions for non-authors).
 
         Replay is exclusive of `Last-Event-ID`, with a `lastEventId` query
         fallback for clients that cannot set the header. A negative,
@@ -179,6 +196,7 @@ components:
               - work
               - activity
               - reviews
+              - conversations
         projectIds:
           description: >-
             Visible projects whose state moved. Always a subset of the reader's

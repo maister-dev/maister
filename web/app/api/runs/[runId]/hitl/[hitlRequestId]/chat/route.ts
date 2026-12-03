@@ -5,11 +5,17 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import {
   gateChatAvailability,
@@ -73,6 +79,9 @@ function errorResponse(
   err: unknown,
   ctx: { runId: string; hitlRequestId: string },
 ): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     log.warn(
       { ...ctx, code: err.code, message: err.message },
@@ -106,13 +115,23 @@ export async function GET(
     const db = getDb();
     const { run, hitl } = await loadRunAndHitl(db, runId, hitlRequestId);
 
-    if (!run || !hitl || hitl.runId !== runId) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+    if (!run) {
+      throw unavailableScratchRun();
     }
 
     // ADR-078: chat transcripts are HITL content — member+ (answerHitl), the
     // same bar as POST; a viewer's panel degrades to its empty initial state.
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
+
+    if (!hitl || hitl.runId !== runId) {
+      return NextResponse.json({ message: "not found" }, { status: 404 });
+    }
     await assertRunKnowledgeDisclosure(
       db,
       { kind: "user", userId: user.id },
@@ -129,7 +148,13 @@ export async function GET(
     });
     const messages = await listGateChatMessages({ runId, hitlRequestId });
 
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
     await assertRunKnowledgeDisclosure(
       db,
       { kind: "user", userId: user.id },
@@ -162,11 +187,21 @@ export async function POST(
     const db = getDb();
     const { run, hitl } = await loadRunAndHitl(db, runId, hitlRequestId);
 
-    if (!run || !hitl || hitl.runId !== runId) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+    if (!run) {
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
+
+    if (!hitl || hitl.runId !== runId) {
+      return NextResponse.json({ message: "not found" }, { status: 404 });
+    }
     await assertRunKnowledgeDisclosure(
       db,
       { kind: "user", userId: user.id },
@@ -190,7 +225,13 @@ export async function POST(
       actorLabel: user.name ?? user.email ?? "user",
     });
 
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
     await assertRunKnowledgeDisclosure(
       db,
       { kind: "user", userId: user.id },

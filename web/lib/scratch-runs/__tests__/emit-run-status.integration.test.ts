@@ -102,6 +102,7 @@ async function seedScratchRun(): Promise<{
     baseBranch: "main",
     baseCommit: "deadbeef",
     dialogStatus: "Running",
+    visibility: "project",
   });
 
   return { projectId, runId };

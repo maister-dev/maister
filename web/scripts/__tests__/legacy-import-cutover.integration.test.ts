@@ -46,6 +46,7 @@ import {
   startBarePostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { retireIdleTestDatabaseSessions } from "@/test-support/migrate-test-database";
 import {
   startRealSupervisor,
   type RealSupervisor,
@@ -1178,6 +1179,7 @@ describe("AT-11 baseline upgrade", () => {
     });
 
     // Step 10: unchanged 0135-0136 and every forward migration after them.
+    await retireIdleTestDatabaseSessions(testDatabase.pool);
     const finalize = await migrator(["--stage", "execution-ab-finalize"]);
 
     expect(finalize.exitCode, finalize.output).toBe(0);
@@ -1307,6 +1309,7 @@ describe("AT-11 baseline upgrade", () => {
       generation,
       manifestDirectory: snapshot.manifestRoot,
     });
+    await retireIdleTestDatabaseSessions(restoredPool);
     const finalize = await migrator(["--stage", "execution-ab-finalize"], env);
 
     expect(finalize.exitCode, finalize.output).toBe(0);

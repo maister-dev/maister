@@ -471,6 +471,8 @@ repair and its completion marker commit together.
 
 Migrations 0369–0371 transfer package export ownership to project declarations and validate stored dependency sources. Stop old CLI and web writers before applying them. When new declarations exist, rollback requires the matching pre-cutover database backup. If source validation fails, use the reported project, declaration or attachment ID to repair the stored coordinates and retry.
 
+When the release applies [migration 0440](#16-scratch-conversation-visibility-adr-233), stop every Web replica before migrating and keep it stopped until the new release is ready.
+
 Run the MCP contract check from the smoke test before starting new agent runs.
 
 Restart `maister-supervisor` during a quiet window: it drops its in-memory ACP
@@ -970,6 +972,34 @@ place — the change rewinds no cursor and does not repair previously skipped
 history. Supervisor and database need no coordinated step. See
 [scratch runs](system-analytics/scratch-runs.md) and the
 [event-plane ownership contract](system-analytics/execution-event-plane.md).
+
+## 16. Scratch conversation visibility (ADR-233)
+
+Migration `0440` requires a **non-rolling Web cutover**. Earlier Web releases
+read project Scratch Runs without applying conversation visibility and omit the
+new visibility field when launching a task-linked conversation.
+
+1. Schedule downtime, stop routing traffic to Web, and stop every Web replica
+   and standalone process that reads or writes this database on behalf of the
+   old release. Wait for HTTP, SSE, workers and connection pools to drain. Hold
+   the stopped state in the service manager or orchestrator until the new
+   release is ready. Disconnect database administration clients and poolers from
+   this database during the cutover.
+2. Take the coordinated pre-cutover backup and apply the migration from the new
+   release checkout using a direct PostgreSQL connection. `db:migrate` refuses
+   migration `0440` while it observes another PostgreSQL client session on that
+   database. Verify service shutdown independently of the connection count and
+   keep automatic restarts paused throughout the cutover.
+3. Run `pnpm --filter maister-web db:check` with the new release, start only
+   privacy-aware Web replicas, and restore traffic after they are ready. The Web
+   startup migration check refuses a binary whose journal lacks the applied
+   `0440` receipt.
+
+Preserve post-cutover rows and use a privacy-aware fixed release against the
+current database. A downgrade to a pre-0440 binary requires restoring the
+matching pre-cutover backup into an isolated database with its matching stored
+state. Keep the post-cutover database and artifacts available for forward repair.
+Retain the migration receipt and post-cutover visibility assignments.
 
 ## Running the MCP facade
 

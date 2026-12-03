@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactElement } from "react";
+import type { Db } from "@/lib/execution-host/db";
 
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -9,12 +10,17 @@ import { ResultWorkspace } from "@/components/product-workspace/result-workspace
 import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
 import { requireActiveSession } from "@/lib/authz";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
+import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import {
   listProductArtifactLinks,
   readPinnedProductArtifact,
 } from "@/lib/product-workspace/artifact-read";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("productWorkspace");
@@ -39,9 +45,17 @@ export default async function SharedProductRun({
   let access;
 
   try {
+    await authorizeProjectScratchRun(
+      getDb() as Db,
+      runId,
+      viewer.id,
+      "readRepoFiles",
+      { allowMissingScratchRowForNonScratch: true },
+    );
     access = await authorizePeekRun(viewer.id, runId);
   } catch (error) {
     if (
+      isRunUnavailableError(error) ||
       isRunKnowledgeUnavailable(error) ||
       (isMaisterError(error) &&
         ["PRECONDITION", "UNAUTHORIZED"].includes(error.code))
@@ -60,12 +74,14 @@ export default async function SharedProductRun({
     notFound();
   const { artifact } = await searchParams;
   const links = await listProductArtifactLinks(runId);
+
   if (
     typeof artifact === "string" &&
     artifact.length <= 128 &&
     !links.some((link) => link.revisionId === artifact)
   ) {
     const pinned = await readPinnedProductArtifact(runId, artifact);
+
     if (!pinned) notFound();
     links.unshift(pinned);
   }

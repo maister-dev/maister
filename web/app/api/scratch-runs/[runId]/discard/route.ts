@@ -6,14 +6,19 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
+import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
+import { MaisterError } from "@/lib/errors";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { preserveWorktree } from "@/lib/gc/preserve";
 import { worktreesRoot } from "@/lib/instance-config";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/service";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { cleanupLocalPackageAssistantMaterialization } from "@/lib/scratch-runs/local-package-materialization";
 import {
@@ -45,54 +50,7 @@ type Db = {
   transaction: any;
 };
 
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "CONFIG":
-      return 400;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "EXECUTOR_UNAVAILABLE":
-      return 503;
-    default:
-      return 500;
-  }
-}
-
-function errorResponse(err: unknown, runId: string): NextResponse {
-  if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
-    );
-  }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ runId, err: message }, "POST /api/scratch-runs/[runId]/discard");
-
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
-}
-
 async function loadScratchLifecycleRows(db: Db, runId: string) {
-  const runRows = await db.select().from(runs).where(eq(runs.id, runId));
-  const run = runRows[0];
-
-  if (!run) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
-  }
-  if (run.runKind !== "scratch") {
-    throw new MaisterError("PRECONDITION", `run is not scratch: ${runId}`);
-  }
-
   const [scratchRows, workspaceRows] = await Promise.all([
     db.select().from(scratchRuns).where(eq(scratchRuns.runId, runId)),
     db.select().from(workspaces).where(eq(workspaces.runId, runId)),
@@ -100,16 +58,12 @@ async function loadScratchLifecycleRows(db: Db, runId: string) {
   const scratch = scratchRows[0];
 
   if (!scratch) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `scratch metadata not found: ${runId}`,
-    );
+    throw unavailableScratchRun();
   }
 
   const activeSession = await loadActiveRunSession(db, runId);
 
   return {
-    run,
     scratch,
     workspace: workspaceRows[0] ?? null,
     hostSessionId: activeSession?.hostSessionId ?? null,
@@ -157,22 +111,40 @@ export async function POST(
   try {
     const sessionUser = await requireActiveSession();
 
-    const db = getDb() as unknown as Db;
-    const { run, scratch, workspace, hostSessionId } =
-      await loadScratchLifecycleRows(db, runId);
+    log.debug(
+      {
+        route: "POST /api/scratch-runs/[runId]/discard",
+        runId,
+        userId: sessionUser.id,
+      },
+      "scratch discard request",
+    );
 
-    // ADR-097: a project scratch run keeps its project-scoped gate; a
-    // project-less local-package assistant run (project_id NULL) is private to
-    // its launching user — gate on created_by_user_id (the same dual-authz
-    // branch the GET/recover/stream routes use). requireLock:false so the user
-    // can drop their own run even after the editor lock has lapsed.
+    const db = getDb() as unknown as Db;
+    const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+    const run = runRows[0];
+
+    if (!run || run.runKind !== "scratch") {
+      throw unavailableScratchRun();
+    }
+
+    // ADR-097: authorize visibility + role BEFORE loading lifecycle rows.
     if (run.projectId) {
-      await requireProjectAction(run.projectId, "operateScratchRun");
+      await authorizeProjectScratchRun(
+        db as unknown as ExecutionDb,
+        runId,
+        sessionUser.id,
+        "operateScratchRun",
+        { authMode: "session" },
+      );
     } else {
       await assertLocalPackageAssistantActor(run, sessionUser.id, {
         requireLock: false,
       });
     }
+
+    const { scratch, workspace, hostSessionId } =
+      await loadScratchLifecycleRows(db, runId);
 
     if (
       ["Done", "Abandoned"].includes(scratch.dialogStatus) ||
@@ -393,6 +365,10 @@ export async function POST(
       workspaceRemoved,
     });
   } catch (err) {
-    return errorResponse(err, runId);
+    return scratchRouteErrorResponse(err, {
+      log,
+      route: "POST /api/scratch-runs/[runId]/discard",
+      runId,
+    });
   }
 }

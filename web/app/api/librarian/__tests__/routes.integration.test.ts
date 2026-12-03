@@ -459,6 +459,7 @@ it("B1 invalidates stale confirmations independently of the transcript cursor", 
   });
   const runId = await seedRun(db, {
     projectId: project.id,
+    runKind: "flow",
     status: "NeedsInput",
   });
   const hitlRequestId = randomUUID();

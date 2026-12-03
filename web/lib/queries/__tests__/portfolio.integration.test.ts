@@ -564,6 +564,7 @@ describe("portfolio queries (integration)", () => {
         runKind: opts.runKind ?? "flow",
         status: opts.status,
         flowVersion: "v1.0.0",
+        createdByUserId: opts.runKind === "scratch" ? user : null,
         startedAt: new Date(Date.UTC(2026, 10, 15, 10, minute)),
         endedAt: ["Done", "Failed", "Crashed", "Abandoned"].includes(
           opts.status,
@@ -571,6 +572,19 @@ describe("portfolio queries (integration)", () => {
           ? new Date(Date.UTC(2026, 10, 15, 11, minute))
           : null,
       });
+      if (opts.runKind === "scratch") {
+        await db.insert(schema.scratchRuns).values({
+          runId,
+          projectId: project,
+          name: `Scratch ${minute}`,
+          initialPrompt: "scratch prompt",
+          baseBranch: "main",
+          baseCommit: "abc123",
+          dialogStatus: opts.status === "Failed" ? "Crashed" : "Running",
+          createdByUserId: user,
+          visibility: "project",
+        });
+      }
       await db.insert(schema.workspaces).values({
         id: randomUUID(),
         runId,
@@ -1627,6 +1641,7 @@ describe("portfolio queries (integration)", () => {
         baseCommit: "abc123",
         dialogStatus: "Running",
         createdByUserId: user,
+        visibility: "project",
         linkedTaskId: taskId,
       });
 

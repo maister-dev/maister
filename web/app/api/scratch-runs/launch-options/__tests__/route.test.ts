@@ -74,7 +74,10 @@ vi.mock("@/lib/authz", () => ({
   requireActiveSession: mocks.requireActiveSession,
 }));
 vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
-vi.mock("@/lib/worktree", () => ({ listBranches: mocks.listBranches }));
+vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
+  listVisibleProjectBranches: ({ repoPath }: { repoPath: string }) =>
+    mocks.listBranches(repoPath, { includeRemotes: true }),
+}));
 vi.mock("@/lib/capabilities/resolver", () => ({
   loadSelectableCapabilities: mocks.loadSelectableCapabilities,
 }));
