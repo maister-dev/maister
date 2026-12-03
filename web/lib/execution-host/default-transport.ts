@@ -9,6 +9,7 @@ import { getHostById } from "./hosts";
 
 import { configuredEventStreamLagAgeMs } from "@/lib/instance-config";
 import { MaisterError } from "@/lib/errors";
+import { applicationLifecycle } from "@/lib/server-lifecycle";
 
 // The transport every implicit resolution uses when a caller injects none
 // (registrar, client factory, recovery). Tests that exercise production paths
@@ -29,13 +30,16 @@ export function pinnedExecutionHostTransport(endpoint: SelectedExecutionEndpoint
 
 /** Legacy and default assignments use the existing adapter, peers use their own origin. */
 export function transportForExecutionHost(
-  host: Pick<ExecutionHost, "hostKey" | "transport">,
+  host: Pick<ExecutionHost, "id" | "hostKey" | "transport">,
   defaultHostTransport: ExecutionHostTransport = defaultTransport(),
 ): ExecutionHostTransport {
-  if (host.transport.kind === "outbound")
+  if (host.transport.kind === "outbound") {
+    const create = applicationLifecycle()?.outboundExecutionHostTransport;
+    if (create) return create(host.id);
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The outbound supervisor has no active delivery transport", {
       details: { reason: "host_channel_unavailable", hostKey: host.hostKey },
     });
+  }
   if (host.transport.role !== "secondary") return defaultHostTransport;
   const peer = configuredAdditionalExecutionEndpoints().find((endpoint) => endpoint.hostKey === host.hostKey);
   if (!peer)

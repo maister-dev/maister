@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
 import { OBJECT_DATA_PROTOCOL } from "../../../../../../../runtime/execution-host-object-transfer";
@@ -338,7 +338,6 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       digest: string | string[] | undefined;
       bytes: Buffer;
     }> = [];
-    const cancellationId = randomUUID();
     const permissionCommandId = randomUUID();
     const promptId = randomUUID();
     const hostSessionId = randomUUID();
@@ -507,7 +506,19 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       }
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
-        response.end(JSON.stringify({ commandId, phase: "completed" }));
+        response.end(JSON.stringify({
+          commandId,
+          runId,
+          assignmentEpoch: 1,
+          kind: "session.create",
+          phase: "completed",
+          httpStatus: 201,
+          body: { sessionId: hostSessionId },
+          receivedAt: createdAt.toISOString(),
+          completedAt: createdAt.toISOString(),
+          eventId: null,
+          inflight: false,
+        }));
         return;
       }
       if (request.method === "POST" && request.url === "/runtime-objects") {
@@ -857,7 +868,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       await import("@/app/api/admin/execution-hosts/[id]/diagnostics/route");
     const { registerApplicationLifecycle } =
       await import("@/lib/server-lifecycle");
+    const { createOutboundExecutionHostTransport } =
+      await import("@/lib/execution-host/transports/outbound");
     registerApplicationLifecycle({
+      outboundExecutionHostTransport: (hostId) =>
+        createOutboundExecutionHostTransport(hostId, requestingGateway),
       quiesce: () => {},
       drain: requestingGateway.shutdown,
       readExecutionHost: requestingGateway.read,
@@ -1032,9 +1047,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       await tx.execute(sql`
         insert into execution_commands (id, run_id, execution_assignment_id, execution_host_id,
           assignment_epoch, kind, target_session_id, state, attempts, max_attempts, created_at)
-        values (${cancellationId}, ${runId}, ${assignmentId}, ${receipt.hostId}, 1, 'session.cancel',
-          ${hostSessionId}, 'delivering', 1, 2, now()),
-          (${deleteId}, ${retainedRunId}, ${retainedAssignmentId}, ${receipt.hostId}, 1, 'session.delete',
+        values (${deleteId}, ${retainedRunId}, ${retainedAssignmentId}, ${receipt.hostId}, 1, 'session.delete',
           ${hostSessionId}, 'delivering', 1, 2, ${oldCompletion.toISOString()})
       `);
       await tx.insert(executionCommands).values({
@@ -1112,6 +1125,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       details: { reason: "execution_host_run_not_owned" },
     });
     expect(sessionInventoryReads).toBe(0);
+    const { createExecutionHosts } =
+      await import("@/lib/execution-host/client");
+    const enrolledClients = createExecutionHosts({ db: database.db });
+    await expect(enrolledClients.inventoryForRun(runId)).resolves.toMatchObject(
+      [{ runId, sessionId: hostSessionId, status: "live", pid: 1001 }],
+    );
     await expect(
       requestingGateway.read(receipt.hostId, {
         operation: "listSessionsForRun",
@@ -1337,13 +1356,17 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         details: { reason: "execution_host_command_not_owned" },
       });
       expect(cancellationFrames).toEqual([]);
-      await expect(
-        requestingGateway.cancelPrompt(receipt.hostId, cancellationId),
-      ).resolves.toEqual({ cancelled: true });
+      const client = await enrolledClients.forRun(runId);
+      await expect(client.cancelPrompt(hostSessionId)).resolves.toEqual({ cancelled: true });
+      expect(performance.now() - cancellationStarted).toBeLessThan(2000);
+      const cancellations = await database.db.select()
+        .from(executionCommands)
+        .where(and(eq(executionCommands.runId, runId), eq(executionCommands.kind, "session.cancel")));
+      expect(cancellations).toMatchObject([{ state: "succeeded", targetSessionId: hostSessionId, attempts: 1 }]);
       expect(cancellationFrames).toEqual([
         {
           command: {
-            id: cancellationId,
+            id: cancellations[0].id,
             kind: "session.cancel",
             issuedAt: expect.any(String),
           },
@@ -1351,7 +1374,6 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           payload: {},
         },
       ]);
-      expect(performance.now() - cancellationStarted).toBeLessThan(2000);
     } finally {
       releaseObject.resolve();
     }
@@ -1491,14 +1513,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       details: { reason: "execution_host_command_not_owned" },
     });
     expect(receiptReads).toBe(0);
-    await expect(
-      requestingGateway.read(receipt.hostId, {
-        operation: "getCommandReceipt",
-        arguments: [commandId],
-      }),
-    ).resolves.toEqual({
-      status: 200,
-      body: { commandId, phase: "completed" },
+    const { admin: enrolledRun } = await enrolledClients.executionFor(runId);
+    await expect(enrolledRun.getCommandReceipt(commandId)).resolves.toMatchObject({
+      commandId, runId, kind: "session.create", phase: "completed",
+      body: { sessionId: hostSessionId },
     });
     expect(receiptReads).toBe(1);
     await expect(

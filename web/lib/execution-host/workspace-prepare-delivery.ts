@@ -220,7 +220,7 @@ async function readWorkspaceCommandPeer(
   )
     throw workspaceAssignmentFenced(command.id);
   const host = await hostForAssignment(db, assignment, { transport });
-  if (!usesHostWorkspacePreparation(host))
+  if (host.kind !== "outbound" && !usesHostWorkspacePreparation(host))
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       "Assigned host cannot prepare workspaces",

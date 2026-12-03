@@ -1,6 +1,9 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import type { RuntimeObjectContentStream } from "@/lib/execution-host/contracts";
+import type {
+  ExecutionHostTransport,
+  RuntimeObjectContentStream,
+} from "@/lib/execution-host/contracts";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -11,6 +14,7 @@ export const EXECUTION_HOST_WSS_PATH = "/api/execution-host/v1/channel";
 export type ApplicationLifecycle = Readonly<{
   quiesce: () => void;
   drain: () => Promise<void>;
+  outboundExecutionHostTransport?: (hostId: string) => ExecutionHostTransport;
   upgradeExecutionHost?: (
     request: IncomingMessage,
     socket: Duplex,
@@ -25,35 +29,6 @@ export type ApplicationLifecycle = Readonly<{
     objectId: string,
     opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
   ) => Promise<RuntimeObjectContentStream>;
-  cancelExecutionHostPrompt?: (
-    hostId: string,
-    commandId: string,
-  ) => Promise<{ cancelled: boolean }>;
-  deleteExecutionHostSession?: (
-    hostId: string,
-    commandId: string,
-  ) => Promise<{ outcome: "terminated" | "gone" }>;
-  createExecutionHostSession?: (
-    hostId: string,
-    commandId: string,
-  ) => Promise<{
-    sessionId: string;
-    pid: number;
-    acpSessionId: string;
-    steeringSupported?: boolean;
-  }>;
-  startExecutionHostPrompt?: (
-    hostId: string,
-    commandId: string,
-  ) => Promise<{ state: "accepted"; commandId: string }>;
-  deliverExecutionHostInput?: (
-    hostId: string,
-    commandId: string,
-  ) => Promise<{ ok: true; replayed: boolean }>;
-  prepareExecutionHostWorkspace?: (
-    hostId: string,
-    commandId: string,
-  ) => Promise<void>;
   subscribeExecutionHostReceive?: (
     gatewayId: string,
     wake: () => void,

@@ -397,7 +397,7 @@ export type ExecutionHostDataPlaneCapabilities = z.infer<
   typeof ExecutionHostDataPlaneCapabilitiesSchema
 >;
 
-const SupervisorHealthSchema = z
+export const SupervisorHealthSchema = z
   .object({
     status: z.literal("ready"),
     host: ExecutionHostIdentitySchema.optional(),
@@ -521,7 +521,7 @@ const ReadOnlySmokeEvidenceSchema = z.discriminatedUnion("status", [
   }).strict(),
 ]);
 
-const SupervisorDiagnosticsSchema = z
+export const SupervisorDiagnosticsSchema = z
   .object({
     status: z.literal("ready"),
     version: z.string().min(1),
@@ -988,7 +988,14 @@ export async function checkSupervisorHealth(
     };
   }
 
-  const stream = parsed.data.stream;
+  return platformStatusFromSupervisorHealth(parsed.data, opts.lagAgeMs);
+}
+
+export function platformStatusFromSupervisorHealth(
+  health: z.infer<typeof SupervisorHealthSchema>,
+  lagAgeMs = DEFAULT_EVENT_STREAM_LAG_AGE_MS,
+): PlatformStatus {
+  const stream = health.stream;
   // `unknown` means the host told us nothing (a pre-P0-7 supervisor, or one
   // whose telemetry snapshot failed). A present block with a null age is the
   // healthy steady state — zero backlog — and reads `clear`, not `unknown`.
@@ -999,14 +1006,14 @@ export async function checkSupervisorHealth(
         ? ("unknown" as const)
         : isHostBacklogLagEligible(
               stream,
-              opts.lagAgeMs ?? DEFAULT_EVENT_STREAM_LAG_AGE_MS,
+              lagAgeMs,
             )
           ? ("behind" as const)
           : ("clear" as const),
-    sampledAt: parsed.data.checkedAt,
+    sampledAt: health.checkedAt,
   };
 
-  return { kind: "ready", health: parsed.data, lag };
+  return { kind: "ready", health, lag };
 }
 
 function diagnosticsUrl(refresh?: boolean): string {

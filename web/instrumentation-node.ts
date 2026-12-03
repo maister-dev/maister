@@ -283,6 +283,8 @@ export async function registerNodeRuntime(): Promise<void> {
   } = await import("@/lib/db/client");
   const { createExecutionHostWssGateway } =
     await import("@/lib/execution-host/transports/wss-gateway");
+  const { createOutboundExecutionHostTransport } =
+    await import("@/lib/execution-host/transports/outbound");
   const executionHostGateway = createExecutionHostWssGateway(
     getGatewayDb(),
     () =>
@@ -294,15 +296,10 @@ export async function registerNodeRuntime(): Promise<void> {
 
   registerApplicationLifecycle({
     upgradeExecutionHost: executionHostGateway.upgrade,
+    outboundExecutionHostTransport: (hostId) =>
+      createOutboundExecutionHostTransport(hostId, executionHostGateway),
     readExecutionHost: executionHostGateway.read,
     openExecutionHostObject: executionHostGateway.openObject,
-    cancelExecutionHostPrompt: executionHostGateway.cancelPrompt,
-    deleteExecutionHostSession: executionHostGateway.deleteSession,
-    createExecutionHostSession: executionHostGateway.createSession,
-    startExecutionHostPrompt: executionHostGateway.startPrompt,
-    deliverExecutionHostInput: executionHostGateway.deliverInput,
-    prepareExecutionHostWorkspace:
-      executionHostGateway.sendWorkspacePreparation,
     subscribeExecutionHostReceive: executionHostGateway.subscribeReceive,
     quiesce: () => {
       // Stop and join workers and direct HTTP applications concurrently. Keep
