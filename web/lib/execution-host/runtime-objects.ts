@@ -315,10 +315,11 @@ export async function openRuntimeObjectContent(input: {
       },
     );
   }
-  if (loaded.object.state !== "available" || !loaded.object.sha256) {
+  const state = loaded.object.state;
+  const usableSharedPrimary = loaded.sharedPrimary && (state === "missing" || state === "corrupt");
+  if (!loaded.object.sha256 || (state !== "available" && !usableSharedPrimary)) {
     // OBJ-07: a tombstone, verified corruption and missing bytes are distinct
     // typed outcomes decided from the catalogue, without consulting the host.
-    const state = loaded.object.state;
     const reason =
       state === "deleted" || state === "deleting"
         ? "runtime_object_deleted"

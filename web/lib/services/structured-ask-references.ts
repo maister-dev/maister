@@ -3,7 +3,12 @@ import "server-only";
 import type { KnowledgePrincipal } from "@/lib/brain/knowledge-types";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import type { Db } from "@/lib/execution-host/db";
-import type { MediaStructuredAsk, StructuredAsk, VersionedStructuredAsk } from "@/lib/structured-ask";
+import type {
+  MediaStructuredAsk,
+  StructuredAsk,
+  VersionedStructuredAsk,
+  VersionedStructuredAskQuestion,
+} from "@/lib/structured-ask";
 
 import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
@@ -618,12 +623,24 @@ export async function projectSessionRunStructuredAsk(
     const [native] = await db.select({ kind: runs.runKind, scratchOwner: scratchRuns.createdByUserId })
       .from(runs).leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id)).where(eq(runs.id, scope.runId));
     if (!native || (native.kind === "scratch" && native.scratchOwner !== userId)) return undefined;
-    const schema = await projectSessionMediaDefinition(db, userId, scope, storedSchema, form.data);
-    const answer = await projectStructuredAskAnswer(db, reader, owner, form.data, response);
+    const definition = await projectSessionMediaDefinition(
+      db,
+      userId,
+      scope,
+      storedSchema,
+      form.data,
+    );
+    const [schema, answer] = await Promise.all([
+      projectStructuredAskDefaults(db, reader, owner, form.data, definition),
+      projectStructuredAskAnswer(db, reader, owner, form.data, response),
+    ]);
+
     if (answer) {
       const raw = structuredAskResponseSchema.safeParse(response);
       const { readPublishedRunMedia } = await import("./workspace-media");
-      for (const field of schema.sections.flatMap(({ questions }) => questions)) {
+      for (const field of schema.sections.flatMap<VersionedStructuredAskQuestion>(
+        ({ questions }) => questions,
+      )) {
         if (field.type !== "file" && field.type !== "image") continue;
         const value = raw.success ? raw.data.answers[field.id] : undefined;
         if (!value || typeof value !== "object" || !("attachmentId" in value) || typeof value.attachmentId !== "string") continue;

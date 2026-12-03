@@ -2059,7 +2059,9 @@ To schedule an existing publication for shared storage, run
 `pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/move-shared-media.ts PUBLICATION_ID PROFILE_ID`
 with the Web service configuration. The original supervisor must be
 reachable during the copy. The maintenance worker verifies and switches the
-primary, then retires any superseded shared version. Preserve the catalog
+primary, then retires any superseded shared version after active reads have
+had time to finish. A failed local read during a move leaves the verified
+shared primary available. Preserve the catalog
 and bucket versions together in a backup. Keep the prior profile configured
 until its pending copies and retirement obligations settle.
 
@@ -2095,7 +2097,10 @@ browser server. The production profile uses protected `wss:` transport.
 `MAISTER_LIVE_PREVIEW_LOCAL_BROWSER=1` enables a local browser for
 qualification. The browser broker rejects external origins, blocks service
 workers and binds application HTTP and WebSocket requests to the selected
-lease.
+lease. The HTTP bridge supports bounded request bodies and same-origin
+redirects. It excludes `Cookie`, `Set-Cookie` and `Authorization`, so choose a
+review application that can run without server-side session cookies or bearer
+authentication. [Live preview contract](system-analytics/preview-environments.md)
 
 Project administrators save a profile through
 `PUT /api/projects/{slug}/live-preview-profiles` and approve its returned

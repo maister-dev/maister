@@ -30560,6 +30560,7 @@ paths:
       summary: List ready or historical leases and current supervisor support
       responses:
         "200": { description: Authorized profiles and leases with availability and operate permission. }
+        "409": { description: Live preview is unavailable under current Run and repository source access. }
     post:
       operationId: startRunLivePreviewLease
       summary: Reserve and start a reviewed application on the assigned supervisor
@@ -30577,7 +30578,7 @@ paths:
       responses:
         "201": { description: Lease ID and its observed state and expiry. }
         "403": { description: Workload authority required. }
-        "409": { description: Capacity or intent conflict. }
+        "409": { description: "Capacity or intent conflict, or unavailable Run or repository source." }
         "422": { description: Invalid start command. }
   /api/runs/{runId}/live-previews/{leaseId}:
     parameters:
@@ -30604,9 +30605,10 @@ paths:
             image/png: { schema: { type: string, format: binary } }
             text/event-stream: { schema: { type: string } }
         "400": { description: Required browser session or frame identifier omitted. }
+        "409": { description: The session or frame is unavailable under current Run and repository source access. }
     post:
       operationId: operateRunLivePreviewView
-      summary: Open an isolated browser session or apply input in its active viewport
+      summary: Open an isolated browser session or apply input, binding coordinates to the displayed frame
       requestBody:
         required: true
         content:
@@ -30628,6 +30630,30 @@ paths:
       responses:
         "200": { description: Frame ID and current relative path and viewport. }
         "201": { description: Browser session ID and its first frame. }
+        "409":
+          description: Input conflict or unavailable session. Stale positional input returns the current frame and performs no input.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [code, message, details, frame]
+                    properties:
+                      code: { type: string, enum: [CONFLICT] }
+                      message: { type: string }
+                      details:
+                        type: object
+                        required: [reason]
+                        properties:
+                          reason: { type: string, enum: [stale_live_preview_frame] }
+                      frame: { $ref: '#/components/schemas/LivePreviewFrame' }
+                  - type: object
+                    required: [code, message]
+                    properties:
+                      code: { type: string, enum: [CONFLICT, PRECONDITION] }
+                      message: { type: string }
+                      details: { type: object, properties: { reason: { type: string } } }
+                    not: { required: [frame] }
         "422": { description: Invalid input. }
     delete:
       operationId: closeRunLivePreview
@@ -30637,6 +30663,7 @@ paths:
       responses:
         "204": { description: Session closed or application retirement confirmed. }
         "403": { description: Workload authority required to stop the application. }
+        "409": { description: The application or session is unavailable under current Run and repository source access. }
   /api/scratch-runs/{runId}/captures/{captureId}:
     parameters:
       - { name: runId, in: path, required: true, schema: { type: string } }
@@ -31555,9 +31582,10 @@ components:
             viewport: { $ref: '#/components/schemas/LivePreviewViewport' }
         - type: object
           additionalProperties: false
-          required: [type, x, y]
+          required: [type, frameId, x, y]
           properties:
             type: { type: string, enum: [click] }
+            frameId: { type: string, format: uuid }
             x: { type: integer, minimum: 0, maximum: 1600 }
             y: { type: integer, minimum: 0, maximum: 1600 }
         - type: object
@@ -31574,13 +31602,21 @@ components:
             key: { type: string, enum: [Tab, 'Shift+Tab', Enter, Escape, Backspace, ArrowDown, ArrowUp] }
         - type: object
           additionalProperties: false
-          required: [type, x, y, deltaX, deltaY]
+          required: [type, frameId, x, y, deltaX, deltaY]
           properties:
             type: { type: string, enum: [scroll] }
+            frameId: { type: string, format: uuid }
             x: { type: integer, minimum: 0, maximum: 1600 }
             y: { type: integer, minimum: 0, maximum: 1600 }
             deltaX: { type: integer, minimum: -2000, maximum: 2000 }
             deltaY: { type: integer, minimum: -2000, maximum: 2000 }
+    LivePreviewFrame:
+      type: object
+      required: [frameId, path, viewport]
+      properties:
+        frameId: { type: string, format: uuid }
+        path: { type: string }
+        viewport: { $ref: '#/components/schemas/LivePreviewViewport' }
     LivePreviewViewport:
       type: object
       additionalProperties: false

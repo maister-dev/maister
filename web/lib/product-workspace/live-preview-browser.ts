@@ -5,6 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
 
+import pino from "pino";
 import { z } from "zod";
 
 import { isLivePreviewPath, LIVE_PREVIEW_MAX_REQUEST_BYTES } from "../../../runtime/live-preview-profile";
@@ -19,6 +20,7 @@ const MAX_SOCKET_QUEUE = 16;
 const MAX_SOCKET_MESSAGE = 48 * 1024;
 const MAX_PENDING_INPUTS = 3;
 const SESSION_IDLE_MS = 5 * 60_000;
+const log = pino({ name: "live-preview-browser", level: process.env.LOG_LEVEL ?? "info" });
 const coordinate = z.number().int().min(0).max(1600);
 const viewportSchema = z.strictObject({
   width: z.number().int().min(320).max(1440),
@@ -28,12 +30,13 @@ export const livePreviewInput = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("navigate"), path: z.string().refine(isLivePreviewPath) }),
   z.strictObject({ type: z.literal("refresh") }),
   z.strictObject({ type: z.literal("resize"), viewport: viewportSchema }),
-  z.strictObject({ type: z.literal("click"), x: coordinate, y: coordinate }),
+  z.strictObject({ type: z.literal("click"), frameId: z.guid(), x: coordinate, y: coordinate }),
   z.strictObject({ type: z.literal("type"), text: z.string().min(1).max(1000) }),
   z.strictObject({ type: z.literal("key"), key: z.enum(["Tab", "Shift+Tab", "Enter", "Escape", "Backspace", "ArrowDown", "ArrowUp"]) }),
-  z.strictObject({ type: z.literal("scroll"), x: coordinate, y: coordinate,
+  z.strictObject({ type: z.literal("scroll"), frameId: z.guid(), x: coordinate, y: coordinate,
     deltaX: z.number().int().min(-2000).max(2000), deltaY: z.number().int().min(-2000).max(2000) }),
 ]);
+export type LivePreviewInput = z.infer<typeof livePreviewInput>;
 type Viewport = z.infer<typeof viewportSchema>;
 type Frame = Readonly<{ id: string; png: Buffer; digest: string; viewport: Viewport; path: string }>;
 type BrowserOwner = Readonly<{ runId: string; leaseId: string; userId: string }>;
@@ -89,8 +92,7 @@ function ownerMatches(session: BrowserSession, input: BrowserOwner): boolean {
 }
 
 async function dispose(session: BrowserSession) {
-  broker().sessions.delete(session.id);
-  await session.context.close();
+  if (broker().sessions.delete(session.id)) await session.context.close();
 }
 
 async function ownedSession(db: Db, id: string, owner: BrowserOwner) {
@@ -108,6 +110,16 @@ async function ownedSession(db: Db, id: string, owner: BrowserOwner) {
 
 function view(frame: Frame) {
   return { frameId: frame.id, viewport: frame.viewport, path: frame.path };
+}
+
+export class StaleLivePreviewFrameError extends MaisterError {
+  constructor(readonly frame: ReturnType<typeof view>) {
+    super("CONFLICT", "The preview frame changed. Review the current frame before trying again", {
+      details: { reason: "stale_live_preview_frame" },
+    });
+    this.name = "StaleLivePreviewFrameError";
+    Object.setPrototypeOf(this, StaleLivePreviewFrameError.prototype);
+  }
 }
 
 async function captureFrame(session: BrowserSession): Promise<Frame> {
@@ -242,6 +254,7 @@ export async function openLivePreviewBrowser(db: Db, owner: BrowserOwner) {
       id: randomUUID(), owner, context, page, lastAccess: Date.now(), capture: null, writes: Promise.resolve(), pendingInputs: 0,
     };
     const frame = await captureFrame(session);
+    await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
     store.sessions.set(session.id, session);
     return { sessionId: session.id, ...view(frame) };
   } catch (error) {
@@ -252,7 +265,7 @@ export async function openLivePreviewBrowser(db: Db, owner: BrowserOwner) {
   }
 }
 
-export async function inputLivePreviewBrowser(db: Db, owner: BrowserOwner, id: string, action: z.infer<typeof livePreviewInput>) {
+export async function inputLivePreviewBrowser(db: Db, owner: BrowserOwner, id: string, action: LivePreviewInput) {
   const session = await ownedSession(db, id, owner);
   if (session.pendingInputs >= MAX_PENDING_INPUTS)
     throw new MaisterError("CONFLICT", "The live preview input queue is occupied");
@@ -260,6 +273,15 @@ export async function inputLivePreviewBrowser(db: Db, owner: BrowserOwner, id: s
   const { page } = session;
   const result = session.writes.then(async () => {
     await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
+    if (action.type === "click" || action.type === "scroll") {
+      if (session.capture) await session.capture;
+      const current = await captureFrame(session);
+      await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
+      if (current.id !== action.frameId) {
+        log.debug({ runId: owner.runId, leaseId: owner.leaseId, action: action.type }, "live-preview-stale-input-refused");
+        throw new StaleLivePreviewFrameError(view(current));
+      }
+    }
     switch (action.type) {
       case "navigate": await page.goto(APP_ORIGIN + action.path, { waitUntil: "domcontentloaded", timeout: 12000 }); break;
       case "refresh": await page.reload({ waitUntil: "domcontentloaded", timeout: 12000 }); break;
@@ -270,7 +292,9 @@ export async function inputLivePreviewBrowser(db: Db, owner: BrowserOwner, id: s
       case "scroll": await page.mouse.move(action.x, action.y); await page.mouse.wheel(action.deltaX, action.deltaY); break;
     }
     await touchLivePreview(db, owner.leaseId);
-    return view(await captureFrame(session));
+    const current = await captureFrame(session);
+    await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
+    return view(current);
   }).finally(() => { session.pendingInputs--; });
   session.writes = result.catch(() => undefined);
   return result;
@@ -311,6 +335,7 @@ export async function livePreviewFrameEvents(db: Db, owner: BrowserOwner, id: st
           const current = await ownedSession(db, id, owner);
           await current.writes;
           const frame = await captureFrame(session);
+          await ownedSession(db, id, owner);
           if (!stopped && (controller.desiredSize ?? 0) > 0 && frame.id !== lastId) {
             lastId = frame.id;
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(view(frame))}\n\n`));

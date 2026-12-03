@@ -1,6 +1,7 @@
 "use client";
 
 import type { MouseEvent, ReactElement } from "react";
+import type { LivePreviewInput } from "@/lib/product-workspace/live-preview-browser";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -13,6 +14,10 @@ const frameSchema = z.object({
   frameId: z.guid(), path: z.string(), viewport: z.object({ width: z.number(), height: z.number() }),
 });
 const openedSchema = frameSchema.extend({ sessionId: z.guid() });
+const staleInputSchema = z.object({
+  details: z.object({ reason: z.literal("stale_live_preview_frame") }),
+  frame: frameSchema,
+});
 type Frame = z.infer<typeof frameSchema>;
 
 export function LivePreviewBrowser({ runId, leaseId }: Readonly<{ runId: string; leaseId: string }>): ReactElement {
@@ -69,6 +74,10 @@ export function LivePreviewBrowser({ runId, leaseId }: Readonly<{ runId: string;
     };
     stream.onerror = () => {
       stream.close();
+      setSessionId(undefined);
+      setFrame(undefined);
+      setShown(undefined);
+      setLogs(undefined);
       setError(t("unavailable"));
     };
     return () => stream.close();
@@ -80,8 +89,10 @@ export function LivePreviewBrowser({ runId, leaseId }: Readonly<{ runId: string;
     return `${endpoint}?${new URLSearchParams({ sessionId: sessionId ?? "", frame: id })}`;
   }
 
-  async function input(action: Record<string, unknown>): Promise<boolean> {
+  async function input(action: LivePreviewInput): Promise<boolean> {
     if (!sessionId || busy) return false;
+    const sentFrameId = frame?.frameId;
+    const applyFrame = (update: Frame) => setFrame((current) => current?.frameId === sentFrameId ? update : current);
     setBusy(true);
     setError(undefined);
     try {
@@ -89,9 +100,17 @@ export function LivePreviewBrowser({ runId, leaseId }: Readonly<{ runId: string;
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind: "input", sessionId, action }),
       });
+      if (response.status === 409) {
+        const stale = staleInputSchema.safeParse(await response.json());
+        if (stale.success) {
+          applyFrame(stale.data.frame);
+          setError(t("inputFrameChanged"));
+          return false;
+        }
+      }
       if (!response.ok) throw new Error("Live preview operation was refused");
       const update = frameSchema.parse(await response.json());
-      setFrame(update);
+      applyFrame(update);
       if (action.type === "navigate") setPath(update.path);
       return true;
     } catch {
@@ -185,13 +204,14 @@ export function LivePreviewBrowser({ runId, leaseId }: Readonly<{ runId: string;
           const target = event.detail === 0
             ? { x: Math.floor(shown.viewport.width / 2), y: Math.floor(shown.viewport.height / 2) }
             : coordinates(event, shown.viewport);
-          void input({ type: "click", ...target });
+          void input({ type: "click", frameId: shown.frameId, ...target });
         }}
         onWheel={(event) => {
           if (shown?.frameId !== frame.frameId || Date.now() - wheelAt.current < 180) return;
           wheelAt.current = Date.now();
           const delta = (value: number) => Math.max(-2000, Math.min(Math.round(value), 2000));
-          void input({ type: "scroll", ...coordinates(event, shown.viewport), deltaX: delta(event.deltaX), deltaY: delta(event.deltaY) });
+          void input({ type: "scroll", frameId: shown.frameId, ...coordinates(event, shown.viewport),
+            deltaX: delta(event.deltaX), deltaY: delta(event.deltaY) });
         }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img key={frame.frameId} className="block max-h-[65dvh] w-auto max-w-full object-contain"

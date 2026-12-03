@@ -1,6 +1,6 @@
 # Media publications
 
-**Status:** Designed. Release gates and primary evidence are tracked in [R3 traceability](r3-files-media-traceability.md).
+**Status:** Implemented for the filesystem and shared-storage profiles in [R3 traceability](r3-files-media-traceability.md). Deployment qualification is recorded separately.
 
 ## Purpose
 
@@ -53,6 +53,8 @@ their original source and destination owner. A destination assignment receives
 an independently verified local materialization through its normal Run fence.
 Profile migration preserves the original digest, holds the source until an
 explicit pointer change and records an exact-version retirement receipt.
+An error reading the host's local copy changes the health of that copy. A
+healthy verified shared primary remains readable and keeps its retention holds.
 
 For the initial storage profile, publications up to 8 MiB use a conditional
 PUT. Larger objects up to 25 MiB upload verified parts, then commit with
@@ -60,10 +62,17 @@ conditional completion. An interrupted multipart upload leaves no visible
 object. A reconciliation sweep can abort an expired upload under its exact
 key. Each Web representation still obeys the original 8 MiB response cap.
 The larger media release owns independently verifiable chunk reads.
-The copy receipt is reconciled by the runtime object retention worker. The
+Each Web worker checks for due shared locations every five seconds. One
+drain handles up to 64 jobs with at most two active jobs per Web process,
+matching the supervisor's two verified-read slots.
+Provider and supervisor I/O happen after the claim transaction commits. The
 catalog pointer switches only after the independently authenticated manager
-reader verifies SHA-256 and length for the exact provider version. A failed
+reader verifies SHA-256 and length for the exact provider version. Settlement
+checks that the claim, generation and source profile still match. A failed
 copy remains queued with bounded retry delays and the primary stays readable.
+A bounded reader pins the chosen provider version through its transfer
+window. Retirement waits until the 45-second hold ends. A shared read has a
+30-second budget.
 
 A scoped Flow publisher resolves a named file against `output.produces` in
 the Run's pinned package revision and exact node attempt. The producer grant
@@ -78,7 +87,7 @@ is independent of the Product HTML grant. A personal credential cannot use it.
 - **MP-05:** The selected named profile stays pinned per publication. A filesystem-only installation completes the F journey with Web and supervisor using disjoint filesystem roots.
 - **MP-06:** A private shared generation is readable only after a verified write-once receipt. Reconciliation after interrupted upload or lost ACK cannot publish different bytes.
 - **MP-07:** With producer A stopped, authorized Web reads and authorized materialization on B recover the same sealed bytes. A wrong receiving assignment refuses materialization.
-- **MP-08:** A profile move switches the pointer only after destination verification. Retirement observes active holds; restoring the catalog and byte generation retrieves the same digest.
+- **MP-08:** A profile move switches the pointer only after destination verification. Failure of the local replica leaves a verified shared primary readable. Retirement observes active holds, and restoring the catalog and byte generation retrieves the same digest.
 
 ## Edge cases
 

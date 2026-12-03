@@ -10,6 +10,7 @@ import { chromium } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
 import sharp from "sharp";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 
 import { openHostState } from "../../../../supervisor/src/host-state";
 import { executionAssignments, livePreviewLeases, projectMembers, users, workspaces } from "@/lib/db/schema";
@@ -35,13 +36,18 @@ const deployed = process.env.MAISTER_R3_LIVE_DEPLOYED === "1";
 const fixture = `
 const http = require("node:http");
 const crypto = require("node:crypto");
+let connections = 0;
 const app = http.createServer((req, res) => {
   if (req.url === "/health") { res.end("ready"); return; }
   res.setHeader("content-type", "text/html");
-  res.end('<!doctype html><body style="margin:0"><main style="height:2400px"><input autofocus style="position:absolute;top:20px;left:20px;width:200px;height:35px"><div id="socket" style="position:absolute;top:100px;left:200px;width:80px;height:80px"></div><div style="position:absolute;top:760px;left:300px;width:90px;height:40px;background:#b55b27"></div></main><script>const input=document.querySelector("input"); input.oninput=()=>{if(input.value==="unique review draft")document.body.style.background="#127b35"}; const ws=new WebSocket("ws://"+location.host+"/updates");ws.onmessage=()=>{document.querySelector("#socket").style.background="#284baa"};</script>');
+  res.end('<!doctype html><body style="margin:0"><main style="height:2400px"><input autofocus style="position:absolute;top:20px;left:20px;width:200px;height:35px"><div id="socket" style="position:absolute;top:100px;left:200px;width:80px;height:80px"></div><button id="review" style="position:absolute;top:420px;left:300px;width:80px;height:40px;border:0;background:#cfb62b">Review</button><div style="position:absolute;top:760px;left:300px;width:90px;height:40px;background:#b55b27"></div></main><script>const input=document.querySelector("input"); input.oninput=()=>{if(input.value==="unique review draft")document.body.style.background="#127b35"}; const review=document.querySelector("#review");review.onclick=()=>{review.style.background="#6c3472"}; const ws=new WebSocket("ws://"+location.host+"/updates");ws.onmessage=()=>{document.querySelector("#socket").style.background="#284baa"};</script>');
 });
 app.on("upgrade", (req, socket) => {
   if (req.url !== "/updates") { socket.end(); return; }
+  const connection = ++connections;
+  console.log("Fixture preview socket opened", connection);
+  socket.on("data", () => socket.end());
+  socket.once("close", () => console.log("Fixture preview socket closed", connection));
   const accept=crypto.createHash("sha1").update(req.headers["sec-websocket-key"]+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
   socket.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: "+accept+"\\r\\n\\r\\n");
   socket.write(Buffer.from([0x81, 0x02, 0x6f, 0x6b]));
@@ -77,15 +83,17 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   const registration = await ensureLocalExecutionHost({ db, transport: defaultTransport() });
   if (registration.status !== "registered") throw new Error("Preview host did not register");
   const project = await seedProjectRow(database.db);
-  const ownerId = randomUUID(), reviewerId = randomUUID();
+  const ownerId = randomUUID(), reviewerId = randomUUID(), boardViewerId = randomUUID();
   const credentials = { email: "live-owner@example.test", password: "FixturePreview123!" };
   await db.insert(users).values([
     { id: ownerId, email: credentials.email, accountStatus: "active", passwordHash: await hashPassword(credentials.password) },
     { id: reviewerId, email: "live-reviewer@example.test", accountStatus: "active" },
+    { id: boardViewerId, email: "live-board-viewer@example.test", accountStatus: "active" },
   ]);
   await db.insert(projectMembers).values([
     { id: randomUUID(), projectId: project.id, userId: ownerId, role: "owner" },
-    { id: randomUUID(), projectId: project.id, userId: reviewerId, role: "viewer" },
+    { id: randomUUID(), projectId: project.id, userId: reviewerId, role: "member" },
+    { id: randomUUID(), projectId: project.id, userId: boardViewerId, role: "viewer" },
   ]);
   const host = registration.host;
   async function prepareActiveRun() {
@@ -127,7 +135,6 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   });
   await expect(start(ownerId)).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
   await approveLivePreviewProfile(db, project.id, ownerId, profile.id, profile.digest);
-  await expect(start(reviewerId)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   expect(await isLivePreviewAvailable(db, assignment.id)).toBe(true);
   expect(await isLivePreviewAvailable(db, null)).toBe(false);
   vi.stubEnv("MAISTER_LIVE_PREVIEW_LOCAL_BROWSER", "0");
@@ -143,7 +150,11 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   const owner = { runId, leaseId: lease.id, userId: reviewerId };
   const browser = await openLivePreviewBrowser(db, owner);
   expect(browser.viewport).toEqual({ width: 1024, height: 640 });
-  await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "click", x: 70, y: 42 });
+  await expect.poll(async () => {
+    const next = await inputLivePreviewBrowser(db, owner, browser.sessionId,
+      { type: "resize", viewport: { width: 1024, height: 640 } });
+    return pixel((await readLivePreviewFrame(db, owner, browser.sessionId, next.frameId)).png, 215, 120);
+  }).toEqual([40, 75, 170]);
   const changed = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "type", text: "unique review draft" });
   const displayed = await readLivePreviewFrame(db, owner, browser.sessionId, changed.frameId);
   async function pixel(bytes: Buffer, left: number, top: number) {
@@ -156,8 +167,18 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   expect(await pixel((await readLivePreviewFrame(db, owner, browser.sessionId, websocket.frameId)).png, 215, 120))
     .toEqual([40, 75, 170]);
   expect((await readLivePreviewFrame(db, owner, browser.sessionId, changed.frameId)).digest).toBe(displayed.digest);
+  const staleClick = { type: "click", frameId: changed.frameId, x: 320, y: 440 } as const;
+  await expect(inputLivePreviewBrowser(db, owner, browser.sessionId, staleClick)).rejects.toMatchObject({
+    code: "CONFLICT", details: { reason: "stale_live_preview_frame" }, frame: { frameId: websocket.frameId },
+  });
+  const acceptedFrame = await readLivePreviewFrame(db, owner, browser.sessionId, websocket.frameId);
+  expect(await pixel(acceptedFrame.png, 308, 427)).toEqual([207, 182, 43]);
+  const clickedFrame = await inputLivePreviewBrowser(db, owner, browser.sessionId, { ...staleClick, frameId: websocket.frameId });
+  expect(await pixel((await readLivePreviewFrame(db, owner, browser.sessionId, clickedFrame.frameId)).png, 308, 427))
+    .toEqual([108, 52, 114]);
+  const scroll = { type: "scroll", frameId: clickedFrame.frameId, x: 310, y: 300, deltaX: 0, deltaY: 520 } as const;
   await inputLivePreviewBrowser(db, owner, browser.sessionId,
-    { type: "scroll", x: 310, y: 300, deltaX: 0, deltaY: 520 });
+    scroll);
   await expect.poll(async () => {
     const next = await inputLivePreviewBrowser(db, owner, browser.sessionId,
       { type: "resize", viewport: { width: 960, height: 600 } });
@@ -172,9 +193,18 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   expect(await isLivePreviewAvailable(db, assignment.id)).toBe(true);
   const reopened = await openLivePreviewBrowser(db, owner);
   expect((await readLivePreviewFrame(db, owner, reopened.sessionId, reopened.frameId)).digest).toMatch(/^[a-f0-9]{64}$/);
-  await expect(stopManagedLivePreview(db, runId, lease.id, reviewerId)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-  await db.delete(projectMembers).where(and(eq(projectMembers.userId, reviewerId), eq(projectMembers.projectId, project.id)));
+  const readOwnerLogs = () => readManagedLivePreviewLogs(db, runId, lease.id, ownerId);
+  await expect.poll(async () => (await readOwnerLogs()).includes("Fixture preview socket opened 2"))
+    .toBe(true);
+  await expect(start(boardViewerId)).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
+  await expect(readManagedLivePreviewLogs(db, runId, lease.id, boardViewerId))
+    .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
+  await db.update(projectMembers).set({ role: "viewer" })
+    .where(and(eq(projectMembers.userId, reviewerId), eq(projectMembers.projectId, project.id)));
+  await expect.poll(async () => (await readOwnerLogs()).includes("Fixture preview socket closed 2"), { timeout: 10_000 })
+    .toBe(true);
   await expect(getAuthorizedLivePreview(db, runId, lease.id, reviewerId)).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
+  await expect(openLivePreviewBrowser(db, owner)).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
   await expect(readLivePreviewFrame(db, owner, reopened.sessionId, reopened.frameId))
     .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
   await db.update(livePreviewLeases).set({ touchedAt: new Date(0) }).where(eq(livePreviewLeases.id, lease.id));
@@ -247,14 +277,32 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
     const page = await browserContext.newPage();
     const previewPath = `/work/runs/${runId}/live/${productionLease.id}`;
     await page.goto(web.url + previewPath);
-    await page.getByRole("img", { name: "Live application frame" }).waitFor();
+    const image = page.getByRole("img", { name: "Live application frame" });
+    const frameButton = page.getByRole("button", { name: "Live application frame" });
+    await image.waitFor();
+    await expect.poll(() => image.evaluate((element) => {
+      const displayedImage = element as HTMLImageElement;
+      if (!displayedImage.complete || !displayedImage.naturalWidth) return [];
+      const canvas = document.createElement("canvas");
+      canvas.width = displayedImage.naturalWidth;
+      canvas.height = displayedImage.naturalHeight;
+      const context = canvas.getContext("2d");
+      if (!context) return [];
+      context.drawImage(displayedImage, 0, 0);
+      return [...context.getImageData(215, 120, 1, 1).data].slice(0, 3);
+    })).toEqual([40, 75, 170]);
     const captureButton = page.getByRole("button", { name: "Capture screenshot" });
     await expect.poll(() => captureButton.isEnabled()).toBe(true);
-    const input = page.waitForResponse((response) => response.url() === url && response.request().method() === "POST");
-    await page.getByRole("button", { name: "Live application frame" }).press("Space");
+    function waitForInput() {
+      return page.waitForResponse((response) => response.url() === url && response.request().method() === "POST");
+    }
+    const displayedFrame = () => image.evaluate((element) => new URL((element as HTMLImageElement).src).searchParams.get("frame"));
+    const initialFrameId = await displayedFrame();
+    const input = waitForInput();
+    await frameButton.press("Space");
     const clicked = await input;
-    expect(clicked.ok()).toBe(true);
-    expect(clicked.request().postDataJSON()).toMatchObject({ action: { type: "click", x: 512, y: 320 } });
+    expect(clicked.status(), await clicked.text()).toBe(200);
+    expect(clicked.request().postDataJSON()).toMatchObject({ action: { type: "click", frameId: initialFrameId, x: 512, y: 320 } });
     const captured = page.waitForResponse((response) => response.url().includes("capture=1"));
     await captureButton.click();
     const png = await captured;
@@ -274,6 +322,33 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
     expect(verifyLivePreviewCapture(receipt, { runId, userId: ownerId, bytes, mimeType: "image/png" }))
       .toMatchObject({ leaseId: productionLease.id, viewport: { width: 1024, height: 640 } });
     await page.getByRole("button", { name: "Discard screenshot" }).click();
+    await page.route(url, async (route) => {
+      const { sessionId } = route.request().postDataJSON() as { sessionId: string };
+      const resized = await fetch(url, { method: "POST", headers, body: JSON.stringify({
+        kind: "input", sessionId, action: { type: "resize", viewport: { width: 960, height: 600 } },
+      }) });
+      expect(resized.status).toBe(200);
+      await route.continue();
+    }, { times: 1 });
+    const staleFrameId = await displayedFrame();
+    const conflicted = waitForInput();
+    await frameButton.press("Space");
+    const conflict = await conflicted;
+    expect(conflict.status()).toBe(409);
+    expect(conflict.request().postDataJSON()).toMatchObject({ action: { type: "click", frameId: staleFrameId } });
+    const current = z.object({ details: z.object({ reason: z.literal("stale_live_preview_frame") }),
+      frame: z.object({ frameId: z.string() }) }).parse(await conflict.json());
+    expect(current.frame.frameId).not.toBe(staleFrameId);
+    await page.getByRole("alert").filter({ hasText: "The application changed" }).waitFor();
+    await expect.poll(displayedFrame).toBe(current.frame.frameId);
+    await expect.poll(() => captureButton.isEnabled()).toBe(true);
+    const retried = waitForInput();
+    await frameButton.press("Space");
+    const retriedClick = await retried;
+    expect(retriedClick.status()).toBe(200);
+    expect(retriedClick.request().postDataJSON()).toMatchObject({ action: {
+      type: "click", frameId: current.frame.frameId, x: 480, y: 300,
+    } });
     await page.close();
     await web.kill("SIGKILL");
     web = await web.restart();

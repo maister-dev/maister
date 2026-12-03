@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { CreateBucketCommand, DeleteBucketCommand, DeleteObjectCommand, DeleteObjectsCommand, ListObjectVersionsCommand,
   PutBucketVersioningCommand, S3Client } from "@aws-sdk/client-s3";
 import { chromium } from "@playwright/test";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { expect, it, onTestFinished, vi } from "vitest";
 
 import { RECORDING_CHUNK_BYTES } from "../../../../runtime/recording-media";
@@ -99,7 +99,7 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
     runId, hostId: registration.host.id, reason: "launch",
   }));
   const client = await createExecutionHosts({ db, transport }).forAssignment(assignment);
-  const chunks = [];
+  const chunks: string[] = [];
   let removeSecondChunk: (() => Promise<unknown>) | undefined;
   const hash = createHash("sha256");
   let cursor: string | undefined;
@@ -124,15 +124,7 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
     await db.transaction((tx) => bindMediaPublicationSeal(tx, intent, {
       generation: 1, sha256, sizeBytes: BigInt(chunk.length), verifiedMediaType: "application/octet-stream",
     }));
-    if (storage === "s3") {
-      await reconcileSharedMediaLocations(db);
-      const shared = await db.query.mediaSharedLocations.findFirst({ where: and(
-        eq(mediaSharedLocations.publicationId, intent.id), eq(mediaSharedLocations.state, "available"),
-      ) });
-      expect(shared?.versionId).toEqual(expect.any(String));
-      if (chunks.length === 1 && shared?.versionId && sharedStore)
-        removeSecondChunk = () => sharedStore.retire(`recordings/v1/${shared.objectId}/${shared.generation}`, shared.versionId!);
-    } else if (chunks.length === 1) {
+    if (storage === "host-filesystem" && chunks.length === 1) {
       const state = openHostState({ stateDir: supervisor.stateDir, pinnedKey: registration.host.hostKey });
       const file = state.getRuntimeObject(intent.reservedObjectId)?.privatePath;
       state.close();
@@ -141,12 +133,44 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
     }
     chunks.push(intent.id);
   }
+  if (sharedStore) {
+    const queued = await db.query.mediaSharedLocations.findMany({ where: eq(mediaSharedLocations.state, "queued") });
+    expect(queued).toHaveLength(chunks.length);
+    const started = performance.now();
+    await reconcileSharedMediaLocations(db);
+    const copies = await db.query.mediaSharedLocations.findMany({ where: eq(mediaSharedLocations.state, "available") });
+    expect(copies.map(({ publicationId }) => publicationId).sort()).toEqual([...chunks].sort());
+    const faultMember = copies.find(({ publicationId }) => publicationId === chunks[1]);
+    if (!faultMember?.versionId) throw new Error("No verified shared recording member to remove");
+    const { objectId, generation, versionId } = faultMember;
+    removeSecondChunk = () => sharedStore.retire(`recordings/v1/${objectId}/${generation}`, versionId);
+    process.stderr.write(JSON.stringify({
+      event: "recording-shared-copy-drain", members: copies.length, elapsedMs: Math.round(performance.now() - started),
+    }) + "\n");
+  }
   const declaration = chunkedRecordingDeclaration.parse({ intentKey: "large-capture", name: "large-demo.webm",
     sha256: hash.digest("hex"), chunks });
   await expect(publishChunkedRecording(db, runId, { ...declaration, sha256: "0".repeat(64) },
     authorizeRunMediaReader(runId, userId), AbortSignal.timeout(60000))).rejects.toMatchObject({
     details: { reason: "invalid_media" },
   });
+  if (storage === "host-filesystem") {
+    const reordered = [0, 2, 1, ...chunks.slice(3).map((_, index) => index + 3)];
+    const reorderedHash = createHash("sha256");
+    for (const ordinal of reordered) {
+      const offset = ordinal * RECORDING_CHUNK_BYTES;
+      const bytes = Buffer.alloc(Math.min(size - offset, RECORDING_CHUNK_BYTES));
+      expect((await source.read(bytes, 0, bytes.length, offset)).bytesRead).toBe(bytes.length);
+      reorderedHash.update(bytes);
+    }
+    await expect(publishChunkedRecording(db, runId, {
+      ...declaration, intentKey: "reordered-capture", chunks: reordered.map((ordinal) => chunks[ordinal]),
+      sha256: reorderedHash.digest("hex"),
+    }, authorizeRunMediaReader(runId, userId), AbortSignal.timeout(60000))).rejects.toMatchObject({
+      message: "The recording is incomplete or has an unsupported codec",
+      details: { reason: "invalid_media" },
+    });
+  }
   const { recording } = await publishChunkedRecording(db, runId, declaration, authorizeRunMediaReader(runId, userId),
     AbortSignal.timeout(60000));
   expect(recording).toMatchObject({ sizeBytes: size, sha256: declaration.sha256 });

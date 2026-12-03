@@ -37,11 +37,13 @@ All rows are Planned until the named primary test passes at the documented bound
 | MRV-09 | M · [Visual file review](media-review.md#expectations) | T26, T27 | QL-MRV-09 · measured browser/Host and Provider, cold/warm and concurrent | Implemented |
 | EDGE-MRV-01 | M · [Visual file review](media-review.md#edge-cases) | T26, T27 | IT-EDGE-MRV-01 · Host/provider cancel and integrity fault | Implemented |
 | PVE-01 | F/B · [Preview environments](preview-environments.md#expectations) | T07, T28 | E2E-PVE-01 · Product artifact review browser | Implemented |
-| PVE-02 | B · [Preview environments](preview-environments.md#expectations) | T28, T29, T30 | E2E-PVE-02 · Gateway with real published report | Implemented |
-| PVE-03 | B · [Preview environments](preview-environments.md#expectations) | T29, T30 | E2E-PVE-03 · Gateway, two browser sessions and two origins | Implemented |
+| PVE-02 | B · [Preview environments](preview-environments.md#expectations) | T28, T29, T30 | E2E-PVE-02 · real Playwright report through the Preview Content handler | Implemented |
+| PVE-03 | B · [Preview environments](preview-environments.md#expectations) | T29, T30 | E2E-PVE-03 · loopback ingress and handler with two browser sessions and origins | Implemented |
 | PVE-04 | L · [Preview environments](preview-environments.md#expectations) | T31 | IT-PVE-04 · DB and addressed Host capability/trust | Implemented |
 | PVE-05 | L · [Preview environments](preview-environments.md#expectations) | T31, T32 | IT-PVE-05 · Host concurrent starts and readiness probe | Implemented |
-| PVE-06 | L · [Preview environments](preview-environments.md#expectations) | T33 | E2E-PVE-06 · Gateway, browser HMR and live addressed service | Implemented |
-| PVE-07 | L · [Preview environments](preview-environments.md#expectations) | T34 | E2E-PVE-07 · interactive pane with transient input and scroll | Implemented |
-| PVE-08 | L · [Preview environments](preview-environments.md#expectations) | T32, T35 | QL-PVE-08 · deployed Gateway/Host interruption and process receipts | Implemented |
+| PVE-06 | L · [Preview environments](preview-environments.md#expectations) | T33 | E2E-PVE-06 · browser WebSocket relay, source-access loss and reconnect denial on an addressed supervisor | Implemented |
+| PVE-07 | L · [Preview environments](preview-environments.md#expectations) | T34 | E2E-PVE-07 · frame-bound input, transient state and exact capture | Implemented |
+| PVE-08 | L · [Preview environments](preview-environments.md#expectations) | T32, T35 | QL-PVE-08 · local production Web and addressed-host interruption and process receipts | Implemented |
 | EDGE-PVE-01 | B/L · [Preview environments](preview-environments.md#edge-cases) | T29, T31, T35 | IT-EDGE-PVE-01 · capability/readiness with incomplete deployment | Implemented |
+
+Implementation status reflects this checkout. The [qualification record](../../.ai-factory/plans/feature-r3-files-media-visual-review.md#qualification-and-commands) identifies the profiles and topology actually exercised. Production preview ingress with public DNS and trusted TLS, and two physically separate supervisor machines, remain open deployment gates.

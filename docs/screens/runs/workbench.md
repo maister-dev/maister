@@ -335,7 +335,7 @@ Results show every effective blocker, including a gate recorded before a newer
 check in the same slot. An artifact preview shows up to 64 KiB. When clipped it
 shows plain text, an explicit truncation label and the original download link.
 
-## Media review (Designed)
+## Media review
 
 Changes opens the witnessed before and after sides with fit and actual-size controls. Artifacts opens the verified published revision on demand. Keep original download available under current source access. [Media screen behavior and acceptance](../../system-analytics/media-review.md)
 
@@ -353,8 +353,10 @@ Web previews open a sanitized static document or an isolated published
 report. Use **Open in new tab** to start a separate review session.
 
 For an addressed Run with an approved profile, open **Live application**.
-Project operators can start or stop the service. A reviewer can open a ready
-preview, change its viewport, use the path field or inspect the logs. In a
+Project operators can start or stop the service. With repository read access,
+a reviewer can open a ready preview, change its viewport, use the path field
+or inspect the logs. If the preview changes before a click or scroll is
+applied, review the updated frame and try the action again. In a
 Scratch conversation, capture the displayed frame, inspect it, and choose
 **Add to conversation draft**. Submit the draft normally to send it to the
 agent. The sent message links to the retained screenshot. Access follows the

@@ -46,10 +46,9 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
   const playwrightModule = require.resolve("@playwright/test");
   await mkdir(testFolder);
   await writeFile(join(testFolder, "checkout.spec.cjs"), `
-    const {test,expect}=require(${JSON.stringify(playwrightModule)});
+    const {test}=require(${JSON.stringify(playwrightModule)});
     test("opens the reviewed checkout", async ({}, info) => {
       await info.attach("Review evidence", {body: Buffer.from("Authorized report member"), contentType: "text/plain"});
-      expect(true).toBe(true);
     });`);
   const config = join(root, "playwright.config.cjs");
   await writeFile(config, `module.exports = { testDir: ${JSON.stringify(testFolder)},
@@ -77,7 +76,8 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
     { id: reviewerId, email: "report-reviewer@example.test", accountStatus: "active" },
     { id: otherId, email: "outside-reviewer@example.test", accountStatus: "active" },
   ]);
-  await fixtureDb.insert(projectMembers).values({ id: randomUUID(), projectId: project.id, userId: reviewerId, role: "member" });
+  const membershipId = randomUUID();
+  await fixtureDb.insert(projectMembers).values({ id: membershipId, projectId: project.id, userId: reviewerId, role: "member" });
   const { hosts } = await fakeExecutionHosts(fixtureDb, { runId });
   const publisher = await hosts.forRun(runId, { reason: "launch" });
 
@@ -238,6 +238,9 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
   await once(gateway, "listening");
   expect(await requestStatus(secondPage, secondPage.url())).toBe(200);
   expect(await requestStatus(page, activeReadUrl)).toBe(404);
+  await fixtureDb.update(projectMembers).set({ role: "viewer" }).where(eq(projectMembers.id, membershipId));
+  expect(await requestStatus(secondPage, secondPage.url())).toBe(404);
+  await fixtureDb.update(projectMembers).set({ role: "member" }).where(eq(projectMembers.id, membershipId));
   await fixtureDb.update(webPreviewSessions).set({ expiresAt: new Date(0) }).where(eq(webPreviewSessions.id, second.id));
   expect(await requestStatus(secondPage, secondPage.url())).toBe(404);
 }, 70_000);

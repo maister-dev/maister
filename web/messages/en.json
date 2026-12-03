@@ -84,6 +84,7 @@
     "capturedFrame": "Screenshot of the displayed application frame",
     "openCapture": "Open captured screenshot ({width} × {height})",
     "captureExpired": "The displayed frame expired. Capture the current frame.",
+    "inputFrameChanged": "The application changed. Review the current frame and try again.",
     "attachDraft": "Add to conversation draft",
     "discardCapture": "Discard screenshot",
     "conversationUnavailable": "Open this Run’s Scratch conversation to add the screenshot.",

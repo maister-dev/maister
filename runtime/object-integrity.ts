@@ -1,5 +1,6 @@
 /** Runtime-object HTTP representations are unencoded and bounded per response. */
 export const MAX_OBJECT_RESPONSE_BYTES = 8 * 1024 * 1024;
+export const MAX_ACTIVE_OBJECT_READS = 2;
 export const STRUCTURED_ASK_UPLOAD_OBJECT_NAME = "structured-ask-upload";
 
 export function objectDigest(sha256: string): string {

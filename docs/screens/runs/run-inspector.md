@@ -261,6 +261,6 @@ In constrained space the inspector opens on demand and returns focus to its trig
 
 - **Overview summary card (`<RunMemorySummary>`):** Renders **"Memory used in this run"** on the inspector `Overview` tab using `GET /api/runs/{runId}/memory-context` (joining all `brain_snapshots` for `run_id`, `agent_memory_injections`, and legacy `runs.agent_memory_hash`). The Inspector identifies ambient prompt evidence, explicit lookups and applied vault manifests. A lookup made after a reply stays separate from it. Older evidence without a recorded message or excerpt is identified as such. A paged transcript attaches evidence to the original dispatched prompt and can show multiple blocks on that message. Vault manifests appear only after an applied delivery receipt. Ordinary entries show the escaped path delivered to the agent and an empty excerpt. Index entries can show the delivered index text. Every item is re-checked live via `loadInjectedMemoryForViewer`; revoked or redacted facts render as masked placeholders with zero leaked title, excerpt, URL, or ID ([ADR-234](../../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure), Implemented).
 
-## Media review (Designed)
+## Media review
 
 Show the source-authorized question and accepted attachment in the transcript and Human Decisions. Keep acceptance separate from delivery. Open a representation on demand and return focus to the original card. [Media screen behavior and acceptance](../../system-analytics/media-questions.md)

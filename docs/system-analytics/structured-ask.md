@@ -104,4 +104,4 @@ Search at most 128 code points per query, return at most 50 options, and bind co
 
 ## Media questions
 
-Structured Ask v2 adds per-question references, author media and file answer fields. Its grammar is Designed. The current v1 publication and response contracts remain in force. [Media question contract](media-questions.md)
+Structured Ask v2 adds per-question references, author media and file answer fields for the supported native owners. The v1 publication and response contracts remain in force. [Media question contract](media-questions.md)

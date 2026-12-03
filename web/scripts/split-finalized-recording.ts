@@ -16,34 +16,35 @@ try {
   const before = await source.stat();
   if (!before.isFile() || before.size <= RECORDING_PILOT_MAX_BYTES || before.size > MAX_CHUNKED_RECORDING_BYTES)
     throw new Error("The recording size is outside the chunked WebM profile");
-  const first = Buffer.alloc(RECORDING_CHUNK_BYTES);
-  const finalLength = before.size % RECORDING_CHUNK_BYTES || RECORDING_CHUNK_BYTES;
-  const last = Buffer.alloc(finalLength);
-  const [head, tail] = await Promise.all([
-    source.read(first, 0, first.length, 0),
-    source.read(last, 0, last.length, before.size - last.length),
-  ]);
-  if (head.bytesRead !== first.length || tail.bytesRead !== last.length)
-    throw new Error("The recording changed before validation");
-  validateLargeWebm(first, last, before.size);
+  const verified = createHash("sha256");
+  async function readChunk(ordinal: number): Promise<Buffer> {
+    const offset = ordinal * RECORDING_CHUNK_BYTES;
+    const bytes = Buffer.alloc(Math.min(RECORDING_CHUNK_BYTES, before.size - offset));
+    const result = await source.read(bytes, 0, bytes.length, offset);
+    if (result.bytesRead !== bytes.length) throw new Error("The recording changed while copying a chunk");
+    return bytes;
+  }
+  await validateLargeWebm(before.size, async (ordinal) => {
+    const bytes = await readChunk(ordinal);
+    verified.update(bytes);
+    return bytes;
+  });
   await mkdir(target);
   const hash = createHash("sha256");
   const chunks: { path: string; sizeBytes: number; sha256: string }[] = [];
-  const storage = Buffer.alloc(RECORDING_CHUNK_BYTES);
-  for (let offset = 0; offset < before.size; offset += RECORDING_CHUNK_BYTES) {
-    const wanted = Math.min(RECORDING_CHUNK_BYTES, before.size - offset);
-    const result = await source.read(storage, 0, wanted, offset);
-    if (result.bytesRead !== wanted) throw new Error("The recording changed while copying a chunk");
-    const bytes = storage.subarray(0, wanted);
+  for (let ordinal = 0; ordinal * RECORDING_CHUNK_BYTES < before.size; ordinal++) {
+    const bytes = await readChunk(ordinal);
     const path = `chunk-${String(chunks.length + 1).padStart(2, "0")}.bin`;
     hash.update(bytes);
     await writeExclusive(join(target, path), bytes);
     chunks.push({ path, sizeBytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
   }
   const after = await source.stat();
-  if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+  const sha256 = hash.digest("hex");
+  if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
+      sha256 !== verified.digest("hex"))
     throw new Error("The recording changed during publication");
-  const manifest = { sha256: hash.digest("hex"), sizeBytes: before.size, chunks };
+  const manifest = { sha256, sizeBytes: before.size, chunks };
   await writeExclusive(join(target, "recording.json"), JSON.stringify(manifest, null, 2) + "\n");
 } finally {
   await source.close();

@@ -48,8 +48,11 @@ codecs use the original forced download.
 
 Large WebM uses an immutable manifest with an ordered list of sealed named
 outputs and the SHA-256 of the complete recording. Ingestion verifies each
-4 MiB member, stream-hashes the whole recording, validates the container
-and commits the manifest in one transaction. Each single-range response
+4 MiB member, stream-hashes the whole recording and validates the container
+structure across members. It checks element and block boundaries and verifies
+that terminal cues refer to actual clusters. Encoded frame payloads remain
+opaque. After verification, ingestion commits the manifest in one transaction.
+Each single-range response
 verifies only its touched members and emits verified bytes under backpressure.
 Storage migration preserves the logical member identity and uses the
 current verified provider version. Lost members fail the stream at the

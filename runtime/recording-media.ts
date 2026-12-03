@@ -5,6 +5,15 @@ export const RECORDING_CHUNK_BYTES = 4 * 1024 * 1024;
 export const MAX_CHUNKED_RECORDING_BYTES = 250 * 1024 * 1024;
 
 type Element = { id: number; offset: number; end: number };
+type StreamElement = Element & { start: number };
+type ReadRecordingChunk = (ordinal: number) => Promise<Uint8Array>;
+
+const EBML_HEADER = 0x1a45dfa3;
+const WEBM_SEGMENT = 0x18538067;
+const WEBM_TRACKS = 0x1654ae6b;
+const WEBM_CLUSTER = 0x1f43b675;
+const WEBM_CUES = 0x1c53bb6b;
+const MAX_WEBM_ELEMENTS = 262_144;
 
 export class InvalidRecording extends Error {
   constructor() {
@@ -13,11 +22,17 @@ export class InvalidRecording extends Error {
   }
 }
 
-function vint(bytes: Buffer, offset: number, end: number, keepMarker: boolean) {
-  const first = bytes[offset];
+function vintLength(first: number | undefined, keepMarker: boolean): number {
   if (first === undefined || first === 0) throw new InvalidRecording();
   const length = Math.clz32(first) - 23;
-  if (offset + length > end || (keepMarker && length > 4)) throw new InvalidRecording();
+  if (keepMarker && length > 4) throw new InvalidRecording();
+  return length;
+}
+
+function vint(bytes: Buffer, offset: number, end: number, keepMarker: boolean) {
+  const first = bytes[offset];
+  const length = vintLength(first, keepMarker);
+  if (offset + length > end) throw new InvalidRecording();
   const marker = 1 << (8 - length);
   let value = BigInt(keepMarker ? first : first % marker);
   for (let i = offset + 1; i < offset + length; i++) value = value * 256n + BigInt(bytes[i]);
@@ -42,16 +57,20 @@ function ebmlElements(bytes: Buffer, start: number, end: number): Element[] {
 
 function webmCodec(bytes: Buffer): RecordingCodec {
   const [header, segment, ...trailing] = ebmlElements(bytes, 0, bytes.length);
-  if (header?.id !== 0x1a45dfa3 || segment?.id !== 0x18538067 || trailing.length)
+  if (header?.id !== EBML_HEADER || segment?.id !== WEBM_SEGMENT || trailing.length)
     throw new InvalidRecording();
-  const docType = ebmlElements(bytes, header.offset, header.end).find(({ id }) => id === 0x4282);
-  if (!docType || bytes.toString("ascii", docType.offset, docType.end) !== "webm")
-    throw new InvalidRecording();
+  assertWebmHeader(bytes.subarray(header.offset, header.end));
   const content = ebmlElements(bytes, segment.offset, segment.end);
-  const tracks = content.find(({ id }) => id === 0x1654ae6b);
-  if (!tracks || !content.some(({ id }) => id === 0x1f43b675) || !content.some(({ id }) => id === 0x1c53bb6b))
+  const tracks = content.find(({ id }) => id === WEBM_TRACKS);
+  if (!tracks || !content.some(({ id }) => id === WEBM_CLUSTER) || !content.some(({ id }) => id === WEBM_CUES))
     throw new InvalidRecording();
   return webmTrackCodec(bytes, tracks);
+}
+
+function assertWebmHeader(bytes: Buffer): void {
+  const docType = ebmlElements(bytes, 0, bytes.length).find(({ id }) => id === 0x4282);
+  if (!docType || bytes.toString("ascii", docType.offset, docType.end) !== "webm")
+    throw new InvalidRecording();
 }
 
 function webmTrackCodec(bytes: Buffer, tracks: Element): RecordingCodec {
@@ -67,32 +86,172 @@ function webmTrackCodec(bytes: Buffer, tracks: Element): RecordingCodec {
   throw new InvalidRecording();
 }
 
-/** The large WebM profile requires closed segment sizes and a terminal cues table. */
-export function validateLargeWebm(first: Buffer, last: Buffer, total: number): RecordingCodec {
-  if (first.length !== RECORDING_CHUNK_BYTES || !last.length || last.length > RECORDING_CHUNK_BYTES ||
-      total <= RECORDING_PILOT_MAX_BYTES || total > MAX_CHUNKED_RECORDING_BYTES) throw new InvalidRecording();
-  const headerId = vint(first, 0, first.length, true);
-  const headerSize = vint(first, headerId.offset, first.length, false);
-  const headerEnd = headerSize.offset + headerSize.value;
-  if (headerId.value !== 0x1a45dfa3 || headerEnd >= first.length) throw new InvalidRecording();
-  const documentType = ebmlElements(first, headerSize.offset, headerEnd).find(({ id }) => id === 0x4282);
-  if (!documentType || first.toString("ascii", documentType.offset, documentType.end) !== "webm") throw new InvalidRecording();
-  const segment = vint(first, headerEnd, first.length, true);
-  const segmentSize = vint(first, segment.offset, first.length, false);
-  if (segment.value !== 0x18538067 || segmentSize.offset + segmentSize.value !== total) throw new InvalidRecording();
-  const cueHeader = Buffer.from([0x1c, 0x53, 0xbb, 0x6b]);
-  const cues = last.lastIndexOf(cueHeader);
-  if (cues === -1) throw new InvalidRecording();
-  const cueSize = vint(last, cues + cueHeader.length, last.length, false);
-  if (cueSize.offset + cueSize.value !== last.length || cueSize.value === 0) throw new InvalidRecording();
-  let cursor = segmentSize.offset;
-  for (let totalElements = 0; totalElements < 4096 && cursor < first.length; totalElements++) {
-    const id = vint(first, cursor, first.length, true);
-    const size = vint(first, id.offset, first.length, false);
-    const end = size.offset + size.value;
-    if (end > first.length) break;
-    if (id.value === 0x1654ae6b) return webmTrackCodec(first, { id: id.value, offset: size.offset, end });
-    cursor = end;
+function webmReader(total: number, readChunk: ReadRecordingChunk) {
+  let position = 0;
+  let currentOrdinal = -1;
+  let current: Buffer = Buffer.alloc(0);
+  let elementCount = 0;
+
+  async function reach(offset: number): Promise<void> {
+    const wanted = Math.floor(offset / RECORDING_CHUNK_BYTES);
+    while (currentOrdinal < wanted) {
+      const bytes = await readChunk(++currentOrdinal);
+      const expected = Math.min(RECORDING_CHUNK_BYTES, total - currentOrdinal * RECORDING_CHUNK_BYTES);
+      if (bytes.length !== expected) throw new InvalidRecording();
+      current = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+  }
+
+  async function take(length: number, limit: number): Promise<Buffer> {
+    if (length > RECORDING_CHUNK_BYTES || position + length > limit) throw new InvalidRecording();
+    if (!length) return Buffer.alloc(0);
+    await reach(position);
+    const start = position % RECORDING_CHUNK_BYTES;
+    const head = current.subarray(start, start + length);
+    if (head.length === length) {
+      position += length;
+      return head;
+    }
+    const joined = Buffer.alloc(length);
+    head.copy(joined);
+    await reach(position + length - 1);
+    current.copy(joined, head.length, 0, length - head.length);
+    position += length;
+    return joined;
+  }
+
+  async function readVint(limit: number, keepMarker: boolean): Promise<number> {
+    if (position >= limit) throw new InvalidRecording();
+    await reach(position);
+    const offset = position % RECORDING_CHUNK_BYTES;
+    const length = vintLength(current[offset], keepMarker);
+    return vint(await take(length, limit), 0, length, keepMarker).value;
+  }
+
+  async function* elements(limit: number): AsyncGenerator<StreamElement, void, unknown> {
+    while (position < limit) {
+      if (++elementCount > MAX_WEBM_ELEMENTS) throw new InvalidRecording();
+      const start = position;
+      const id = await readVint(limit, true);
+      const size = await readVint(limit, false);
+      if (size > limit - position) throw new InvalidRecording();
+      const end = position + size;
+      yield { id, start, offset: position, end };
+      // Consume bytes even when the element payload is opaque to the parser.
+      if (end > position) await reach(end - 1);
+      position = end;
+    }
+  }
+
+  async function unsigned(element: Element): Promise<bigint> {
+    const length = element.end - element.offset;
+    if (length < 1 || length > 8) throw new InvalidRecording();
+    let result = 0n;
+    for (const byte of await take(length, element.end)) result = (result << 8n) + BigInt(byte);
+    return result;
+  }
+
+  return { elements, readVint, take, unsigned };
+}
+
+type WebmReader = ReturnType<typeof webmReader>;
+
+async function validateWebmBlock(reader: WebmReader, block: Element): Promise<void> {
+  // The track number must leave room for the timestamp, flags and frame data.
+  if (await reader.readVint(block.end - 4, false) === 0) throw new InvalidRecording();
+}
+
+async function validateWebmCluster(reader: WebmReader, cluster: Element): Promise<void> {
+  let timestamp = false;
+  let blocks = 0;
+  for await (const child of reader.elements(cluster.end)) {
+    if (child.id === 0xe7) { // Timestamp
+      if (timestamp) throw new InvalidRecording();
+      await reader.unsigned(child);
+      timestamp = true;
+    }
+    if (child.id === 0xa3) { // SimpleBlock
+      await validateWebmBlock(reader, child);
+      blocks++;
+    }
+    if (child.id === 0xa0) { // BlockGroup
+      let block = false;
+      for await (const item of reader.elements(child.end)) {
+        if (item.id !== 0xa1) continue;
+        if (block) throw new InvalidRecording();
+        await validateWebmBlock(reader, item);
+        block = true;
+      }
+      if (!block) throw new InvalidRecording();
+      blocks++;
+    }
+  }
+  if (!timestamp || !blocks) throw new InvalidRecording();
+}
+
+async function validateWebmCues(reader: WebmReader, cues: Element, clusters: ReadonlySet<bigint>): Promise<void> {
+  let points = 0;
+  for await (const point of reader.elements(cues.end)) {
+    if (point.id !== 0xbb) continue; // CuePoint
+    let time = false;
+    let positions = 0;
+    for await (const child of reader.elements(point.end)) {
+      if (child.id === 0xb3) { // CueTime
+        if (time) throw new InvalidRecording();
+        await reader.unsigned(child);
+        time = true;
+      }
+      if (child.id !== 0xb7) continue; // CueTrackPositions
+      let track: bigint | undefined;
+      let cluster: bigint | undefined;
+      for await (const item of reader.elements(child.end)) {
+        if (item.id === 0xf7) { // CueTrack
+          if (track !== undefined) throw new InvalidRecording();
+          track = await reader.unsigned(item);
+        }
+        if (item.id === 0xf1) { // CueClusterPosition, relative to the Segment payload
+          if (cluster !== undefined) throw new InvalidRecording();
+          cluster = await reader.unsigned(item);
+        }
+      }
+      if (!track || cluster === undefined || !clusters.has(cluster)) throw new InvalidRecording();
+      positions++;
+    }
+    if (!time || !positions) throw new InvalidRecording();
+    points++;
+  }
+  if (!points) throw new InvalidRecording();
+}
+
+/** Walk the complete large WebM structure and verify that its terminal cues reference actual clusters. */
+export async function validateLargeWebm(total: number, readChunk: ReadRecordingChunk): Promise<RecordingCodec> {
+  if (!Number.isSafeInteger(total) || total <= RECORDING_PILOT_MAX_BYTES || total > MAX_CHUNKED_RECORDING_BYTES)
+    throw new InvalidRecording();
+  const reader = webmReader(total, readChunk);
+  const elements = reader.elements(total);
+  const header = (await elements.next()).value;
+  if (!header || header.id !== EBML_HEADER) throw new InvalidRecording();
+  assertWebmHeader(await reader.take(header.end - header.offset, header.end));
+  const segment = (await elements.next()).value;
+  if (!segment || segment.id !== WEBM_SEGMENT || segment.end !== total) throw new InvalidRecording();
+
+  const clusters = new Set<bigint>();
+  let codec: RecordingCodec | undefined;
+  for await (const child of reader.elements(segment.end)) {
+    if (child.id === WEBM_TRACKS) {
+      if (codec) throw new InvalidRecording();
+      const bytes = await reader.take(child.end - child.offset, child.end);
+      codec = webmTrackCodec(bytes, { id: child.id, offset: 0, end: bytes.length });
+    }
+    if (child.id === WEBM_CLUSTER) {
+      await validateWebmCluster(reader, child);
+      clusters.add(BigInt(child.start - segment.offset));
+    }
+    if (child.id === WEBM_CUES) {
+      if (!codec || child.end !== total || !clusters.size) throw new InvalidRecording();
+      await validateWebmCues(reader, child, clusters);
+      return codec;
+    }
   }
   throw new InvalidRecording();
 }

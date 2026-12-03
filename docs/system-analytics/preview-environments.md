@@ -53,8 +53,10 @@ profile revision with an image pinned by digest, a fixed executable and
 arguments, a bounded environment, one container port and a relative
 readiness path. The same profile declares CPU, memory, process, idle and
 absolute limits. A change produces a new digest and needs new approval.
-Viewing uses current Run/source grants. Starting or stopping requires
-project workload authority and the exact current assignment epoch.
+Viewing a live application or its logs requires current Run authorization and
+repository read access to the mounted checkout. Starting requires project
+workload authority and the current assignment fence. Stopping requires workload
+authority and retires the exact process owned by the selected lease.
 
 The control plane reserves an expiring lease before dispatch. The executor
 uses the lease ID to name its container and records the immutable container
@@ -65,8 +67,14 @@ registered lease. The controller owns termination and restart cleanup, retaining
 unconfirmed retirement while the container may still exist. An isolated
 browser context owns the displayed page, input queue and viewport. The broker
 routes HTTP and WebSocket traffic to the application through the selected
-supervisor. Opaque frames are announced through SSE and retrieved through
-authenticated HTTP. A capture uses the numbered frame already displayed by
+supervisor. The HTTP bridge forwards method, relative path, bounded body and
+content type. It supports same-origin redirects and excludes `Cookie`,
+`Set-Cookie` and `Authorization`. Applications that require cookie-backed
+sessions do not qualify for this profile. Opaque frames are announced through
+SSE and retrieved through authenticated HTTP. A click or scroll carries the
+displayed frame ID. If the page changed before dispatch, the broker returns
+`409 stale_live_preview_frame` and the current frame for a new action. A
+capture uses the numbered frame already displayed by
 the reviewer and enters the Run’s Scratch draft on confirmation. Scratch
 verifies a short-lived receipt against the submitted PNG, Run and reviewer.
 The native attachment row retains the frame, browser session, lease,
@@ -79,10 +87,10 @@ after retrieving its bytes.
 - **PVE-01:** A historical standalone HTML revision preserves the sanitized 64 KiB profile and published element targets. Local raster assets require the explicitly supported profile and pinned dependency.
 - **PVE-02:** A sealed multi-file report resolves only normalized manifest members of exact generations. Playwright report navigation loads its declared JS/CSS; missing, changed or escaping members refuse.
 - **PVE-03:** A reviewer-bound one-use exchange grants a dedicated preview origin. Two sessions cannot see each other's storage or cookies; expiry or revocation denies subsequent member reads.
-- **PVE-04:** Start/stop requires workload authority and the reviewed profile revision. Changing that profile invalidates approval; a read-only reviewer may open an already authorized ready session.
+- **PVE-04:** Start/stop requires workload authority and the reviewed profile revision. Changing that profile invalidates approval. A reviewer with current repository read access may open a ready session without start or stop authority.
 - **PVE-05:** Fenced admission consumes one host slot per lease and exposes Ready only after the declared health probe succeeds for the exact workload incarnation.
-- **PVE-06:** HTTP and WebSocket requests stay bound to the registered service and reviewer session. Authority loss closes an open socket; reconnect cannot renew a revoked session.
-- **PVE-07:** Confirming a numbered frame attaches its PNG to the current draft with matching session/frame and viewport. A dismissed or expired capture sends nothing; the typed draft survives.
+- **PVE-06:** HTTP and WebSocket requests stay bound to the registered service and reviewer session under current source access. Authority loss closes an open socket; reconnect cannot renew a revoked session.
+- **PVE-07:** A click or scroll based on an obsolete frame is refused without applying the action. Confirming a numbered frame attaches its exact PNG to the current draft with matching session, frame and viewport. A dismissed or expired capture sends nothing; the typed draft survives.
 - **PVE-08:** Expiry, terminal Run or explicit stop retires the owned process and route. Restart reconciles orphaned capacity without killing a replacement PID/port. Retained evidence still opens.
 
 ## Edge cases

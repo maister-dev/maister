@@ -103,22 +103,21 @@ export async function publishChunkedRecording(
     if (sizeBytes <= RECORDING_PILOT_MAX_BYTES || sizeBytes > maxBytes())
       return invalid("Recording exceeds the configured chunked media profile");
     const hash = createHash("sha256");
-    let first: Buffer | undefined;
-    let last: Buffer | undefined;
-    for (const chunk of chunks) {
-      const bytes = await readChunk(db, runId, chunk, signal);
-      if (chunk.ordinal === 0) first = Buffer.from(bytes);
-      if (chunk.ordinal === chunks.length - 1) last = Buffer.from(bytes);
-      hash.update(bytes);
-    }
-    if (!first || !last || hash.digest("hex") !== declaration.sha256)
-      return invalid("Recording does not match the declared complete SHA-256");
     try {
-      validateLargeWebm(first, last, sizeBytes);
+      await validateLargeWebm(sizeBytes, async (ordinal) => {
+        const chunk = chunks[ordinal];
+        if (!chunk) return invalid("An admitted recording member is unavailable");
+        const bytes = await readChunk(db, runId, chunk, signal);
+        hash.update(bytes);
+        return bytes;
+      });
     } catch (error) {
       if (!(error instanceof InvalidRecording)) throw error;
+      log.warn({ runId, chunks: chunks.length, sizeBytes, reason: "invalid_container" }, "chunked-recording-refused");
       return invalid(error.message);
     }
+    if (hash.digest("hex") !== declaration.sha256)
+      return invalid("Recording does not match the declared complete SHA-256");
     return db.transaction(async (tx) => {
       await recheck(tx);
       if (digestManifest(await declaredChunks(tx, runId, declaration.chunks)) !== manifestDigest)

@@ -90,20 +90,25 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
 
   async function read(receipt: SharedMediaReceipt, signal?: AbortSignal): Promise<Buffer> {
     validateReceipt(receipt);
+    const deadline = abortSignal(signal);
     const result = await client.send(new GetObjectCommand({
       ...address(receipt), VersionId: receipt.versionId,
-    }), { abortSignal: abortSignal(signal) });
+    }), { abortSignal: deadline });
     const body = result.Body;
     if (!body) throw new SharedMediaError("shared_media_unavailable");
     const hash = createHash("sha256");
     let length = 0;
     const chunks: Buffer[] = [];
     const reader = body.transformToWebStream().getReader();
+    const stop = () => { void reader.cancel(deadline.reason).catch(() => undefined); };
+    deadline.addEventListener("abort", stop, { once: true });
     try {
+      deadline.throwIfAborted();
       if (result.VersionId !== receipt.versionId || result.ContentLength !== receipt.sizeBytes)
         throw new SharedMediaError("shared_media_integrity");
       for (;;) {
         const chunk = await reader.read();
+        deadline.throwIfAborted();
         if (chunk.done) break;
         length += chunk.value.byteLength;
         if (length > receipt.sizeBytes) throw new SharedMediaError("shared_media_integrity");
@@ -114,6 +119,7 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
         throw new SharedMediaError("shared_media_integrity");
       return Buffer.concat(chunks, length);
     } finally {
+      deadline.removeEventListener("abort", stop);
       await reader.cancel();
       reader.releaseLock();
     }

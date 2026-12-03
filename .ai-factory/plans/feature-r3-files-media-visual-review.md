@@ -304,9 +304,9 @@ Pin every annotation to the immutable revision and digest. Use a validated HTML 
 
 ### Live preview and capture
 
-An authorized operator approves a versioned preview profile for a project and host class. Pin the command or image and configuration, declared target port, readiness check, allowed egress, resource limits, idle/absolute expiry and cleanup. Recheck trust, Run access and assignment when starting. Source changes execute inside the profile's disposable sandbox with scoped fixture data. The isolated browser starts with an empty profile and no control-plane session. Enforce network restrictions outside the browser, including redirects and WebSockets. The supervisor persists launch intent before spawn and records observed process identity before declaring readiness. The gateway redeems a one-use handoff for a short-lived session credential on a unique preview hostname under a separate site. Strip gateway credentials upstream and enforce route authority on HTTP, WebSocket and reconnect. Expose starting, ready, unavailable, stopping and expired states.
+An authorized operator approves a versioned preview profile for a project and host class. Pin the command or image and configuration, declared target port, readiness check, allowed egress, resource limits, idle/absolute expiry and cleanup. Recheck trust, Run access and assignment when starting. The supervisor runs the application in a disposable sandbox with a read-only checkout. It persists launch intent before spawn and records observed process identity before declaring readiness. The Web broker owns one isolated browser context per review session and relays bounded HTTP and WebSocket traffic to that lease through the selected supervisor. It requires current Run and repository source access for viewing, logs and the relay. The separate one-use origin exchange applies to immutable interactive reports. [Preview environment contract](../../docs/system-analytics/preview-environments.md)
 
-Ship interactive HTTP access first. The later exact-capture pane uses a controlled browser on the assigned host and forwards reviewer input to that same isolated session. The controlled browser sends numbered viewport frames to the review pane. On **Capture**, pin the exact displayed frame until the reviewer confirms the still. Store its PNG, viewport, frame ID, session and source revision as a sealed artifact under current authority. If that frame has expired, ask for a new capture. A separate automation replay starts fresh and may show different form state, scroll position or transient UI. Keep its provenance distinct. A direct browser tab can supply a user-selected screenshot as an attachment.
+The review pane displays numbered viewport frames from the Web broker. A positional action carries the displayed frame ID; an obsolete frame yields the current frame and requires a new action. On **Capture**, the reviewer inspects the exact displayed PNG before adding it to the draft. Scratch verifies its signed receipt and retains the exact PNG with viewport, frame, session and lease provenance when sending. An expired frame requires a new capture. Opening a separate browser tab starts a fresh review session with its own input and viewport state.
 
 The lease ties routing and capture to the assigned process and records enough identity for cleanup after an interruption.
 
@@ -315,17 +315,20 @@ sequenceDiagram
     actor R as Reviewer
     participant W as Web
     participant H as Assigned supervisor
-    participant G as Preview gateway
+    participant B as Isolated browser
     R->>W: Start approved profile
     W->>H: Fenced launch under durable lease
     H-->>W: Process identity and readiness
-    W->>G: Enable session route
-    R->>G: Open isolated session
-    G-->>R: Interactive viewport frame
-    R->>W: Confirm captured frame
-    W->>H: Seal pinned frame under capture intent
-    H-->>W: Artifact digest and receipt
-    W->>G: Revoke route and close streams on stop or expiry
+    R->>W: Open isolated session with current source access
+    W->>B: Create clean context for the lease
+    B->>W: Request registered application resource
+    W->>H: Relay request through the selected service
+    W-->>R: Numbered viewport frame
+    R->>W: Apply positional input with displayed frame ID
+    R->>W: Capture exact frame into Scratch draft
+    W-->>R: PNG and signed capture receipt
+    R->>W: Send confirmed attachment through Scratch
+    W->>B: Close session on stop, expiry or loss of access
     W->>H: Retire exact owned process
     H->>H: Reconcile outstanding lease and cleanup on restart
     H-->>W: Retirement receipt
@@ -381,10 +384,10 @@ Lanes identify the entry point for each primary test. DB uses the Web real-Postg
 | PVE-01 | F/B · A historical standalone HTML revision preserves the sanitized 64 KiB profile and published element targets. Local raster assets require the explicitly supported profile and pinned dependency. | T07, T28 | E2E-PVE-01 · Product artifact review browser | Implemented |
 | PVE-02 | B · A sealed multi-file report resolves only normalized manifest members of exact generations. Playwright report navigation loads its declared JS/CSS; missing, changed or escaping members refuse. | T28, T29, T30 | E2E-PVE-02 · Gateway with real published report | Implemented |
 | PVE-03 | B · A reviewer-bound one-use exchange grants a dedicated preview origin. Two sessions cannot see each other's storage or cookies; expiry or revocation denies subsequent member reads. | T29, T30 | E2E-PVE-03 · Gateway, two browser sessions and two origins | Implemented |
-| PVE-04 | L · Start/stop requires workload authority and the reviewed profile revision. Changing that profile invalidates approval; a read-only reviewer may open an already authorized ready session. | T31 | IT-PVE-04 · DB and addressed Host capability/trust | Implemented |
+| PVE-04 | L · Start/stop requires workload authority and the reviewed profile revision. Changing that profile invalidates approval. Viewing requires current Run and repository source access. | T31 | IT-PVE-04 · DB and addressed Host capability/trust | Implemented |
 | PVE-05 | L · Fenced admission consumes one host slot per lease and exposes Ready only after the declared health probe succeeds for the exact workload incarnation. | T31, T32 | IT-PVE-05 · Host concurrent starts and readiness probe | Implemented |
 | PVE-06 | L · HTTP and WebSocket requests stay bound to the registered service and reviewer session. Authority loss closes an open socket; reconnect cannot renew a revoked session. | T33 | E2E-PVE-06 · Gateway, browser HMR and live addressed service | Implemented |
-| PVE-07 | L · Confirming a numbered frame attaches its PNG to the current draft with matching session/frame and viewport. A dismissed or expired capture sends nothing; the typed draft survives. | T34 | E2E-PVE-07 · interactive pane with transient input and scroll | Implemented |
+| PVE-07 | L · Positional input requires the current frame. Confirming a numbered frame attaches its PNG to the current draft with matching session, frame and viewport. A dismissed or expired capture sends nothing and the typed draft survives. | T34 | E2E-PVE-07 · frame-bound input and exact capture | Implemented |
 | PVE-08 | L · Expiry, terminal Run or explicit stop retires the owned process and route. Restart reconciles orphaned capacity without killing a replacement PID/port. Retained evidence still opens. | T32, T35 | QL-PVE-08 · deployed Gateway/Host interruption and process receipts | Implemented |
 | EDGE-PVE-01 | B/L · A deployment missing the isolated origin or required host isolation does not advertise interactive access. Existing filesystem previews remain usable. | T29, T31, T35 | IT-EDGE-PVE-01 · capability/readiness with incomplete deployment | Implemented |
 
@@ -545,7 +548,8 @@ timecodes and frame stepping remain optional increments.
 - [x] **T29. Serve interactive bundles on isolated origins.** After T28, implement bundle publication, a gateway with one-use access exchange and per-session isolated site/hosts, routes for manifest members and deny-by-default networking. Plan deployable ingress, DNS/TLS and local dev setup, cookie scope, no ambient credentials and explicit capability when infrastructure is absent. Resolve allowed relative assets, block escape and refuse missing/different generations. Exercise storage/service worker/cookie separation and access expiry in two browser sessions. Diagnostics: session/manifest IDs, route class and safe denial.
 - [x] **T30. Open and qualify real reports.** After T29, wire Workbench and Product pane/new-tab navigation. Publish and navigate an actual multi-file Playwright report with JS, CSS and evidence assets. Prove sibling session isolation, cross-project denial, preserved static profile, failed manifest/expiry UX and no content transfer before opening. Update deployment and user guides. Diagnostics: manifest receipt, open/revoked sessions and denied subrequest counts.
 
-B qualification used Chromium, PostgreSQL and the loopback gateway. It
+B qualification used Chromium and PostgreSQL with a local HTTP harness
+calling the Preview Content route handler. The fixture
 opened retained static HTML and its decoded PNG after removing the producer
 report directory, preserved the heading target, and dropped an external
 image. The same lane opened an actual Playwright-generated report with
@@ -554,7 +558,8 @@ session could not read the first session's local storage or replay its
 exchange. Cross-project, wrong-origin, undeclared, revoked and expired
 reads were denied. An outbound fetch and service worker registration were
 blocked. The operator guide provides the production DNS/TLS and ingress
-configuration. The local fixture qualifies the loopback profile.
+configuration. The fixture qualifies the local browser-to-handler boundary.
+The deployed Next.js ingress and public DNS/TLS remain separate qualification.
 
 ### L · managed live application and exact capture
 
@@ -564,8 +569,8 @@ configuration. The local fixture qualifies the loopback profile.
 - [x] **T34. Expose the preview and capture into a draft.** After T30,T33, add relative route navigation, desktop/tablet/mobile/custom viewport, refresh, new tab, scoped logs and Stop. Provide a live interactive capture-capable pane tied to the exact browser session/frame, route input to that session, then preview the still and attach only on confirmation. Preserve typed unsent text. Direct-tab capture must report its true provenance. Prove a transient form edit and scroll position survive in the captured frame, an expired frame requires recapture and dismissal sends nothing. Diagnostics: frame/lease/receipt identity without image or URL content.
 - [x] **T35. Qualify lifecycle and rollout.** After T32–T34, exercise a deployed Web/gateway plus addressed host, least-privilege process and real browser. Start, open, interact, capture, stop and reopen the retained image after lease/worktree removal. Interrupt Web, host and gateway separately, compare reconciled receipts and prove orphan cleanup under capacity pressure. Publish operator DNS/TLS, resource and troubleshooting guidance and bilingual screen docs. Diagnostics: final lease/byte evidence, cleanup counts and remaining qualified topologies.
 
-L qualification used the production Web build, Chromium, PostgreSQL and
-an addressed Docker supervisor. A read-only reviewer saw the ready app
+Initial L qualification used the production Web build, Chromium, PostgreSQL and
+an addressed Docker supervisor. The fixture reviewer saw the ready app
 and its WebSocket update. An approved profile change revoked its approval.
 Browser input and scrolling changed the displayed pixels. An expired
 frame lost its capture authority. The production pane displayed an exact
@@ -587,9 +592,9 @@ their own deployment qualification before enabling those profiles.
 
 ## Qualification and commands
 
-All gates below are future acceptance work. Record the source SHA, package/engine and adapter revisions, physical/logical host identities, effective policy/caps, actual native receipt and observed user-visible result. Distinguish the process that read a file from the model that interpreted it. A test that skips for lack of credentials or topology leaves that gate open.
+The table defines the acceptance scenarios. The release sections record implementation and observed qualification separately. Record the source SHA, package/engine and adapter revisions, physical/logical host identities, effective policy/caps, actual native receipt and observed user-visible result. Distinguish process-level file reads, model interpretation and an environment-dependent skipped test.
 
-| Gate | RED from the normal entry point | GREEN evidence and lane |
+| Gate | Pre-fix behavior to assert at the normal entry point | Passing evidence and lane |
 | --- | --- | --- |
 | F1 · context, output and Workbench | A v2 ask cannot be created; Workbench shows a binary placeholder. | Against a real repo with an addressed host, show SHOP-42, an exact Brain revision, an unchanged style guide and a changed hunk. Compare old/new PNG bytes, publish a named output and open the same seal from the intended question. An unrelated edit stales navigation. After cleanup a second authorized user reads the same digest. Denial hides IDs, names, thumbnails and counts. Exercise local and addressed workspaces, all file statuses, old clients and original raw download. |
 | F2 · decision to recipient | Scratch and Flow currently accept text/JSON without delivering the reply file as an input. | In EN/RU start in Run, reload the draft in Inbox, confirm the decision with and without an upload, inspect accepted history and consume it after restart. Inject a lost ACK, competing reply and GC attempt. One logical answer and native continuation win. Include the required-field omission, optional omission, wrong field/type and partial multi-field failure in the owner integration fixture. Assert that failure leaves the question open, makes zero claims and sends no continuation. Use a randomized JSON fact known only from the file; the real adapter returns it. For vision support verify a non-text visual distinction and record model/adapter. A direct node ask resumes the same attempt; a form feeds an explicit downstream node. Verify scoped redaction after revocation. |
@@ -602,7 +607,7 @@ All gates below are future acceptance work. Record the source SHA, package/engin
 
 ### Test ownership, commands and release gates
 
-**RED → GREEN → REFACTOR applies to every behavior change.** On the phase parent, run the new acceptance assertion through the declared entry point and record the expected product failure, fixture identity and revision. An empty collection, setup failure or existing v1 validator rejecting v2 cannot establish the missing end-to-end behavior. On the implementation revision, rerun the same assertion and record the consumer-visible result, native receipt and digest/byte count where applicable. Refactor after GREEN, then rerun that case and the owning suite. Review single responsibility and dependency direction at the Web/supervisor/storage boundary (SOLID), share existing validators, readers and fixtures where semantics match (DRY), and remove unnecessary switches, layers and generalized services (KISS).
+**RED → GREEN → REFACTOR applies to every behavior change.** On the phase parent, run the new acceptance assertion through the declared entry point and record the expected product failure, fixture identity and revision. An empty collection, setup failure or existing v1 validator rejecting v2 cannot establish the missing end-to-end behavior. On the implementation revision, rerun the same assertion and record the consumer-visible result, native receipt and digest/byte count where applicable. Refactor after GREEN, then rerun that case and the owning suite. Historical checkpoint totals record passing runs. The historical plan does not identify a pre-fix run and failing assertion for each phase. Review single responsibility and dependency direction at the Web/supervisor/storage boundary (SOLID), share existing validators, readers and fixtures where semantics match (DRY), and remove unnecessary switches, layers and generalized services (KISS).
 
 Use one primary witness per requirement ID. Avoid mock-call counts, trivial getters and duplicate happy-path checks. Use unit tests for pure parsers, range math or coordinate transforms when boundary-value cases cannot be isolated economically at their owning integration layer. Add another layer only when it observes a different promise. The analytics matrix owns the mapping of individual IDs to cases. Run the following package commands from the repository root with the [test prerequisites](../../CONTRIBUTING.md).
 
@@ -660,7 +665,7 @@ The package type checks, API and event contract validators, populated database u
 | Check | Result | Evidence |
 | --- | --- | --- |
 | Public MAIster Web origin | Passed | `app.imaister.dev` resolved in DNS. An SNI and hostname-verified connection negotiated TLS 1.3 using a Let's Encrypt certificate that includes `app.imaister.dev` and expires on 2027-02-02 UTC. `GET /login` returned HTTP 200 with certificate verification enabled. |
-| Public preview ingress and browser isolation | Open | The separate preview suffix and its deployed ingress were unavailable for this preflight. The Web certificate covers the Web origin. Qualify the preview profile using two issued session hostnames on the configured suffix. |
+| Deployed preview ingress and browser isolation | Open | The separate preview suffix and its deployed ingress were unavailable for this preflight. Through Nginx and the running production Web application, qualify two issued session hostnames on the configured suffix using browser-trusted TLS. |
 | Two physical supervisor machines | Open | The available fixture ran two addressed Linux supervisors on one machine with disjoint roots and service identities. A separate deployment pair and an authorized partition window are required for physical-machine qualification. |
 
 For the preview receipt, record the deployed revision, wildcard DNS resolution and browser-trusted certificate for both issued hostnames. Verify successful exchange and bundle loading through the public ingress, isolated browser site and cookie state, and rejection of a replayed or revoked grant. Omit tickets and cookies from the record. See [preview configuration](../../docs/configuration.md#recordings-and-isolated-web-previews).
@@ -669,7 +674,7 @@ For the physical-host receipt, record independent machine identities, the deploy
 
 ### Local deployment rehearsal on 2026-12-03
 
-- **Preview ingress passed.** Nginx 1.31.8 loaded the [deployment configuration](../../deploy/maister-preview.nginx.conf.example) with a disposable wildcard certificate and loopback bindings. Chromium mapped the test hostnames locally and accepted the fixture's certificate key. A separate HTTPS client validated the private CA chain and session hostname, and refused a hostname outside the certificate. The actual Preview Content route served a sealed Playwright report in a tab and an iframe. The test verified a host-only secure cookie, rejection of a public-suffix cookie, isolated browser storage, refusal of an exchange replay, and access recovery after the upstream restart with revoked and expired grants still denied. The same case passed with the local HTTP profile. [Integration case](../../web/lib/product-workspace/__tests__/web-preview-bundles.integration.test.ts)
+- **Loopback preview ingress and route handler passed.** Nginx 1.31.8 loaded the [deployment configuration](../../deploy/maister-preview.nginx.conf.example) with a disposable wildcard certificate and loopback bindings. Chromium mapped the test hostnames locally and accepted the fixture's certificate key. A separate HTTPS client validated the private CA chain and session hostname, and refused a hostname outside the certificate. A fixture HTTP server invoked the Preview Content handler and served the sealed Playwright report in a tab and an iframe. The test verified a host-only secure cookie, rejection of a public-suffix cookie, isolated browser storage, refusal of an exchange replay, and access recovery after the fixture server restarted with revoked and expired grants still denied. The same case passed with the local HTTP profile. [Integration case](../../web/lib/product-workspace/__tests__/web-preview-bundles.integration.test.ts)
 - **Packaged two-supervisor acceptance passed.** The Linux image built from `64f1b536c` (image ID `sha256:e1ac28aca0f015b3a6dbc0040d9e6d957f212e26dc6913de59c1532d6e415dde`) ran both addressed supervisors with independent network namespaces, private roots and service identities on one machine. A completed while B was partitioned. Reconnecting B replayed the terminal event once, and coordinated restore recovered the retained checkpoints. [Packaged acceptance](../../web/scripts/smoke-production-split-users.ts)
 - **Shared media passed.** The versioned VersityGW fixture preserved an exact read with producer A offline and delivered the same sealed bytes to B. The native macOS runner timed out on wildcard-bound listeners in both the supervisor fixture and a minimal Node control. The passing media run used a test-process-only loopback bind for the two native supervisor instances. [Shared-media acceptance](../../web/lib/execution-host/__tests__/shared-media.integration.test.ts)
 

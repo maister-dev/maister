@@ -10,6 +10,7 @@ import pino from "pino";
 
 import { executionRuntimeObjects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { filesystemReplicaFault, hasVerifiedSharedPrimary } from "./shared-media-catalog";
 
 const logger = pino({
   name: "runtime-object-evidence",
@@ -224,6 +225,17 @@ export async function reduceRuntimeObjectEvidence(
       evidence.kind === "seal"
         ? sealChange(object, evidence)
         : stateChange(object, evidence);
+
+    // A supervisor reports its local replica. A matching shared receipt can
+    // still serve this sealed generation, so retain its catalogue availability.
+    if ((change.state === "missing" || change.state === "corrupt") &&
+        await hasVerifiedSharedPrimary(tx, object)) {
+      const replica = filesystemReplicaFault(change.state);
+      await tx.update(executionRuntimeObjects).set({ lastError: replica })
+        .where(eq(executionRuntimeObjects.id, object.id));
+      logger.warn({ ...fields, ...replica }, "runtime-object-local-replica-degraded");
+      return;
+    }
 
     if (Object.keys(change).length > 0)
       await tx

@@ -82,6 +82,75 @@ afterAll(async () => {
   await database?.stop();
 });
 
+it("projects v2 lookup defaults and recommendations with current browser access", async () => {
+  const projectId = await seedProject(database.db);
+  const recommendedProjectId = await seedProject(database.db);
+  const userId = await seedActiveUser(database.db);
+
+  await db.insert(projectMembers).values([
+    { projectId, userId, role: "member" },
+    { projectId: recommendedProjectId, userId, role: "member" },
+  ]);
+  const runId = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "NeedsInput",
+  });
+  const { projectSessionRunStructuredAsk } =
+    await import("@/lib/services/structured-ask-references");
+  const readLookup = async () => {
+    const projection = await projectSessionRunStructuredAsk(
+      db,
+      userId,
+      { runId, projectId },
+      {
+        kind: "structured_ask",
+        version: 2,
+        sections: [
+          {
+            title: "Review",
+            questions: [
+              {
+                id: "project",
+                label: "Project",
+                type: "lookup",
+                mode: "single",
+                required: true,
+                defaultValue: projectId,
+                recommended: recommendedProjectId,
+                source: { kind: "server", catalog: "projects" },
+              },
+              {
+                id: "attachment",
+                label: "Reference image",
+                type: "image",
+                required: false,
+              },
+            ],
+          },
+        ],
+      },
+    );
+
+    const field = projection?.schema.sections[0].questions[0];
+    if (field?.type !== "lookup") throw new Error("Projected lookup field is missing");
+
+    return field;
+  };
+
+  expect(await readLookup()).toMatchObject({
+    defaultValue: projectId,
+    recommended: recommendedProjectId,
+  });
+  await db
+    .delete(projectMembers)
+    .where(eq(projectMembers.projectId, recommendedProjectId));
+  const afterRevocation = await readLookup();
+
+  expect(afterRevocation).toMatchObject({ defaultValue: projectId });
+  expect(afterRevocation.recommended).toBeUndefined();
+});
+
 it("R1-03 resolves a lookup on the exact Run question under live personal-token access", async () => {
   const projectId = await seedProject(database.db);
   const user = await seedActiveUser(database.db);

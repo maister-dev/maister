@@ -3,16 +3,17 @@ import type { ExecutionHost } from "@/lib/db/schema";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
 import { createHash, randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { rename, rm } from "node:fs/promises";
 
 import { CreateBucketCommand, CreateMultipartUploadCommand, GetObjectCommand, PutBucketPolicyCommand,
   PutBucketVersioningCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
+import { openHostState } from "../../../../supervisor/src/host-state";
 import { readSharedMediaProfiles } from "../../../../runtime/media-storage-profile";
 import { s3MediaStore } from "../../../../runtime/s3-media-store";
-import { mediaPublications, mediaSharedLocations } from "@/lib/db/schema";
+import { executionRuntimeObjects, mediaPublications, mediaSharedLocations } from "@/lib/db/schema";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { startRealSupervisor, useRealSupervisorUrl as pinRealSupervisorUrl } from "@/test-support/real-supervisor";
@@ -62,7 +63,7 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
   };
   const admin = new S3Client({ endpoint, region, forcePathStyle: true,
     credentials: { accessKeyId: "fixture-root", secretAccessKey: "maister-r3-local-fixture-secret" } });
-  const config = JSON.stringify({ version: 1, profiles: ["retained", "replacement", "unauthorized"].map((prefix) => ({
+  const config = JSON.stringify({ version: 1, profiles: ["retained", "replacement", "degraded", "unauthorized"].map((prefix) => ({
     id: prefix, backend: "s3", endpoint, bucket, region, prefix, forcePathStyle: true,
     credentials: {
       managerRead: { accessKeyIdEnv: "FIXTURE_READER_ID", secretAccessKeyEnv: "FIXTURE_READER_SECRET" },
@@ -78,7 +79,7 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     await admin.send(new CreateBucketCommand({ Bucket: bucket }));
     await admin.send(new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: "Enabled" } }));
     const resource = `arn:aws:s3:::${bucket}`;
-    const objects = [`${resource}/retained/*`, `${resource}/replacement/*`];
+    const objects = [`${resource}/retained/*`, `${resource}/replacement/*`, `${resource}/degraded/*`];
     await admin.send(new PutBucketPolicyCommand({ Bucket: bucket, Policy: JSON.stringify({
       Version: "2012-10-17",
       Statement: [
@@ -90,7 +91,7 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
           Action: ["s3:GetObject", "s3:GetObjectVersion"], Resource: objects },
         { Effect: "Allow", Principal: { AWS: roles.reader.accessKeyId },
           Action: ["s3:ListBucket"], Resource: resource,
-          Condition: { StringLike: { "s3:prefix": ["retained/*", "replacement/*"] } } },
+          Condition: { StringLike: { "s3:prefix": ["retained/*", "replacement/*", "degraded/*"] } } },
         { Effect: "Allow", Principal: { AWS: roles.cleaner.accessKeyId },
           Action: ["s3:DeleteObjectVersion", "s3:AbortMultipartUpload"], Resource: objects },
         { Effect: "Allow", Principal: { AWS: roles.cleaner.accessKeyId },
@@ -116,20 +117,30 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     const client = await selectedRun(db, registered.host, runId);
     const bytes = Buffer.from(JSON.stringify({ exact: randomUUID() }));
     const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const publication = await reserveMediaPublication(db, {
-      runId, producerScope: "fixture", intentKey: "offline-proof", requestDigest: sha256,
-      source: { kind: "named_output", attemptId: randomUUID(), outputName: "evidence", displayName: "evidence.json" },
-    });
-    await publishRuntimeObject({ client, objectId: publication.reservedObjectId, kind: "generated_artifact",
-      mimeType: "application/json", logicalName: "evidence.json", retentionClass: "run", bytes });
-    for await (const envelope of registered.transport.streamRuntimeEvents({ signal: AbortSignal.timeout(10_000) })) {
-      await ingestRuntimeEvent({ db, executionHostId: registered.host.id, envelope });
-      await projectCanonicalRuntimeObjects({ db, runId });
-      if (envelope.eventType === "runtime_object.available") break;
+    let cursor: string | undefined;
+    async function projectObjectEvent(eventType: "runtime_object.available" | "runtime_object.state") {
+      for await (const envelope of registered.transport.streamRuntimeEvents({ afterSequence: cursor, signal: AbortSignal.timeout(10_000) })) {
+        await ingestRuntimeEvent({ db, executionHostId: registered.host.id, envelope });
+        await projectCanonicalRuntimeObjects({ db, runId });
+        cursor = envelope.sequence;
+        if (envelope.eventType === eventType) break;
+      }
     }
-    await db.transaction((tx) => bindMediaPublicationSeal(tx, publication, {
-      generation: 1, sha256, sizeBytes: BigInt(bytes.length), verifiedMediaType: "application/json",
-    }));
+    async function sealPublication(intentKey: string) {
+      const publication = await reserveMediaPublication(db, {
+        runId, producerScope: "fixture", intentKey, requestDigest: sha256,
+        source: { kind: "named_output", attemptId: randomUUID(), outputName: "evidence", displayName: "evidence.json" },
+      });
+      await publishRuntimeObject({ client, objectId: publication.reservedObjectId, kind: "generated_artifact",
+        mimeType: "application/json", logicalName: "evidence.json", retentionClass: "run", bytes });
+      await projectObjectEvent("runtime_object.available");
+      await db.transaction((tx) => bindMediaPublicationSeal(tx, publication, {
+        generation: 1, sha256, sizeBytes: BigInt(bytes.length), verifiedMediaType: "application/json",
+      }));
+      return publication;
+    }
+    const publication = await sealPublication("offline-proof");
+    const queuedSibling = await sealPublication("backlog-proof");
     const queued = await db.query.mediaSharedLocations.findFirst({ where: eq(mediaSharedLocations.publicationId, publication.id) });
     expect(queued?.state).toBe("queued");
     const beforeCopy = await db.query.mediaPublications.findFirst({ where: eq(mediaPublications.id, publication.id) });
@@ -145,6 +156,8 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     await reconcileSharedMediaLocations(db);
     const published = await db.query.mediaSharedLocations.findFirst({ where: eq(mediaSharedLocations.publicationId, publication.id) });
     expect(published).toMatchObject({ state: "available", profileId: "retained", sha256, versionId: firstReceipt.versionId });
+    const sibling = await db.query.mediaSharedLocations.findFirst({ where: eq(mediaSharedLocations.publicationId, queuedSibling.id) });
+    expect.soft(sibling).toMatchObject({ state: "available", profileId: "retained", sha256 });
     const oldKey = `retained/v1/${publication.reservedObjectId}/1`;
     const newer = await admin.send(new PutObjectCommand({ Bucket: bucket,
       Key: oldKey, Body: Buffer.from("an unrelated provider version"),
@@ -154,16 +167,23 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     const retained = await db.query.mediaPublications.findFirst({ where: eq(mediaPublications.id, publication.id) });
     expect(retained?.storageProfile).toBe("retained");
     await queueSharedMediaMove(db, publication.id, "unauthorized");
-    await reconcileSharedMediaLocations(db);
-    const failedMove = await db.query.mediaSharedLocations.findFirst({ where: (locations, { and }) =>
-      and(eq(locations.publicationId, publication.id), eq(locations.profileId, "unauthorized")) });
-    expect(failedMove).toMatchObject({ state: "queued", attempts: 1, versionId: null });
     await queueSharedMediaMove(db, publication.id, "replacement");
     const beforeSwitch = await readRuntimeObjectContent({ db, runId, objectId: publication.reservedObjectId });
     expect(Buffer.from(beforeSwitch.content.bytes)).toEqual(bytes);
     await reconcileSharedMediaLocations(db);
+    const failedMove = await db.query.mediaSharedLocations.findFirst({ where: (locations, { and }) =>
+      and(eq(locations.publicationId, publication.id), eq(locations.profileId, "unauthorized")) });
+    expect(failedMove).toMatchObject({ state: "queued", attempts: 1, versionId: null });
     const migrated = await db.query.mediaPublications.findFirst({ where: eq(mediaPublications.id, publication.id) });
     expect(migrated?.storageProfile).toBe("replacement");
+    const retiredLocation = and(eq(mediaSharedLocations.publicationId, publication.id), eq(mediaSharedLocations.profileId, "retained"));
+    const pendingRetirement = await db.query.mediaSharedLocations.findFirst({ where: retiredLocation });
+    expect(pendingRetirement).toMatchObject({ state: "retiring", versionId: firstReceipt.versionId });
+    await reconcileSharedMediaLocations(db);
+    expect((await admin.send(new GetObjectCommand({ Bucket: bucket, Key: oldKey, VersionId: firstReceipt.versionId }))).VersionId)
+      .toBe(firstReceipt.versionId);
+    // The completed test reader no longer needs its grace. Advance just that deadline.
+    await db.update(mediaSharedLocations).set({ nextAttemptAt: new Date(0) }).where(retiredLocation);
     await reconcileSharedMediaLocations(db);
     await expect(admin.send(new GetObjectCommand({ Bucket: bucket, Key: oldKey, VersionId: firstReceipt.versionId })))
       .rejects.toMatchObject({ name: "NoSuchVersion" });
@@ -194,6 +214,21 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
       reader.close();
       cleaner.close();
     }
+    const source = openHostState({ stateDir: a.stateDir, pinnedKey: registered.host.hostKey });
+    const sourcePath = source.getRuntimeObject(publication.reservedObjectId)?.privatePath;
+    source.close();
+    if (!sourcePath) throw new Error("Shared publication fixture has no original file");
+    await rename(sourcePath, `${sourcePath}.missing`);
+    await queueSharedMediaMove(db, publication.id, "degraded");
+    await reconcileSharedMediaLocations(db);
+    await projectObjectEvent("runtime_object.state");
+    await reconcileSharedMediaLocations(db);
+    const current = await db.query.mediaSharedLocations.findFirst({ where: and(
+      eq(mediaSharedLocations.publicationId, publication.id), eq(mediaSharedLocations.profileId, "replacement"),
+    ) });
+    expect(current).toMatchObject({ state: "available", sha256 });
+    const catalogue = await db.query.executionRuntimeObjects.findFirst({ where: eq(executionRuntimeObjects.id, publication.reservedObjectId) });
+    expect(catalogue).toMatchObject({ state: "available", lastError: { replica: "host-filesystem", reason: "runtime_object_missing" } });
     b = await startRealSupervisor({ env: { MAISTER_WORKSPACE_DIRECTORIES: approvedDirectory } });
     const health = await (await fetch(b.url + "/health")).json() as { host: { hostKey: string } };
     const peer = { url: b.url, hostKey: health.host.hostKey, displayName: "Destination B" };

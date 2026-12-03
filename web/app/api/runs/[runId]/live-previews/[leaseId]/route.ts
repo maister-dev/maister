@@ -7,7 +7,7 @@ import { getDb } from "@/lib/db/client";
 import { readManagedLivePreviewLogs, stopManagedLivePreview } from "@/lib/execution-host/live-preview-leases";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { closeLivePreviewBrowser, inputLivePreviewBrowser, livePreviewFrameEvents, livePreviewInput,
-  openLivePreviewBrowser, readLivePreviewFrame } from "@/lib/product-workspace/live-preview-browser";
+  openLivePreviewBrowser, readLivePreviewFrame, StaleLivePreviewFrameError } from "@/lib/product-workspace/live-preview-browser";
 import { issueLivePreviewCapture } from "@/lib/product-workspace/live-preview-capture";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
@@ -66,6 +66,9 @@ export async function POST(request: Request, context: Context) {
     if (action.data.kind === "open") return privateJson(await openLivePreviewBrowser(db, scope), 201);
     return privateJson(await inputLivePreviewBrowser(db, scope, action.data.sessionId, action.data.action));
   } catch (error) {
+    if (error instanceof StaleLivePreviewFrameError) return privateJson({
+      code: error.code, message: error.message, details: error.details, frame: error.frame,
+    }, 409);
     return privateErrorResponse(error, "Operate Run live preview browser");
   }
 }

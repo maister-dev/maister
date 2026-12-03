@@ -11,7 +11,7 @@ import pino from "pino";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { executionAssignments, executionHosts, livePreviewLeases, livePreviewProfiles, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { lockProjectReadGrant, lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { lockProjectRepositoryReadGrant, lockProjectWriteGrant } from "@/lib/project-action-authority";
 import {
   closeHostLivePreviewSocket,
   openHostLivePreviewSocket,
@@ -39,8 +39,11 @@ function unavailable(message = "Live preview is unavailable"): never {
 
 export async function authorizeLivePreviewRun(tx: Db, runId: string, userId: string) {
   const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
-  if (!run?.projectId || (run.runKind === "scratch" && run.createdByUserId !== userId) ||
-      !await lockProjectReadGrant(tx, run.projectId, userId)) return unavailable();
+  if (!run?.projectId || (run.runKind === "scratch" && run.createdByUserId !== userId)) return unavailable();
+  if (!await lockProjectRepositoryReadGrant(tx, run.projectId, userId)) {
+    log.debug({ runId, reason: "repository_read_required" }, "live-preview-access-refused");
+    return unavailable();
+  }
   await assertRunKnowledgeDisclosure(tx, { kind: "user", userId }, runId);
   return { ...run, projectId: run.projectId };
 }

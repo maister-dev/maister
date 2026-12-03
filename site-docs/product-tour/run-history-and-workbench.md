@@ -92,7 +92,9 @@ opens in the pane or in a new tab when the instance has an isolated preview
 host. If a view expires, reopen the report from the Run.
 
 In **Live application**, a project operator can start and stop an approved
-application. Open a ready preview, pick a viewport, and navigate its paths.
+application. With repository read access, open a ready preview, pick a
+viewport, and navigate its paths. If the frame changes before an action is
+applied, check the updated view and try the action again.
 In your Scratch conversation, capture the displayed frame and check it
 before adding it to the unsent draft. After sending, reopen the screenshot
 from the message.

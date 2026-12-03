@@ -1,6 +1,6 @@
 # Media questions
 
-**Status:** Designed. Release gates and primary evidence are tracked in [R3 traceability](r3-files-media-traceability.md).
+**Status:** Implemented for the owners and profiles in [R3 traceability](r3-files-media-traceability.md). Deployment qualification is recorded separately.
 
 ## Purpose
 
@@ -184,6 +184,10 @@ unknown versions, duplicate field IDs and unsupported types fail validation
 before the request opens. A `file` or `image` field has an explicit `required`
 flag and no default, suggestion or lookup. An answer is exactly
 `{"attachmentId":"…"}`; a missing optional field is valid and null is invalid.
+
+Run and Inbox resolve defaults and recommendations for server-backed lookup
+fields under the reader's current catalog access, as for v1. Withhold a value
+when its option is unavailable or the source grant has been withdrawn.
 
 The author supplies `run_attachment` or `product_artifact_revision` selections
 with immutable IDs. A `workspace_file` reference has a repo-relative `path`
