@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   MaisterError,
@@ -45,6 +45,18 @@ describe("MaisterError", () => {
 describe("isMaisterError", () => {
   it("returns true for MaisterError instances", () => {
     expect(isMaisterError(new MaisterError("SPAWN", "x"))).toBe(true);
+  });
+
+  it("recognizes typed errors crossing from the production gateway into a separately evaluated Web bundle", async () => {
+    vi.resetModules();
+    const { MaisterError: GatewayError } = await import("@/lib/errors-core");
+    const pressure = new GatewayError("EXECUTOR_UNAVAILABLE", "The host data lane is busy", {
+      details: { reason: "execution_host_read_pressure" },
+    });
+
+    expect(pressure.constructor).not.toBe(MaisterError);
+    expect(isMaisterError(pressure)).toBe(true);
+    expect(isMaisterError(JSON.parse(JSON.stringify(pressure)))).toBe(false);
   });
 
   it("returns false for plain Error", () => {

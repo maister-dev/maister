@@ -22,6 +22,7 @@ import {
 } from "../../../runtime/object-integrity";
 
 import { transportForExecutionHost } from "./default-transport";
+import { retryBusyRuntimeObjectRead } from "./runtime-object-content";
 import {
   openQueuedRuntimeObjectResponse,
   openVerifiedRuntimeObjectResponse,
@@ -368,13 +369,17 @@ async function openCatalogueObject(
 
   try {
     const verified = await verify(async () => {
+      async function openHostContent(): Promise<RuntimeObjectContentStream> {
+        const transport = input.transportForHost
+          ? await input.transportForHost(loaded.executionHost)
+          : defaultRuntimeObjectTransport(loaded.executionHost);
+        return transport.openRuntimeObjectContent(input.objectId, { range, signal: input.signal });
+      }
       const content = loaded.sharedPrimary
         ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
-        : await (
-          input.transportForHost
-            ? await input.transportForHost(loaded.executionHost)
-            : defaultRuntimeObjectTransport(loaded.executionHost)
-        ).openRuntimeObjectContent(input.objectId, { range, signal: input.signal });
+        : !input.transportForHost && loaded.executionHost.kind === "outbound"
+          ? await retryBusyRuntimeObjectRead(openHostContent, { objectId: input.objectId, runId: input.runId }, input.signal)
+          : await openHostContent();
       try {
         if (
           content.reprDigest !== objectDigest(sha256) ||

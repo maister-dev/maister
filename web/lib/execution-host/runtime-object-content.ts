@@ -40,15 +40,15 @@ export async function openRuntimeObjectContent(input: {
 export async function retryBusyRuntimeObjectRead<T>(
   read: () => Promise<T>,
   context: { objectId: string } & ({ eventId: string } | { commandId: string } | { runId: string }),
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       return await read();
     } catch (error) {
       if (
-        signal.aborted ||
+        signal?.aborted ||
         !isMaisterError(error) ||
         (error.details?.reason !== "command_in_progress" &&
           error.details?.reason !== "execution_host_read_pressure")

@@ -409,6 +409,8 @@ The admin inventory projects missing project Run operations from the live negoti
 
 - [ ] **T12. Qualify control under transfer load** Implement independent control/data budgets and transport readiness/limitations, metrics and cancellation. Extend the real TLS proxy fixture to deny Upgrade while passing normal HTTPS, throttle a range, pause event traffic, and restore WSS. Prove cancellation and HITL meet §2a bounds while transfer is still active on both transports. Test a narrower optional capability on fallback and later same-owner completion.
 
+The signed transport test held both HTTPS data windows, observed the third immutable read receive typed pressure, and completed it after a window was released. The production browser run previously returned HTTP 500 because a gateway-created error lost its type across the separate Next.js bundle. A runtime error brand now preserves the typed refusal, and the diff reader uses the bounded retry budget. The 48 unit and four signed route tests passed. The combined local smoke then restored runner readiness, lost both copies of one HTTPS acceptance, completed one recovered Run, and read the answered Run's diff. The §2a percentile matrix and optional operation recovery remain open.
+
 A fresh production HTTPS Run first failed when Web streamed a valid signed range without `Content-Length`. The connector now checks any supplied HTTP length and always verifies the streamed byte count and digest before completing its private upload. The signed archive subsequently accepted the frozen inputs and completed the HTTPS-only Run through production Web. The transfer-latency sample matrix remains open.
 
 ### P5 — Project grants and verified readiness

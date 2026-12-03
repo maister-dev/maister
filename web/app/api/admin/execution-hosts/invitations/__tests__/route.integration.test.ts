@@ -2469,6 +2469,36 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(objectSockets).toBe(previousSocketTransfers);
     await expect(readPrivateManifest()).resolves.toEqual(promptManifestBytes);
     expect(transferStatuses).toEqual([204, 400, 206, 204]);
+    corruptObject = false;
+    const heldObjectWindow = Promise.withResolvers<void>();
+    releaseObject = heldObjectWindow;
+    const readPatchBytes = async (): Promise<Buffer> => {
+      const { content } = await openRuntimeObjectContent(patchRequest);
+      return Buffer.from(await new Response(content.body).arrayBuffer());
+    };
+    const inFlight = [readPatchBytes(), readPatchBytes()];
+    // On failure, consume any held reads before letting the test tear down.
+    for (const pending of inFlight) void pending.catch(() => undefined);
+    try {
+      await vi.waitFor(async () => {
+        const { rows: [ranges] } = await database.pool.query<{ count: number }>(
+          "SELECT count(*)::int FROM execution_host_read_relays WHERE host_id=$1 AND transfer_claimed AND transfer_bytes IS NULL",
+          [receipt.hostId],
+        );
+        expect(ranges.count).toBe(2);
+      }, { timeout: 3000 });
+      const thirdRead = readPatchBytes();
+      inFlight.push(thirdRead);
+      await expect(Promise.race([
+        thirdRead.then(() => "completed", () => "refused"),
+        new Promise<string>((resolve) => setTimeout(() => resolve("waiting"), 150)),
+      ])).resolves.toBe("waiting");
+    } finally {
+      heldObjectWindow.resolve();
+      await expect(Promise.all(inFlight)).resolves.toEqual(
+        Array.from({ length: inFlight.length }, () => selectedPatch),
+      );
+    }
     await vi.waitFor(() =>
       expect(cancellationPostStatuses).toEqual([204, 204]),
     );
